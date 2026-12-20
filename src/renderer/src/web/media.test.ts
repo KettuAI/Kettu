@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink } from '@shared/remote/link'
 import type { FileReadParams } from '@shared/remote/streams'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
-import { PART_BYTES, type Part } from './media-ranges'
+import { FILE_CHANGED_ERROR, PART_BYTES, type Part } from './media-ranges'
 
 interface FakeIframe {
   hidden: boolean
@@ -810,7 +810,7 @@ describe('web service-worker streaming file downloads (#8078)', () => {
         state: 'error',
         bytesDone: PART_BYTES,
         bytesTotal: totalSize,
-        error: 'The file changed on its host',
+        error: FILE_CHANGED_ERROR,
       }),
     )
     expect(events.some((e) => e.state === 'done')).toBe(false)
@@ -911,5 +911,735 @@ describe('web service-worker streaming file downloads (#8078)', () => {
       bytesTotal: totalSize,
     })
     await expect(harness.askRawPart(token, 0, 0)).resolves.toEqual({ kind: 'not_found' })
+  })
+
+  it('aborts SW download on equal-length rewrite when mtimeMs changes mid-download (#7229)', async () => {
+    const totalSize = PART_BYTES * 2
+    let version = 1
+    const harness = await createMediaWorkerHarness(async (params) => {
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'rewritten.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      if (offset === 0) {
+        const res = {
+          kind: 'granted',
+          name: 'rewritten.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: PART_BYTES,
+          bytes: makeBytes(PART_BYTES, 0x41),
+        }
+        // Overwrite the source file in place with the same length before chunk 2 is read.
+        version = 2
+        return res
+      }
+      return {
+        kind: 'granted',
+        name: 'rewritten.bin',
+        size: totalSize,
+        mtimeMs: version === 1 ? 1000 : 2000,
+        offset,
+        length: PART_BYTES,
+        bytes: makeBytes(PART_BYTES, 0x42),
+      }
+    })
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/rewritten.bin' },
+      (item) => events.push(item),
+    )
+
+    const frame = harness.frames[0]!
+    const token = tokenFromSrc(frame.src)
+    const { response, done } = await harness.dispatchFetch(frame.src)
+    const reader = response.body!.getReader()
+    const chunk1 = await reader.read()
+    expect(chunk1.done).toBe(false)
+    expect(chunk1.value!.byteLength).toBe(PART_BYTES)
+    expect(chunk1.value![0]).toBe(0x41)
+    await expect(reader.read()).rejects.toThrow(FILE_CHANGED_ERROR)
+    await done
+
+    expect(events.some((e) => e.state === 'done')).toBe(false)
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        state: 'error',
+        bytesDone: PART_BYTES,
+        bytesTotal: totalSize,
+        error: FILE_CHANGED_ERROR,
+      }),
+    )
+    expect(frame.remove).toHaveBeenCalledTimes(1)
+    await expect(harness.askRawPart(token, 0, 0)).resolves.toEqual({ kind: 'not_found' })
+  })
+
+  it('rejects equal-length rewrite even for a legacy SW omitting reportsTransfer (#7229)', async () => {
+    const totalSize = PART_BYTES * 2
+    const harness = await createMediaWorkerHarness(async (params) => {
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'legacy-rewrite.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      return {
+        kind: 'granted',
+        name: 'legacy-rewrite.bin',
+        size: totalSize,
+        mtimeMs: offset === 0 ? 1000 : 2000,
+        offset,
+        length: PART_BYTES,
+        bytes: makeBytes(PART_BYTES, offset === 0 ? 0x41 : 0x42),
+      }
+    })
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/legacy-rewrite.bin' },
+      (item) => events.push(item),
+    )
+    const token = tokenFromSrc(harness.frames[0]!.src)
+
+    const first = await harness.askRawPart(token, 0, PART_BYTES)
+    expect(first.kind).toBe('granted')
+    const second = await harness.askRawPart(token, PART_BYTES, PART_BYTES)
+    expect(second).toEqual({ kind: 'failed', error: FILE_CHANGED_ERROR })
+    expect(events.some((e) => e.state === 'done')).toBe(false)
+    expect(events.at(-1)).toMatchObject({
+      state: 'error',
+      bytesDone: PART_BYTES,
+      bytesTotal: totalSize,
+      error: FILE_CHANGED_ERROR,
+    })
+  })
+
+  it('aborts SW download when source file shrinks to received offset mid-download (#7230)', async () => {
+    const totalSize = PART_BYTES * 2
+    const harness = await createMediaWorkerHarness(async (params) => {
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'cut.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      if ((params.offset ?? 0) === 0) {
+        return {
+          kind: 'granted',
+          name: 'cut.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: PART_BYTES,
+          bytes: makeBytes(PART_BYTES, 0x41),
+        }
+      }
+      return {
+        kind: 'granted',
+        name: 'cut.bin',
+        size: PART_BYTES,
+        mtimeMs: 1000,
+        offset: PART_BYTES,
+        length: 0,
+        bytes: new ArrayBuffer(0),
+      }
+    })
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/cut.bin' },
+      (item) => events.push(item),
+    )
+    const frame = harness.frames[0]!
+    const { response, done } = await harness.dispatchFetch(frame.src)
+    await expect(readAllBytes(response)).rejects.toThrow(FILE_CHANGED_ERROR)
+    await done
+
+    expect(events.some((e) => e.state === 'done')).toBe(false)
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        state: 'error',
+        bytesDone: PART_BYTES,
+        bytesTotal: totalSize,
+        error: FILE_CHANGED_ERROR,
+      }),
+    )
+    expect(frame.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps unmodified SW multi-chunk downloads working with legacy hosts omitting mtimeMs', async () => {
+    const totalSize = PART_BYTES + 512
+    const harness = await createMediaWorkerHarness(async (params) => {
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'no-mtime.bin',
+          size: totalSize,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      const length = Math.min(params.length ?? PART_BYTES, totalSize - offset)
+      return {
+        kind: 'granted',
+        name: 'no-mtime.bin',
+        size: totalSize,
+        offset,
+        length,
+        bytes: makeBytes(length, offset === 0 ? 0x11 : 0x22),
+      }
+    })
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/no-mtime.bin' },
+      (item) => events.push(item),
+    )
+    const frame = harness.frames[0]!
+    const { response, done } = await harness.dispatchFetch(frame.src)
+    const payload = await readAllBytes(response)
+    await done
+
+    expect(payload.byteLength).toBe(totalSize)
+    expect(payload[0]).toBe(0x11)
+    expect(payload[PART_BYTES]).toBe(0x22)
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        state: 'done',
+        bytesDone: totalSize,
+        bytesTotal: totalSize,
+      }),
+    )
+  })
+})
+
+interface SavedBlobDownload {
+  name: string
+  blob: Blob
+}
+
+interface BlobFallbackHarness {
+  link: HostLink
+  request: ReturnType<typeof vi.fn>
+  saved: SavedBlobDownload[]
+  downloadRemoteFileWeb: typeof import('./media').downloadRemoteFileWeb
+  mediaRequest: typeof import('./media').mediaRequest
+  saveMedia: typeof import('./media').saveMedia
+  cleanup: () => void
+}
+
+async function createBlobFallbackHarness(
+  rpcImpl: (method: string, params: unknown, signal?: AbortSignal) => Promise<unknown>,
+): Promise<BlobFallbackHarness> {
+  const saved: SavedBlobDownload[] = []
+  const blobsByUrl = new Map<string, Blob>()
+  let urlCounter = 0
+
+  const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+    const url = `blob:kettu-test-${++urlCounter}`
+    if (obj instanceof Blob) blobsByUrl.set(url, obj)
+    return url
+  })
+  const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => {
+    blobsByUrl.delete(url)
+  })
+
+  vi.stubGlobal('location', new URL('http://kettu.test/'))
+  vi.stubGlobal('window', {
+    isSecureContext: false,
+    location: new URL('http://kettu.test/'),
+  })
+  vi.stubGlobal('navigator', {})
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => {
+      expect(tag).toBe('a')
+      const el = {
+        href: '',
+        download: '',
+        rel: '',
+        click: () => {
+          const blob = blobsByUrl.get(el.href)
+          if (!blob) throw new Error(`Missing Blob for URL ${el.href}`)
+          saved.push({ name: el.download, blob })
+        },
+        remove: vi.fn(),
+      }
+      return el
+    },
+    body: {
+      append: vi.fn(),
+    },
+  })
+
+  const { downloadRemoteFileWeb, mediaRequest, saveMedia } = await import('./media')
+  const request = vi.fn(async (method: string, params?: unknown, signal?: AbortSignal) =>
+    rpcImpl(method, params, signal),
+  )
+  const link = { request } as unknown as HostLink
+
+  return {
+    link,
+    request,
+    saved,
+    downloadRemoteFileWeb,
+    mediaRequest,
+    saveMedia,
+    cleanup: () => {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    },
+  }
+}
+
+describe('web Blob fallback file downloads without Service Worker (#7229, #7230)', () => {
+  let activeCleanup: (() => void) | null = null
+
+  afterEach(() => {
+    activeCleanup?.()
+    activeCleanup = null
+    vi.useRealTimers()
+    vi.clearAllMocks()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('aborts and saves nothing on equal-length rewrite when mtimeMs changes mid-download (#7229)', async () => {
+    const totalSize = PART_BYTES * 2
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const params = rawParams as FileReadParams
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'mixed.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      return {
+        kind: 'granted',
+        name: 'mixed.bin',
+        size: totalSize,
+        mtimeMs: offset === 0 ? 1000 : 2000,
+        offset,
+        length: PART_BYTES,
+        bytes: makeBytes(PART_BYTES, offset === 0 ? 0x41 : 0x42),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/mixed.bin' },
+      (item) => events.push(item),
+    )
+
+    await vi.waitFor(() => expect(events.at(-1)?.state).toBe('error'))
+    expect(harness.saved).toHaveLength(0)
+    expect(events.some((e) => e.state === 'done')).toBe(false)
+    expect(events.at(-1)).toMatchObject({
+      state: 'error',
+      bytesDone: PART_BYTES,
+      bytesTotal: totalSize,
+      error: FILE_CHANGED_ERROR,
+    })
+  })
+
+  it('aborts and saves nothing when file truncates to received offset returning 0 bytes (#7230)', async () => {
+    const totalSize = PART_BYTES * 2
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const params = rawParams as FileReadParams
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'truncated.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      if ((params.offset ?? 0) === 0) {
+        return {
+          kind: 'granted',
+          name: 'truncated.bin',
+          size: totalSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: PART_BYTES,
+          bytes: makeBytes(PART_BYTES, 0x41),
+        }
+      }
+      // File truncated from 2 MiB to 1 MiB before chunk 2; host grants 0 bytes at offset === size.
+      return {
+        kind: 'granted',
+        name: 'truncated.bin',
+        size: PART_BYTES,
+        mtimeMs: 1000,
+        offset: PART_BYTES,
+        length: 0,
+        bytes: new ArrayBuffer(0),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    const events: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/truncated.bin' },
+      (item) => events.push(item),
+    )
+
+    await vi.waitFor(() => expect(events.at(-1)?.state).toBe('error'))
+    expect(harness.saved).toHaveLength(0)
+    expect(events.some((e) => e.state === 'done')).toBe(false)
+    expect(events.at(-1)).toMatchObject({
+      state: 'error',
+      bytesDone: PART_BYTES,
+      bytesTotal: totalSize,
+      error: FILE_CHANGED_ERROR,
+    })
+  })
+
+  it('aborts and saves nothing when file size shrinks or grows mid-download in Blob fallback', async () => {
+    let mode: 'shrink' | 'grow' = 'shrink'
+    const initialSize = PART_BYTES * 3
+    const shrunkSize = Math.floor(PART_BYTES * 1.5)
+    const grownSize = PART_BYTES * 4
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const params = rawParams as FileReadParams
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'resized.bin',
+          size: initialSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      if (offset === 0) {
+        return {
+          kind: 'granted',
+          name: 'resized.bin',
+          size: initialSize,
+          mtimeMs: 1000,
+          offset: 0,
+          length: PART_BYTES,
+          bytes: makeBytes(PART_BYTES, 1),
+        }
+      }
+      if (mode === 'shrink') {
+        const remaining = shrunkSize - offset
+        return {
+          kind: 'granted',
+          name: 'resized.bin',
+          size: shrunkSize,
+          mtimeMs: 1000,
+          offset,
+          length: remaining,
+          bytes: makeBytes(remaining, 2),
+        }
+      }
+      return {
+        kind: 'granted',
+        name: 'resized.bin',
+        size: grownSize,
+        mtimeMs: 1000,
+        offset,
+        length: PART_BYTES,
+        bytes: makeBytes(PART_BYTES, 2),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    const shrinkEvents: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/resized.bin' },
+      (item) => shrinkEvents.push(item),
+    )
+
+    await vi.waitFor(() => expect(shrinkEvents.at(-1)?.state).toBe('error'))
+    expect(harness.saved).toHaveLength(0)
+    expect(shrinkEvents.some((e) => e.state === 'done')).toBe(false)
+    expect(shrinkEvents.at(-1)).toMatchObject({
+      state: 'error',
+      bytesDone: PART_BYTES,
+      bytesTotal: initialSize,
+      error: FILE_CHANGED_ERROR,
+    })
+
+    mode = 'grow'
+    const growEvents: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/resized.bin' },
+      (item) => growEvents.push(item),
+    )
+
+    await vi.waitFor(() => expect(growEvents.at(-1)?.state).toBe('error'))
+    expect(harness.saved).toHaveLength(0)
+    expect(growEvents.some((e) => e.state === 'done')).toBe(false)
+    expect(growEvents.at(-1)).toMatchObject({
+      state: 'error',
+      bytesDone: PART_BYTES,
+      bytesTotal: initialSize,
+      error: FILE_CHANGED_ERROR,
+    })
+  })
+
+  it('saves unmodified multi-chunk, legacy no-mtime, and genuine 0-byte files cleanly in Blob fallback', async () => {
+    const multiSize = PART_BYTES * 2 + 128
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('file.read')
+      const params = rawParams as FileReadParams
+      if (params.path === '/tmp/empty.txt') {
+        expect(params.length).toBe(0)
+        return {
+          kind: 'granted',
+          name: 'empty.txt',
+          size: 0,
+          mtimeMs: 1000,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      if (params.path === '/tmp/legacy.bin') {
+        const legacySize = PART_BYTES + 256
+        if (params.length === 0) {
+          return {
+            kind: 'granted',
+            name: 'legacy.bin',
+            size: legacySize,
+            offset: 0,
+            length: 0,
+            bytes: new ArrayBuffer(0),
+          }
+        }
+        const offset = params.offset ?? 0
+        const length = Math.min(params.length ?? PART_BYTES, legacySize - offset)
+        return {
+          kind: 'granted',
+          name: 'legacy.bin',
+          size: legacySize,
+          offset,
+          length,
+          bytes: makeBytes(length, offset === 0 ? 0x31 : 0x32),
+        }
+      }
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          name: 'ok.bin',
+          size: multiSize,
+          mtimeMs: 5555,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      const length = Math.min(params.length ?? PART_BYTES, multiSize - offset)
+      return {
+        kind: 'granted',
+        name: 'ok.bin',
+        size: multiSize,
+        mtimeMs: 5555,
+        offset,
+        length,
+        bytes: makeBytes(length, offset === 0 ? 1 : offset === PART_BYTES ? 2 : 3),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    // 1. Unmodified multi-chunk file
+    const multiEvents: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/ok.bin' },
+      (item) => multiEvents.push(item),
+    )
+    await vi.waitFor(() => expect(multiEvents.at(-1)?.state).toBe('done'))
+    expect(harness.saved).toHaveLength(1)
+    const multiBytes = new Uint8Array(await harness.saved[0]!.blob.arrayBuffer())
+    expect(multiBytes.byteLength).toBe(multiSize)
+    expect(multiBytes[0]).toBe(1)
+    expect(multiBytes[PART_BYTES]).toBe(2)
+    expect(multiBytes[PART_BYTES * 2]).toBe(3)
+    expect(multiEvents.at(-1)).toMatchObject({
+      state: 'done',
+      bytesDone: multiSize,
+      bytesTotal: multiSize,
+    })
+
+    // 2. Genuine 0-byte file
+    const emptyEvents: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/empty.txt' },
+      (item) => emptyEvents.push(item),
+    )
+    await vi.waitFor(() => expect(emptyEvents.at(-1)?.state).toBe('done'))
+    expect(harness.saved).toHaveLength(2)
+    expect(harness.saved[1]!.name).toBe('empty.txt')
+    expect(harness.saved[1]!.blob.size).toBe(0)
+    expect(emptyEvents.at(-1)).toMatchObject({
+      state: 'done',
+      bytesDone: 0,
+      bytesTotal: 0,
+    })
+
+    // 3. Legacy host omitting mtimeMs
+    const legacyEvents: RemoteTransferItem[] = []
+    await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/legacy.bin' },
+      (item) => legacyEvents.push(item),
+    )
+    await vi.waitFor(() => expect(legacyEvents.at(-1)?.state).toBe('done'))
+    expect(harness.saved).toHaveLength(3)
+    const legacyBytes = new Uint8Array(await harness.saved[2]!.blob.arrayBuffer())
+    expect(legacyBytes.byteLength).toBe(PART_BYTES + 256)
+    expect(legacyBytes[0]).toBe(0x31)
+    expect(legacyBytes[PART_BYTES]).toBe(0x32)
+  })
+
+  it('aborts saveMedia Blob fallback on equal-length rewrite and premature 0-byte EOF', async () => {
+    const totalSize = 150 * 1024 * 1024 // > MAX_MEDIA_BYTES so media.open returns a /media/<token> URL
+    let mode: 'rewrite' | 'truncate' = 'rewrite'
+    const harness = await createBlobFallbackHarness(async (method, rawParams) => {
+      expect(method).toBe('media.read')
+      const params = rawParams as { offset?: number; length?: number }
+      if (params.length === 0) {
+        return {
+          kind: 'granted',
+          media: {
+            name: 'movie.mp4',
+            kind: 'video',
+            mimeType: 'video/mp4',
+            size: totalSize,
+            mtimeMs: 1000,
+            version: 'v1',
+          },
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      const offset = params.offset ?? 0
+      if (offset === 0) {
+        return {
+          kind: 'granted',
+          media: {
+            name: 'movie.mp4',
+            kind: 'video',
+            mimeType: 'video/mp4',
+            size: totalSize,
+            mtimeMs: 1000,
+            version: 'v1',
+          },
+          offset: 0,
+          length: PART_BYTES,
+          bytes: makeBytes(PART_BYTES, 0x41),
+        }
+      }
+      if (mode === 'rewrite') {
+        return {
+          kind: 'granted',
+          media: {
+            name: 'movie.mp4',
+            kind: 'video',
+            mimeType: 'video/mp4',
+            size: totalSize,
+            mtimeMs: 2000,
+            version: 'v2',
+          },
+          offset,
+          length: PART_BYTES,
+          bytes: makeBytes(PART_BYTES, 0x42),
+        }
+      }
+      return {
+        kind: 'granted',
+        media: {
+          name: 'movie.mp4',
+          kind: 'video',
+          mimeType: 'video/mp4',
+          size: PART_BYTES,
+          mtimeMs: 1000,
+          version: 'v1',
+        },
+        offset,
+        length: 0,
+        bytes: new ArrayBuffer(0),
+      }
+    })
+    activeCleanup = harness.cleanup
+
+    const opened = (await harness.mediaRequest(harness.link, 'media.open', {
+      projectPath: '/proj',
+      path: 'movie.mp4',
+    })) as { kind: 'granted'; grant: { url: string } }
+    expect(opened.kind).toBe('granted')
+
+    const close1 = vi.fn()
+    await expect(
+      harness.saveMedia(harness.link, opened.grant.url, async () => ({
+        update: vi.fn(),
+        close: close1,
+      })),
+    ).rejects.toThrow(FILE_CHANGED_ERROR)
+    expect(close1).toHaveBeenCalledTimes(1)
+    expect(harness.saved).toHaveLength(0)
+
+    mode = 'truncate'
+    const close2 = vi.fn()
+    await expect(
+      harness.saveMedia(harness.link, opened.grant.url, async () => ({
+        update: vi.fn(),
+        close: close2,
+      })),
+    ).rejects.toThrow(FILE_CHANGED_ERROR)
+    expect(close2).toHaveBeenCalledTimes(1)
+    expect(harness.saved).toHaveLength(0)
   })
 })
