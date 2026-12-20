@@ -73,6 +73,8 @@ function makeHarness(tmpDir: string) {
   const createdHoldOpenings = new Map<string, boolean | undefined>()
   const holdOrder: string[] = []
   const restored: string[] = []
+  const emitted: Array<{ type: string; bot?: unknown }> = []
+  const shownChangedIds: string[] = []
 
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(
@@ -176,6 +178,9 @@ function makeHarness(tmpDir: string) {
         ? { optionId: answer.optionId, kind: 'allow_once' as const }
         : ('cancelled' as const),
     ),
+    shownChanged: vi.fn((sessionId) => {
+      shownChangedIds.push(sessionId)
+    }),
   }
 
   const managers: BotManager[] = []
@@ -189,7 +194,9 @@ function makeHarness(tmpDir: string) {
       projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 1 }],
       agents: () => [],
       sessions: bridge,
-      emit: () => {},
+      emit: (event) => {
+        emitted.push(event as { type: string; bot?: unknown })
+      },
       log: () => {},
       reportDebounceMs: 5,
     })
@@ -211,6 +218,8 @@ function makeHarness(tmpDir: string) {
     createdHoldOpenings,
     holdOrder,
     restored,
+    emitted,
+    shownChangedIds,
     makeManager,
     disposeAll: async () => {
       for (const manager of managers.splice(0)) await manager.dispose()
@@ -2109,5 +2118,206 @@ describe('BotManager chats', () => {
     expect(redirected?.text).toContain('was archived')
     expect(redirected?.text).toContain('redirected to the default chat')
     expect((await manager.workOf(bot.id)).find((r) => r.id === work.id)?.archivedAt).not.toBeNull()
+  })
+
+  it('syncs chat.archived, shownChats, default succession, card migration, persistence, and bot.changed when a bot_main session is archived outside archiveChat (#7860)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'SyncBot',
+      handle: 'sync-bot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const first = await manager.sendMain({ botId: bot.id, text: 'Default thread' })
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({
+      botId: bot.id,
+      chatId: secondId,
+      text: 'Second thread',
+    })
+
+    // Port 1 explicitly views the default chat; port 2 views the second chat.
+    await manager.show(bot.id, 'port-1', first.sessionId)
+    await manager.show(bot.id, 'port-2', second.sessionId)
+    expect(manager.showingPortsForMainSession(first.sessionId)).toEqual(['port-1'])
+    expect(manager.showingPortsForMainSession(second.sessionId)).toEqual(['port-2'])
+
+    // Escalate a work permission card into the default chat before external archival.
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Deploy',
+      prompt: 'Run deploy',
+      source: { kind: 'main', sessionId: first.sessionId, hostId: null },
+    })
+    await manager.onWorkPermissionRequested(snapshot(work.sessionId!, bot.id, 'perm-7860'))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: work.sessionId!,
+      requestId: 'perm-7860',
+    })
+    expect(h.cards.at(-1)?.sessionId).toBe(first.sessionId)
+
+    h.emitted.length = 0
+    h.shownChangedIds.length = 0
+    h.sessions.get(first.sessionId)!.archived = true
+
+    // Simulate concurrent notifications from SessionManager (events.summary + onBotChatArchived):
+    // must coalesce cleanly with zero archiveSession re-entrancy.
+    const archiveCallsBefore = vi.mocked(h.bridge.archiveSession).mock.calls.length
+    const [syncedFromUpdate, syncedDirect] = await Promise.all([
+      manager.onLocalSessionUpdate({
+        sessionId: first.sessionId,
+        status: 'closed',
+        permissionCount: 0,
+        archivedAt: Date.now(),
+        origin: 'bot_main',
+      }),
+      manager.syncChatArchivedFromSession(first.sessionId),
+    ])
+    void syncedFromUpdate
+    expect(syncedDirect).toBe(true)
+
+    expect(vi.mocked(h.bridge.archiveSession).mock.calls.length).toBe(archiveCallsBefore)
+    const changedEvents = h.emitted.filter((e) => e.type === 'bot.changed')
+    expect(changedEvents.length).toBeGreaterThanOrEqual(1)
+
+    const updated = await manager.get(bot.id)
+    expect(updated.defaultChatId).toBe(secondId)
+    expect(updated.mainSessionId).toBe(second.sessionId)
+    expect(botDefaultChat(updated)?.id).toBe(secondId)
+    expect(botChats(updated).find((c) => c.id === 'main')).toMatchObject({
+      kind: 'user',
+      archived: true,
+      title: 'Deploy',
+    })
+
+    // shownChats cleaned for port-1 (now falls back to successor default chat); port-2 unchanged.
+    expect(manager.showingPortsForMainSession(first.sessionId)).toEqual([])
+    expect(manager.showingPortsForMainSession(second.sessionId).sort()).toEqual([
+      'port-1',
+      'port-2',
+    ])
+    expect(h.shownChangedIds).toContain(first.sessionId)
+    expect(h.shownChangedIds).toContain(second.sessionId)
+
+    // Escalated card moved to the new default chat.
+    expect(h.settled).toContainEqual(
+      expect.objectContaining({ sessionId: first.sessionId, requestId: 'perm-7860' }),
+    )
+    expect(h.cards.at(-1)?.sessionId).toBe(second.sessionId)
+
+    // Persisted bot.json already reflects archived=true and successor default without restart reconciliation.
+    const rawSaved = JSON.parse(
+      await readFile(path.join(tmpDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+    ) as {
+      mainSessionId: string | null
+      defaultChatId?: string
+      chats: Array<{ id: string; archived: boolean }>
+    }
+    expect(rawSaved.mainSessionId).toBe(second.sessionId)
+    expect(rawSaved.defaultChatId).toBe(secondId)
+    expect(rawSaved.chats.find((c) => c.id === 'main')?.archived).toBe(true)
+
+    // Now archive a non-default chat externally too and verify shownChats cleanup + archive sync.
+    const { chatId: thirdId } = await manager.newChat(bot.id)
+    const third = await manager.sendChat({ botId: bot.id, chatId: thirdId, text: 'Side thread' })
+    await manager.show(bot.id, 'port-2', third.sessionId)
+    expect(manager.showingPortsForMainSession(third.sessionId)).toEqual(['port-2'])
+
+    h.emitted.length = 0
+    h.sessions.get(third.sessionId)!.archived = true
+    await Promise.all([
+      manager.onLocalSessionUpdate({
+        sessionId: third.sessionId,
+        status: 'closed',
+        permissionCount: 0,
+        archivedAt: Date.now(),
+        origin: 'bot_main',
+      }),
+      manager.syncChatArchivedFromSession(third.sessionId),
+    ])
+    const afterThird = await manager.get(bot.id)
+    expect(botChats(afterThird).find((c) => c.id === thirdId)?.archived).toBe(true)
+    expect(afterThird.defaultChatId).toBe(secondId)
+    expect(afterThird.mainSessionId).toBe(second.sessionId)
+    expect(manager.showingPortsForMainSession(third.sessionId)).toEqual([])
+    expect(manager.showingPortsForMainSession(second.sessionId).sort()).toEqual([
+      'port-1',
+      'port-2',
+    ])
+    expect(h.emitted.filter((e) => e.type === 'bot.changed')).toHaveLength(1)
+  })
+
+  it('prevents re-entrancy or duplicate bot.changed when UI archiveChat triggers SessionManager.archive callbacks (#7860)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'UiArchiveBot',
+      handle: 'ui-arch',
+      agentId: 'claude-code',
+    })
+    await manager.sendMain({ botId: bot.id, text: 'First' })
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({ botId: bot.id, chatId: secondId, text: 'Second' })
+
+    // Simulate SessionManager.archive emitting summary + calling onBotChatArchived while retireMainSession runs.
+    let archiveInvocations = 0
+    h.bridge.archiveSession = vi.fn(async (sessionId) => {
+      archiveInvocations++
+      const session = h.sessions.get(sessionId)
+      if (session) session.archived = true
+      await manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'closed',
+        permissionCount: 0,
+        archivedAt: Date.now(),
+        origin: 'bot_main',
+      })
+      await manager.syncChatArchivedFromSession(sessionId)
+    })
+
+    h.emitted.length = 0
+    const result = await manager.archiveChat(bot.id, 'main')
+    expect(archiveInvocations).toBe(1)
+    expect(h.emitted.filter((e) => e.type === 'bot.changed')).toHaveLength(1)
+    expect(result.defaultChatId).toBe(secondId)
+    expect(result.mainSessionId).toBe(second.sessionId)
+    expect(botChats(result).find((c) => c.id === 'main')?.archived).toBe(true)
+  })
+
+  it('removes chat and succeeds default cleanly on external session deletion or detach (#7860)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'RemoveBot',
+      handle: 'remove-bot',
+      agentId: 'claude-code',
+    })
+    const first = await manager.sendMain({ botId: bot.id, text: 'First' })
+    const { chatId: secondId } = await manager.newChat(bot.id)
+    const second = await manager.sendChat({ botId: bot.id, chatId: secondId, text: 'Second' })
+    await manager.show(bot.id, 'port-1', first.sessionId)
+
+    // External deletion of the default chat session promotes secondId and removes the deleted chat.
+    h.sessions.delete(first.sessionId)
+    await manager.onMainSessionRemoved(first.sessionId)
+
+    const afterDelete = await manager.get(bot.id)
+    expect(botChats(afterDelete).some((c) => c.id === 'main')).toBe(false)
+    expect(afterDelete.defaultChatId).toBe(secondId)
+    expect(afterDelete.mainSessionId).toBe(second.sessionId)
+    expect(manager.showingPortsForMainSession(first.sessionId)).toEqual([])
+    expect(manager.showingPortsForMainSession(second.sessionId)).toEqual(['port-1'])
+
+    // External detach (origin changed to 'user') of the remaining chat clears mainSessionId and removes it.
+    await manager.onLocalSessionUpdate({
+      sessionId: second.sessionId,
+      status: 'closed',
+      permissionCount: 0,
+      origin: 'user',
+    })
+    const afterDetach = await manager.get(bot.id)
+    expect(botChats(afterDetach).some((c) => c.id === secondId)).toBe(false)
+    expect(afterDetach.mainSessionId).toBeNull()
   })
 })

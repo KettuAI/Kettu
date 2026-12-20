@@ -3701,6 +3701,8 @@ export class AgentHost {
         this.bots?.grantMcpTool(botId, server, tool) ?? Promise.resolve(false),
       restoreBotChat: (sessionId) =>
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
+      onBotChatArchived: (sessionId) =>
+        this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
       botMainContext: (botId, sessionId) =>
         this.bots?.mainContextPreamble(botId, sessionId) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>

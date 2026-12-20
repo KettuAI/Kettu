@@ -8666,6 +8666,73 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         status: 'queued',
       })
     })
+
+    it('switches chatShown away from a chat archived via incoming bot.changed update (#7860)', async () => {
+      const botsMod = await import('./bots')
+      const store = botsMod.useBotsStore.getState()
+      const botId = 'bot-chat-shown-sync'
+      store.receiveBot(
+        makeBot({
+          id: botId,
+          mainSessionId: 'sess-main',
+          defaultChatId: 'main',
+          chats: [
+            {
+              id: 'main',
+              kind: 'main',
+              sessionId: 'sess-main',
+              title: 'Main',
+              archived: false,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            {
+              id: 'chat-2',
+              kind: 'user',
+              sessionId: 'sess-2',
+              title: 'Side',
+              archived: false,
+              createdAt: 3,
+              updatedAt: 4,
+            },
+          ],
+        }),
+        null,
+      )
+      botsMod.useBotsStore.getState().showChat(botId, 'chat-2')
+      expect(botsMod.useBotsStore.getState().chatShown[botId]).toBe('chat-2')
+
+      // Simulate bot.changed pushed after agent calls archive_session inside chat-2.
+      botsMod.useBotsStore.getState().receiveBot(
+        makeBot({
+          id: botId,
+          mainSessionId: 'sess-main',
+          defaultChatId: 'main',
+          chats: [
+            {
+              id: 'main',
+              kind: 'main',
+              sessionId: 'sess-main',
+              title: 'Main',
+              archived: false,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            {
+              id: 'chat-2',
+              kind: 'user',
+              sessionId: 'sess-2',
+              title: 'Side',
+              archived: true,
+              createdAt: 3,
+              updatedAt: 5,
+            },
+          ],
+        }),
+        null,
+      )
+      expect(botsMod.useBotsStore.getState().chatShown[botId]).toBe('main')
+    })
   })
 
   describe('composer restoreAttachments / resetAttachments remote host routing (#7613)', () => {

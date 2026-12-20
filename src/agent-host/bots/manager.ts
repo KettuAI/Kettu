@@ -1722,6 +1722,8 @@ export class BotManager {
   private readonly mainSessionGen = new Map<string, number>()
   /** Main sessions currently being retired or deleted by BotManager itself. */
   private readonly retiringMainSessions = new Set<string>()
+  /** Single-flight sync promises for external `bot_main` session archival, keyed by sessionId. */
+  private readonly syncingArchivedChatSessions = new Map<string, Promise<boolean>>()
   /** Ref-counted `${hostId ?? ''}\0${sessionId}` keys currently inside `stop_session`. */
   private readonly stoppingSessions = new Map<string, number>()
   /** Active `beginSessionStop` guards keyed by stopId for leak-free release. */
@@ -2572,6 +2574,15 @@ export class BotManager {
   botIdOfChat(sessionId: string): string | null {
     for (const bot of this.bots.values()) {
       if (this.openChatOf(bot, sessionId)) return bot.id
+    }
+    return null
+  }
+
+  /** Finds the Bot and chat record bound to `sessionId` (including archived chats). */
+  private findBotChatBySession(sessionId: string): { bot: Bot; chat: BotChat } | null {
+    for (const bot of this.bots.values()) {
+      const chat = botChatOfSession(bot, sessionId)
+      if (chat) return { bot, chat }
     }
     return null
   }
@@ -6203,8 +6214,12 @@ export class BotManager {
     this.invalidateMainSessionOpening(botId)
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
-    const retiringMain = bot.mainSessionId
-    if (retiringMain) this.retiringMainSessions.add(retiringMain)
+    const retiringSessionIds = new Set<string>()
+    if (bot.mainSessionId) retiringSessionIds.add(bot.mainSessionId)
+    for (const chat of botChats(bot)) {
+      if (chat.sessionId) retiringSessionIds.add(chat.sessionId)
+    }
+    for (const sid of retiringSessionIds) this.retiringMainSessions.add(sid)
     try {
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
@@ -6240,7 +6255,7 @@ export class BotManager {
         }
       }
     } finally {
-      if (retiringMain) this.retiringMainSessions.delete(retiringMain)
+      for (const sid of retiringSessionIds) this.retiringMainSessions.delete(sid)
     }
     const timer = this.reportTimers.get(botId)
     if (timer) {
@@ -10481,10 +10496,20 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     const chat = this.chatOf(bot, chatId)
+    if (chat.sessionId) {
+      const inflight = this.syncingArchivedChatSessions.get(chat.sessionId)
+      if (inflight) {
+        await inflight
+        const latest = this.bots.get(botId)
+        if (!latest) throw notFound(`Bot ${botId} not found`)
+        return this.emitBotChanged(latest)
+      }
+    }
     if (chat.archived) return this.emitBotChanged(bot)
     const sessionId = chat.sessionId
     const empty = !sessionId || this.deps.sessions.isBotMainNonEmpty?.(sessionId) === false
-    const wasDefault = isBotDefaultChat(bot, chat)
+    const wasDefault =
+      isBotDefaultChat(bot, chat) || (sessionId !== null && bot.mainSessionId === sessionId)
     const openCount = botChats(bot).filter((item) => !item.archived).length
     if (empty && openCount <= 1 && !sessionId) {
       return this.emitBotChanged(bot)
@@ -10533,15 +10558,99 @@ export class BotManager {
     if (sessionId) {
       this.clearTemporaryGrantsForSession(sessionId)
       this.siblingOpeningTurns.delete(sessionId)
+      this.chatUnreadArmed.delete(sessionId)
       if (empty) this.siblingBriefs.delete(sessionId)
       await this.retireMainSession(sessionId)
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
       await this.moveChatCardsToMain(botId, sessionId)
       await this.dropChannelReplies(botId, sessionId)
+      if (wasDefault) {
+        await this.handleMainSessionResetForHandoffs(botId)
+      }
     } else {
       this.notifyShownSessionsDiff(beforeShown)
     }
     return this.emitBotChanged(this.bots.get(botId) ?? next)
+  }
+
+  /**
+   * Synchronizes Bot chat state when a `bot_main` session is archived outside `BotManager.archiveChat()`
+   * (e.g. via agent `archive_session`, `sessions.toolArchive`, or `sessions.archive`).
+   * Deduplicates concurrent calls from `onLocalSessionUpdate` and `SessionManager.archive`, and skips
+   * sessions currently being retired by `BotManager` itself to avoid re-entrancy or duplicate side effects.
+   */
+  async syncChatArchivedFromSession(sessionId: string): Promise<boolean> {
+    if (this.disposed || this.retiringMainSessions.has(sessionId)) return false
+    const existing = this.syncingArchivedChatSessions.get(sessionId)
+    if (existing) return existing
+    const task = this.syncChatArchivedFromSessionInner(sessionId).finally(() => {
+      if (this.syncingArchivedChatSessions.get(sessionId) === task) {
+        this.syncingArchivedChatSessions.delete(sessionId)
+      }
+    })
+    this.syncingArchivedChatSessions.set(sessionId, task)
+    return task
+  }
+
+  private async syncChatArchivedFromSessionInner(sessionId: string): Promise<boolean> {
+    if (!this.loaded) await this.load()
+    if (this.disposed || this.retiringMainSessions.has(sessionId)) return false
+    const found = this.findBotChatBySession(sessionId)
+    if (!found) return false
+    const { bot, chat } = found
+    if (chat.archived && bot.mainSessionId !== sessionId) return false
+    const botId = bot.id
+    const now = this.now()
+    const wasDefault = isBotDefaultChat(bot, chat) || bot.mainSessionId === sessionId
+    this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
+    const resolvedTitle = (chat.title || this.deps.sessions.sessionTitle?.(sessionId) || '')
+      .trim()
+      .slice(0, BOT_CHAT_TITLE_CHARS)
+    const archivedChat: BotChat = {
+      ...chat,
+      kind: chat.kind === 'main' ? 'user' : chat.kind,
+      title: resolvedTitle,
+      archived: true,
+      updatedAt: now,
+    }
+    const updated = this.withChat(bot, archivedChat)
+    if (wasDefault) {
+      delete updated.defaultChatId
+      updated.mainSessionId = null
+    }
+    const next = this.syncDefaultChat(updated, { dropEmptyMain: wasDefault })
+    next.updatedAt = now
+    if (wasDefault) {
+      this.invalidateMainSessionOpening(botId)
+      this.memoryCountCache.delete(botId)
+      this.memoryCountInFlight.delete(botId)
+      this.resetUnattendedRounds(botId, 'delete')
+      this.unattendedLimitNoticed.delete(botId)
+    }
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId && this.shownChats.get(portId) === sessionId) {
+        this.shownChats.delete(portId)
+      }
+    }
+    this.bots.set(botId, next)
+    this.clearTemporaryGrantsForSession(sessionId)
+    this.siblingOpeningTurns.delete(sessionId)
+    this.chatUnreadArmed.delete(sessionId)
+    await this.persistBot(botId)
+    if (this.disposed || !this.bots.has(botId)) return true
+    this.notifyShownSessionsDiff(beforeShown, [sessionId])
+    await this.moveChatCardsToMain(botId, sessionId)
+    if (this.disposed || !this.bots.has(botId)) return true
+    await this.dropChannelReplies(botId, sessionId)
+    if (this.disposed || !this.bots.has(botId)) return true
+    if (wasDefault) {
+      await this.handleMainSessionResetForHandoffs(botId)
+      if (this.disposed || !this.bots.has(botId)) return true
+    }
+    const latest = this.bots.get(botId)
+    if (latest) await this.emitBotChanged(latest)
+    return true
   }
 
   /**
@@ -10584,9 +10693,18 @@ export class BotManager {
       this.clearTemporaryGrantsForSession(sessionId)
       this.siblingBriefs.delete(sessionId)
       this.siblingOpeningTurns.delete(sessionId)
+      this.chatUnreadArmed.delete(sessionId)
       await this.moveChatCardsToMain(botId, sessionId)
       await this.dropChannelReplies(botId, sessionId)
-      await this.deps.sessions.deleteSession(sessionId).catch(() => {})
+      this.retiringMainSessions.add(sessionId)
+      try {
+        await this.deps.sessions.deleteSession(sessionId).catch(() => {})
+      } finally {
+        this.retiringMainSessions.delete(sessionId)
+      }
+      if (wasDefault) {
+        await this.handleMainSessionResetForHandoffs(botId)
+      }
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
     } else {
       this.notifyShownSessionsDiff(beforeShown)
@@ -10890,6 +11008,8 @@ export class BotManager {
   /** Restores the archived chat whose session is `sessionId`; false when no Bot keeps it. */
   async restoreChatBySession(sessionId: string): Promise<boolean> {
     await this.load()
+    const inflightArchive = this.syncingArchivedChatSessions.get(sessionId)
+    if (inflightArchive) await inflightArchive
     for (const bot of this.bots.values()) {
       const chat = botChatOfSession(bot, sessionId)
       if (!chat) continue
@@ -10903,9 +11023,18 @@ export class BotManager {
   /** Brings an archived chat back so it can be carried on. */
   async restoreChat(botId: string, chatId: string): Promise<BotView> {
     await this.load()
-    const bot = this.bots.get(botId)
+    let bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    const chat = this.chatOf(bot, chatId)
+    let chat = this.chatOf(bot, chatId)
+    if (chat.sessionId) {
+      const inflightArchive = this.syncingArchivedChatSessions.get(chat.sessionId)
+      if (inflightArchive) {
+        await inflightArchive
+        bot = this.bots.get(botId)
+        if (!bot) throw notFound(`Bot ${botId} not found`)
+        chat = this.chatOf(bot, chatId)
+      }
+    }
     if (!chat.archived) return this.emitBotChanged(bot)
     if (chat.sessionId) await this.deps.sessions.restoreBotChat?.(chat.sessionId)
     const latest = this.bots.get(botId) ?? bot
@@ -16441,22 +16570,66 @@ export class BotManager {
     await this.emitBotChanged(this.bots.get(bot.id) ?? latest)
   }
 
-  /** Clears a Bot's mainSessionId when its main conversation is deleted, archived, or detached externally. */
+  /** Removes a Bot chat when its bound session is deleted or detached externally. */
   async onMainSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed || this.retiringMainSessions.has(sessionId)) return
-    const botId = this.botIdOfMainSession(sessionId)
-    if (!botId) return
-    const bot = this.bots.get(botId)
-    if (!bot || bot.mainSessionId !== sessionId) return
+    const found = this.findBotChatBySession(sessionId)
+    if (!found) {
+      const botId = this.botIdOfMainSession(sessionId)
+      if (!botId) return
+      const bot = this.bots.get(botId)
+      if (!bot || bot.mainSessionId !== sessionId) return
+      this.clearTemporaryGrantsForSession(sessionId)
+      this.siblingBriefs.delete(sessionId)
+      this.siblingOpeningTurns.delete(sessionId)
+      this.chatUnreadArmed.delete(sessionId)
+      const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
+      this.bots.set(botId, updated)
+      this.deps.sessions.shownChanged?.(sessionId)
+      await this.persistBot(botId)
+      await this.handleMainSessionResetForHandoffs(botId)
+      const latest = this.bots.get(botId)
+      if (latest) await this.emitBotChanged(latest)
+      return
+    }
+    const { bot, chat } = found
+    const botId = bot.id
+    const wasDefault = isBotDefaultChat(bot, chat) || bot.mainSessionId === sessionId
+    const now = this.now()
+    this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
+    const next = this.withoutChat(bot, chat.id)
+    next.updatedAt = now
+    if (wasDefault) {
+      this.invalidateMainSessionOpening(botId)
+      this.memoryCountCache.delete(botId)
+      this.memoryCountInFlight.delete(botId)
+      this.resetUnattendedRounds(botId, 'delete')
+      this.unattendedLimitNoticed.delete(botId)
+    }
+    const beforeShown = this.snapshotShownSessionsForBot(botId)
+    for (const [portId, shownId] of this.shownBots.entries()) {
+      if (shownId === botId && this.shownChats.get(portId) === sessionId) {
+        this.shownChats.delete(portId)
+      }
+    }
+    this.bots.set(botId, next)
     this.clearTemporaryGrantsForSession(sessionId)
     this.siblingBriefs.delete(sessionId)
     this.siblingOpeningTurns.delete(sessionId)
-    const updated: Bot = { ...bot, mainSessionId: null, updatedAt: this.now() }
-    this.bots.set(botId, updated)
-    this.deps.sessions.shownChanged?.(sessionId)
+    this.chatUnreadArmed.delete(sessionId)
     await this.persistBot(botId)
-    await this.handleMainSessionResetForHandoffs(botId)
-    await this.emitBotChanged(updated)
+    if (this.disposed || !this.bots.has(botId)) return
+    this.notifyShownSessionsDiff(beforeShown, [sessionId])
+    await this.moveChatCardsToMain(botId, sessionId)
+    if (this.disposed || !this.bots.has(botId)) return
+    await this.dropChannelReplies(botId, sessionId)
+    if (this.disposed || !this.bots.has(botId)) return
+    if (wasDefault) {
+      await this.handleMainSessionResetForHandoffs(botId)
+      if (this.disposed || !this.bots.has(botId)) return
+    }
+    const latest = this.bots.get(botId)
+    if (latest) await this.emitBotChanged(latest)
   }
 
   /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
@@ -16501,12 +16674,15 @@ export class BotManager {
       return
     }
     if (mainBotId) {
-      if (
-        !this.retiringMainSessions.has(update.sessionId) &&
-        ((update.archivedAt !== undefined && update.archivedAt !== null) ||
-          (update.origin !== undefined && update.origin !== 'bot_main'))
-      ) {
+      if (this.retiringMainSessions.has(update.sessionId)) return
+      const detached = update.origin !== undefined && update.origin !== 'bot_main'
+      const archived = update.archivedAt !== undefined && update.archivedAt !== null
+      if (detached) {
         await this.onMainSessionRemoved(update.sessionId)
+        return
+      }
+      if (archived) {
+        await this.syncChatArchivedFromSession(update.sessionId)
         return
       }
       const bot = this.bots.get(mainBotId)
@@ -16601,19 +16777,12 @@ export class BotManager {
     if (this.retiringMainSessions.has(update.sessionId)) return
     const detached = update.origin !== undefined && update.origin !== 'bot_main'
     const archived = update.archivedAt !== undefined && update.archivedAt !== null
-    if (detached || archived) {
-      const next = detached
-        ? this.withoutChat(bot, chat.id)
-        : this.withChat(bot, { ...chat, archived: true, updatedAt: this.now() })
-      this.bots.set(botId, next)
-      this.clearTemporaryGrantsForSession(update.sessionId)
-      this.siblingOpeningTurns.delete(update.sessionId)
-      if (detached) this.siblingBriefs.delete(update.sessionId)
-      this.chatUnreadArmed.delete(update.sessionId)
-      await this.persistBot(botId)
-      await this.moveChatCardsToMain(botId, update.sessionId)
-      await this.dropChannelReplies(botId, update.sessionId)
-      await this.emitBotChanged(this.bots.get(botId) ?? next)
+    if (detached) {
+      await this.onMainSessionRemoved(update.sessionId)
+      return
+    }
+    if (archived) {
+      await this.syncChatArchivedFromSession(update.sessionId)
       return
     }
     const turnFailed = updateTurnFailureError(update) !== null

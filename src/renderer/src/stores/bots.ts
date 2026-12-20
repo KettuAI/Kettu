@@ -1002,6 +1002,33 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           emptyStartChanged = true
         }
       }
+      let chatShown = state.chatShown
+      let chatShownChanged = false
+      for (const id of droppedIds) {
+        if (id in chatShown) {
+          if (!chatShownChanged) {
+            chatShown = { ...chatShown }
+            chatShownChanged = true
+          }
+          delete chatShown[id]
+        }
+      }
+      for (const bot of bots) {
+        const prevShownId = chatShown[bot.id]
+        if (prevShownId === undefined) continue
+        const nextChats = botChats(bot)
+        if (nextChats.some((item) => item.id === prevShownId && !item.archived)) continue
+        const open = nextChats.filter((item) => !item.archived)
+        const fallbackId = (open[0] ?? nextChats[0])?.id
+        if (fallbackId !== prevShownId) {
+          if (!chatShownChanged) {
+            chatShown = { ...chatShown }
+            chatShownChanged = true
+          }
+          if (fallbackId !== undefined) chatShown[bot.id] = fallbackId
+          else delete chatShown[bot.id]
+        }
+      }
       const syncedAt = { ...state.syncedAt, [hostId ?? '']: Date.now() }
       if (hostId === null) {
         return {
@@ -1010,6 +1037,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           requestsById,
           syncedAt,
           ...(emptyStartChanged ? { emptyStart } : {}),
+          ...(chatShownChanged ? { chatShown } : {}),
           loaded: true,
           error: null,
         }
@@ -1024,6 +1052,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         syncedAt,
         ...(hasRemoteError ? { remoteErrors } : {}),
         ...(emptyStartChanged ? { emptyStart } : {}),
+        ...(chatShownChanged ? { chatShown } : {}),
       }
     })
     for (const id of droppedIds) {
@@ -1816,7 +1845,17 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const sameHome = state.homes[bot.id] === hostId
       const clearPending = bot.mainSessionId !== null && bot.id in state.pendingMain
       const pruned = pruneBotEmptyStarts(state.emptyStart, bot)
-      if (sameBot && sameHome && !clearPending && !pruned.changed) return state
+      const prevShownId = state.chatShown[bot.id]
+      let nextShownId: string | undefined
+      if (prevShownId !== undefined) {
+        const nextChats = botChats(bot)
+        if (!nextChats.some((item) => item.id === prevShownId && !item.archived)) {
+          const open = nextChats.filter((item) => !item.archived)
+          nextShownId = (open[0] ?? nextChats[0])?.id
+        }
+      }
+      const updateShown = nextShownId !== undefined && nextShownId !== prevShownId
+      if (sameBot && sameHome && !clearPending && !pruned.changed && !updateShown) return state
       const pendingMain = clearPending ? { ...state.pendingMain } : state.pendingMain
       if (clearPending) delete pendingMain[bot.id]
       return {
@@ -1824,6 +1863,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...(sameHome ? {} : { homes: { ...state.homes, [bot.id]: hostId } }),
         ...(clearPending ? { pendingMain } : {}),
         ...(pruned.changed ? { emptyStart: pruned.emptyStart } : {}),
+        ...(nextShownId !== undefined && nextShownId !== prevShownId
+          ? { chatShown: { ...state.chatShown, [bot.id]: nextShownId } }
+          : {}),
       }
     })
     if (previous) reconcileBotPromptStash(previous, bot)
@@ -1848,6 +1890,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         scopedId in state.memoryProposals ? { ...state.memoryProposals } : state.memoryProposals
       if (scopedId in state.memoryProposals) delete memoryProposals[scopedId]
       const dropped = dropBotEmptyStarts(state.emptyStart, scopedId)
+      const hasShown = scopedId in state.chatShown
+      const chatShown = hasShown ? { ...state.chatShown } : state.chatShown
+      if (hasShown) delete chatShown[scopedId]
       const requestsById = Object.fromEntries(
         Object.entries(state.requestsById).filter(([, req]) => req.botId !== scopedId),
       )
@@ -1858,6 +1903,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         requestsById,
         ...(memoryProposals !== state.memoryProposals ? { memoryProposals } : {}),
         ...(dropped.changed ? { emptyStart: dropped.emptyStart } : {}),
+        ...(hasShown ? { chatShown } : {}),
       }
     })
     cleanupDeletedBotPromptStash(scopedId, removedBot)
