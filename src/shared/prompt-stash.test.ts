@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import enComposer from './locales/en/composer.json'
+import zhComposer from './locales/zh-CN/composer.json'
 import type { SessionMentionRef } from './bot-session-mentions'
 import {
   applyRestoreRemovedStashedPrompts,
@@ -827,6 +829,24 @@ describe('prompt-stash shared logic', () => {
         migrations: [],
         removeScopes: [],
       })
+    })
+  })
+
+  describe('storage failure feedback localization parity (#7216)', () => {
+    it('defines non-empty en and zh-CN copy for every stash persistence warning key', () => {
+      const keys = [
+        'stashedMemoryOnly',
+        'stashStorageFull',
+        'swapStorageFull',
+        'storageFullHint',
+        'updateStorageFailed',
+        'updateStorageFailedHint',
+        'restoreStorageFailed',
+      ] as const
+      for (const key of keys) {
+        expect(enComposer.stash[key].trim().length).toBeGreaterThan(0)
+        expect(zhComposer.stash[key].trim().length).toBeGreaterThan(0)
+      }
     })
   })
 })
