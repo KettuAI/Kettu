@@ -280,6 +280,58 @@ async function clearDaemonVerboseRecords(folder: string): Promise<void> {
   log.info('Detailed records deleted')
 }
 
+export interface CollectDaemonBusyWorkOptions {
+  hosts: Pick<Hosts, 'busySessionsChecked' | 'busyTerminalsChecked' | 'status'> | null
+  timeoutMs: number
+  excludePids?: readonly number[]
+  platform?: NodeJS.Platform
+  daemonPid?: number
+  service: boolean
+  detectCgroup?: typeof detectServiceCgroupProcesses
+}
+
+/**
+ * Queries running sessions, active terminals, and Linux systemd cgroup processes while preserving
+ * whether both host probes completed reliably (`sessionsCovered` / `terminalsCovered`).
+ */
+export async function collectDaemonBusyWork(
+  options: CollectDaemonBusyWorkOptions,
+): Promise<DaemonBusyWorkReport> {
+  const { hosts: runningHosts, timeoutMs, excludePids, service } = options
+  const [sessionsResult, terminalResult] = runningHosts
+    ? await Promise.all([
+        runningHosts.busySessionsChecked(timeoutMs),
+        runningHosts.busyTerminalsChecked(timeoutMs, excludePids),
+      ])
+    : [
+        { sessions: [], covered: false },
+        { terminals: [], covered: false },
+      ]
+  const alreadyReportedPids = new Set<number>()
+  for (const terminal of terminalResult.terminals) {
+    if (typeof terminal.pid === 'number' && terminal.pid > 0) {
+      alreadyReportedPids.add(terminal.pid)
+    }
+  }
+  const detectCgroup = options.detectCgroup ?? detectServiceCgroupProcesses
+  const cgroup = await detectCgroup({
+    platform: options.platform ?? process.platform,
+    daemonPid: options.daemonPid ?? process.pid,
+    service,
+    terminalHostPid: runningHosts?.status().terminal.pid ?? null,
+    terminalHostCovered: terminalResult.covered,
+    alreadyReportedPids,
+    excludePids,
+  })
+  return {
+    sessions: sessionsResult.sessions,
+    terminals: mergeBusyTerminals(terminalResult.terminals, cgroup.processes),
+    systemdCgroupKill: cgroup.inServiceCgroup,
+    sessionsCovered: sessionsResult.covered,
+    terminalsCovered: terminalResult.covered,
+  }
+}
+
 export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon> {
   const startedAt = Date.now()
   await prepareDataFolder(options.dataPath)
@@ -360,39 +412,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     return { pairId }
   }
-  const collectBusyWork = async (
+  const collectBusyWork = (
     timeoutMs: number,
     excludePids?: readonly number[],
-  ): Promise<DaemonBusyWorkReport> => {
-    const runningHosts = hosts
-    const isService = options.env[SERVICE_ENV] === '1'
-    const [sessions, terminalResult] = runningHosts
-      ? await Promise.all([
-          runningHosts.busySessions(timeoutMs),
-          runningHosts.busyTerminalsChecked(timeoutMs, excludePids),
-        ])
-      : [[], { terminals: [], covered: false }]
-    const alreadyReportedPids = new Set<number>()
-    for (const terminal of terminalResult.terminals) {
-      if (typeof terminal.pid === 'number' && terminal.pid > 0) {
-        alreadyReportedPids.add(terminal.pid)
-      }
-    }
-    const cgroup = await detectServiceCgroupProcesses({
-      platform: process.platform,
-      daemonPid: process.pid,
-      service: isService,
-      terminalHostPid: runningHosts?.status().terminal.pid ?? null,
-      terminalHostCovered: terminalResult.covered,
-      alreadyReportedPids,
+  ): Promise<DaemonBusyWorkReport> =>
+    collectDaemonBusyWork({
+      hosts,
+      timeoutMs,
       excludePids,
+      service: options.env[SERVICE_ENV] === '1',
     })
-    return {
-      sessions,
-      terminals: mergeBusyTerminals(terminalResult.terminals, cgroup.processes),
-      systemdCgroupKill: cgroup.inServiceCgroup,
-    }
-  }
 
   const handlers: ControlHandlers = {
     status: async () => status(),

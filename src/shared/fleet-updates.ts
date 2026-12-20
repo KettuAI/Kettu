@@ -486,9 +486,10 @@ export function shouldAutoConfirmRemote(
 ): UpdateConfirmationAction | null {
   if (!inBatch || !confirmation) return null
   if (!canAnswerUpdateConfirmation(confirmation, selfDeviceId)) return null
-  // 硬性安全护栏：存在未保存文件或后台终端进程时必须由用户显式确认，严禁静默跳过。
+  // 硬性安全护栏：存在未保存文件、后台终端进程或忙碌探测不完整时必须由用户显式确认，严禁静默跳过。
   if (confirmation.busy.unsavedFiles > 0) return null
   if ((confirmation.busy.backgroundTerminals ?? 0) > 0) return null
+  if (confirmation.busy.probeIncomplete) return null
   if (strategy === 'downloadOnly') return null
   if (strategy === 'whenIdle') {
     return confirmation.choices.includes('whenIdle') ? 'whenIdle' : null

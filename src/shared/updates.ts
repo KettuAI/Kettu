@@ -260,6 +260,8 @@ export interface UpdateBusySummary {
   terminalDetails?: UpdateBusyTerminalDetail[]
   /** Linux systemd 服务以 KillMode=mixed 运行时为 true，提示重启将直接终止 cgroup 内残留后台进程。 */
   systemdCgroupKill?: boolean
+  /** 活跃会话或终端探测未完整完成（例如宿主查询超时或处于过渡态），不得视为已确认空闲。 */
+  probeIncomplete?: boolean
   /** Desktop editor files with unsaved changes. */
   unsavedFiles: number
 }
@@ -379,7 +381,8 @@ export function isUpdateConfirmationAction(value: unknown): value is UpdateConfi
 /**
  * Timing choices allowed when running work blocks an immediate restart. `whenIdle` is offered
  * when at least one working session or foreground busy terminal can finish on its own, no unsaved
- * desktop files would be lost, and no detached/background terminal processes would be killed.
+ * desktop files would be lost, no detached/background terminal processes would be killed, and
+ * busy-work probes completed reliably.
  */
 export function updateConfirmationChoices(busy: UpdateBusySummary): UpdateConfirmationAction[] {
   const backgroundTerminals = busy.backgroundTerminals ?? 0
@@ -387,6 +390,7 @@ export function updateConfirmationChoices(busy: UpdateBusySummary): UpdateConfir
   const canWait =
     busy.unsavedFiles === 0 &&
     backgroundTerminals === 0 &&
+    !busy.probeIncomplete &&
     (busy.waitableSessions > 0 || foregroundTerminals > 0)
   return canWait ? ['now', 'whenIdle', 'cancel'] : ['now', 'cancel']
 }

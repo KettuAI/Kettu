@@ -480,6 +480,34 @@ describe('remote confirmation ownership, error preservation, and post-upgrade st
     ).toBeNull()
   })
 
+  it('never auto-confirms or offers whenIdle when busy-work probes are incomplete (#7472)', async () => {
+    const { updateConfirmationChoices } = await import('./updates')
+    const incompleteBusy = {
+      sessions: 1,
+      waitableSessions: 1,
+      terminals: 0,
+      probeIncomplete: true,
+      unsavedFiles: 0,
+    }
+    expect(updateConfirmationChoices(incompleteBusy)).toEqual(['now', 'cancel'])
+
+    const incompleteConfirmation = {
+      ...confirmation,
+      busy: {
+        sessions: 0,
+        waitableSessions: 0,
+        terminals: 0,
+        probeIncomplete: true,
+        unsavedFiles: 0,
+      },
+      choices: ['now', 'cancel'] as ('now' | 'whenIdle' | 'cancel')[],
+    }
+    expect(shouldAutoConfirmRemote(incompleteConfirmation, 'now', true, 'device-mac-1')).toBeNull()
+    expect(
+      shouldAutoConfirmRemote(incompleteConfirmation, 'whenIdle', true, 'device-mac-1'),
+    ).toBeNull()
+  })
+
   it('evaluates confirmation outcome satisfaction accurately across daemon and desktop transitions', () => {
     const awaiting = makeStatus({
       current: '0.1.77',

@@ -132,6 +132,10 @@ export interface DaemonBusyWorkReport {
   terminals: BusyTerminal[]
   /** Linux systemd `kettu.service`（KillMode=mixed）环境下为 true。 */
   systemdCgroupKill: boolean
+  /** agent-host 活跃会话探测是否完整确认（超时或过渡态时为 false）。 */
+  sessionsCovered?: boolean
+  /** terminal-host 活跃终端探测是否完整确认（超时或过渡态时为 false）。 */
+  terminalsCovered?: boolean
 }
 
 export interface ControlCalls {

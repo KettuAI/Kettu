@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UpdateChannel, UpdateStatus } from '@shared/updates'
 import type { SettingsSection } from '../main/settings-schema'
 import { DaemonUpdater, detectContainerEnvironment, type DaemonBusyWork } from './remote-updater'
+import { collectDaemonBusyWork } from './daemon'
 import { keyPair, releasesFetch, signedFiles } from './testing/releases'
 import { daemonPackageFile, RELEASES_ENV } from './update'
 
@@ -762,5 +763,418 @@ describe('DaemonUpdater awaiting_confirmation live re-evaluation and expiry (#68
     const refreshed = await updater.refreshConfirmation()
     expect(refreshed.phase).toBe('awaiting_confirmation')
     expect(refreshed.confirmation?.busy.sessions).toBe(1)
+  })
+})
+
+describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
+  async function makeMacosServiceFixture(options: {
+    busyWork: (timeoutMs: number) => Promise<DaemonBusyWork>
+    now?: () => number
+    busyTimeoutMs?: number
+    confirmationPollMs?: number
+    idlePollMs?: number
+    waitBusyStallMs?: number
+    runInstall?: ReturnType<typeof vi.fn>
+  }) {
+    const bundleDir = await makeInstalledBundle('0.1.84')
+    const tmpDir = await makeTempDir('kettu-daemon-updater-7472-')
+    const key = keyPair()
+    const pkgName = daemonPackageFile('darwin', 'arm64')
+    const pkgBytes = Buffer.from('verified-darwin-arm64-daemon-0.1.86-payload')
+    const pkgSha = createHash('sha256').update(pkgBytes).digest('hex')
+    const checksums = `${pkgSha}  ${pkgName}\n`
+    const targetVersion = '0.1.86'
+    const runInstall = options.runInstall ?? vi.fn(async () => ({}))
+    const changes: UpdateStatus[] = []
+    const { fetch, requests } = releasesFetch({
+      [BASE]: {
+        latest: targetVersion,
+        files: {
+          ...signedFiles(
+            targetVersion,
+            {
+              'install.sh': '#!/bin/sh\nexit 0\n',
+              'kettu-daemon-sha256sums.txt': checksums,
+            },
+            key.privateKey,
+          ),
+          [`${targetVersion}/${pkgName}`]: pkgBytes,
+        },
+      },
+    })
+    const updater = new DaemonUpdater({
+      version: '0.1.84',
+      bundleDir,
+      service: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      env: { [RELEASES_ENV]: BASE },
+      tmpDir,
+      keys: [key.raw],
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel: 'stable' }),
+      fetch,
+      busyWork: options.busyWork,
+      now: options.now,
+      busyTimeoutMs: options.busyTimeoutMs ?? 50,
+      confirmationPollMs: options.confirmationPollMs ?? 60_000,
+      idlePollMs: options.idlePollMs ?? 60_000,
+      waitBusyStallMs: options.waitBusyStallMs,
+      runInstall: runInstall as never,
+      installFlushMs: 0,
+      onChanged: (status) => changes.push(status),
+    })
+    activeUpdaters.push(updater)
+    return { updater, runInstall, changes, requests, targetVersion, tmpDir, pkgName }
+  }
+
+  it('never silently installs on macOS when the first terminal busy probe times out, and installs cleanly once confirmed idle or explicitly confirmed', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-1', deviceName: 'Mac' }
+    const observedTimeouts: number[] = []
+    let terminalMode: 'timeout' | 'busy' | 'idle' = 'timeout'
+
+    const { updater, runInstall, requests, targetVersion, tmpDir } = await makeMacosServiceFixture({
+      busyTimeoutMs: 50,
+      busyWork: async (timeoutMs) => {
+        observedTimeouts.push(timeoutMs)
+        return collectDaemonBusyWork({
+          platform: 'darwin',
+          daemonPid: process.pid,
+          service: true,
+          timeoutMs,
+          hosts: {
+            status: () => ({
+              agent: { state: 'ready', pid: 4100, restarts: 0 },
+              terminal: { state: 'ready', pid: 4101, restarts: 0 },
+              remote: { state: 'ready', pid: 4102, restarts: 0 },
+            }),
+            busySessionsChecked: async () => ({ sessions: [], covered: true }),
+            busyTerminalsChecked: async () => {
+              if (terminalMode === 'timeout') return { terminals: [], covered: false }
+              if (terminalMode === 'busy') {
+                return {
+                  terminals: [
+                    { id: 'term-1', projectPath: '/srv/app', title: 'sleep 60', pid: 555 },
+                  ],
+                  covered: true,
+                }
+              }
+              return { terminals: [], covered: true }
+            },
+          },
+        })
+      },
+    })
+
+    // 1. First probe times out (covered: false, terminals: []): must NOT call runInstall.
+    updater.startRemoteDownload(initiator)
+    await waitFor(() => updater.getStatus().phase === 'awaiting_confirmation')
+
+    const initial = updater.getStatus()
+    expect(runInstall).not.toHaveBeenCalled()
+    expect(initial.state).toEqual({ kind: 'ready', version: targetVersion })
+    expect(initial.confirmation).toMatchObject({
+      version: targetVersion,
+      initiator,
+      choices: ['now', 'cancel'],
+      busy: {
+        sessions: 0,
+        waitableSessions: 0,
+        terminals: 0,
+        probeIncomplete: true,
+        unsavedFiles: 0,
+      },
+    })
+    expect(
+      readdirSync(tmpDir).filter((name) => name.startsWith('kettu-daemon-stage-')),
+    ).toHaveLength(1)
+
+    // Disallowed whenIdle must be rejected while probe is incomplete.
+    const requestId = initial.confirmation!.requestId
+    expect(updater.confirm(requestId, 'whenIdle', initiator).phase).toBe('awaiting_confirmation')
+    expect(runInstall).not.toHaveBeenCalled()
+
+    // 2. Subsequent timeout keeps awaiting_confirmation intact and escalates the probe timeout.
+    const stillIncomplete = await updater.refreshConfirmation()
+    expect(stillIncomplete.phase).toBe('awaiting_confirmation')
+    expect(stillIncomplete.confirmation?.requestId).toBe(requestId)
+    expect(stillIncomplete.confirmation?.busy.probeIncomplete).toBe(true)
+    expect(observedTimeouts).toEqual([50, 100])
+    expect(runInstall).not.toHaveBeenCalled()
+
+    // 3. Probe recovers and reports the active foreground terminal -> updates confirmation in place.
+    terminalMode = 'busy'
+    const revealedBusy = await updater.refreshConfirmation()
+    expect(revealedBusy.phase).toBe('awaiting_confirmation')
+    expect(revealedBusy.confirmation?.requestId).toBe(requestId)
+    expect(revealedBusy.confirmation?.busy).toMatchObject({
+      sessions: 0,
+      terminals: 1,
+      terminalDetails: [{ title: 'sleep 60', projectPath: '/srv/app', pid: 555 }],
+    })
+    expect(revealedBusy.confirmation?.busy.probeIncomplete).toBeUndefined()
+    expect(revealedBusy.confirmation?.choices).toEqual(['now', 'whenIdle', 'cancel'])
+    expect(runInstall).not.toHaveBeenCalled()
+
+    // 4. Subsequent probe confirms host is genuinely idle -> clears confirmation back to ready without re-downloading.
+    terminalMode = 'idle'
+    const nowIdle = await updater.refreshConfirmation()
+    expect(nowIdle).toMatchObject({
+      phase: 'ready',
+      state: { kind: 'ready', version: targetVersion },
+      confirmation: null,
+    })
+    expect(runInstall).not.toHaveBeenCalled()
+
+    // 5. Retrying restart reuses the staged package (no extra download requests) and installs cleanly.
+    const requestsBeforeRetry = requests.length
+    const restarted = updater.restart(initiator)
+    expect(restarted.phase).toBe('accepted')
+    await waitFor(() => runInstall.mock.calls.length === 1)
+    expect(updater.getStatus().phase).toBe('restarting')
+    expect(requests.length).toBe(requestsBeforeRetry)
+  })
+
+  it('allows explicit confirm(now) when busy probe is incomplete and preserves normal busy confirmation when covered', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-2', deviceName: 'Mac' }
+
+    // A. Explicit confirm('now') installs cleanly despite incomplete terminal probe.
+    const incompleteFixture = await makeMacosServiceFixture({
+      busyWork: async () => ({
+        sessions: [],
+        terminals: [],
+        sessionsCovered: true,
+        terminalsCovered: false,
+      }),
+    })
+    incompleteFixture.updater.startRemoteDownload(initiator)
+    await waitFor(() => incompleteFixture.updater.getStatus().phase === 'awaiting_confirmation')
+    expect(incompleteFixture.runInstall).not.toHaveBeenCalled()
+    const incompleteReq = incompleteFixture.updater.getStatus().confirmation!.requestId
+    const confirmed = incompleteFixture.updater.confirm(incompleteReq, 'now', initiator)
+    expect(confirmed.phase).toBe('restarting')
+    await waitFor(() => incompleteFixture.runInstall.mock.calls.length === 1)
+
+    // B. Normal busy response (covered: true, active foreground terminal) keeps unchanged confirmation flow.
+    const busyFixture = await makeMacosServiceFixture({
+      busyWork: async () => ({
+        sessions: [],
+        terminals: [{ id: 'term-fg', projectPath: '/srv/app', title: 'sleep 60', pid: 777 }],
+        sessionsCovered: true,
+        terminalsCovered: true,
+      }),
+    })
+    busyFixture.updater.startRemoteDownload(initiator)
+    await waitFor(() => busyFixture.updater.getStatus().phase === 'awaiting_confirmation')
+    expect(busyFixture.runInstall).not.toHaveBeenCalled()
+    expect(busyFixture.updater.getStatus().confirmation).toMatchObject({
+      choices: ['now', 'whenIdle', 'cancel'],
+      busy: {
+        sessions: 0,
+        terminals: 1,
+        terminalDetails: [{ title: 'sleep 60', projectPath: '/srv/app', pid: 777 }],
+      },
+    })
+    expect(busyFixture.updater.getStatus().confirmation?.busy.probeIncomplete).toBeUndefined()
+  })
+
+  it('never treats an incomplete session probe or thrown busyWork error as confirmed-idle', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-3', deviceName: 'Mac' }
+
+    const sessionTimeout = await makeMacosServiceFixture({
+      busyWork: async () => ({
+        sessions: [],
+        terminals: [],
+        sessionsCovered: false,
+        terminalsCovered: true,
+      }),
+    })
+    sessionTimeout.updater.startRemoteDownload(initiator)
+    await waitFor(() => sessionTimeout.updater.getStatus().phase === 'awaiting_confirmation')
+    expect(sessionTimeout.runInstall).not.toHaveBeenCalled()
+    expect(sessionTimeout.updater.getStatus().confirmation).toMatchObject({
+      choices: ['now', 'cancel'],
+      busy: { sessions: 0, terminals: 0, probeIncomplete: true },
+    })
+
+    const thrownProbe = await makeMacosServiceFixture({
+      busyWork: async () => {
+        throw new Error('IPC channel unavailable')
+      },
+    })
+    thrownProbe.updater.startRemoteDownload(initiator)
+    await waitFor(() => thrownProbe.updater.getStatus().phase === 'awaiting_confirmation')
+    expect(thrownProbe.runInstall).not.toHaveBeenCalled()
+    expect(thrownProbe.updater.getStatus().confirmation).toMatchObject({
+      choices: ['now', 'cancel'],
+      busy: { sessions: 0, terminals: 0, probeIncomplete: true },
+    })
+  })
+
+  it('never counts incomplete or failing probes as idle during waiting_for_idle, and requires two consecutive complete idle polls', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-4', deviceName: 'Mac' }
+    let pollStep = 0
+    const observedTimeouts: number[] = []
+    const busyWork = async (timeoutMs: number): Promise<DaemonBusyWork> => {
+      observedTimeouts.push(timeoutMs)
+      pollStep++
+      if (pollStep === 1) {
+        return {
+          sessions: [],
+          terminals: [{ id: 'term-1', projectPath: '/srv/app', title: 'sleep 60', pid: 888 }],
+          sessionsCovered: true,
+          terminalsCovered: true,
+        }
+      }
+      if (pollStep === 2) {
+        // Terminal probe times out during wait-for-idle -> must NOT count toward idleConfirmStreak.
+        return { sessions: [], terminals: [], sessionsCovered: true, terminalsCovered: false }
+      }
+      if (pollStep === 3) {
+        // Session probe times out -> must NOT count toward idleConfirmStreak.
+        return { sessions: [], terminals: [], sessionsCovered: false, terminalsCovered: true }
+      }
+      if (pollStep === 4) {
+        // Thrown probe error -> must NOT count toward idleConfirmStreak.
+        throw new Error('temporary probe failure')
+      }
+      if (pollStep === 5) {
+        // First confirmed idle poll (streak 1/2).
+        return { sessions: [], terminals: [], sessionsCovered: true, terminalsCovered: true }
+      }
+      if (pollStep === 6) {
+        // Interrupted by another timeout -> streak resets to 0.
+        return { sessions: [], terminals: [], sessionsCovered: true, terminalsCovered: false }
+      }
+      // Poll 7 & 8: two consecutive complete idle polls -> installs cleanly.
+      return { sessions: [], terminals: [], sessionsCovered: true, terminalsCovered: true }
+    }
+
+    const { updater, runInstall } = await makeMacosServiceFixture({
+      busyWork,
+      busyTimeoutMs: 50,
+      idlePollMs: 15,
+    })
+
+    updater.startRemoteDownload(initiator)
+    await waitFor(() => updater.getStatus().phase === 'awaiting_confirmation')
+    const reqId = updater.getStatus().confirmation!.requestId
+
+    const waiting = updater.confirm(reqId, 'whenIdle', initiator)
+    expect(waiting.phase).toBe('waiting_for_idle')
+    expect(waiting.restartWhenIdle).toEqual({ sessions: 0, terminals: 1 })
+
+    await waitFor(() => runInstall.mock.calls.length === 1, 3_000)
+    expect(pollStep).toBe(8)
+    expect(updater.getStatus().phase).toBe('restarting')
+    // Backoff escalated across polls 2 -> 3 -> 4 (50 -> 100 -> 200), reset on poll 5 (250), and reset after complete poll 5 -> 50.
+    expect(observedTimeouts[0]).toBe(50)
+    expect(observedTimeouts[1]).toBe(50)
+    expect(observedTimeouts[2]).toBe(100)
+    expect(observedTimeouts[3]).toBe(200)
+    expect(observedTimeouts[4]).toBe(250)
+    expect(observedTimeouts[5]).toBe(50)
+    expect(observedTimeouts[6]).toBe(100)
+    expect(observedTimeouts[7]).toBe(50)
+  })
+
+  it('stops waiting cleanly without installing when probes remain incomplete past waitBusyStallMs', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-5', deviceName: 'Mac' }
+    let nowMs = 1_700_000_000_000
+    let pollStep = 0
+
+    const { updater, runInstall, targetVersion } = await makeMacosServiceFixture({
+      now: () => nowMs,
+      busyTimeoutMs: 25,
+      idlePollMs: 10,
+      waitBusyStallMs: 1_000,
+      busyWork: async () => {
+        pollStep++
+        if (pollStep === 1) {
+          return {
+            sessions: [],
+            terminals: [{ id: 'term-1', projectPath: '/srv/app', title: 'sleep 60', pid: 999 }],
+            sessionsCovered: true,
+            terminalsCovered: true,
+          }
+        }
+        nowMs += 500
+        return { sessions: [], terminals: [], sessionsCovered: true, terminalsCovered: false }
+      },
+    })
+
+    updater.startRemoteDownload(initiator)
+    await waitFor(() => updater.getStatus().phase === 'awaiting_confirmation')
+    const reqId = updater.getStatus().confirmation!.requestId
+    updater.confirm(reqId, 'whenIdle', initiator)
+
+    await waitFor(() => updater.getStatus().phase === 'ready', 3_000)
+    expect(runInstall).not.toHaveBeenCalled()
+    expect(updater.getStatus()).toMatchObject({
+      phase: 'ready',
+      state: { kind: 'ready', version: targetVersion },
+      restartWhenIdle: null,
+      outcome: {
+        kind: 'failed',
+        code: 'restart_failed',
+      },
+    })
+  })
+
+  it('re-enters awaiting_confirmation with a fresh requestId if a background terminal appears while waiting_for_idle', async () => {
+    const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-6', deviceName: 'Mac' }
+    let pollStep = 0
+
+    const { updater, runInstall } = await makeMacosServiceFixture({
+      busyTimeoutMs: 50,
+      idlePollMs: 15,
+      busyWork: async () => {
+        pollStep++
+        if (pollStep === 1) {
+          return {
+            sessions: [],
+            terminals: [{ id: 'term-fg', projectPath: '/srv/app', title: 'sleep 10', pid: 601 }],
+            sessionsCovered: true,
+            terminalsCovered: true,
+          }
+        }
+        return {
+          sessions: [],
+          terminals: [
+            {
+              id: 'term-bg',
+              projectPath: '/srv/app',
+              title: 'nohup worker',
+              pid: 602,
+              background: true,
+            },
+          ],
+          sessionsCovered: true,
+          terminalsCovered: true,
+        }
+      },
+    })
+
+    updater.startRemoteDownload(initiator)
+    await waitFor(() => updater.getStatus().phase === 'awaiting_confirmation')
+    const initialReqId = updater.getStatus().confirmation!.requestId
+
+    updater.confirm(initialReqId, 'whenIdle', initiator)
+    expect(updater.getStatus().phase).toBe('waiting_for_idle')
+
+    await waitFor(
+      () =>
+        updater.getStatus().phase === 'awaiting_confirmation' &&
+        updater.getStatus().confirmation?.requestId !== initialReqId,
+      3_000,
+    )
+    expect(runInstall).not.toHaveBeenCalled()
+    expect(updater.getStatus().confirmation).toMatchObject({
+      choices: ['now', 'cancel'],
+      busy: {
+        sessions: 0,
+        terminals: 1,
+        backgroundTerminals: 1,
+      },
+    })
   })
 })

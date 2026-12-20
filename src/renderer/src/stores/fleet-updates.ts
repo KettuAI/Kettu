@@ -724,7 +724,8 @@ function applyRemoteUpdateStatus(hostId: string, status: UpdateStatus): void {
       isPostConfirmationPhase(prevStatus.phase) &&
       prevStatus.requestId === status.confirmation.requestId &&
       status.confirmation.busy.unsavedFiles === 0 &&
-      (status.confirmation.busy.backgroundTerminals ?? 0) === 0
+      (status.confirmation.busy.backgroundTerminals ?? 0) === 0 &&
+      !status.confirmation.busy.probeIncomplete
     ) {
       markConfirmationConsumed(
         hostId,

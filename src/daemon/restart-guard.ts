@@ -64,6 +64,10 @@ function formatBoundedList(items: readonly string[], heading: string): string[] 
   return lines
 }
 
+function hasIncompleteBusyProbe(report: DaemonBusyWorkReport): boolean {
+  return report.sessionsCovered === false || report.terminalsCovered === false
+}
+
 /** 生成面向终端用户的重启影响摘要与明确警示文本。 */
 export function formatRestartWarning(
   action: RestartGuardAction,
@@ -72,21 +76,33 @@ export function formatRestartWarning(
   const foregroundTerminals = report.terminals.filter((terminal) => !terminal.background)
   const backgroundTerminals = report.terminals.filter((terminal) => terminal.background)
   const verb = action === 'update' ? 'Updating and restarting' : 'Restarting'
-  const lines: string[] = [
-    `${verb} the Kettu daemon will stop the following active work:`,
-    ...formatBoundedList(
-      report.sessions.map(formatSessionItem),
-      `Active sessions (${report.sessions.length})`,
-    ),
-    ...formatBoundedList(
-      foregroundTerminals.map(formatTerminalItem),
-      `Active built-in terminals (${foregroundTerminals.length})`,
-    ),
-    ...formatBoundedList(
-      backgroundTerminals.map(formatTerminalItem),
-      `Background terminal / cgroup processes (${backgroundTerminals.length})`,
-    ),
-  ]
+  const incomplete = hasIncompleteBusyProbe(report)
+  const hasKnownWork = report.sessions.length > 0 || report.terminals.length > 0
+  const lines: string[] = hasKnownWork
+    ? [
+        `${verb} the Kettu daemon will stop the following active work:`,
+        ...formatBoundedList(
+          report.sessions.map(formatSessionItem),
+          `Active sessions (${report.sessions.length})`,
+        ),
+        ...formatBoundedList(
+          foregroundTerminals.map(formatTerminalItem),
+          `Active built-in terminals (${foregroundTerminals.length})`,
+        ),
+        ...formatBoundedList(
+          backgroundTerminals.map(formatTerminalItem),
+          `Background terminal / cgroup processes (${backgroundTerminals.length})`,
+        ),
+      ]
+    : [
+        `${verb} the Kettu daemon may stop running work: could not verify active sessions or terminals (busy probe timed out or was unavailable).`,
+      ]
+
+  if (hasKnownWork && incomplete) {
+    lines.push(
+      'Note: Could not verify all running sessions or terminals (busy probe timed out or was unavailable); other running work may also be stopped.',
+    )
+  }
 
   if (report.systemdCgroupKill) {
     lines.push(
@@ -138,22 +154,27 @@ export async function confirmDaemonRestart(deps: RestartGuardDeps): Promise<bool
   if (deps.force) return true
   const report = await readBusyWorkReport(deps)
   if (!report) return true
-  if (report.sessions.length === 0 && report.terminals.length === 0) return true
+  const incomplete = hasIncompleteBusyProbe(report)
+  const hasKnownWork = report.sessions.length > 0 || report.terminals.length > 0
+  if (!hasKnownWork && !incomplete) return true
 
   deps.terminal.write(formatRestartWarning(deps.action, report))
 
   if (!deps.terminal.interactive) {
     const noun = deps.action === 'update' ? 'Updating and restarting' : 'Restarting'
-    deps.terminal.error(
-      `${noun} the daemon requires --force or -y when active terminals or background processes are running without a terminal prompt`,
-    )
+    const reason =
+      !hasKnownWork && incomplete
+        ? 'when busy status could not be verified without a terminal prompt'
+        : 'when active terminals or background processes are running without a terminal prompt'
+    deps.terminal.error(`${noun} the daemon requires --force or -y ${reason}`)
     return false
   }
 
+  const target = !hasKnownWork && incomplete ? 'any running processes' : 'these processes'
   const prompt =
     deps.action === 'update'
-      ? 'Update and restart the daemon and terminate these processes? [y/N] '
-      : 'Restart the daemon and terminate these processes? [y/N] '
+      ? `Update and restart the daemon and terminate ${target}? [y/N] `
+      : `Restart the daemon and terminate ${target}? [y/N] `
   const answer = await deps.terminal.ask(prompt)
   if (answer === null || !/^y(es)?$/i.test(answer.trim())) {
     deps.terminal.write(deps.action === 'update' ? 'Update cancelled.\n' : 'Restart cancelled.\n')

@@ -71,7 +71,12 @@ import {
 const log = createLogger('daemon-updater')
 
 const BUSY_TIMEOUT_MS = 2_000
+/** Upper bound when escalating busy-probe timeout across consecutive incomplete probes. */
+const BUSY_MAX_TIMEOUT_MS = 10_000
 const IDLE_POLL_MS = 2_000
+/** Upper bound on continuous incomplete busy probes during wait-for-idle before exiting wait cleanly. */
+const DEFAULT_WAIT_BUSY_STALL_MS = 3 * 60 * 1000
+const WAIT_BUSY_STALL_MIN_POLLS = 5
 const INSTALL_FLUSH_MS = 150
 /** Maximum time a pending confirmation stays locked to one initiator before returning to `ready`. */
 const DEFAULT_CONFIRMATION_TIMEOUT_MS = 10 * 60 * 1000
@@ -125,6 +130,10 @@ export interface DaemonBusyWork {
   terminals: BusyTerminal[]
   /** Linux systemd 服务以 KillMode=mixed 运行时为 true，重启会终止 cgroup 内全部残留进程。 */
   systemdCgroupKill?: boolean
+  /** agent-host 活跃会话探测是否完整确认；缺省视为 true（兼容旧调用方与单测）。 */
+  sessionsCovered?: boolean
+  /** terminal-host 活跃终端探测是否完整确认；缺省视为 true（兼容旧调用方与单测）。 */
+  terminalsCovered?: boolean
 }
 
 export interface InstallExitResult {
@@ -216,6 +225,10 @@ export interface DaemonUpdaterDeps {
   confirmationTimeoutMs?: number
   /** Grace period before an offline initiator's `awaiting_confirmation` returns to `ready`. */
   initiatorOfflineGraceMs?: number
+  /** Base timeout in ms for busy-work probes (escalates on consecutive incomplete probes). */
+  busyTimeoutMs?: number
+  /** Max continuous duration of incomplete busy probes during `waiting_for_idle` before stopping wait. */
+  waitBusyStallMs?: number
   /** 安装包分阶段下载参数覆盖（如超时与慢源阈值，便于单测加速）。 */
   downloadOptions?: Partial<
     Pick<
@@ -595,10 +608,15 @@ export async function spawnDetachedInstallScript(
   }
 }
 
+function isBusyWorkComplete(work: DaemonBusyWork): boolean {
+  return work.sessionsCovered !== false && work.terminalsCovered !== false
+}
+
 function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
   const waitableSessions = work.sessions.filter(restartWaitsFor).length
   const backgroundTerminals = work.terminals.filter((terminal) => terminal.background).length
   const terminalDetails = summarizeBusyTerminalDetails(work.terminals)
+  const probeIncomplete = !isBusyWorkComplete(work)
   return {
     sessions: work.sessions.length,
     waitableSessions,
@@ -606,12 +624,17 @@ function summarizeBusy(work: DaemonBusyWork): UpdateBusySummary {
     ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
     ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
     ...(work.systemdCgroupKill ? { systemdCgroupKill: true } : {}),
+    ...(probeIncomplete ? { probeIncomplete: true } : {}),
     unsavedFiles: 0,
   }
 }
 
 function hasBusyWork(summary: UpdateBusySummary): boolean {
   return summary.sessions > 0 || summary.terminals > 0
+}
+
+function requiresConfirmation(summary: UpdateBusySummary): boolean {
+  return hasBusyWork(summary) || summary.probeIncomplete === true
 }
 
 function hasWaitableWork(summary: UpdateBusySummary): boolean {
@@ -657,6 +680,7 @@ function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
     a.terminals !== b.terminals ||
     (a.backgroundTerminals ?? 0) !== (b.backgroundTerminals ?? 0) ||
     (a.systemdCgroupKill === true) !== (b.systemdCgroupKill === true) ||
+    (a.probeIncomplete === true) !== (b.probeIncomplete === true) ||
     a.unsavedFiles !== b.unsavedFiles
   ) {
     return false
@@ -708,12 +732,15 @@ export class DaemonUpdater implements AdminUpdates {
   private checkInFlight: Promise<UpdateStatus> | null = null
   private downloadToken = 0
   private activeDownload: AbortController | null = null
-  private idleTimer: ReturnType<typeof setInterval> | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
   private idleConfirmStreak = 0
   private idleChecking = false
+  private waitUnknownStreak = 0
+  private waitUnknownSince: number | null = null
   private confirmationTimer: ReturnType<typeof setInterval> | null = null
   private confirmationRefreshInFlight: Promise<UpdateStatus> | null = null
   private confirmationRefreshQueued = false
+  private confirmationUnknownStreak = 0
   private initiatorOfflineSince: number | null = null
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   private activeInstallLogFile: string | undefined = undefined
@@ -793,7 +820,7 @@ export class DaemonUpdater implements AdminUpdates {
   /** 读取当前守护进程上受重启/更新影响的活跃会话、终端与 cgroup 后台进程摘要。 */
   async runningWork(): Promise<RunningWork> {
     try {
-      const work = await this.deps.busyWork(BUSY_TIMEOUT_MS)
+      const work = await this.deps.busyWork(this.busyQueryTimeoutMs(0))
       return {
         sessions: work.sessions,
         terminals: work.terminals,
@@ -1471,45 +1498,72 @@ export class DaemonUpdater implements AdminUpdates {
     }
   }
 
+  private busyQueryTimeoutMs(unknownStreak: number): number {
+    const base = this.deps.busyTimeoutMs ?? BUSY_TIMEOUT_MS
+    if (unknownStreak <= 0) return base
+    const max = Math.max(base, Math.min(BUSY_MAX_TIMEOUT_MS, base * 5))
+    return Math.min(max, base * 2 ** Math.min(unknownStreak, 3))
+  }
+
+  private async probeBusyWork(timeoutMs: number): Promise<DaemonBusyWork> {
+    try {
+      return await this.deps.busyWork(timeoutMs)
+    } catch (error) {
+      log.warn(
+        `Daemon busy work probe failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return {
+        sessions: [],
+        terminals: [],
+        sessionsCovered: false,
+        terminalsCovered: false,
+      }
+    }
+  }
+
+  private enterAwaitingConfirmation(
+    requestId: string,
+    initiator: UpdateInitiator,
+    verified: StagedRelease,
+    busy: UpdateBusySummary,
+  ): void {
+    const choices = updateConfirmationChoices(busy)
+    log.info(
+      `Daemon update to ${verified.version} awaiting confirmation (requestId=${requestId}, initiator=${initiator.deviceId ?? initiator.kind}, sessions=${busy.sessions}, terminals=${busy.terminals}, background=${busy.backgroundTerminals ?? 0}, probeIncomplete=${Boolean(busy.probeIncomplete)})`,
+    )
+    this.setStatus({
+      ...this.status,
+      state: { kind: 'ready', version: verified.version },
+      phase: 'awaiting_confirmation',
+      requestId,
+      initiator,
+      confirmation: {
+        requestId,
+        version: verified.version,
+        initiator,
+        busy,
+        choices,
+        requestedAt: this.now(),
+      },
+      restartWhenIdle: null,
+      outcome: null,
+      progress: null,
+    })
+    this.startConfirmationWatch(busy.probeIncomplete ? 1 : 0)
+  }
+
   private async evaluateBusyAndInstall(
     token: number,
     requestId: string,
     initiator: UpdateInitiator,
     verified: StagedRelease,
   ): Promise<void> {
-    let work: DaemonBusyWork
-    try {
-      work = await this.deps.busyWork(BUSY_TIMEOUT_MS)
-    } catch {
-      work = { sessions: [], terminals: [] }
-    }
+    const work = await this.probeBusyWork(this.busyQueryTimeoutMs(0))
     if (this.stopped || token !== this.downloadToken) return
 
     const busy = summarizeBusy(work)
-    if (hasBusyWork(busy)) {
-      const choices = updateConfirmationChoices(busy)
-      log.info(
-        `Daemon update to ${verified.version} awaiting confirmation (requestId=${requestId}, initiator=${initiator.deviceId ?? initiator.kind}, sessions=${busy.sessions}, terminals=${busy.terminals}, background=${busy.backgroundTerminals ?? 0})`,
-      )
-      this.setStatus({
-        ...this.status,
-        state: { kind: 'ready', version: verified.version },
-        phase: 'awaiting_confirmation',
-        requestId,
-        initiator,
-        confirmation: {
-          requestId,
-          version: verified.version,
-          initiator,
-          busy,
-          choices,
-          requestedAt: this.now(),
-        },
-        restartWhenIdle: null,
-        outcome: null,
-        progress: null,
-      })
-      this.startConfirmationWatch()
+    if (requiresConfirmation(busy)) {
+      this.enterAwaitingConfirmation(requestId, initiator, verified, busy)
       return
     }
 
@@ -1529,12 +1583,7 @@ export class DaemonUpdater implements AdminUpdates {
     }
     const confirmation = this.status.confirmation
     const token = this.downloadToken
-    let work: DaemonBusyWork
-    try {
-      work = await this.deps.busyWork(BUSY_TIMEOUT_MS)
-    } catch {
-      return this.getStatus()
-    }
+    const work = await this.probeBusyWork(this.busyQueryTimeoutMs(this.confirmationUnknownStreak))
     if (
       this.stopped ||
       token !== this.downloadToken ||
@@ -1546,8 +1595,14 @@ export class DaemonUpdater implements AdminUpdates {
     if (this.checkConfirmationExpiry()) {
       return this.getStatus()
     }
+    if (!isBusyWorkComplete(work)) {
+      this.confirmationUnknownStreak++
+      // Incomplete / timed-out probes must never clear awaiting_confirmation or drop observed busy counts.
+      return this.getStatus()
+    }
+    this.confirmationUnknownStreak = 0
     const busy = summarizeBusy(work)
-    if (!hasBusyWork(busy)) {
+    if (!requiresConfirmation(busy)) {
       log.info(
         `Clearing pending daemon update confirmation (version=${confirmation.version}, requestId=${confirmation.requestId}): host is now idle`,
       )
@@ -1654,8 +1709,9 @@ export class DaemonUpdater implements AdminUpdates {
     })
   }
 
-  private startConfirmationWatch(): void {
+  private startConfirmationWatch(initialUnknownStreak = 0): void {
     this.clearConfirmationWatch()
+    this.confirmationUnknownStreak = initialUnknownStreak
     const confirmation = this.status.confirmation
     if (
       confirmation?.initiator.kind === 'remote' &&
@@ -1677,6 +1733,7 @@ export class DaemonUpdater implements AdminUpdates {
     }
     this.initiatorOfflineSince = null
     this.confirmationRefreshQueued = false
+    this.confirmationUnknownStreak = 0
   }
 
   private startIdleWatch(
@@ -1686,17 +1743,88 @@ export class DaemonUpdater implements AdminUpdates {
     verified: StagedRelease,
   ): void {
     const pollMs = this.deps.idlePollMs ?? IDLE_POLL_MS
+    const scheduleNext = (): void => {
+      if (
+        this.stopped ||
+        token !== this.downloadToken ||
+        this.status.phase !== 'waiting_for_idle'
+      ) {
+        return
+      }
+      this.idleTimer = setTimeout(() => void poll(), pollMs)
+      this.idleTimer.unref?.()
+    }
     const poll = async (): Promise<void> => {
+      this.idleTimer = null
       if (this.stopped || token !== this.downloadToken || this.idleChecking) return
       this.idleChecking = true
       try {
-        const work = await this.deps.busyWork(BUSY_TIMEOUT_MS).catch(() => ({
-          sessions: [],
-          terminals: [],
-        }))
+        const work = await this.probeBusyWork(this.busyQueryTimeoutMs(this.waitUnknownStreak))
         if (this.stopped || token !== this.downloadToken) return
         const busy = summarizeBusy(work)
+        if (!isBusyWorkComplete(work)) {
+          this.idleConfirmStreak = 0
+          this.waitUnknownStreak++
+          const now = this.now()
+          if (this.waitUnknownSince === null) this.waitUnknownSince = now
+          const stallMs = this.deps.waitBusyStallMs ?? DEFAULT_WAIT_BUSY_STALL_MS
+          if (
+            this.waitUnknownStreak >= WAIT_BUSY_STALL_MIN_POLLS &&
+            now - this.waitUnknownSince >= stallMs
+          ) {
+            log.warn(
+              `Daemon busy status probes remained incomplete for ${Math.round((now - this.waitUnknownSince) / 1000)}s while waiting for idle; stopping wait without restarting`,
+            )
+            this.clearIdleWatch()
+            this.setStatus({
+              ...this.status,
+              state: { kind: 'ready', version: verified.version },
+              phase: 'ready',
+              requestId,
+              initiator,
+              confirmation: null,
+              restartWhenIdle: null,
+              outcome: this.outcome(
+                'failed',
+                'restart_failed',
+                'Busy status query timed out repeatedly while waiting for idle',
+                requestId,
+                'system',
+              ),
+              progress: null,
+            })
+            return
+          }
+          const prev = this.status.restartWhenIdle
+          const displaySessions =
+            work.sessionsCovered === false ? (prev?.sessions ?? 0) : busy.waitableSessions
+          const displayTerminals =
+            work.terminalsCovered === false ? (prev?.terminals ?? 0) : busy.terminals
+          const nextWait = {
+            sessions: displaySessions,
+            ...(displayTerminals > 0 ? { terminals: displayTerminals } : {}),
+          }
+          if (prev?.sessions !== nextWait.sessions || prev?.terminals !== nextWait.terminals) {
+            this.setStatus({
+              ...this.status,
+              restartWhenIdle: nextWait,
+            })
+          }
+          log.warn('Daemon busy probe incomplete while waiting for idle; continuing to wait')
+          scheduleNext()
+          return
+        }
+
+        this.waitUnknownStreak = 0
+        this.waitUnknownSince = null
+
         if (!hasWaitableWork(busy)) {
+          if ((busy.backgroundTerminals ?? 0) > 0) {
+            // A detached/background terminal process appeared while waiting; ask before killing it.
+            this.clearIdleWatch()
+            this.enterAwaitingConfirmation(randomUUID(), initiator, verified, busy)
+            return
+          }
           this.idleConfirmStreak++
           if (this.idleConfirmStreak >= 2) {
             this.clearIdleWatch()
@@ -1717,22 +1845,24 @@ export class DaemonUpdater implements AdminUpdates {
             restartWhenIdle: nextWait,
           })
         }
+        scheduleNext()
       } finally {
         this.idleChecking = false
       }
     }
 
-    this.idleTimer = setInterval(() => void poll(), pollMs)
-    this.idleTimer.unref?.()
+    scheduleNext()
   }
 
   private clearIdleWatch(): void {
     if (this.idleTimer) {
-      clearInterval(this.idleTimer)
+      clearTimeout(this.idleTimer)
       this.idleTimer = null
     }
     this.idleConfirmStreak = 0
     this.idleChecking = false
+    this.waitUnknownStreak = 0
+    this.waitUnknownSince = null
   }
 
   private armRestartWatch(
