@@ -8,6 +8,9 @@ import {
   GLOBAL_SCOPE_LIMIT,
   haystackOf,
   HostSearchController,
+  isHostSearchResultsStale,
+  isSearchEntryStale,
+  isSearchGroupStale,
   isSessionSearchable,
   isTaskSearchable,
   markParts,
@@ -661,6 +664,7 @@ describe('global search helpers (#3519)', () => {
       const stale = {
         active: true,
         contextKey: '0:alpha',
+        resultsContextKey: '0:alpha',
         searching: false,
         slow: false,
         waiting: [],
@@ -670,11 +674,22 @@ describe('global search helpers (#3519)', () => {
         away: [],
       }
 
-      // Moving to a new query hides stale failures immediately and marks searching=true.
+      // Moving to a new query hides stale failures immediately, marks searching=true, and keeps
+      // resultsContextKey pinned to the earlier query so stale hits cannot be activated.
       const nextQuery = projectHostSearchSnapshot(stale, { active: true, contextKey: '0:beta' })
       expect(nextQuery.searching).toBe(true)
       expect(nextQuery.failures).toEqual([])
       expect(nextQuery.results).toEqual([['a1']])
+      expect(nextQuery.resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(nextQuery)).toBe(true)
+
+      // A further synchronous jump never relabels carried alpha results as beta.
+      const thirdQuery = projectHostSearchSnapshot(nextQuery, {
+        active: true,
+        contextKey: '0:gamma',
+      })
+      expect(thirdQuery.resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(thirdQuery)).toBe(true)
 
       // Clearing query hides everything immediately.
       const cleared = projectHostSearchSnapshot(stale, { active: false, contextKey: '0:' })
@@ -682,6 +697,8 @@ describe('global search helpers (#3519)', () => {
       expect(cleared.searching).toBe(false)
       expect(cleared.failures).toEqual([])
       expect(cleared.results).toEqual([])
+      expect(cleared.resultsContextKey).toBeNull()
+      expect(isHostSearchResultsStale(cleared)).toBe(false)
 
       // Activating archived search from inactive starts with searching=true and empty results.
       const activated = projectHostSearchSnapshot(cleared, {
@@ -690,7 +707,315 @@ describe('global search helpers (#3519)', () => {
       })
       expect(activated.searching).toBe(true)
       expect(activated.results).toEqual([])
+      expect(activated.resultsContextKey).toBeNull()
       expect(activated.failures).toEqual([])
+      expect(isHostSearchResultsStale(activated)).toBe(true)
+    })
+  })
+
+  describe('Stale conversation results guard on query change (#7159)', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const flushMicrotasks = async (): Promise<void> => {
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+
+    const firstActivatable = <T extends SearchableEntry>(
+      entries: readonly T[],
+      query: string,
+      scope: 'all' | 'conversations',
+      conversationsStale: boolean,
+    ): T | null => {
+      const results = runGlobalSearch(entries, query, scope)
+      const stale = { conversations: conversationsStale }
+      for (const group of results.groups) {
+        for (const item of group.items) {
+          if (!isSearchEntryStale(item, stale)) return item
+        }
+      }
+      return null
+    }
+
+    it('blocks activating previous-query conversation hits during debounce and in-flight search, then restores on settlement', async () => {
+      vi.useFakeTimers()
+      type HitEntry = SearchableEntry & { sessionId: string }
+      const alphaHit: HitEntry = {
+        kind: 'conversation',
+        title: 'Alpha discussion',
+        haystack: '',
+        at: 200,
+        sessionId: 'sess-alpha',
+      }
+      const betaHit: HitEntry = {
+        kind: 'conversation',
+        title: 'Beta discussion',
+        haystack: '',
+        at: 300,
+        sessionId: 'sess-beta',
+      }
+
+      let resolveBeta!: (val: { result: HitEntry[] }) => void
+      const betaPromise = new Promise<{ result: HitEntry[] }>((resolve) => {
+        resolveBeta = resolve
+      })
+      const fetchHost = vi
+        .fn<(hostId: string | null) => Promise<{ result: HitEntry[] }>>()
+        .mockResolvedValueOnce({ result: [alphaHit] })
+        .mockReturnValueOnce(betaPromise)
+
+      const controller = new HostSearchController<HitEntry[]>({ slowMs: 150, waitingMs: 1_500 })
+      const syncQuery = (contextKey: string) =>
+        controller.sync({
+          active: true,
+          contextKey,
+          debounceMs: 120,
+          planHosts: () => ({ hosts: [null], away: [] }),
+          fetchHost,
+          formatError: String,
+        })
+
+      // 1. Search "alpha" and wait for results to arrive.
+      syncQuery('0:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(true)
+      vi.advanceTimersByTime(120)
+      await flushMicrotasks()
+
+      const settledAlpha = controller.getSnapshot()
+      expect(settledAlpha.resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(settledAlpha)).toBe(false)
+      expect(
+        firstActivatable(
+          settledAlpha.results.flat(),
+          'alpha',
+          'conversations',
+          isHostSearchResultsStale(settledAlpha),
+        )?.sessionId,
+      ).toBe('sess-alpha')
+
+      // 2. Switch to "beta": even synchronously before controller.sync runs, Enter must not open alpha.
+      const projectedBeta = projectHostSearchSnapshot(settledAlpha, {
+        active: true,
+        contextKey: '0:beta',
+      })
+      expect(projectedBeta.results.flat()).toEqual([alphaHit])
+      expect(projectedBeta.resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(projectedBeta)).toBe(true)
+      expect(
+        firstActivatable(
+          projectedBeta.results.flat(),
+          'beta',
+          'conversations',
+          isHostSearchResultsStale(projectedBeta),
+        ),
+      ).toBeNull()
+
+      // 3. During debounce and while the "beta" request is in flight, alpha stays visible but blocked.
+      syncQuery('0:beta')
+      const debouncingBeta = controller.getSnapshot()
+      expect(debouncingBeta.results.flat()).toEqual([alphaHit])
+      expect(isHostSearchResultsStale(debouncingBeta)).toBe(true)
+      expect(
+        firstActivatable(
+          debouncingBeta.results.flat(),
+          'beta',
+          'conversations',
+          isHostSearchResultsStale(debouncingBeta),
+        ),
+      ).toBeNull()
+
+      vi.advanceTimersByTime(120)
+      const inFlightBeta = controller.getSnapshot()
+      expect(inFlightBeta.searching).toBe(true)
+      expect(inFlightBeta.results.flat()).toEqual([alphaHit])
+      expect(isHostSearchResultsStale(inFlightBeta)).toBe(true)
+      expect(
+        firstActivatable(
+          inFlightBeta.results.flat(),
+          'beta',
+          'conversations',
+          isHostSearchResultsStale(inFlightBeta),
+        ),
+      ).toBeNull()
+
+      // 4. Once "beta" resolves, Enter activates beta immediately.
+      resolveBeta({ result: [betaHit] })
+      await flushMicrotasks()
+      const settledBeta = controller.getSnapshot()
+      expect(settledBeta.searching).toBe(false)
+      expect(settledBeta.resultsContextKey).toBe('0:beta')
+      expect(isHostSearchResultsStale(settledBeta)).toBe(false)
+      expect(
+        firstActivatable(
+          settledBeta.results.flat(),
+          'beta',
+          'conversations',
+          isHostSearchResultsStale(settledBeta),
+        )?.sessionId,
+      ).toBe('sess-beta')
+    })
+
+    it('skips stale conversation group and its Show all row in All scope so fresh local matches still open on Enter', () => {
+      type TestEntry = SearchableEntry & { id: string }
+      const staleConversations: TestEntry[] = Array.from({ length: 5 }, (_, idx) => ({
+        kind: 'conversation',
+        id: `conv-alpha-${idx + 1}`,
+        title: `Alpha chat ${idx + 1}`,
+        haystack: '',
+        at: 500 - idx,
+      }))
+      const freshAction: TestEntry = {
+        kind: 'action',
+        id: 'action-open-settings',
+        title: 'Open settings',
+        haystack: haystackOf('Open settings'),
+        at: 0,
+      }
+      const freshSection: TestEntry = {
+        kind: 'section',
+        id: 'section-settings',
+        title: 'Settings',
+        haystack: haystackOf('Settings'),
+        at: 0,
+      }
+
+      const results = runGlobalSearch(
+        [...staleConversations, freshAction, freshSection],
+        'settings',
+        'all',
+      )
+      // Conversation group sits ahead of action/section in GLOBAL_GROUP_ORDER.
+      expect(results.groups.map((g) => g.key)).toEqual(['conversation', 'action', 'section'])
+
+      const stale = { conversations: true }
+      expect(isSearchGroupStale('conversation', stale)).toBe(true)
+      expect(isSearchGroupStale('action', stale)).toBe(false)
+      expect(isSearchGroupStale('section', stale)).toBe(false)
+      expect(
+        firstActivatable(
+          [...staleConversations, freshAction, freshSection],
+          'settings',
+          'all',
+          true,
+        )?.id,
+      ).toBe('action-open-settings')
+    })
+
+    it('restores activation as soon as the first host settles the new query in multi-host search', async () => {
+      vi.useFakeTimers()
+      let resolveLocalBeta!: (val: { result: string[] }) => void
+      let resolveRemoteBeta!: (val: { result: string[] }) => void
+      const controller = new HostSearchController<string[]>({ slowMs: 150, waitingMs: 1_500 })
+
+      let query = 'alpha'
+      const fetchHost = (hostId: string | null): Promise<{ result: string[] }> => {
+        if (query === 'alpha') {
+          return Promise.resolve({
+            result: [hostId === null ? 'local-alpha' : 'remote-alpha'],
+          })
+        }
+        return new Promise((resolve) => {
+          if (hostId === null) resolveLocalBeta = resolve
+          else resolveRemoteBeta = resolve
+        })
+      }
+
+      const sync = (nextQuery: string) => {
+        query = nextQuery
+        controller.sync({
+          active: true,
+          contextKey: `0:${nextQuery}`,
+          debounceMs: 0,
+          planHosts: () => ({ hosts: [null, 'remote-1'], away: [] }),
+          fetchHost,
+          formatError: String,
+        })
+      }
+
+      sync('alpha')
+      await flushMicrotasks()
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(false)
+
+      sync('beta')
+      expect(controller.getSnapshot().searching).toBe(true)
+      expect(controller.getSnapshot().results).toEqual([['local-alpha'], ['remote-alpha']])
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(true)
+
+      // Local host settles beta while remote host is still pending: old alpha hits are replaced
+      // and fresh local beta hit becomes activatable immediately.
+      resolveLocalBeta({ result: ['local-beta'] })
+      await flushMicrotasks()
+      const partialBeta = controller.getSnapshot()
+      expect(partialBeta.searching).toBe(true)
+      expect(partialBeta.results).toEqual([['local-beta']])
+      expect(partialBeta.resultsContextKey).toBe('0:beta')
+      expect(isHostSearchResultsStale(partialBeta)).toBe(false)
+
+      resolveRemoteBeta({ result: ['remote-beta'] })
+      await flushMicrotasks()
+      expect(controller.getSnapshot().searching).toBe(false)
+      expect(controller.getSnapshot().results).toEqual([['local-beta'], ['remote-beta']])
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(false)
+    })
+
+    it('never mislabels stale alpha results across rapid alpha -> beta -> gamma -> beta changes or archived toggles', async () => {
+      vi.useFakeTimers()
+      const controller = new HostSearchController<string[]>()
+      const pending: Array<() => void> = []
+      const fetchHost = vi
+        .fn<() => Promise<{ result: string[] }>>()
+        .mockResolvedValueOnce({ result: ['alpha-1'] })
+        .mockImplementation(
+          () =>
+            new Promise((resolve) => {
+              pending.push(() => resolve({ result: ['archived-alpha-1'] }))
+            }),
+        )
+
+      const sync = (contextKey: string, debounceMs = 120) =>
+        controller.sync({
+          active: true,
+          contextKey,
+          debounceMs,
+          planHosts: () => ({ hosts: [null], away: [] }),
+          fetchHost,
+          formatError: String,
+        })
+
+      sync('0:alpha', 0)
+      await flushMicrotasks()
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(false)
+
+      // Rapid switching while debouncing must keep resultsContextKey pinned to 0:alpha.
+      sync('0:beta')
+      expect(controller.getSnapshot().resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(true)
+
+      sync('0:gamma')
+      expect(controller.getSnapshot().resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(true)
+
+      sync('0:beta')
+      expect(controller.getSnapshot().resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(true)
+
+      // Returning to the already-settled 0:alpha context allows its valid hits again.
+      sync('0:alpha')
+      expect(controller.getSnapshot().resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(false)
+
+      // Toggling includeArchived changes contextKey to 1:alpha and guards until settled.
+      sync('1:alpha', 0)
+      expect(controller.getSnapshot().resultsContextKey).toBe('0:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(true)
+
+      pending.shift()?.()
+      await flushMicrotasks()
+      expect(controller.getSnapshot().resultsContextKey).toBe('1:alpha')
+      expect(isHostSearchResultsStale(controller.getSnapshot())).toBe(false)
+      expect(controller.getSnapshot().results).toEqual([['archived-alpha-1']])
     })
   })
 
