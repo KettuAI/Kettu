@@ -6,7 +6,7 @@ import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
-import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
+import { WORKING_RUNS, type Routine, type RoutineRun, type RoutineView } from '@shared/routines'
 import { nextRuns, validateSchedule } from '@shared/schedule'
 import type { AgentManager } from '../agents'
 import type { AgentConnection } from '../connection'
@@ -2089,5 +2089,210 @@ describe('RoutinesManager', () => {
     expect(h.manager.reportPolicyOf(syncedId)).toBe('always')
     const listed = (await h.manager.list()).routines.find((r) => r.id === syncedId)
     expect(listed?.reportPolicy).toBeUndefined()
+  })
+
+  it('disableForBot disables all bound routines, stops timers, flushes to disk, and keeps other routines active (#7773)', async () => {
+    const rMoved1: Routine = {
+      ...ROUTINE,
+      id: 'r-111111111111',
+      name: 'Moved 1',
+      botId: 'bot-moved',
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+    }
+    const rMoved2: Routine = {
+      ...ROUTINE,
+      id: 'r-222222222222',
+      name: 'Moved 2',
+      botId: 'bot-moved',
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+    }
+    const rMovedAlreadyOff: Routine = {
+      ...ROUTINE,
+      id: 'r-333333333333',
+      name: 'Moved Off',
+      botId: 'bot-moved',
+      enabled: false,
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+    }
+    const rOther: Routine = {
+      ...ROUTINE,
+      id: 'r-444444444444',
+      name: 'Other Bot',
+      botId: 'bot-other',
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+    }
+    const saved: RoutinesFile[] = []
+    let flushCount = 0
+    const file = {
+      status: 'ok',
+      backupPath: null,
+      load: async () => ({
+        version: 1,
+        routines: [rMoved1, rMoved2, rMovedAlreadyOff, rOther].map((r) => ({ ...r })),
+      }),
+      save: (data: RoutinesFile) => saved.push(structuredClone(data)),
+      flush: async () => {
+        flushCount += 1
+      },
+    } as unknown as JsonFile<RoutinesFile>
+    const preparedBots: string[] = []
+    const h = setup({
+      file,
+      bots: {
+        prepareRun: async (botId, routine) => {
+          preparedBots.push(botId)
+          if (botId === 'bot-moved') {
+            return {
+              ok: false,
+              reason: `Assigned Bot (${botId}) no longer exists.`,
+              skipReason: 'bot_unavailable',
+            }
+          }
+          return {
+            ok: true,
+            scope: routine.scope,
+            prompt: routine.prompt,
+            bot: { botId, botName: 'Other', botHandle: 'other', homeHostId: null, role: 'work' },
+          }
+        },
+        recordRun: async () => {},
+        notifyRunEnded: async () => {},
+      },
+    })
+    await h.manager.load()
+    h.manager.start()
+
+    await h.manager.disableForBot('bot-moved')
+    expect(flushCount).toBe(1)
+    expect(h.shown.get(rMoved1.id)?.enabled).toBe(false)
+    expect(h.shown.get(rMoved1.id)?.state).toBe('off')
+    expect(h.shown.get(rMoved1.id)?.nextRunAt).toBeNull()
+    expect(h.shown.get(rMoved2.id)?.enabled).toBe(false)
+    expect(h.shown.get(rMoved2.id)?.state).toBe('off')
+    expect(h.shown.get(rMoved2.id)?.nextRunAt).toBeNull()
+
+    const latestSaved = saved.at(-1)?.routines ?? []
+    expect(latestSaved.find((r) => r.id === rMoved1.id)?.enabled).toBe(false)
+    expect(latestSaved.find((r) => r.id === rMoved2.id)?.enabled).toBe(false)
+    expect(latestSaved.find((r) => r.id === rMovedAlreadyOff.id)?.enabled).toBe(false)
+    expect(latestSaved.find((r) => r.id === rOther.id)?.enabled).toBe(true)
+
+    const listed = (await h.manager.list()).routines
+    expect(listed.find((r) => r.id === rOther.id)?.nextRunAt).not.toBeNull()
+
+    // Advancing past the next scheduled tick triggers only rOther, never bot-moved.
+    h.advance(NOW + 60 * 60_000)
+    await settle()
+    expect(preparedBots).toEqual(['bot-other'])
+    expect(h.runEvents.filter((run) => run.reason === 'bot_unavailable')).toEqual([])
+    await h.manager.shutdown()
+  })
+
+  it('disableForBot cancels queued and pre-session starting runs before prepareRun executes (#7773)', async () => {
+    const busyIds = Array.from({ length: WORKING_RUNS }, (_, i) => `r-aaaa0000000${i + 1}`)
+    const busyRoutines: Routine[] = busyIds.map((id, i) => ({
+      ...ROUTINE,
+      id,
+      name: `Busy ${i + 1}`,
+      enabled: false,
+    }))
+    const queuedBotRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bbbb00000001',
+      name: 'Queued Bot Routine',
+      botId: 'bot-moved',
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+    }
+    const startingBotRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bbbb00000002',
+      name: 'Starting Bot Routine',
+      botId: 'bot-moved-2',
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+    }
+
+    // 1. Queued run behind WORKING_RUNS busy sessions is cancelled synchronously before startNext().
+    const preparedQueued: string[] = []
+    const hQueued = setup({
+      initialRoutines: [...busyRoutines, queuedBotRoutine],
+      bots: {
+        prepareRun: async (botId) => {
+          preparedQueued.push(botId)
+          return {
+            ok: false,
+            reason: `Assigned Bot (${botId}) no longer exists.`,
+            skipReason: 'bot_unavailable',
+          }
+        },
+        recordRun: async () => {},
+        notifyRunEnded: async () => {},
+      },
+    })
+    await hQueued.manager.load()
+    hQueued.manager.start()
+    for (const busyId of busyIds) {
+      await hQueued.manager.runNow(busyId)
+    }
+    await settle()
+    const busySessions = hQueued.createdRuns.map((_, i) => `s-${i + 1}`)
+    expect(busySessions).toHaveLength(WORKING_RUNS)
+
+    // Advance clock so queuedBotRoutine comes due while all WORKING_RUNS slots are occupied.
+    hQueued.advance(NOW + 60 * 60_000)
+    await settle()
+    const queuedRun = [...hQueued.store.runs.values()].find(
+      (run) => run.routineId === queuedBotRoutine.id,
+    )
+    expect(queuedRun?.status).toBe('queued')
+
+    // Disabling the Bot cancels the queued run immediately so freeing slots never invokes prepareRun.
+    await hQueued.manager.disableForBot('bot-moved')
+    for (const sid of busySessions) {
+      hQueued.manager.hooks.turnEnded(sid, ENDED)
+    }
+    await settle()
+    expect(preparedQueued).toEqual([])
+    expect(hQueued.store.runs.get(queuedRun!.id)?.status).toBe('cancelled')
+    expect(hQueued.runEvents.filter((run) => run.reason === 'bot_unavailable')).toEqual([])
+    await hQueued.manager.shutdown()
+
+    // 2. Pre-session starting run awaiting stale limit refresh aborts before prepareRun.
+    const limitGate = deferred()
+    const preparedStarting: string[] = []
+    const hStarting = setup({
+      initialRoutines: [startingBotRoutine],
+      readLimits: async () => {
+        await limitGate.promise
+      },
+      bots: {
+        prepareRun: async (botId) => {
+          preparedStarting.push(botId)
+          return {
+            ok: false,
+            reason: `Assigned Bot (${botId}) no longer exists.`,
+            skipReason: 'bot_unavailable',
+          }
+        },
+        recordRun: async () => {},
+        notifyRunEnded: async () => {},
+      },
+    })
+    await hStarting.manager.load()
+    hStarting.manager.start()
+
+    hStarting.advance(NOW + 60 * 60_000)
+    await settle()
+    const startingRun = [...hStarting.store.runs.values()].find(
+      (run) => run.routineId === startingBotRoutine.id,
+    )
+    expect(startingRun?.status).toBe('starting')
+
+    await hStarting.manager.disableForBot('bot-moved-2')
+    limitGate.resolve()
+    await settle()
+    expect(preparedStarting).toEqual([])
+    expect(hStarting.store.runs.get(startingRun!.id)?.status).toBe('cancelled')
+    expect(hStarting.runEvents.filter((run) => run.reason === 'bot_unavailable')).toEqual([])
+    await hStarting.manager.shutdown()
   })
 })
