@@ -16,6 +16,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
+import type { HostTargetProject } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { folderName, isInside, pathKey, samePath } from '../paths'
 import { folderNameFor, insideRoot } from './names'
@@ -616,6 +617,125 @@ export function formatTooManyReposMessage(input: {
     'Pass `repositories` (relative paths or full paths) to `start_session`, or configure default ' +
     `worktree repositories in project settings. Available repositories: ${listText}.`
   )
+}
+
+const MAX_TARGET_WORKTREE_REPOSITORIES = 64
+
+export type ValidateTargetWorktreeRepositoriesResult = { ok: true } | { ok: false; message: string }
+
+/**
+ * Validates worktree `repositories` requirements upfront against a target project's discovered
+ * multi-repo metadata (before queuing behind `after`, concurrency, or offline-host waits):
+ * - When `requested` is omitted: rejects if the target requires explicit `repositories` (e.g. >8
+ *   Git repositories without a project default, or an empty configured default), returning an
+ *   actionable error listing available repositories.
+ * - When `requested` is supplied: rejects empty/oversized/blank/null-byte lists and bare basenames
+ *   that ambiguously match multiple known sub-repositories, while allowing explicit relative/full
+ *   paths outside shallow discovery (such as deep sub-repositories).
+ */
+export function validateTargetWorktreeRepositories(input: {
+  project: HostTargetProject
+  platform: Platform
+  requested?: readonly string[]
+  baseMessage: string
+  limit?: number
+}): ValidateTargetWorktreeRepositoriesResult {
+  const { project, platform, requested, baseMessage } = input
+  const limit = input.limit ?? WORKTREE_DEFAULT_REPO_LIMIT
+  const p = api(platform)
+  const resolvedRoot = p.resolve(project.path)
+  const knownLabels = project.repositories ?? []
+
+  if (requested !== undefined) {
+    if (requested.length === 0 || requested.length > MAX_TARGET_WORKTREE_REPOSITORIES) {
+      return {
+        ok: false,
+        message: `repositories must be a non-empty list of 1 to ${MAX_TARGET_WORKTREE_REPOSITORIES} repository paths or names.`,
+      }
+    }
+    const exactKnown = new Set<string>()
+    const byBasename = new Map<string, string[]>()
+    for (const label of knownLabels) {
+      const normalized = label.replace(/\\/g, '/').replace(/\/+$/, '') || '.'
+      exactKnown.add(foldSegment(normalized, platform))
+      const abs = p.isAbsolute(label)
+        ? p.resolve(label)
+        : normalized === '.'
+          ? resolvedRoot
+          : p.resolve(resolvedRoot, normalized)
+      const baseKey = foldSegment(folderName(abs, platform), platform)
+      const bucket = byBasename.get(baseKey)
+      if (bucket) bucket.push(label)
+      else byBasename.set(baseKey, [label])
+    }
+    for (const raw of requested) {
+      if (typeof raw !== 'string') {
+        return { ok: false, message: 'Each entry in repositories must be a non-empty string.' }
+      }
+      const trimmed = raw.trim()
+      if (trimmed === '' || trimmed.includes('\0')) {
+        return {
+          ok: false,
+          message: 'Each entry in repositories must be a non-empty string without null bytes.',
+        }
+      }
+      if (knownLabels.length > 0 && !p.isAbsolute(trimmed) && !/[\\/]/.test(trimmed)) {
+        const normalizedRel = trimmed.replace(/[\\/]+$/, '')
+        if (
+          normalizedRel !== '' &&
+          normalizedRel !== '.' &&
+          !exactKnown.has(foldSegment(normalizedRel, platform))
+        ) {
+          const candidates = byBasename.get(foldSegment(normalizedRel, platform)) ?? []
+          if (candidates.length > 1) {
+            const sorted = [...new Set(candidates)].sort((a, b) => a.localeCompare(b))
+            return {
+              ok: false,
+              message:
+                `Repository "${raw}" matches multiple repositories in this project: ` +
+                `${sorted.join(', ')}. Specify a relative path or full path instead.`,
+            }
+          }
+        }
+      }
+    }
+    return { ok: true }
+  }
+
+  const requiresExplicit =
+    project.defaultWorktreeRepositories === 'explicit_required' ||
+    (project.defaultWorktreeRepositories === undefined && knownLabels.length > limit)
+  if (!requiresExplicit) return { ok: true }
+
+  if (knownLabels.length > limit) {
+    const resolvedAvailable = knownLabels.map((label) =>
+      p.isAbsolute(label) ? label : label === '.' ? resolvedRoot : p.resolve(resolvedRoot, label),
+    )
+    return {
+      ok: false,
+      message: formatTooManyReposMessage({
+        baseMessage,
+        available: resolvedAvailable,
+        projectRoot: project.path,
+        platform,
+        limit,
+      }),
+    }
+  }
+
+  const labels = [...new Set(knownLabels)].sort((a, b) => a.localeCompare(b))
+  const shown = labels.slice(0, DEFAULT_TOO_MANY_REPOS_SHOWN)
+  const remaining = labels.length - shown.length
+  const listText =
+    remaining > 0 ? `${shown.join(', ')}, ... (+${remaining} more)` : shown.join(', ')
+  const suffix = listText ? ` Available repositories: ${listText}.` : ''
+  return {
+    ok: false,
+    message:
+      `${baseMessage} (no default worktree repositories are configured for this project). ` +
+      'Pass `repositories` (relative paths or full paths) to `start_session`, or configure default ' +
+      `worktree repositories in project settings.${suffix}`,
+  }
 }
 
 export interface ShareEntriesResult {

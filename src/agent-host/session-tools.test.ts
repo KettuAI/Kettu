@@ -4115,6 +4115,164 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     expectValidOutput('list_targets', botOut)
   })
 
+  it('exposes multi-repo sub-repos and default worktree hints in list_targets structured and text outputs (#7726)', async () => {
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      projectPath: '/bot',
+      origin: 'bot_main',
+      botId: 'b1',
+    }
+    const repos10 = Array.from({ length: 10 }, (_, i) => `repo-${String(i + 1).padStart(2, '0')}`)
+    const projects = [
+      { path: '/srv/single', name: 'single' },
+      {
+        path: '/srv/suite',
+        name: 'suite',
+        multiRepo: true as const,
+        repositories: ['api', 'web'],
+        defaultWorktreeRepositories: 'all' as const,
+      },
+      {
+        path: '/srv/mono',
+        name: 'mono',
+        multiRepo: true as const,
+        repositories: repos10,
+        defaultWorktreeRepositories: 'explicit_required' as const,
+      },
+      {
+        path: '/srv/custom',
+        name: 'custom',
+        multiRepo: true as const,
+        repositories: repos10,
+        defaultWorktreeRepositories: ['repo-01', 'repo-02'],
+      },
+    ]
+    const botTargets: BotHostTarget[] = [
+      {
+        hostId: 'remote-1',
+        name: 'Build Linux',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects,
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+      },
+    ]
+    const dispatcherTargets: HostBridgeTarget[] = [
+      {
+        hostId: 'remote-1',
+        name: 'Build Linux',
+        platform: 'linux',
+        online: true,
+        self: false,
+        projects,
+        agents: [
+          {
+            id: 'codex',
+            name: 'Codex',
+            harnessId: 'codex',
+            harnessName: 'Codex',
+            ready: true,
+            status: 'ready',
+            mcp: true,
+          },
+        ],
+        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+      },
+    ]
+    const t = new SessionTools({
+      info: (id: string) =>
+        id === 'bot-main' ? botMain : id === 'starter' ? session('starter', null) : null,
+      agents: () => [],
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'b1' : null),
+      botTargets: async () => botTargets,
+      dispatcher: {
+        listTargets: async () => dispatcherTargets,
+        resolveHost: async () => dispatcherTargets[0]!,
+        resolveProject: (_host: HostBridgeTarget, ref: string) => ({
+          path: ref,
+          name: ref.split('/').pop() ?? ref,
+        }),
+      },
+      botDispatch: async () => ({
+        requestId: '',
+        sessionId: null,
+        status: 'failed',
+        targetHostName: 'Build Linux',
+        projectName: '/srv/mono',
+        branch: null,
+        error:
+          'Select which repositories to include in this worktree (10 Git repositories found, exceeding the default limit of 8).',
+        errorCode: 'invalid',
+      }),
+    } as unknown as SessionToolsDeps)
+
+    for (const [label, targetCaller] of [
+      ['normal', caller],
+      ['bot', { sessionId: 'bot-main', project: '/bot' }],
+    ] as const) {
+      const out = await t.call(targetCaller, 'list_targets', {})
+      expect(out.isError, label).toBeUndefined()
+      expectValidOutput('list_targets', out)
+      const text = out.content[0]?.type === 'text' ? out.content[0].text : ''
+      expect(text).toContain('single (/srv/single)')
+      expect(text).toContain(
+        'suite (/srv/suite, multi-repo: 2 repos, default worktree: all; repos: api, web)',
+      )
+      expect(text).toContain(
+        'mono (/srv/mono, multi-repo: 10 repos, default worktree: explicit repositories required (>8 limit); repos: repo-01, repo-02',
+      )
+      expect(text).toContain(
+        'custom (/srv/custom, multi-repo: 10 repos, default worktree: repo-01, repo-02; repos: repo-01, repo-02',
+      )
+      expect(out.structuredContent).toMatchObject({
+        targets: [
+          {
+            host_id: 'remote-1',
+            projects: [
+              { path: '/srv/single', name: 'single' },
+              {
+                path: '/srv/suite',
+                name: 'suite',
+                multi_repo: true,
+                repositories: ['api', 'web'],
+                default_worktree_repositories: 'all',
+              },
+              {
+                path: '/srv/mono',
+                name: 'mono',
+                multi_repo: true,
+                repositories: repos10,
+                default_worktree_repositories: 'explicit_required',
+              },
+              {
+                path: '/srv/custom',
+                name: 'custom',
+                multi_repo: true,
+                repositories: repos10,
+                default_worktree_repositories: ['repo-01', 'repo-02'],
+              },
+            ],
+          },
+        ],
+      })
+    }
+
+    // Upfront invalid_params rejection from botDispatch surfaces as MCP error code 'invalid'.
+    const startErr = await t.call({ sessionId: 'bot-main', project: '/bot' }, 'start_session', {
+      host: 'remote-1',
+      project: '/srv/mono',
+      prompt: 'Fix bug',
+      after: 'req_1',
+    })
+    expect(startErr.isError).toBe(true)
+    expect(startErr.structuredContent).toMatchObject({
+      code: 'invalid',
+      message: expect.stringContaining('exceeding the default limit of 8'),
+    })
+  })
+
   it('validates list_agents structured output including service_tiers with descriptions', async () => {
     const optionsWithSpeed: AgentOptions = {
       agentId: 'codex',

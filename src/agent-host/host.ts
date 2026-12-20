@@ -2538,6 +2538,7 @@ export class AgentHost {
       hostId: () => os.hostname(),
       hostName: () => this.localHostName(),
       projects: () => this.projects.list(),
+      projectsScanned: () => this.projects.listScanned(),
       agents: () => this.agents.statuses(),
       localWorkingSessions: () => this.sessions.countWorkingSessions(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
@@ -2937,6 +2938,7 @@ export class AgentHost {
               projectName: params.workspace ? '' : params.projectPath,
               branch: null,
               error: started.error,
+              ...(started.code === 'invalid_params' ? { errorCode: 'invalid' as const } : {}),
             }
           }
           const req = started.request
@@ -4026,6 +4028,7 @@ export class AgentHost {
       locale: () => this.settings.locale,
       settings: () => this.settings,
       projects: () => this.projects.list(),
+      projectsScanned: () => this.projects.listScanned(),
       addProject: (folderPath) => this.projects.add(folderPath),
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)

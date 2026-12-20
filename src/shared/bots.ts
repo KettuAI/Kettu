@@ -4,6 +4,7 @@
 
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
+import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
   botModeAllowedByCeiling,
@@ -2216,7 +2217,7 @@ export interface BotHostTarget {
   platform: Platform
   online: boolean
   self: boolean
-  projects: { path: string; name: string }[]
+  projects: HostTargetProject[]
   /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
   extraFolders?: BotAuthorizedFolder[]
   agents: { id: AgentId; name: string; ready: boolean; mcp: boolean }[]
@@ -3921,7 +3922,7 @@ export type AuthorizedBotTargetResult =
   | {
       ok: true
       host: BotHostTarget
-      project: { path: string; name: string }
+      project: HostTargetProject
       source: 'project' | 'extra_folder'
       folderAccess?: BotFolderAccess
       /** Authorized enclosing project root when `source === 'extra_folder'` inherits from a project grant. */
@@ -3932,7 +3933,7 @@ export type AuthorizedBotTargetResult =
       code: AuthorizedBotTargetDenyCode
       reason: string
       host?: BotHostTarget
-      matchedRegisteredProject?: { path: string; name: string }
+      matchedRegisteredProject?: HostTargetProject
     }
 
 /** Minimal Bot target authorization fields accepted by target filtering and resolution helpers. */

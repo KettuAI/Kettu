@@ -2799,6 +2799,59 @@ describe('the host files', () => {
     }
   })
 
+  it('exposes project worktree default repositories on Project as worktreeRepositories (#7726)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-repos-'))
+    const log = () => {}
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+
+    try {
+      const first = makeRegistry()
+      await first.load()
+      await first.add('/work/mono')
+      expect(first.list()[0]?.worktreeRepositories).toBeUndefined()
+
+      first.setWorktreeSettings('/work/mono', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: ['/work/mono/api', '/work/mono/web'],
+      })
+      expect(first.list()[0]?.worktreeRepositories).toEqual(['/work/mono/api', '/work/mono/web'])
+      await first.flush()
+
+      const reloaded = makeRegistry()
+      await reloaded.load()
+      expect(reloaded.list()[0]?.worktreeRepositories).toEqual(['/work/mono/api', '/work/mono/web'])
+
+      reloaded.setWorktreeSettings('/work/mono', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: 'all',
+      })
+      expect(reloaded.list()[0]?.worktreeRepositories).toBe('all')
+
+      reloaded.setWorktreeSettings('/work/mono', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+      })
+      expect(reloaded.list()[0]?.worktreeRepositories).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('persists officialDisabled in agent-providers.json only when true and keeps older configs compatible', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-agent-providers-storage-'))
     const log = () => {}

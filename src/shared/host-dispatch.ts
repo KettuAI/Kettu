@@ -1,7 +1,7 @@
 // Cross-session and cross-host dispatch types: bridge calls between the agent host and main,
 // remote targets and catalogs, remote session reads and manual delegation parameters.
 
-import type { AgentStatus, SessionAttention, SessionSummary } from './agent-host'
+import type { AgentStatus, Project, SessionAttention, SessionSummary } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
 import type { BotWorkVisibility } from './bots'
@@ -11,6 +11,7 @@ import type {
   RemoteComputerCaller,
   RemoteComputerControlAction,
 } from './computer-use'
+import { WORKTREE_DEFAULT_REPO_LIMIT, type ProjectWorktreeSettings } from './git'
 import type { Platform } from './platform'
 import type { PortErrorCode } from './port-rpc'
 import type { WorkflowPermissionMode } from './permission-modes'
@@ -23,10 +24,313 @@ export interface RemoteStarterRef {
   sessionId: string
 }
 
-/** A project in the cross-host target list. */
+/**
+ * Default worktree repository selection hint for a multi-repo target project:
+ * - `'all'`: all discovered repositories are selected by default (`<= 8` repos or configured `'all'`).
+ * - `'explicit_required'`: `> 8` repos without a configured default (or empty configured default);
+ *   callers creating a worktree must pass `repositories` explicitly to `start_session`.
+ * - `string[]`: project-configured default repositories (formatted relative to project root, or full
+ *   when outside the project root).
+ */
+export type HostTargetDefaultWorktreeRepos = 'all' | 'explicit_required' | string[]
+
+/** A project in the cross-host or Bot target list. */
 export interface HostTargetProject {
   path: string
   name: string
+  /** True when the project contains multiple Git repositories (omitted for single-repo/non-Git projects). */
+  multiRepo?: true
+  /** Relative (or full, if outside project root) Git repository paths discovered in a multi-repo project. */
+  repositories?: string[]
+  /** Default worktree repository hint for multi-repo projects. */
+  defaultWorktreeRepositories?: HostTargetDefaultWorktreeRepos
+}
+
+function stripWinExtendedPrefix(value: string): string {
+  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (value.startsWith('\\\\?\\')) return value.slice(4)
+  return value
+}
+
+function normalizePathSegments(
+  rawSegments: readonly string[],
+  allowLeadingParent: boolean,
+): string[] {
+  const out: string[] = []
+  for (const part of rawSegments) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') {
+        out.pop()
+      } else if (allowLeadingParent) {
+        out.push('..')
+      }
+      continue
+    }
+    out.push(part)
+  }
+  return out
+}
+
+interface ParsedTargetPath {
+  root: string
+  segments: string[]
+  absolute: boolean
+  unc: boolean
+}
+
+function parseTargetPath(rawPath: string, platform: Platform): ParsedTargetPath {
+  const trimmed = rawPath.trim()
+  if (platform === 'win32') {
+    const cleaned = stripWinExtendedPrefix(trimmed).replace(/\//g, '\\')
+    const uncMatch = cleaned.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/)
+    if (uncMatch) {
+      return {
+        root: `\\\\${uncMatch[1]!}\\${uncMatch[2]!}`,
+        segments: uncMatch[3] ? normalizePathSegments(uncMatch[3].split('\\'), false) : [],
+        absolute: true,
+        unc: true,
+      }
+    }
+    const driveMatch = cleaned.match(/^([A-Za-z]:)(?:\\(.*))?$/)
+    if (driveMatch) {
+      return {
+        root: `${driveMatch[1]!}\\`,
+        segments:
+          driveMatch[2] !== undefined
+            ? normalizePathSegments(driveMatch[2].split('\\'), false)
+            : [],
+        absolute: true,
+        unc: false,
+      }
+    }
+    if (cleaned.startsWith('\\')) {
+      return {
+        root: '\\',
+        segments: normalizePathSegments(cleaned.slice(1).split('\\'), false),
+        absolute: true,
+        unc: false,
+      }
+    }
+    return {
+      root: '',
+      segments: normalizePathSegments(cleaned.split('\\'), true),
+      absolute: false,
+      unc: false,
+    }
+  }
+  if (trimmed.startsWith('/')) {
+    return {
+      root: '/',
+      segments: normalizePathSegments(trimmed.slice(1).split('/'), false),
+      absolute: true,
+      unc: false,
+    }
+  }
+  return {
+    root: '',
+    segments: normalizePathSegments(trimmed.split('/'), true),
+    absolute: false,
+    unc: false,
+  }
+}
+
+function targetPathKey(rawPath: string, platform: Platform): string {
+  const parsed = parseTargetPath(rawPath, platform)
+  if (platform === 'win32') {
+    const joined = parsed.unc
+      ? parsed.segments.length > 0
+        ? `${parsed.root}\\${parsed.segments.join('\\')}`
+        : parsed.root
+      : `${parsed.root}${parsed.segments.join('\\')}`
+    return joined.toLowerCase()
+  }
+  return `${parsed.root}${parsed.segments.join('/')}`
+}
+
+function joinRelativeTargetPath(projectRoot: string, rawEntry: string, platform: Platform): string {
+  const parsed = parseTargetPath(rawEntry, platform)
+  if (parsed.absolute) return rawEntry.trim()
+  const sep = platform === 'win32' ? '\\' : '/'
+  const cleanRoot = projectRoot.trim().replace(/[\\/]+$/, '')
+  const rel = parsed.segments.join(sep)
+  if (!rel) return cleanRoot || projectRoot.trim()
+  return `${cleanRoot}${sep}${rel}`
+}
+
+/**
+ * Formats a Git repository path relative to `projectRoot` for `list_targets` output and
+ * `start_session(repositories: ...)` arguments: `.` for the root itself, forward-slash relative
+ * paths for nested repositories, or the original full path for repositories outside `projectRoot`.
+ */
+export function formatTargetRepoLabel(
+  repoPath: string,
+  projectRoot: string,
+  platform: Platform,
+): string {
+  const trimmedRepo = repoPath.trim()
+  const repo = parseTargetPath(trimmedRepo, platform)
+  if (!repo.absolute) {
+    return repo.segments.length === 0 ? '.' : repo.segments.join('/')
+  }
+  const root = parseTargetPath(projectRoot, platform)
+  if (!root.absolute) return trimmedRepo
+  const fold = (value: string): string => (platform === 'win32' ? value.toLowerCase() : value)
+  if (fold(repo.root) !== fold(root.root)) return trimmedRepo
+  if (repo.segments.length < root.segments.length) return trimmedRepo
+  for (let i = 0; i < root.segments.length; i++) {
+    if (fold(repo.segments[i]!) !== fold(root.segments[i]!)) return trimmedRepo
+  }
+  const rel = repo.segments.slice(root.segments.length)
+  return rel.length === 0 ? '.' : rel.join('/')
+}
+
+function uniqueGitRepositories(
+  project: Pick<Project, 'repositories'>,
+  platform: Platform,
+): { path: string; key: string }[] {
+  const out: { path: string; key: string }[] = []
+  const seen = new Set<string>()
+  for (const repo of project.repositories ?? []) {
+    if (!repo.git || repo.missing) continue
+    const key = targetPathKey(repo.path, platform)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({ path: repo.path, key })
+  }
+  return out
+}
+
+/**
+ * Builds a `HostTargetProject` from a host `Project`, attaching multi-repo metadata and default
+ * worktree repository hints only when the project contains more than one non-missing Git repo.
+ */
+export function toHostTargetProject(
+  project: Pick<Project, 'path' | 'name' | 'repositories' | 'worktreeRepositories'>,
+  platform: Platform,
+  worktreeRepositoriesOverride?: 'all' | readonly string[],
+): HostTargetProject {
+  const gitRepos = uniqueGitRepositories(project, platform)
+  if (gitRepos.length <= 1) {
+    return { path: project.path, name: project.name }
+  }
+  const labelByKey = new Map<string, string>()
+  const labelSet = new Set<string>()
+  for (const repo of gitRepos) {
+    const label = formatTargetRepoLabel(repo.path, project.path, platform)
+    labelByKey.set(repo.key, label)
+    labelSet.add(label)
+  }
+  const repositories = [...labelSet].sort((a, b) => a.localeCompare(b))
+  const setting =
+    worktreeRepositoriesOverride !== undefined
+      ? worktreeRepositoriesOverride
+      : project.worktreeRepositories
+
+  let defaultWorktreeRepositories: HostTargetDefaultWorktreeRepos
+  if (setting === 'all') {
+    defaultWorktreeRepositories = 'all'
+  } else if (Array.isArray(setting)) {
+    const matched = new Set<string>()
+    for (const raw of setting) {
+      if (typeof raw !== 'string' || raw.trim() === '') continue
+      const resolved = joinRelativeTargetPath(project.path, raw, platform)
+      const label = labelByKey.get(targetPathKey(resolved, platform))
+      if (label !== undefined) matched.add(label)
+    }
+    const configured = [...matched].sort((a, b) => a.localeCompare(b))
+    defaultWorktreeRepositories = configured.length > 0 ? configured : 'explicit_required'
+  } else {
+    defaultWorktreeRepositories =
+      repositories.length <= WORKTREE_DEFAULT_REPO_LIMIT ? 'all' : 'explicit_required'
+  }
+
+  return {
+    path: project.path,
+    name: project.name,
+    multiRepo: true,
+    repositories,
+    defaultWorktreeRepositories,
+  }
+}
+
+/**
+ * Whether a remote project needs a fallback `projects.worktreeSettings` probe to distinguish an
+ * older host's configured default worktree repositories from an unconfigured `> 8` repo project.
+ */
+export function needsRemoteWorktreeSettingsProbe(
+  project: Pick<Project, 'repositories' | 'worktreeRepositories'>,
+  platform: Platform,
+): boolean {
+  if (project.worktreeRepositories !== undefined) return false
+  return uniqueGitRepositories(project, platform).length > WORKTREE_DEFAULT_REPO_LIMIT
+}
+
+/**
+ * Maps remote `Project[]` into `HostTargetProject[]`, probing `projects.worktreeSettings` only for
+ * projects with `> 8` Git repos whose `worktreeRepositories` field was not returned by `projects.list`
+ * (e.g. older remote hosts). Strictly bounded by `timeoutMs` and never throws.
+ */
+export async function resolveRemoteHostTargetProjects(params: {
+  hostId: string
+  platform: Platform
+  projects: readonly Project[]
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+  timeoutMs: number
+}): Promise<HostTargetProject[]> {
+  const { hostId, platform, projects, callHost, timeoutMs } = params
+  const probeTargets = projects.filter((project) =>
+    needsRemoteWorktreeSettingsProbe(project, platform),
+  )
+  if (probeTargets.length === 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return projects.map((project) => toHostTargetProject(project, platform))
+  }
+
+  const overrides = new Map<string, 'all' | readonly string[]>()
+  await new Promise<void>((resolve) => {
+    let remaining = probeTargets.length
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      ;(timer as { unref: () => void }).unref()
+    }
+
+    for (const project of probeTargets) {
+      const key = targetPathKey(project.path, platform)
+      let req: Promise<unknown>
+      try {
+        req = Promise.resolve(callHost(hostId, 'projects.worktreeSettings', { path: project.path }))
+      } catch {
+        req = Promise.reject(new Error('probe_failed'))
+      }
+      req.then(
+        (value) => {
+          if (!done && value && typeof value === 'object') {
+            const repos = (value as Partial<ProjectWorktreeSettings>).repositories
+            if (repos === 'all' || Array.isArray(repos)) {
+              overrides.set(key, repos)
+            }
+          }
+          remaining -= 1
+          if (remaining === 0) finish()
+        },
+        () => {
+          remaining -= 1
+          if (remaining === 0) finish()
+        },
+      )
+    }
+  })
+
+  return projects.map((project) =>
+    toHostTargetProject(project, platform, overrides.get(targetPathKey(project.path, platform))),
+  )
 }
 
 /** Optional Model API provider state overriding `AgentStatus` flags when resolving readiness. */

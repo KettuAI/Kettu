@@ -30,7 +30,7 @@ import {
   scopeLevelOf,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import { resolveToolAgentStatus } from '@shared/host-dispatch'
+import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
@@ -137,6 +137,7 @@ export async function listRemoteBotTargets(params: {
           load: null,
         }
       }
+      const startedAt = Date.now()
       const [projRes, agentRes, sessRes] = await settleWithinTimeout(
         [
           () => callHost(h.id, 'projects.list', undefined) as Promise<Project[]>,
@@ -161,10 +162,18 @@ export async function listRemoteBotTargets(params: {
           load: null,
         }
       }
-      const projects =
+      const rawProjects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value.filter((p) => !p.missing).map((p) => ({ path: p.path, name: p.name }))
+          ? projRes.value.filter((p) => !p.missing)
           : []
+      const remainingTimeoutMs = Math.max(0, perHostTimeoutMs - (Date.now() - startedAt))
+      const projects = await resolveRemoteHostTargetProjects({
+        hostId: h.id,
+        platform: h.platform,
+        projects: rawProjects,
+        callHost,
+        timeoutMs: remainingTimeoutMs,
+      })
       const agents =
         agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
           ? agentRes.value

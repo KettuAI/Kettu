@@ -33,11 +33,13 @@ import {
   resolveToolAgentStatus,
   type AgentToolProviderReadiness,
   type HostBridgeTarget,
+  type HostTargetProject,
   type RemoteAgentCatalogEntry,
   type RemoteHistoryTurn,
   type RemoteToolMarkReadResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
+import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
@@ -182,6 +184,8 @@ export interface BotDispatchBridgeResult {
   /** Whether Kettu scheduled/started this Bot work session in an isolated git worktree. */
   worktree?: boolean
   error: string | null
+  /** Optional mapped tool error code when status is `failed` (defaults to `not_allowed`). */
+  errorCode?: SessionToolErrorCode
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
 }
@@ -948,10 +952,21 @@ export const SESSION_TOOLS: Tool[] = [
             working_sessions: { type: ['integer', 'null'] },
             projects: {
               type: 'array',
-              items: object({ path: { type: 'string' }, name: { type: 'string' } }, [
-                'path',
-                'name',
-              ]),
+              items: object(
+                {
+                  path: { type: 'string' },
+                  name: { type: 'string' },
+                  multi_repo: { type: 'boolean' },
+                  repositories: { type: 'array', items: { type: 'string' } },
+                  default_worktree_repositories: {
+                    anyOf: [
+                      { type: 'string', enum: ['all', 'explicit_required'] },
+                      { type: 'array', items: { type: 'string' } },
+                    ],
+                  },
+                },
+                ['path', 'name'],
+              ),
             },
             extra_folders: {
               type: 'array',
@@ -2148,6 +2163,47 @@ function worktreeText(session: Pick<ToolSession, 'worktreePath' | 'worktreeBranc
     : ` in worktree ${session.worktreePath}`
 }
 
+const MAX_LIST_TARGETS_REPOS_SHOWN = 64
+
+function formatStructuredTargetProject(project: HostTargetProject): Record<string, unknown> {
+  return {
+    path: project.path,
+    name: project.name,
+    ...(project.multiRepo ? { multi_repo: true } : {}),
+    ...(project.repositories && project.repositories.length > 0
+      ? { repositories: project.repositories }
+      : {}),
+    ...(project.defaultWorktreeRepositories !== undefined
+      ? { default_worktree_repositories: project.defaultWorktreeRepositories }
+      : {}),
+  }
+}
+
+function formatTargetProjectText(project: HostTargetProject): string {
+  if (!project.multiRepo) return `${project.name} (${project.path})`
+  const repos = project.repositories ?? []
+  const count = repos.length
+  const shown = repos.slice(0, MAX_LIST_TARGETS_REPOS_SHOWN)
+  const remaining = count - shown.length
+  const repoList =
+    remaining > 0 ? `${shown.join(', ')}, ... (+${remaining} more)` : shown.join(', ')
+  const defaultHint =
+    project.defaultWorktreeRepositories === 'all'
+      ? 'all'
+      : project.defaultWorktreeRepositories === 'explicit_required'
+        ? count > WORKTREE_DEFAULT_REPO_LIMIT
+          ? `explicit repositories required (>${WORKTREE_DEFAULT_REPO_LIMIT} limit)`
+          : 'explicit repositories required'
+        : Array.isArray(project.defaultWorktreeRepositories) &&
+            project.defaultWorktreeRepositories.length > 0
+          ? project.defaultWorktreeRepositories.join(', ')
+          : count > WORKTREE_DEFAULT_REPO_LIMIT
+            ? `explicit repositories required (>${WORKTREE_DEFAULT_REPO_LIMIT} limit)`
+            : 'all'
+  const reposPart = repoList ? `; repos: ${repoList}` : ''
+  return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${reposPart})`
+}
+
 function modelsText(models: readonly OfferedModel[]): string {
   return models
     .map((model) => (model.efforts ? `${model.id} [${model.efforts.join(', ')}]` : model.id))
@@ -2999,7 +3055,7 @@ export class SessionTools {
         online: t.online,
         self: t.self,
         working_sessions: t.load?.workingSessions ?? null,
-        projects: t.projects,
+        projects: t.projects.map(formatStructuredTargetProject),
         ...(t.extraFolders && t.extraFolders.length > 0
           ? {
               extra_folders: t.extraFolders.map((f) => ({
@@ -3020,9 +3076,7 @@ export class SessionTools {
         const tag = t.self ? 'this computer' : 'paired remote'
         const load = t.load ? `, working: ${t.load.workingSessions}` : ''
         const projects =
-          t.projects.length > 0
-            ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ')
-            : '(none)'
+          t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
         const extraLine =
           t.extraFolders && t.extraFolders.length > 0
             ? `\n  extra_folders: ${t.extraFolders
@@ -3092,7 +3146,7 @@ export class SessionTools {
       online: t.online,
       self: t.self,
       working_sessions: t.load?.workingSessions ?? null,
-      projects: t.projects,
+      projects: t.projects.map(formatStructuredTargetProject),
       agents: t.agents.map((a) => ({
         id: a.id,
         name: a.name,
@@ -3105,7 +3159,7 @@ export class SessionTools {
       const tag = t.self ? 'this computer' : 'paired remote'
       const load = t.load ? `, working: ${t.load.workingSessions}` : ''
       const projects =
-        t.projects.length > 0 ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ') : '(none)'
+        t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
       const agents =
         t.agents.length > 0
           ? t.agents.map((a) => `${a.id}${a.status === 'ready' ? '' : ` [${a.status}]`}`).join(', ')
@@ -5484,7 +5538,10 @@ export class SessionTools {
       ...(params.after ? { after: params.after } : {}),
     })
     if (outcome.status === 'failed') {
-      throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')
+      throw new SessionToolError(
+        outcome.errorCode ?? 'not_allowed',
+        outcome.error ?? 'Failed to dispatch Bot session.',
+      )
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())

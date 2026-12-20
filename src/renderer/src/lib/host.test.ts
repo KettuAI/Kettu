@@ -804,6 +804,39 @@ describe('project update and multi-folder host path qualification', () => {
       waitForSetup: true,
       repositories: [onHost(HOST_A, '/work/ws/a')],
     })
+    expect(
+      fromHost(HOST_A, 'projects.list', [
+        {
+          path: '/work/ws',
+          name: 'ws',
+          missing: false,
+          lastOpenedAt: 1,
+          worktreeRepositories: ['/work/ws/a'],
+        },
+        {
+          path: '/work/all',
+          name: 'all',
+          missing: false,
+          lastOpenedAt: 2,
+          worktreeRepositories: 'all',
+        },
+      ]),
+    ).toEqual([
+      {
+        path: onHost(HOST_A, '/work/ws'),
+        name: 'ws',
+        missing: false,
+        lastOpenedAt: 1,
+        worktreeRepositories: [onHost(HOST_A, '/work/ws/a')],
+      },
+      {
+        path: onHost(HOST_A, '/work/all'),
+        name: 'all',
+        missing: false,
+        lastOpenedAt: 2,
+        worktreeRepositories: 'all',
+      },
+    ])
   })
 
   it('fast-paths append patches in fromHostEvent while still qualifying path-bearing patches', () => {
