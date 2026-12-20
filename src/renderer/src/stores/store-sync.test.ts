@@ -13,6 +13,7 @@ import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
+import { resolveRoutineBot } from '@shared/routine-bot'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
@@ -12364,6 +12365,186 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       marketPublishedChanged('remote-market-test-7688')
       expect(hostReq).toHaveBeenCalledWith('market.account', undefined)
+    })
+  })
+
+  describe('bots store host list loading state for remote routine Bot lookup (#7376)', () => {
+    const HOST_WSL = '33333333333333333333333333333333'
+
+    function makeBotViewFixture(overrides: Partial<BotView> & { id: string }): BotView {
+      return {
+        name: 'Bot',
+        handle: 'bot',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'codex',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxDaily: null,
+          maxConcurrent: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        mainSessionId: null,
+        chats: [],
+        createdAt: 1,
+        updatedAt: 1,
+        roleMarkdown: '',
+        authorizedHosts: [],
+        unassignedTargetPolicy: 'ask',
+        targetMode: 'local',
+        targets: [],
+        scope: { level: 'read', web: false },
+        status: 'idle',
+        unread: false,
+        activeCount: 0,
+        needsYouCount: 0,
+        pendingHostCount: 0,
+        todayCount: 0,
+        memoryCount: 0,
+        lastActivityAt: null,
+        ...overrides,
+      }
+    }
+
+    it('tracks loadingHosts and loadedHosts across initial load, failure, and reconnect reload without false missingBot', async () => {
+      const botsMod = await import('./bots')
+      botsMod.useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
+        remoteErrors: {},
+        loaded: false,
+        error: null,
+      })
+
+      // 1. Failed initial remote load sets remoteErrors without marking loadedHosts.
+      hostAtMock.mockRejectedValueOnce(new Error('host offline'))
+      const failed = await botsMod.useBotsStore.getState().load(HOST_WSL)
+      expect(failed).toEqual({ ok: false, error: 'host offline' })
+      let state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadedHosts).toBe(false)
+      expect(HOST_WSL in state.loadingHosts).toBe(false)
+      expect(state.remoteErrors[HOST_WSL]).toBe('host offline')
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-1',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', missingBot: false })
+
+      // 2. Successful remote load populates loadedHosts and clears remoteErrors.
+      const firstLoad = deferred<{ bots: BotView[]; requests: BotRequest[]; channels: never[] }>()
+      hostAtMock.mockReturnValueOnce(firstLoad.promise)
+      const pendingFirst = botsMod.useBotsStore.getState().load(HOST_WSL)
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(true)
+
+      firstLoad.resolve({
+        bots: [makeBotViewFixture({ id: 'bot-wsl-1', name: 'WSL Helper', handle: 'wsl-helper' })],
+        requests: [],
+        channels: [],
+      })
+      await pendingFirst
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(false)
+      expect(HOST_WSL in state.loadedHosts).toBe(true)
+      expect(state.remoteErrors[HOST_WSL]).toBeUndefined()
+
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-1',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({
+        status: 'resolved',
+        missingBot: false,
+        bot: expect.objectContaining({ name: 'WSL Helper' }),
+      })
+
+      // 3. Overlapping reconnect reload keeps loadingHosts true until both settle so a newly added
+      // remote routine referencing bot-wsl-2 does not flash missingBot before bots.list returns.
+      const reloadA = deferred<{ bots: BotView[]; requests: BotRequest[]; channels: never[] }>()
+      const reloadB = deferred<{ bots: BotView[]; requests: BotRequest[]; channels: never[] }>()
+      hostAtMock.mockReturnValueOnce(reloadA.promise).mockReturnValueOnce(reloadB.promise)
+      const pA = botsMod.useBotsStore.getState().load(HOST_WSL)
+      const pB = botsMod.useBotsStore.getState().load(HOST_WSL)
+
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(true)
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-2',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', missingBot: false })
+
+      reloadA.resolve({
+        bots: [makeBotViewFixture({ id: 'bot-wsl-1', name: 'WSL Helper', handle: 'wsl-helper' })],
+        requests: [],
+        channels: [],
+      })
+      await pA
+      expect(HOST_WSL in botsMod.useBotsStore.getState().loadingHosts).toBe(true)
+
+      reloadB.resolve({
+        bots: [
+          makeBotViewFixture({ id: 'bot-wsl-1', name: 'WSL Helper', handle: 'wsl-helper' }),
+          makeBotViewFixture({ id: 'bot-wsl-2', name: 'WSL Two', handle: 'wsl-two' }),
+        ],
+        requests: [],
+        channels: [],
+      })
+      await pB
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(false)
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-2',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({
+        status: 'resolved',
+        missingBot: false,
+        bot: expect.objectContaining({ name: 'WSL Two' }),
+      })
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-deleted',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'missing', missingBot: true })
     })
   })
 })

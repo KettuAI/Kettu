@@ -58,6 +58,7 @@ import {
   type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
+import { routineBelongsToBot } from '@shared/routine-bot'
 import {
   BOT_SETTINGS_SECTIONS,
   pickActiveSettingsSection,
@@ -587,7 +588,9 @@ function useBotRoutines(botId: string | undefined, home: string | null) {
   return useMemo(
     () =>
       botId
-        ? Object.values(routinesById).filter((r) => r.botId === botId && routineHost(r.id) === home)
+        ? Object.values(routinesById).filter((r) =>
+            routineBelongsToBot(routineHost(r.id), r.botId, home, botId),
+          )
         : [],
     [routinesById, botId, home],
   )

@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import { resolveRoutineBot } from '@shared/routine-bot'
 import {
   activeRoutineEditingError,
   displayedRoutineFields,
@@ -84,7 +85,7 @@ import {
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
-import { botHost, botKey, errorMessage, hostOfBotKey, routineHost } from '@renderer/lib/host'
+import { botHost, errorMessage, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -118,7 +119,12 @@ import {
   useViewStore,
   type RoutinesSectionView,
 } from '@renderer/stores/view'
-import { useWindowHost, useWindowHostAway, windowHost } from '@renderer/stores/window-host'
+import {
+  useHostAway,
+  useWindowHost,
+  useWindowHostAway,
+  windowHost,
+} from '@renderer/stores/window-host'
 import { duplicateRoutine, openActiveRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { routineExample, type RoutineExampleId } from './examples'
@@ -1232,25 +1238,42 @@ function RoutineFields({
   const { t } = useTranslation('routines')
   const { t: tBots } = useTranslation('bots')
   const projects = useProjectsStore((s) => s.projects)
+  const hostOffline = useHostAway(hostId) !== null
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
-  const botsKnown = useBotsStore((s) => (hostId ?? '') in s.syncedAt)
+  const botsLoaded = useBotsStore((s) => (hostId ?? '') in s.loadedHosts)
+  const botsLoading = useBotsStore((s) => (hostId ?? '') in s.loadingHosts)
+  const botsError = useBotsStore((s) =>
+    hostId === null ? s.error !== null : hostId in s.remoteErrors,
+  )
   useEffect(() => {
+    if (hostOffline) return
     const state = useBotsStore.getState()
-    if ((hostId ?? '') in state.syncedAt) return
+    const hostKey = hostId ?? ''
+    if (hostKey in state.loadedHosts || hostKey in state.loadingHosts) return
     void state.load(hostId)
-  }, [hostId])
+  }, [hostId, hostOffline])
   const hostBots = sortBotsByPriority(botsOn(botsById, botHomes, hostId))
-  const scopedBotId =
-    botId === null ? null : hostOfBotKey(botId) === null ? botKey(hostId, botId) : botId
-  const hasSelectedBot = scopedBotId !== null && hostBots.some((bot) => bot.id === scopedBotId)
+  const resolvedBot = resolveRoutineBot({
+    hostId,
+    botId,
+    byId: botsById,
+    homes: botHomes,
+    botsLoaded,
+    botsLoading,
+    botsError,
+    hostOffline,
+  })
+  const selectedBotValue = resolvedBot.scopedBotId ?? botId
+  const hasSelectedBot =
+    resolvedBot.bot !== null && hostBots.some((bot) => bot.id === resolvedBot.bot!.id)
   const botOptions = [
     { value: '', label: tBots('channels.routineAssignNone') },
-    ...(scopedBotId !== null && !hasSelectedBot
+    ...(selectedBotValue !== null && !hasSelectedBot
       ? [
           {
-            value: scopedBotId,
-            label: botsKnown ? t('row.missingBot') : tBots('work.botFallback'),
+            value: selectedBotValue,
+            label: resolvedBot.missingBot ? t('row.missingBot') : tBots('work.botFallback'),
           },
         ]
       : []),
@@ -1313,14 +1336,14 @@ function RoutineFields({
             />
           </span>
         </Row>
-        {(hostBots.length > 0 || scopedBotId !== null) && (
+        {(hostBots.length > 0 || selectedBotValue !== null) && (
           <Row
             title={tBots('channels.routineAssignTitle')}
             note={tBots('channels.routineAssignHint')}
           >
             <Select
               label={tBots('channels.routineAssignTitle')}
-              value={scopedBotId ?? ''}
+              value={selectedBotValue ?? ''}
               options={botOptions}
               onChange={(value) => onBotId(value ? value : null)}
             />

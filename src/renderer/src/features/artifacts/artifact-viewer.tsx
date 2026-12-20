@@ -1888,7 +1888,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     if (botId === null) return true
     if (botId in s.byId) return true
     const home = hostOfBotKey(botId)
-    return home === null ? !s.loaded : !(home in s.syncedAt)
+    return home === null ? !s.loaded : !(home in s.loadedHosts)
   })
   const backRoutineOk = useRoutinesStore(
     (s) =>
