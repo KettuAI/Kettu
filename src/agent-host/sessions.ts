@@ -45011,7 +45011,9 @@ export class SessionManager {
     options?: { allowRecoverGoneWorktree?: boolean },
   ): void {
     const record = this.recordOf(sessionId)
-    if (this.isArchived(record)) throw new HostError('restricted', t('session.archived'))
+    if (this.isArchived(record)) {
+      throw new HostError('restricted', t('session.archived'), { archived: true })
+    }
     if (this.isProjectArchived(record)) {
       throw new HostError('restricted', t('session.projectArchived'))
     }

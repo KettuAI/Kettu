@@ -14,6 +14,7 @@ import {
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { UserContent } from '@shared/thread'
+import { HostError, notFound } from '../errors'
 import type { BotWorkPermissionSnapshot } from '../sessions'
 import { BotManager, type BotSessionBridge } from './manager'
 
@@ -1627,5 +1628,486 @@ describe('BotManager chats', () => {
       manager.sendChat({ botId: bot.id, chatId: sideChatId, text: 'Failing prompt' }),
     ).rejects.toThrow('send boom')
     expect(h.holdOrder).toEqual([`hold:${sent.sessionId}`, `release:${sent.sessionId}`])
+  })
+
+  it('redirects completion reports from archived or removed sibling chats to the active default chat with a clear note (#7853)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops-fallback',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { maxConcurrent: 4, maxDaily: 50, timeLimitMinutes: 30, maxUnattendedRounds: 2 },
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Main thread' })
+
+    // 1. Pre-check fallback: sibling session is archived in SessionManager before bot.chats syncs.
+    const { chatId: sib1Id } = await manager.newChat(bot.id)
+    const sib1 = await manager.sendChat({
+      botId: bot.id,
+      chatId: sib1Id,
+      text: 'Refactor billing pipeline',
+    })
+    await manager.renameChat(bot.id, sib1Id, 'Billing topic')
+    const work1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Billing refactor',
+      prompt: 'Refactor billing',
+      source: { kind: 'main', sessionId: sib1.sessionId, hostId: null },
+    })
+    // Simulate out-of-band archival in SessionManager before onLocalSessionUpdate updates bot.chats.
+    h.sessions.get(sib1.sessionId)!.archived = true
+    const originalSend = h.bridge.sendMessage
+    h.bridge.sendMessage = vi.fn(async (sessionId, content, options) => {
+      if (h.sessions.get(sessionId)?.archived) {
+        throw new HostError('restricted', 'This session is archived', { archived: true })
+      }
+      return originalSend(sessionId, content, options)
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: work1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work1.id)),
+      ).toBe(true)
+    })
+    const redirected1 = h.sent.find(
+      (m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work1.id),
+    )!
+    expect(redirected1.text).toContain('was archived')
+    expect(redirected1.text).toContain('redirected to the default chat')
+    expect(redirected1.text).toContain('The original chat "Billing topic"')
+    // Pre-check avoided calling sendMessage on the archived sibling session at all.
+    expect(
+      vi
+        .mocked(h.bridge.sendMessage)
+        .mock.calls.some(([sid, , opts]) => sid === sib1.sessionId && opts?.kettu === true),
+    ).toBe(false)
+
+    // 2. Catch fallback (TOCTOU race): sendMessage hits archived error even when pre-check passed.
+    const { chatId: sib2Id } = await manager.newChat(bot.id)
+    const sib2 = await manager.sendChat({
+      botId: bot.id,
+      chatId: sib2Id,
+      text: 'Inspect auth race',
+    })
+    await manager.renameChat(bot.id, sib2Id, 'Auth topic')
+    const work2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Auth race fix',
+      prompt: 'Fix auth race',
+      source: { kind: 'main', sessionId: sib2.sessionId, hostId: null },
+    })
+    // Simulate a TOCTOU race: session appears active to pre-check, then rejects as archived on send.
+    h.bridge.sendMessage = vi.fn(async (sessionId, content, options) => {
+      if (sessionId === sib2.sessionId && options?.kettu) {
+        throw new HostError('restricted', 'This session is archived', { archived: true })
+      }
+      return originalSend(sessionId, content, options)
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: work2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work2.id)),
+      ).toBe(true)
+    })
+    const redirected2 = h.sent.find(
+      (m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work2.id),
+    )!
+    expect(redirected2.text).toContain('was archived')
+    expect(redirected2.text).toContain('redirected to the default chat')
+    expect(redirected2.text).toContain('The original chat "Auth topic"')
+
+    // Fallback consumed only 1 unattended round (not 2), so a second report still delivers under maxUnattendedRounds=2.
+    const work3 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Follow-up check',
+      prompt: 'Check follow-up',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work3.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work3.id)),
+      ).toBe(true)
+    })
+
+    // 3. Removed sibling chat (missing in SessionManager) falls back with a removal note.
+    manager.onMainUserMessage(main.sessionId)
+    const { chatId: sib3Id } = await manager.newChat(bot.id)
+    const sib3 = await manager.sendChat({
+      botId: bot.id,
+      chatId: sib3Id,
+      text: 'Temporary topic',
+    })
+    const work4 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Temp task',
+      prompt: 'Run temp task',
+      source: { kind: 'main', sessionId: sib3.sessionId, hostId: null },
+    })
+    h.sessions.delete(sib3.sessionId)
+    h.bridge.sendMessage = vi.fn(async (sessionId, content, options) => {
+      if (!h.sessions.has(sessionId)) throw notFound('Session not found')
+      return originalSend(sessionId, content, options)
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: work4.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work4.id)),
+      ).toBe(true)
+    })
+    const redirected4 = h.sent.find(
+      (m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work4.id),
+    )!
+    expect(redirected4.text).toContain('was removed')
+    expect(redirected4.text).toContain('redirected to the default chat')
+
+    // 4. Standard archiveChat() before work finishes also annotates the redirected report in default chat.
+    manager.onMainUserMessage(main.sessionId)
+    const { chatId: sib4Id } = await manager.newChat(bot.id)
+    const sib4 = await manager.sendChat({
+      botId: bot.id,
+      chatId: sib4Id,
+      text: 'Release prep',
+    })
+    await manager.renameChat(bot.id, sib4Id, 'Release topic')
+    const work5 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Release check',
+      prompt: 'Verify release',
+      source: { kind: 'main', sessionId: sib4.sessionId, hostId: null },
+    })
+    await manager.archiveChat(bot.id, sib4Id)
+    await manager.onLocalSessionUpdate({
+      sessionId: work5.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work5.id)),
+      ).toBe(true)
+    })
+    const redirected5 = h.sent.find(
+      (m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work5.id),
+    )!
+    expect(redirected5.text).toContain('was archived')
+    expect(redirected5.text).toContain('redirected to the default chat')
+    expect(redirected5.text).toContain('The original chat "Release topic"')
+  })
+
+  it('rolls back unattendedRounds when sibling or fallback report delivery fails (#7853)', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'QuotaBot',
+      handle: 'quota-bot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { maxConcurrent: 4, maxDaily: 50, timeLimitMinutes: 30, maxUnattendedRounds: 1 },
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Main' })
+    const { chatId: sibId } = await manager.newChat(bot.id)
+    const sib = await manager.sendChat({ botId: bot.id, chatId: sibId, text: 'Side topic' })
+
+    const originalSend = h.bridge.sendMessage
+    let failMode: 'none' | 'sib-archived-and-main-fail' | 'sib-transient' | 'sib-archived-no-main' =
+      'sib-archived-and-main-fail'
+    h.bridge.sendMessage = vi.fn(async (sessionId, content, options) => {
+      if (options?.kettu) {
+        if (failMode === 'sib-archived-and-main-fail') {
+          if (sessionId === sib.sessionId) {
+            throw new HostError('restricted', 'This session is archived', { archived: true })
+          }
+          if (sessionId === main.sessionId) {
+            throw new Error('main send temporarily unavailable')
+          }
+        } else if (failMode === 'sib-transient' && sessionId === sib.sessionId) {
+          throw new Error('transient sibling send failure')
+        } else if (failMode === 'sib-archived-no-main' && sessionId === sib.sessionId) {
+          throw new HostError('restricted', 'This session is archived', { archived: true })
+        }
+      }
+      return originalSend(sessionId, content, options)
+    })
+
+    // 1. Sibling hits archived error and fallback to main also fails -> unattendedRounds rolled back to 0.
+    const work1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 1',
+      prompt: 'Run 1',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work1.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        vi
+          .mocked(h.bridge.sendMessage)
+          .mock.calls.some(([sid, , opts]) => sid === main.sessionId && opts?.kettu === true),
+      ).toBe(true)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.sent.filter((m) => m.kettu)).toHaveLength(0)
+
+    // 2. Active sibling hits a non-archive transient error -> does not redirect, rolls back unattendedRounds.
+    failMode = 'sib-transient'
+    const work2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 2',
+      prompt: 'Run 2',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work2.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        vi
+          .mocked(h.bridge.sendMessage)
+          .mock.calls.filter(([sid, , opts]) => sid === sib.sessionId && opts?.kettu === true)
+          .length,
+      ).toBeGreaterThanOrEqual(2)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.sent.filter((m) => m.kettu)).toHaveLength(0)
+
+    // 3. Sibling hits archived error when default main chat is also archived -> no fallback, rolls back unattendedRounds.
+    failMode = 'sib-archived-no-main'
+    h.sessions.get(main.sessionId)!.archived = true
+    const work3 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 3',
+      prompt: 'Run 3',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work3.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(h.sent.filter((m) => m.kettu)).toHaveLength(0)
+
+    // 4. Because all 3 failed deliveries rolled back unattendedRounds, the single allowed round
+    // (maxUnattendedRounds=1) is still intact and delivers cleanly once transport recovers.
+    h.sessions.get(main.sessionId)!.archived = false
+    failMode = 'none'
+    const work4 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 4',
+      prompt: 'Run 4',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work4.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === sib.sessionId && m.text.includes(work4.id)),
+      ).toBe(true)
+    })
+
+    // 5. After that 1 real delivery, maxUnattendedRounds=1 is reached and blocks further reports.
+    const work5 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 5',
+      prompt: 'Run 5',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work5.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(h.sent.some((m) => m.kettu && m.text.includes(work5.id))).toBe(false)
+
+    // 6. A failing sibling report whose await crosses a user reset must not roll back rounds earned after the reset.
+    manager.onMainUserMessage(main.sessionId)
+    let rejectSlowSibling!: (error: Error) => void
+    let slowSiblingStarted!: () => void
+    const slowStartedPromise = new Promise<void>((resolve) => {
+      slowSiblingStarted = resolve
+    })
+    h.bridge.sendMessage = vi.fn(async (sessionId, content, options) => {
+      if (options?.kettu && sessionId === sib.sessionId) {
+        slowSiblingStarted()
+        return new Promise<void>((_, reject) => {
+          rejectSlowSibling = reject
+        })
+      }
+      return originalSend(sessionId, content, options)
+    })
+    const work6 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 6',
+      prompt: 'Run 6',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work6.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await slowStartedPromise
+
+    // User resets unattendedRounds and a fresh main-chat report consumes the 1 allowed round.
+    manager.onMainUserMessage(main.sessionId)
+    const work7 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 7',
+      prompt: 'Run 7',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work7.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await vi.waitFor(() => {
+      expect(
+        h.sent.some((m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work7.id)),
+      ).toBe(true)
+    })
+
+    // Now the stale sibling send fails: rollback must NOT undo work7's round.
+    rejectSlowSibling(new Error('stale sibling failure'))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const work8 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Work 8',
+      prompt: 'Run 8',
+      source: { kind: 'main', sessionId: main.sessionId, hostId: null },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: work8.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(h.sent.some((m) => m.kettu && m.text.includes(work8.id))).toBe(false)
+  })
+
+  it('waits for archived-sibling fallback report delivery before auto-archiving finished Bot work (#7853, #7038)', async () => {
+    const archivedWorkIds: string[] = []
+    const originalArchive = h.bridge.archiveSession
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedWorkIds.push(sessionId)
+      await originalArchive(sessionId)
+    })
+
+    let releaseFallbackSend: (() => void) | null = null
+    let fallbackSendStarted!: () => void
+    const fallbackStartedPromise = new Promise<void>((resolve) => {
+      fallbackSendStarted = resolve
+    })
+    const originalSend = h.bridge.sendMessage
+    const manager = h.makeManager({ autoArchiveFinishedBotWork: true })
+    const bot = await manager.create({
+      name: 'AutoArchiveBot',
+      handle: 'auto-archive-fallback',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const main = await manager.sendMain({ botId: bot.id, text: 'Main' })
+    const { chatId: sibId } = await manager.newChat(bot.id)
+    const sib = await manager.sendChat({ botId: bot.id, chatId: sibId, text: 'Audit branch' })
+
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only audit',
+      prompt: 'Audit repo',
+      source: { kind: 'main', sessionId: sib.sessionId, hostId: null },
+    })
+
+    // Archive sibling session in SessionManager while work is in-flight, and pause fallback send.
+    h.sessions.get(sib.sessionId)!.archived = true
+    h.bridge.sendMessage = vi.fn(async (sessionId, content, options) => {
+      if (sessionId === main.sessionId && options?.kettu) {
+        fallbackSendStarted()
+        await new Promise<void>((resolve) => {
+          releaseFallbackSend = resolve
+        })
+      }
+      return originalSend(sessionId, content, options)
+    })
+
+    await manager.onLocalSessionUpdate({
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnReason: 'end_turn',
+    })
+
+    await fallbackStartedPromise
+    // While fallback delivery to default main chat is still awaiting, work must NOT auto-archive yet.
+    expect(archivedWorkIds).not.toContain(work.sessionId!)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === work.id)?.archivedAt).toBeNull()
+
+    // Release fallback delivery: redirected report lands in main chat, then work auto-archives cleanly.
+    releaseFallbackSend!()
+    await vi.waitFor(() => {
+      expect(archivedWorkIds).toContain(work.sessionId!)
+    })
+    const redirected = h.sent.find(
+      (m) => m.kettu && m.sessionId === main.sessionId && m.text.includes(work.id),
+    )
+    expect(redirected?.text).toContain('was archived')
+    expect(redirected?.text).toContain('redirected to the default chat')
+    expect((await manager.workOf(bot.id)).find((r) => r.id === work.id)?.archivedAt).not.toBeNull()
   })
 })
