@@ -5,9 +5,11 @@ import type { ChildProcess } from 'node:child_process'
 import type { ModelProvider } from '@shared/agent-host'
 import { EventEmitter } from 'node:events'
 import {
+  access,
   appendFile,
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rm,
   stat,
@@ -18,6 +20,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Platform } from '@shared/platform'
 import {
   applyPatches,
   threadEntries,
@@ -38,7 +41,13 @@ import {
 } from '../connection'
 import type { HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { dialogTimeout, PiConnection, promptMessage, turnError } from './connection'
+import {
+  dialogTimeout,
+  PiConnection,
+  promptMessage,
+  turnError,
+  type PiLaunchDeps,
+} from './connection'
 import {
   EXIT_PLAN_TITLE,
   EXIT_PLAN_TOOL,
@@ -57,7 +66,9 @@ import {
   PROVIDERS_VARIABLE,
   SCOPE_VARIABLE,
   SERVERS_VARIABLE,
+  SKILL_ROOTS_FILE_VARIABLE,
 } from './extension'
+import { estimateWindowsCommandLineLength } from './windows-launch'
 import { PiRpc } from './rpc'
 import { PI_SESSION_ALLOW_OPTION_ID } from './policy'
 import { scopeAnswer } from '../routines/scope'
@@ -312,6 +323,9 @@ async function connect(
     script?: (pi: FakePi, index: number) => void
     env?: Record<string, string>
     piPermissionModes?: boolean | (() => boolean)
+    platform?: Platform
+    command?: string
+    launchDeps?: PiLaunchDeps
   } = {},
 ): Promise<Setup> {
   const root = await tempDir()
@@ -321,54 +335,61 @@ async function connect(
   const spawned: FakePi[] = []
   const logs: string[] = []
   const providers: ModelProvider[][] = []
-  const connection = new PiConnection({
-    def: PI,
-    hooks: {
-      traffic: () => {},
-      account: () => {},
-      modelProviders: (listed) => providers.push(listed),
-      ignored: () => {},
-      log: (_level, message) => logs.push(message),
+  const command = options.command ?? '/usr/local/bin/pi'
+  const connection = new PiConnection(
+    {
+      def: PI,
+      hooks: {
+        traffic: () => {},
+        account: () => {},
+        modelProviders: (listed) => providers.push(listed),
+        ignored: () => {},
+        log: (_level, message) => logs.push(message),
+      },
+      spec: {
+        command,
+        args: ['--mode', 'rpc'],
+        env: {},
+        shell: false,
+        display: { command: 'pi', args: ['--mode', 'rpc'], env: {} },
+      },
+      env: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.env },
+      ...(options.platform ? { platform: options.platform } : {}),
+      spawn: (spawnOptions) => {
+        const index = spawned.length
+        const pi = new FakePi(spawnOptions, (fake) => {
+          // As pi does: the session a file or an id names, else one of its own.
+          const { args } = spawnOptions
+          const file = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null
+          const named = args.includes('--session-id')
+            ? args[args.indexOf('--session-id') + 1]!
+            : null
+          const sessionId =
+            named ??
+            (file ? path.basename(file, '.jsonl').split('_').pop()! : `pi-session-${index + 1}`)
+          fake.state = {
+            ...fake.state,
+            sessionId,
+            sessionFile: file ?? path.join(agentDir, 'sessions', 'x', `t_${sessionId}.jsonl`),
+          }
+          options.script?.(fake, index)
+        })
+        spawned.push(pi)
+        return pi as unknown as ChildProcess
+      },
+      cliVersion: options.version === undefined ? '1.5.2' : options.version,
+      kettuDir: path.join(root, 'extensions'),
+      ...(options.piPermissionModes !== undefined
+        ? {
+            piPermissionModes:
+              typeof options.piPermissionModes === 'function'
+                ? options.piPermissionModes
+                : () => options.piPermissionModes === true,
+          }
+        : {}),
     },
-    spec: {
-      command: '/usr/local/bin/pi',
-      args: ['--mode', 'rpc'],
-      env: {},
-      shell: false,
-      display: { command: 'pi', args: ['--mode', 'rpc'], env: {} },
-    },
-    env: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.env },
-    spawn: (spawnOptions) => {
-      const index = spawned.length
-      const pi = new FakePi(spawnOptions, (fake) => {
-        // As pi does: the session a file or an id names, else one of its own.
-        const { args } = spawnOptions
-        const file = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null
-        const named = args.includes('--session-id') ? args[args.indexOf('--session-id') + 1]! : null
-        const sessionId =
-          named ??
-          (file ? path.basename(file, '.jsonl').split('_').pop()! : `pi-session-${index + 1}`)
-        fake.state = {
-          ...fake.state,
-          sessionId,
-          sessionFile: file ?? path.join(agentDir, 'sessions', 'x', `t_${sessionId}.jsonl`),
-        }
-        options.script?.(fake, index)
-      })
-      spawned.push(pi)
-      return pi as unknown as ChildProcess
-    },
-    cliVersion: options.version === undefined ? '1.5.2' : options.version,
-    kettuDir: path.join(root, 'extensions'),
-    ...(options.piPermissionModes !== undefined
-      ? {
-          piPermissionModes:
-            typeof options.piPermissionModes === 'function'
-              ? options.piPermissionModes
-              : () => options.piPermissionModes === true,
-        }
-      : {}),
-  })
+    options.launchDeps,
+  )
   connections.push(connection)
   await connection.initialize()
   return { connection, spawned, agentDir, cwd, logs, providers }
@@ -413,14 +434,155 @@ const KETTU: McpServer = {
 }
 
 describe('starting a session', () => {
-  it('hands pi each skill folder of the session with --skill', async () => {
+  it('hands pi each enabled skill folder via extension manifest without --skill argv bloat (#7456)', async () => {
     const { connection, spawned, cwd } = await connect()
-    await connection.newSession(cwd, { skillRoots: ['/data/skills/a', '/data/skills/b'] })
-    const { args } = spawned[0]!.options
-    expect(args.filter((_, i) => args[i - 1] === '--skill')).toEqual([
-      '/data/skills/a',
-      '/data/skills/b',
+    const enabledSkills = Array.from(
+      { length: 160 },
+      (_, i) =>
+        `C:\\Users\\alice\\AppData\\Roaming\\Kettu\\marketplace\\skills\\local-00000000-0000-0000-0000-${String(i).padStart(12, '0')}-abcdef12`,
+    )
+    const opened = await connection.newSession(cwd, {
+      skillRoots: [...enabledSkills, enabledSkills[0]!],
+    })
+    const { command, args, env } = spawned[0]!.options
+    // Zero --skill flags on argv: total command line stays tiny regardless of skill count.
+    expect(args).not.toContain('--skill')
+    expect(estimateWindowsCommandLineLength(command, args, true)).toBeLessThan(1_000)
+
+    const manifestFile = env[SKILL_ROOTS_FILE_VARIABLE]
+    expect(manifestFile).toBeTruthy()
+    const written = JSON.parse(await readFile(manifestFile!, 'utf8')) as string[]
+    // Delivers every enabled skill folder in order (deduplicated) without widening to a shared parent.
+    expect(written).toEqual(enabledSkills)
+    expect(written).not.toContain('C:\\Users\\alice\\AppData\\Roaming\\Kettu\\marketplace\\skills')
+
+    // Closing the session cleans up the manifest file even if the Pi process never unlinked it.
+    await connection.closeSession(opened.sessionId)
+    let removed = false
+    for (let i = 0; i < 50 && !removed; i++) {
+      removed = await access(manifestFile!).then(
+        () => false,
+        () => true,
+      )
+      if (!removed) await tick()
+    }
+    expect(removed).toBe(true)
+
+    // Hidden side sessions with skills load Kettu's extension solely for the manifest, while
+    // side sessions without skills or custom provider keep omitting `-e`.
+    const sidePlain = await connection.newSession(cwd, { hidden: 'side' })
+    expect(spawned[1]!.options.args).not.toContain('-e')
+    await connection.removeHidden(sidePlain.sessionId, () => {})
+
+    const sideWithSkills = await connection.newSession(cwd, {
+      hidden: 'side',
+      skillRoots: enabledSkills.slice(0, 3),
+    })
+    expect(spawned[2]!.options.args).toContain('-e')
+    expect(spawned[2]!.options.args).not.toContain('--skill')
+    const sideManifest = spawned[2]!.options.env[SKILL_ROOTS_FILE_VARIABLE]
+    expect(JSON.parse(await readFile(sideManifest!, 'utf8'))).toEqual(enabledSkills.slice(0, 3))
+    await connection.removeHidden(sideWithSkills.sessionId, () => {})
+  })
+
+  it('unwraps transparent Windows pi.cmd shims and guards legacy --skill argv length (#7456)', async () => {
+    const piCmd = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\pi.cmd'
+    const piJs =
+      'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js'
+    const nodeExe = 'C:\\Program Files\\nodejs\\node.exe'
+    const npmShim =
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js" %*\r\n'
+    const files = new Map([
+      [piCmd.toLowerCase(), npmShim],
+      [piJs.toLowerCase(), '// cli.js'],
+      [nodeExe.toLowerCase(), 'MZ'],
     ])
+    const shimDeps = {
+      readText: async (file: string) => {
+        const hit = files.get(file.toLowerCase())
+        if (hit === undefined) throw new Error('ENOENT')
+        return hit
+      },
+      isFile: async (file: string) => files.has(file.toLowerCase()),
+      isExecutable: async (file: string) => files.has(file.toLowerCase()),
+    }
+
+    const modern = await connect({
+      version: '1.10.0',
+      platform: 'win32',
+      command: piCmd,
+      env: { PATH: 'C:\\Program Files\\nodejs', USERPROFILE: 'C:\\Users\\alice' },
+      launchDeps: { shimDeps },
+    })
+    await modern.connection.newSession(modern.cwd, {
+      skillRoots: ['C:\\Users\\alice\\skills\\s1', 'C:\\Users\\alice\\skills\\s2'],
+    })
+    expect(modern.spawned[0]!.options.command).toBe(nodeExe)
+    expect(modern.spawned[0]!.options.args[0]).toBe(piJs)
+    expect(modern.spawned[0]!.options.args).not.toContain('--skill')
+
+    // Legacy Pi < 1.0.0 without extension falls back to --skill for small lists,
+    // and fails fast with an actionable error instead of overflowing cmd.exe for huge lists.
+    const legacy = await connect({
+      version: '0.99.2',
+      platform: 'win32',
+      command: piCmd,
+      env: { PATH: 'C:\\Empty', USERPROFILE: 'C:\\Users\\alice' },
+      launchDeps: { shimDeps },
+    })
+    await legacy.connection.newSession(legacy.cwd, {
+      skillRoots: ['/data/skills/a', '/data/skills/b'],
+    })
+    expect(
+      legacy.spawned[0]!.options.args.filter(
+        (_, i) => legacy.spawned[0]!.options.args[i - 1] === '--skill',
+      ),
+    ).toEqual(['/data/skills/a', '/data/skills/b'])
+
+    const tooManySkills = Array.from(
+      { length: 124 },
+      (_, i) =>
+        `C:\\Users\\alice\\AppData\\Roaming\\Kettu\\marketplace\\skills\\local-00000000-0000-0000-0000-${String(i).padStart(12, '0')}-abcdef12`,
+    )
+    await expect(
+      legacy.connection.newSession(legacy.cwd, { skillRoots: tooManySkills }),
+    ).rejects.toThrow(/too long|长度上限/)
+    // Guard fires before spawning a doomed cmd.exe process.
+    expect(legacy.spawned).toHaveLength(1)
+  })
+
+  it('decodes Windows GBK stderr bytes cleanly while leaving valid UTF-8 stderr untouched (#7456)', async () => {
+    const gbkBytes = Buffer.from('c3fcc1eed0d0ccabb3a4a1a30d0a', 'hex')
+    const gbkNoNewline = Buffer.from('c3fcc1eed0d0ccabb3a4a1a3', 'hex')
+    const utf8Bytes = Buffer.from('请配置 API key，或用 OAuth 登录一个模型厂商。\n', 'utf8')
+    let attempt = 0
+    const { connection, cwd } = await connect({
+      platform: 'win32',
+      launchDeps: { windowsStderrEncoding: 'gb18030' },
+      script: (pi) => {
+        attempt++
+        const current = attempt
+        pi.handlers.get_state = () => {
+          if (current === 1) pi.stderr.write(gbkBytes)
+          else if (current === 2) pi.stderr.write(gbkNoNewline)
+          else pi.stderr.write(utf8Bytes)
+          setImmediate(() => pi.exit(1))
+          throw new Error('never sent')
+        }
+        pi.send = () => {}
+      },
+    })
+
+    const err1 = await connection.newSession(cwd).catch((error: unknown) => error)
+    expect((err1 as Error).message).toContain('命令行太长。')
+    expect((err1 as Error).message).not.toContain('\uFFFD')
+
+    const err2 = await connection.newSession(cwd).catch((error: unknown) => error)
+    expect((err2 as Error).message).toContain('命令行太长。')
+    expect((err2 as Error).message).not.toContain('\uFFFD')
+
+    const err3 = await connection.newSession(cwd).catch((error: unknown) => error)
+    expect((err3 as Error).message).toContain('请配置 API key，或用 OAuth 登录一个模型厂商。')
   })
 
   it("keeps a session's file where the user's pi keeps it, whatever the folder's .pi says", async () => {

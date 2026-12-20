@@ -1587,7 +1587,8 @@
     },
     "start": {
       "failed": "Pi exited before it answered",
-      "failedWith": "Pi exited before it answered: {{reason}}"
+      "failedWith": "Pi exited before it answered: {{reason}}",
+      "commandTooLong": "Pi launch command is too long for Windows ({{length}} characters, limit {{limit}}). Disable some skills or update Pi to 1.0.0+ so Kettu can pass skills via its extension."
     },
     "fork": {
       "noReply": "Pi does not have that reply in the session",
