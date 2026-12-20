@@ -155,6 +155,13 @@ interface ReportedClientState {
   os: string | null
 }
 
+interface PendingSignIn {
+  loopback: Loopback
+  url: string | null
+  opening: boolean
+  exchanging: boolean
+}
+
 /** A call that needs the Kettu account found the client signed out, or the service ended it. */
 export class NotSignedIn extends Error {
   constructor() {
@@ -179,13 +186,8 @@ export class Account {
   private refreshProblem: AccountRefreshProblem | null = null
   /** Serializes writes and removals of `account.json` so profile updates never clobber a rotation. */
   private persisting: Promise<void> = Promise.resolve()
-  private signingIn: {
-    loopback: Loopback
-    url: string | null
-    opening: boolean
-    exchanging: boolean
-  } | null = null
-  private startingSignIn = false
+  private signingIn: PendingSignIn | null = null
+  private startingSignIn: { cancelled: boolean } | null = null
   private signedOut: { reason: SignedOutReason | null; failure: SignInFailure | null } = {
     reason: null,
     failure: null,
@@ -433,8 +435,12 @@ export class Account {
       try {
         await this.options.openBrowser(active.url)
       } catch (error) {
-        this.options.log.error('Could not open the browser to sign in', error)
-        if (this.signingIn === active) {
+        if (this.signingIn === active && !active.exchanging && !this.stopped) {
+          if (!this.options.cloud()) {
+            this.cancelSignIn()
+            return this.status()
+          }
+          this.options.log.error('Could not open the browser to sign in', error)
           this.signingIn = null
           active.loopback.close()
           return this.fail('local')
@@ -443,12 +449,16 @@ export class Account {
       } finally {
         active.opening = false
       }
+      if (this.signingIn === active && !active.exchanging && !this.options.cloud()) {
+        this.cancelSignIn()
+      }
       return this.status()
     }
     const pkce = newPkce()
     const state = newState()
     let loopback: Loopback
-    this.startingSignIn = true
+    const starting = { cancelled: false }
+    this.startingSignIn = starting
     try {
       const bindLoopback = this.options.listenLoopback ?? listenLoopback
       loopback = await bindLoopback({
@@ -456,16 +466,25 @@ export class Account {
         timeoutMs: this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS,
       })
     } catch (error) {
-      this.options.log.error('Could not listen for the sign-in to come back', error)
-      return this.fail('local')
-    } finally {
-      this.startingSignIn = false
+      if (this.startingSignIn === starting) this.startingSignIn = null
+      if (!starting.cancelled && !this.stopped && !this.stored && this.options.cloud()) {
+        this.options.log.error('Could not listen for the sign-in to come back', error)
+        return this.fail('local')
+      }
+      return this.status()
     }
-    if (this.stopped || this.stored || !this.options.cloud()) {
+    if (this.startingSignIn === starting) this.startingSignIn = null
+    if (
+      starting.cancelled ||
+      this.signingIn !== null ||
+      this.stopped ||
+      this.stored ||
+      !this.options.cloud()
+    ) {
       loopback.close()
       return this.status()
     }
-    const active = { loopback, url: null as string | null, opening: true, exchanging: false }
+    const active: PendingSignIn = { loopback, url: null, opening: true, exchanging: false }
     this.signingIn = active
     this.signedOut = { reason: null, failure: null }
     this.emit()
@@ -473,16 +492,21 @@ export class Account {
     try {
       info = await this.options.clientInfo()
     } catch (error) {
-      this.options.log.error('Could not gather client info to sign in', error)
       active.opening = false
-      if (this.signingIn === active) {
+      if (this.signingIn === active && !this.stopped) {
+        if (!this.options.cloud()) {
+          this.cancelSignIn()
+          return this.status()
+        }
+        this.options.log.error('Could not gather client info to sign in', error)
         this.signingIn = null
         loopback.close()
         return this.fail('local')
       }
+      loopback.close()
       return this.status()
     }
-    if (this.signingIn !== active || !this.options.cloud()) {
+    if (this.signingIn !== active || this.stopped || !this.options.cloud()) {
       active.opening = false
       if (this.signingIn === active) this.cancelSignIn()
       else loopback.close()
@@ -501,26 +525,38 @@ export class Account {
     try {
       await this.options.openBrowser(url.href)
     } catch (error) {
-      this.options.log.error('Could not open the browser to sign in', error)
-      if (this.signingIn === active) {
+      if (this.signingIn === active && !this.stopped) {
+        if (!this.options.cloud()) {
+          this.cancelSignIn()
+          return this.status()
+        }
+        this.options.log.error('Could not open the browser to sign in', error)
         this.signingIn = null
         loopback.close()
         return this.fail('local')
       }
+      loopback.close()
       return this.status()
     } finally {
       active.opening = false
     }
-    if (this.signingIn !== active) return this.status()
+    if (this.signingIn !== active || this.stopped) {
+      loopback.close()
+      return this.status()
+    }
     if (!this.options.cloud()) {
       this.cancelSignIn()
       return this.status()
     }
-    void loopback.result.then((result) => this.cameBack(loopback, result, pkce.verifier))
+    void loopback.result.then((result) => this.cameBack(active, result, pkce.verifier))
     return this.status()
   }
 
   cancelSignIn(): void {
+    if (this.startingSignIn) {
+      this.startingSignIn.cancelled = true
+      this.startingSignIn = null
+    }
     const active = this.signingIn
     if (!active) return
     this.signingIn = null
@@ -533,7 +569,7 @@ export class Account {
    * Kettu's services off, here alone.
    */
   async signOut(): Promise<AccountStatus> {
-    if (this.signingIn) {
+    if (this.signingIn || this.startingSignIn) {
       this.cancelSignIn()
       return this.status()
     }
@@ -753,78 +789,90 @@ export class Account {
   }
 
   private async cameBack(
-    loopback: Loopback,
+    pending: PendingSignIn,
     result: Awaited<Loopback['result']>,
     verifier: string,
   ): Promise<void> {
+    const { loopback } = pending
     let answered = false
     const answer = (reply: Parameters<Loopback['answer']>[0]): void => {
       answered = true
       loopback.answer(reply)
     }
+    const isCurrent = (): boolean => this.signingIn === pending && !this.stopped
     try {
-      if (this.signingIn?.loopback !== loopback) return
+      if (!isCurrent()) return
       // Kettu's services were turned off while the browser had the sign-in page.
       if (!this.options.cloud()) {
         this.cancelSignIn()
         return
       }
-      this.signingIn.exchanging = true
       switch (result.kind) {
         case 'closed':
+          this.signingIn = null
+          this.emit()
           return
         case 'timeout':
           this.signingIn = null
           this.fail('timeout')
           return
         case 'denied':
-          answer({ location: this.page('/signin/app/?cancelled=1') })
           this.signingIn = null
+          answer({ location: this.page('/signin/app/?cancelled=1') })
           this.emit()
           this.options.bringToFront()
           return
         case 'error':
           // The website hands this back when the user leaves its full-devices step.
           if (result.error === DEVICE_LIMIT) {
-            answer({ location: this.page('/signin/app/?cancelled=1') })
             this.signingIn = null
+            answer({ location: this.page('/signin/app/?cancelled=1') })
             this.fail('device-limit')
             this.options.bringToFront()
             return
           }
           this.options.log.warn(`The sign-in came back with ${result.error}`)
-          answer({ status: 400, text: this.options.failureText() })
           this.signingIn = null
+          answer({ status: 400, text: this.options.failureText() })
           this.fail('service')
           this.options.bringToFront()
           return
         case 'code':
+          pending.exchanging = true
           break
       }
       const { api } = this.options
       let tokens: TokenSet | null = null
+      let committedGeneration: number | null = null
       try {
         tokens = await api.exchangeCode({
           code: result.code,
           redirectUri: loopback.redirectUri,
           verifier,
         })
+        if (!isCurrent() || !this.options.cloud()) throw new SignedOut()
         const me = await api.me(tokens.accessToken)
         // Cancelled while the code was exchanged: the new sign-in is ended at once.
-        if (this.signingIn?.loopback !== loopback) throw new SignedOut()
-        await this.keep(tokens, me)
+        if (!isCurrent() || !this.options.cloud()) throw new SignedOut()
+        committedGeneration = await this.keep(tokens, me, () => isCurrent() && this.options.cloud())
       } catch (error) {
-        if (tokens) void api.revoke(DESKTOP_CLIENT, tokens.refreshToken).catch(() => undefined)
-        if (error instanceof SignedOut) return
+        if (tokens && this.options.cloud()) {
+          void api.revoke(DESKTOP_CLIENT, tokens.refreshToken).catch(() => undefined)
+        }
+        if (!isCurrent()) return
+        if (!this.options.cloud() || error instanceof SignedOut) {
+          this.cancelSignIn()
+          return
+        }
         this.options.log.error('Could not finish signing in', error)
-        answer({ status: 502, text: this.options.failureText() })
         this.signingIn = null
+        answer({ status: 502, text: this.options.failureText() })
         this.fail(signInFailure(error))
         this.options.bringToFront()
         return
       }
       answer({ location: this.page('/signin/app/?done=1') })
-      this.signingIn = null
+      if (this.generation !== committedGeneration || this.stopped) return
       this.loadAvatar(true)
       this.emit()
       if (this.options.deviceName) void this.syncClientName()
@@ -840,26 +888,42 @@ export class Account {
     return `${this.options.api.base}${prefix}${path}`
   }
 
-  private async keep(tokens: TokenSet, me: Me): Promise<void> {
+  private async keep(tokens: TokenSet, me: Me, isActive: () => boolean): Promise<number> {
     const stored: StoredAccount = {
       profile: me.account,
       subscription: me.subscription,
       ...(await sealToken(tokens.refreshToken, this.options.cipher)),
     }
-    await this.enqueuePersist(() => writeAccount(this.options.file, stored))
-    this.generation++
-    this.stored = stored
-    this.lastPersistedToken = stored.token
-    this.limits = { plan: me.plan, usage: me.usage, points: me.points }
-    this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
-    this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-    if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
-    this.avatarLoading = null
-    this.avatarFailed = null
-    this.lastCheckFailed = false
-    this.refreshProblem = null
-    this.resetRefreshCooldown()
-    this.resetClientNameSync()
+    if (!isActive()) throw new SignedOut()
+    const generation = await this.enqueuePersist(async () => {
+      if (!isActive()) return null
+      await writeAccount(this.options.file, stored)
+      if (!isActive()) {
+        if (!this.stored) {
+          await removeAccount(this.options.file).catch((error: unknown) =>
+            this.options.log.error(`Could not remove ${this.options.file}`, error),
+          )
+        }
+        return null
+      }
+      this.generation++
+      this.stored = stored
+      this.lastPersistedToken = stored.token
+      this.limits = { plan: me.plan, usage: me.usage, points: me.points }
+      this.relayGroupsCache = parseAccountRelayGroups(me.relayGroups) ?? null
+      this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+      if (this.avatar?.url !== stored.profile.avatarUrl) this.avatar = null
+      this.avatarLoading = null
+      this.avatarFailed = null
+      this.lastCheckFailed = false
+      this.refreshProblem = null
+      this.resetRefreshCooldown()
+      this.resetClientNameSync()
+      this.signingIn = null
+      return this.generation
+    })
+    if (generation === null) throw new SignedOut()
+    return generation
   }
 
   /** The account as the service has it now, kept when it changed. */
