@@ -2,16 +2,34 @@
 // range when the floating popover dismisses on outside click.
 
 import { create } from 'zustand'
+import { resolveRootFileRef, type ResolvedRootFileRef } from '@renderer/features/files/multi-root'
 
 export interface FileReviewItem {
   id: string
   projectPath: string
+  /** Attached workspace root folder when the file lives outside `projectPath`. */
+  root?: string
+  /** Path relative to `root ?? projectPath` (never a NUL-encoded tab id). */
   path: string
   startLine: number
   endLine: number
   text: string
   comment: string
   createdAt: number
+}
+
+/** Resolves a review item to its clean root, relative path, tab id, and user-visible display path. */
+export function resolveFileReviewTarget(
+  item: Pick<FileReviewItem, 'projectPath' | 'path' | 'root'>,
+): ResolvedRootFileRef {
+  return resolveRootFileRef(item.projectPath, item.path, item.root)
+}
+
+/** Returns the Files workspace tab id matching `item` (`path` for primary, `root\0path` for attached). */
+export function fileReviewTabId(
+  item: Pick<FileReviewItem, 'projectPath' | 'path' | 'root'>,
+): string {
+  return resolveFileReviewTarget(item).tabId
 }
 
 interface FileReviewsStore {
@@ -53,15 +71,22 @@ export function addFileReview(
   panel: string,
   item: Omit<FileReviewItem, 'id' | 'createdAt'>,
 ): FileReviewItem {
+  const target = resolveFileReviewTarget(item)
   const created: FileReviewItem = {
-    ...item,
+    projectPath: target.projectPath,
+    ...(target.root && { root: target.root }),
+    path: target.path,
+    startLine: item.startLine,
+    endLine: item.endLine,
+    text: item.text,
+    comment: item.comment,
     id: crypto.randomUUID(),
     createdAt: Date.now(),
   }
   useFileReviewsStore.setState((s) => {
     const list = [...(s.byPanel[panel] ?? []), created]
     const drafts = { ...s.drafts }
-    delete drafts[reviewDraftKey(panel, item.path, item.startLine, item.endLine)]
+    delete drafts[reviewDraftKey(panel, target.tabId, item.startLine, item.endLine)]
     return {
       byPanel: { ...s.byPanel, [panel]: list },
       drafts,

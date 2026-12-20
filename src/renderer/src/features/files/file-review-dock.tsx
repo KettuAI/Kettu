@@ -15,17 +15,21 @@ import { errorMessage } from '@renderer/lib/host'
 import {
   clearFileReviews,
   editFileReview,
+  fileReviewTabId,
   hoverFileReview,
   removeFileReview,
   useFileReviews,
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
-import { openFile } from '@renderer/stores/files'
 import { addComment } from '@renderer/stores/reply-comments'
 import { panelSession } from '@renderer/stores/view'
-import { formatFileReviewsPrompt, lineRef } from './file-quote'
+import { formatFileReviewsPrompt } from './file-quote'
+import {
+  jumpToFileReview,
+  reviewDockRowLabels,
+  reviewItemToDraftComment,
+} from './file-review-actions'
 import { quoteInComposer } from './mention-lines'
-import { nameOf } from './paths'
 
 interface FileReviewDockProps {
   panel: string
@@ -45,26 +49,12 @@ export function FileReviewDock({ panel, projectPath }: FileReviewDockProps) {
 
   if (reviews.length === 0) return null
 
-  const fileCount = new Set(reviews.map((item) => item.path)).size
+  const fileCount = new Set(reviews.map((item) => fileReviewTabId(item))).size
 
   const putInComposer = () => {
     if (sessionId) {
       for (const item of reviews) {
-        addComment(sessionId, {
-          id: item.id,
-          entryId: `file:${item.path}`,
-          passage: lineRef(item.path, [item.startLine, item.endLine]),
-          start: item.startLine,
-          end: item.endLine,
-          comment: item.comment,
-          file: {
-            projectPath: item.projectPath,
-            path: item.path,
-            startLine: item.startLine,
-            endLine: item.endLine,
-            text: item.text,
-          },
-        })
+        addComment(sessionId, reviewItemToDraftComment(item))
       }
       clearFileReviews(panel)
       toast(t('files:review.movedToComposer', { count: reviews.length }))
@@ -113,7 +103,7 @@ export function FileReviewDock({ panel, projectPath }: FileReviewDockProps) {
               panel={panel}
               item={item}
               number={index + 1}
-              onJump={() => openFile(item.projectPath, item.path, item.startLine)}
+              onJump={() => jumpToFileReview(item)}
             />
           ))}
         </ol>
@@ -170,7 +160,7 @@ function ReviewDockRow({
 }) {
   const { t } = useTranslation('files')
   const [editing, setEditing] = useState<string | null>(null)
-  const refLabel = lineRef(nameOf(item.path), [item.startLine, item.endLine])
+  const { label: refLabel, title: refTitle } = reviewDockRowLabels(item)
 
   const commit = () => {
     const trimmed = editing?.trim()
@@ -197,12 +187,7 @@ function ReviewDockRow({
         {number}
       </span>
       <div className="min-w-0 flex-1">
-        <button
-          type="button"
-          className="kp-review-dock__ref"
-          title={lineRef(item.path, [item.startLine, item.endLine])}
-          onClick={onJump}
-        >
+        <button type="button" className="kp-review-dock__ref" title={refTitle} onClick={onJump}>
           {refLabel}
         </button>
         {editing === null ? (

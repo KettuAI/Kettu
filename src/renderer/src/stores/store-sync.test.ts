@@ -16745,4 +16745,366 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('multi-root pending file review jump and formatting (#7266)', () => {
+    function makeMultiRootSession(
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: '/project',
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    it('reopens a closed attached-folder file under its originating root at the reviewed line (Windows and POSIX)', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const fileReviewsMod = await import('./file-reviews')
+      const multiRootMod = await import('../features/files/multi-root')
+      const reviewActionsMod = await import('../features/files/file-review-actions')
+
+      const cases = [
+        {
+          label: 'Windows multi-root',
+          mainRoot: 'C:\\workspace\\project-a',
+          attachedRoot: 'C:\\workspace\\folder-b',
+          attachedFolderName: 'folder-b',
+          relPath: 'src/deep/x.ts',
+          panel: 's-win-7266',
+        },
+        {
+          label: 'POSIX multi-root',
+          mainRoot: '/workspace/project-a',
+          attachedRoot: '/workspace/folder-b',
+          attachedFolderName: 'folder-b',
+          relPath: 'src/deep/x.ts',
+          panel: 's-posix-7266',
+        },
+      ]
+
+      for (const tc of cases) {
+        const readRequests: Array<{ projectPath: string; path: string }> = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'files.read') {
+            const req = params as { projectPath: string; path: string }
+            readRequests.push({ projectPath: req.projectPath, path: req.path })
+            if (req.path.includes('\0') || req.projectPath.includes('\0')) {
+              return Promise.reject(
+                Object.assign(new Error('Path contains NUL byte'), { code: 'invalid_params' }),
+              )
+            }
+            return Promise.resolve(
+              makeTextContent(req.path, 'const line1 = 1\nconst line2 = 2\n', 'v1'),
+            )
+          }
+          return Promise.resolve(undefined)
+        })
+
+        sessionsMod.useSessionsStore
+          .getState()
+          .setAll([makeMultiRootSession(tc.panel, { projectPath: tc.mainRoot })])
+        viewMod.openSession(tc.panel, tc.mainRoot)
+        filesMod.notePanel(tc.panel, tc.mainRoot)
+
+        // 1. Open B/src/deep/x.ts from the attached root.
+        filesMod.openFile(tc.mainRoot, tc.relPath, null, {
+          preview: true,
+          fromPanel: true,
+          root: tc.attachedRoot,
+        })
+        await flushMicrotasks()
+
+        const expectedTabId = multiRootMod.rootFileTabId(tc.mainRoot, tc.attachedRoot, tc.relPath)
+        expect(expectedTabId).toBe(`${tc.attachedRoot}\0${tc.relPath}`)
+        expect(readRequests).toEqual([{ projectPath: tc.attachedRoot, path: tc.relPath }])
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toEqual([
+          expect.objectContaining({
+            path: expectedTabId,
+            root: tc.attachedRoot,
+            relativePath: tc.relPath,
+            error: null,
+          }),
+        ])
+
+        // 2. Add an inline review on line 2; verify stored review keeps clean path + root.
+        const review = fileReviewsMod.addFileReview(tc.panel, {
+          projectPath: tc.mainRoot,
+          root: tc.attachedRoot,
+          path: tc.relPath,
+          startLine: 2,
+          endLine: 2,
+          text: 'const line2 = 2',
+          comment: `Review on ${tc.label}`,
+        })
+        expect(review.projectPath).toBe(tc.mainRoot)
+        expect(review.root).toBe(tc.attachedRoot)
+        expect(review.path).toBe(tc.relPath)
+        expect(review.path).not.toContain('\0')
+        expect(fileReviewsMod.fileReviewTabId(review)).toBe(expectedTabId)
+
+        const rowLabels = reviewActionsMod.reviewDockRowLabels(review)
+        expect(rowLabels.label).toBe('x.ts#L2')
+        expect(rowLabels.title).toBe(`${tc.attachedFolderName}/${tc.relPath}#L2`)
+        expect(rowLabels.label).not.toContain('\0')
+        expect(rowLabels.title).not.toContain('\0')
+
+        // 3. Close the file tab (no other panel holds it -> OpenFile state is released).
+        filesMod.closeFileTab(tc.panel, tc.mainRoot, expectedTabId)
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toBeUndefined()
+        expect(viewMod.fileDocsOf(viewMod.useViewStore.getState(), tc.panel)).toEqual([])
+
+        // 4. Click the pending review jump -> must reopen B/src/deep/x.ts under root B at line 2.
+        readRequests.length = 0
+        reviewActionsMod.jumpToFileReview(review)
+        await flushMicrotasks()
+
+        expect(readRequests).toEqual([{ projectPath: tc.attachedRoot, path: tc.relPath }])
+        const reopenedTabs = viewMod.fileDocsOf(viewMod.useViewStore.getState(), tc.panel)
+        expect(reopenedTabs).toEqual([
+          expect.objectContaining({
+            kind: 'file',
+            id: expectedTabId,
+            root: tc.attachedRoot,
+            filePath: tc.relPath,
+          }),
+        ])
+        expect(viewMod.useViewStore.getState().sideFile[tc.panel]).toBe(`file:${expectedTabId}`)
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toEqual([
+          expect.objectContaining({
+            path: expectedTabId,
+            root: tc.attachedRoot,
+            relativePath: tc.relPath,
+            line: 2,
+            error: null,
+            content: expect.objectContaining({
+              kind: 'text',
+              text: 'const line1 = 1\nconst line2 = 2\n',
+            }),
+          }),
+        ])
+
+        // 5. Defense in depth: closing again and calling openFile directly with a NUL-encoded
+        // tab id (without options.root) also decodes and reads under root B at line 2.
+        filesMod.closeFileTab(tc.panel, tc.mainRoot, expectedTabId)
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toBeUndefined()
+
+        readRequests.length = 0
+        filesMod.openFile(tc.mainRoot, expectedTabId, 2)
+        await flushMicrotasks()
+
+        expect(readRequests).toEqual([{ projectPath: tc.attachedRoot, path: tc.relPath }])
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toEqual([
+          expect.objectContaining({
+            path: expectedTabId,
+            root: tc.attachedRoot,
+            relativePath: tc.relPath,
+            line: 2,
+            error: null,
+          }),
+        ])
+
+        fileReviewsMod.clearFileReviews(tc.panel)
+      }
+    })
+
+    it('isolates same-path files across main and attached roots, keeps drafts separate, and never leaks NUL into prompts or composer drafts', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const fileReviewsMod = await import('./file-reviews')
+      const multiRootMod = await import('../features/files/multi-root')
+      const reviewActionsMod = await import('../features/files/file-review-actions')
+      const fileQuoteMod = await import('../features/files/file-quote')
+      const replyQuoteMod = await import('../features/session/entries/reply-quote')
+      const draftsMod = await import('../features/session/composer/drafts')
+
+      const mainRoot = 'C:\\workspace\\project-a'
+      const attachedRoot = 'C:\\workspace\\folder-b'
+      const panel = 's-multi-both-7266'
+      const readRequests: Array<{ projectPath: string; path: string }> = []
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'files.read') {
+          const req = params as { projectPath: string; path: string }
+          readRequests.push({ projectPath: req.projectPath, path: req.path })
+          if (req.path.includes('\0')) {
+            return Promise.reject(
+              Object.assign(new Error('Path contains NUL byte'), { code: 'invalid_params' }),
+            )
+          }
+          return Promise.resolve(makeTextContent(req.path, 'line1\nline2\n', 'v1'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeMultiRootSession(panel, { projectPath: mainRoot })])
+      viewMod.openSession(panel, mainRoot)
+      filesMod.notePanel(panel, mainRoot)
+
+      const attachedTabId = multiRootMod.rootFileTabId(mainRoot, attachedRoot, 'src/deep/x.ts')
+      const attachedRootLevelTabId = multiRootMod.rootFileTabId(mainRoot, attachedRoot, 'x.ts')
+
+      // Unfinished drafts on the same relative path under main vs attached roots stay isolated.
+      fileReviewsMod.setReviewDraft(panel, 'src/deep/x.ts', 2, 2, 'main draft')
+      fileReviewsMod.setReviewDraft(panel, attachedTabId, 2, 2, 'attached draft')
+
+      // Even if a caller passes a legacy NUL-encoded tab id to addFileReview, it normalizes cleanly
+      // and clears only the attached file's draft without touching main's draft.
+      const attachedReview = fileReviewsMod.addFileReview(panel, {
+        projectPath: mainRoot,
+        path: attachedTabId,
+        startLine: 2,
+        endLine: 2,
+        text: 'const b = 2',
+        comment: 'Fix attached file',
+      })
+      expect(attachedReview.root).toBe(attachedRoot)
+      expect(attachedReview.path).toBe('src/deep/x.ts')
+      expect(fileReviewsMod.getReviewDraft(panel, attachedTabId, 2, 2)).toBe('')
+      expect(fileReviewsMod.getReviewDraft(panel, 'src/deep/x.ts', 2, 2)).toBe('main draft')
+
+      const mainReview = fileReviewsMod.addFileReview(panel, {
+        projectPath: mainRoot,
+        path: 'src/deep/x.ts',
+        startLine: 2,
+        endLine: 2,
+        text: 'const a = 2',
+        comment: 'Fix main file',
+      })
+      expect(mainReview.root).toBeUndefined()
+      expect(mainReview.path).toBe('src/deep/x.ts')
+      expect(fileReviewsMod.getReviewDraft(panel, 'src/deep/x.ts', 2, 2)).toBe('')
+
+      // Root-level file inside a Windows attached folder never leaks drive letter or NUL in labels.
+      const rootLevelReview = fileReviewsMod.addFileReview(panel, {
+        projectPath: mainRoot,
+        path: attachedRootLevelTabId,
+        startLine: 1,
+        endLine: 1,
+        text: 'export const root = true',
+        comment: 'Check root-level file',
+      })
+      const rootLevelLabels = reviewActionsMod.reviewDockRowLabels(rootLevelReview)
+      expect(rootLevelLabels.label).toBe('x.ts#L1')
+      expect(rootLevelLabels.title).toBe('folder-b/x.ts#L1')
+      expect(rootLevelLabels.label).not.toContain('\0')
+      expect(rootLevelLabels.title).not.toContain('\0')
+
+      // Distinct file count distinguishes main/src/deep/x.ts, attached/src/deep/x.ts, attached/x.ts.
+      const uniqueFiles = new Set(
+        fileReviewsMod.reviewsOf(panel).map((item) => fileReviewsMod.fileReviewTabId(item)),
+      )
+      expect(uniqueFiles.size).toBe(3)
+
+      // Jumping to main review reads under mainRoot; jumping to attached review reads under attachedRoot.
+      reviewActionsMod.jumpToFileReview(mainReview)
+      reviewActionsMod.jumpToFileReview(attachedReview)
+      await flushMicrotasks()
+      expect(readRequests).toEqual([
+        { projectPath: mainRoot, path: 'src/deep/x.ts' },
+        { projectPath: attachedRoot, path: 'src/deep/x.ts' },
+      ])
+
+      // Formatted review prompt keeps clean user-visible paths and never emits NUL separators.
+      const prompt = fileQuoteMod.formatFileReviewsPrompt([attachedReview, mainReview])
+      expect(prompt).not.toContain('\0')
+      expect(prompt).toContain('`folder-b/src/deep/x.ts#L2`\n```ts startLine=2')
+      expect(prompt).toContain('`src/deep/x.ts#L2`\n```ts startLine=2')
+
+      // Even legacy NUL-encoded payloads passed directly to formatFileReviewsPrompt stay clean.
+      const legacyPrompt = fileQuoteMod.formatFileReviewsPrompt([
+        {
+          projectPath: mainRoot,
+          path: attachedTabId,
+          startLine: 2,
+          endLine: 2,
+          text: 'const b = 2',
+          comment: 'Legacy payload',
+        },
+      ])
+      expect(legacyPrompt).not.toContain('\0')
+      expect(legacyPrompt).toContain('`folder-b/src/deep/x.ts#L2`\n```ts startLine=2')
+
+      // Moving reviews into the session composer preserves root + clean path across draft storage,
+      // message formatting, and reopening after closing the tab.
+      const draftComment = reviewActionsMod.reviewItemToDraftComment(attachedReview)
+      expect(draftComment.passage).toBe('folder-b/src/deep/x.ts#L2')
+      expect(draftComment.passage).not.toContain('\0')
+      expect(draftComment.file).toEqual({
+        projectPath: mainRoot,
+        root: attachedRoot,
+        path: 'src/deep/x.ts',
+        startLine: 2,
+        endLine: 2,
+        text: 'const b = 2',
+      })
+
+      const parsedDraft = draftsMod.parseDraft(
+        JSON.stringify({ text: '', attachments: [], comments: [draftComment] }),
+      )
+      expect(parsedDraft.comments).toHaveLength(1)
+      expect(parsedDraft.comments[0]!.file).toEqual(draftComment.file)
+
+      const composerText = replyQuoteMod.commentsMessage(parsedDraft.comments, 'Please update')
+      expect(composerText).not.toContain('\0')
+      expect(composerText).toContain('`folder-b/src/deep/x.ts#L2`\n```ts startLine=2')
+
+      // Close the attached tab and reopen via the persisted composer comment's resolved target.
+      filesMod.closeFileTab(panel, mainRoot, attachedTabId)
+      readRequests.length = 0
+      const resolvedFromDraft = fileReviewsMod.resolveFileReviewTarget(
+        parsedDraft.comments[0]!.file!,
+      )
+      filesMod.openFile(
+        resolvedFromDraft.projectPath,
+        resolvedFromDraft.path,
+        parsedDraft.comments[0]!.file!.startLine,
+        resolvedFromDraft.root ? { root: resolvedFromDraft.root } : undefined,
+      )
+      await flushMicrotasks()
+      expect(readRequests).toEqual([{ projectPath: attachedRoot, path: 'src/deep/x.ts' }])
+
+      // Malformed NUL strings are not silently decoded as valid multi-root tab ids.
+      expect(multiRootMod.parseRootFileTabId(mainRoot, '\0src/x.ts')).toEqual({
+        root: mainRoot,
+        path: '\0src/x.ts',
+        isExternal: false,
+      })
+      expect(multiRootMod.parseRootFileTabId(mainRoot, `${attachedRoot}\0`)).toEqual({
+        root: mainRoot,
+        path: `${attachedRoot}\0`,
+        isExternal: false,
+      })
+      expect(multiRootMod.parseRootFileTabId(mainRoot, `${attachedRoot}\0a\0b`)).toEqual({
+        root: mainRoot,
+        path: `${attachedRoot}\0a\0b`,
+        isExternal: false,
+      })
+    })
+  })
 })

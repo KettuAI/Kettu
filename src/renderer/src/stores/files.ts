@@ -23,7 +23,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
 import { collectKnownFolders, insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
-import { parseRootFileTabId, rootFileTabId } from '@renderer/features/files/multi-root'
+import { resolveRootFileRef } from '@renderer/features/files/multi-root'
 import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
@@ -1429,27 +1429,36 @@ export function openFile(
     sessionId?: string
   } = {},
 ): void {
+  const resolved = !options.agent ? resolveRootFileRef(projectPath, path, options.root) : null
+  const resolvedPath = resolved ? resolved.path : path
+  const externalRoot = resolved?.root
   const botId = activeBotPageId(useViewStore.getState().main)
   if (botId) {
-    openFileOnBotPage(botId, projectPath, path, line, options, panelProjects)
+    openFileOnBotPage(
+      botId,
+      projectPath,
+      resolvedPath,
+      line,
+      externalRoot ? { ...options, root: externalRoot } : options,
+      panelProjects,
+    )
     return
   }
   const panel = panelIn(projectPath, options.fromPanel === true)
   if (!panel) return
   notePanel(panel, projectPath)
-  const { agent, root, sessionId, preview, fromPanel } = options
+  const { agent, sessionId, preview, fromPanel } = options
   const place: OpenDocOptions = {
     ...(preview !== undefined && { preview }),
     ...(fromPanel !== undefined && { fromPanel }),
   }
-  const externalRoot = root && root !== projectPath ? root : undefined
-  const id = externalRoot ? rootFileTabId(projectPath, externalRoot, path) : path
+  const id = resolved ? resolved.tabId : path
   const replaced = openFileTab(
     panel,
     {
       kind: 'file',
       id,
-      ...(externalRoot && { root: externalRoot, filePath: path }),
+      ...(externalRoot && { root: externalRoot, filePath: resolvedPath }),
       ...(agent && { agent }),
     },
     place,
@@ -1459,6 +1468,7 @@ export function openFile(
     update(projectPath, id, (file) => ({
       line,
       jump: line === null ? file.jump : file.jump + 1,
+      ...(externalRoot && !file.root && { root: externalRoot, relativePath: resolvedPath }),
       ...(sessionId && { sessionId }),
     }))
   } else {
@@ -1466,7 +1476,7 @@ export function openFile(
       ...filesOf(projectPath),
       {
         ...fresh(id, line, null),
-        ...(externalRoot && { root: externalRoot, relativePath: path }),
+        ...(externalRoot && { root: externalRoot, relativePath: resolvedPath }),
         ...(sessionId && { sessionId }),
         ...(agent && { agent }),
       },
@@ -1510,15 +1520,14 @@ export function revealFolder(
 export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: 'file' }>): void {
   const file = findFile(projectPath, tab.id)
   if (!file) {
-    const parsed = !tab.agent && !tab.root ? parseRootFileTabId(projectPath, tab.id) : null
-    const externalRoot =
-      tab.root && tab.root !== projectPath ? tab.root : parsed?.isExternal ? parsed.root : undefined
-    const relPath = tab.filePath ?? (externalRoot ? parsed?.path : undefined)
+    const resolved = !tab.agent
+      ? resolveRootFileRef(projectPath, tab.filePath ?? tab.id, tab.root)
+      : null
     setFiles(projectPath, [
       ...filesOf(projectPath),
       {
         ...fresh(tab.id, null, null),
-        ...(externalRoot && relPath && { root: externalRoot, relativePath: relPath }),
+        ...(resolved?.root && { root: resolved.root, relativePath: resolved.path }),
         ...(tab.agent && { agent: tab.agent }),
       },
     ])
