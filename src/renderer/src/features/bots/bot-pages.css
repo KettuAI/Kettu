@@ -4275,9 +4275,13 @@ button.kbs-crumb:hover {
     background-color var(--duration-xs) ease,
     color var(--duration-xs) ease;
 }
-.kbp-mem-source__link:hover {
+.kbp-mem-source__link:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+.kbp-mem-source__link:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 .kbp-mem-more {
   display: flex;

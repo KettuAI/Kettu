@@ -8,7 +8,7 @@ const BOT_HOST_PREFIX = 'kettu-host:'
 const BOT_STATUS_PRIORITY = { needs_you: 0, running: 1, idle: 2, paused: 3 } as const
 
 /** Extracts the embedded remote host ID from a renderer-scoped Bot ID, or null for bare local IDs. */
-function hostOfScopedBotId(scopedId: string): string | null {
+export function hostOfScopedBotId(scopedId: string): string | null {
   if (!scopedId.startsWith(BOT_HOST_PREFIX)) return null
   const sep = scopedId.indexOf(':', BOT_HOST_PREFIX.length)
   if (sep <= BOT_HOST_PREFIX.length || sep + 1 >= scopedId.length) return null
@@ -19,7 +19,7 @@ function resolveBotHome(
   botId: string,
   homes: Readonly<Record<string, string | null>>,
 ): string | null {
-  return Object.hasOwn(homes, botId) ? (homes[botId] ?? null) : hostOfScopedBotId(botId)
+  return hostOfScopedBotId(botId) ?? (Object.hasOwn(homes, botId) ? (homes[botId] ?? null) : null)
 }
 
 /** Strips any `kettu-host:<hostId>:` scope prefix from a Bot key. */

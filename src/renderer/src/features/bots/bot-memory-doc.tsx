@@ -25,6 +25,7 @@ import {
   shouldHydrateBotMemory,
   validateBotMemoryDraft,
 } from '@shared/bot-memory-draft'
+import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
 import { defaultBotMemoryDocMode, type BotMemoryDocViewMode } from '@shared/bot-open-targets'
 import { botChatOfSession, botChats, botRequestChatSession, type BotView } from '@shared/bots'
 import {
@@ -65,7 +66,6 @@ import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import {
   backendDisplayName,
   backendDotTone,
-  buildResetLayerProviderChange,
   openExternalMemoryUrl,
   openMemoryBackendPlugin,
   openMemoryPluginsInMarketplace,
@@ -73,11 +73,12 @@ import {
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { host, hostAt } from '@renderer/lib/host'
+import { hostAt } from '@renderer/lib/host'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { isMod, modLabel } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBackLayer } from '@renderer/stores/back-layers'
@@ -93,6 +94,7 @@ import {
 import { openBotManage, openSession } from '@renderer/stores/view'
 import { refreshBotMemoryOverview, useBotMemoryStore } from './bot-memory-store'
 import { openBotChat } from './open-bot-chat'
+import { readBotMemoryAccess, useBotMemoryAccess } from './use-bot-memory-access'
 
 function formatMemoryMarkdown(entry: { title: string; description: string; body: string }): string {
   return [`# ${entry.title}`, entry.description, entry.body].filter(Boolean).join('\n\n')
@@ -102,9 +104,19 @@ function formatMemoryMarkdown(entry: { title: string; description: string; body:
  * Centered 720px document memory reader/editor for creating, viewing, editing, copying, and
  * deleting Bot memory entries across built-in and pluggable external backends.
  */
-export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMemoryDocTarget }) {
+export function BotMemoryDocPage({
+  bot,
+  target,
+  offlineHost = null,
+}: {
+  bot: BotView
+  target: BotMemoryDocTarget
+  offlineHost?: string | null
+}) {
   const { t } = useTranslation(['bots', 'settings', 'common'])
-  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryAccess = useBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+  const home = memoryAccess.homeHostId
+  const { canAccessHost, canMutateHost } = memoryAccess
   const memoryChanges = useMemoryChanges(home)
   const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const hostOverview = useBotMemoryStore((s) => s.overviewByHost[home ?? ''])
@@ -121,9 +133,18 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     backends,
     t('settings:memory.providers.builtinOption'),
   )
+  const offlineTitle = offlineHost
+    ? t('state.offlineTitle', { host: offlineHost })
+    : t('profile.offline')
+  const offlineBody = offlineHost
+    ? t('state.offlineBody', { host: offlineHost, name: bot.name })
+    : t('manage.homeOffline')
 
   const scope = useMemo<MemoryScope>(() => ({ layer: 'bot', botId: bot.id }), [bot.id])
   const targetEntryId = target.mode === 'edit' ? target.entryId : null
+  const cachedEntry = useBotMemoryStore((s) =>
+    targetEntryId ? (s.entries[bot.id]?.find((item) => item.id === targetEntryId) ?? null) : null,
+  )
   const [entryState, setEntryState] = useState<{
     key: string
     entry: MemoryEntry | null
@@ -159,14 +180,18 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
   }, [])
 
   useEffect(() => {
+    if (!canAccessHost) return
     void refreshBotMemoryOverview(home).catch(() => {})
-  }, [home, memoryChanges])
+  }, [canAccessHost, home, memoryChanges])
 
   const entryKey = targetEntryId ? `${bot.id}:${targetEntryId}` : null
   useEffect(() => {
     if (!targetEntryId || !entryKey || (isExternal && !isReady)) return
+    if (!canAccessHost) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
     let stale = false
-    host('memory.get', { scope, id: targetEntryId })
+    hostAt(liveAccess.homeHostId, 'memory.get', { scope, id: targetEntryId })
       .then((found) => {
         if (stale) return
         setEntryState({ key: entryKey, entry: found })
@@ -197,18 +222,33 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     return () => {
       stale = true
     }
-  }, [scope, home, memoryChanges, targetEntryId, entryKey, isExternal, isReady])
+  }, [
+    bot.id,
+    canAccessHost,
+    scope,
+    home,
+    memoryChanges,
+    offlineHost,
+    targetEntryId,
+    entryKey,
+    isExternal,
+    isReady,
+  ])
 
-  const loadedEntry = entryKey !== null && entryState?.key === entryKey
-  const entry = loadedEntry ? entryState.entry : null
+  const fetchedEntry = entryKey !== null && entryState?.key === entryKey
+  const loadedEntry = fetchedEntry || (!canAccessHost && cachedEntry !== null)
+  const entry = fetchedEntry ? entryState.entry : !canAccessHost ? cachedEntry : null
 
-  const canWrite = isReady && caps.write
-  const canUpdate = isReady && caps.update
-  const canDelete = Boolean(entry && isReady && caps.delete && !entry.readOnly)
+  const canWrite = canMutateHost && isReady && caps.write
+  const canUpdate = canMutateHost && isReady && caps.update
+  const canDelete = Boolean(entry && canMutateHost && isReady && caps.delete && !entry.readOnly)
   const isReadOnly = target.mode === 'edit' ? Boolean(entry?.readOnly) || !canUpdate : !canWrite
   const hasExternalUrl = isValidExternalMemoryUrl(entry?.externalUrl)
   const degraded = isExternal && !isReady
-  const loadingEntry = isBotMemoryLoading({ mode: target.mode, loadedEntry, degraded })
+  const offlineUnavailable =
+    !canAccessHost && !degraded && ((target.mode === 'edit' && !entry) || target.mode === 'create')
+  const loadingEntry =
+    !offlineUnavailable && isBotMemoryLoading({ mode: target.mode, loadedEntry, degraded })
 
   const goBack = useCallback(
     (force = false) => {
@@ -297,6 +337,8 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
       // Never submit an edit before the existing memory entry has finished loading.
       if (target.mode === 'edit' && (!loadedEntry || !entry)) return false
       if (submittingRef.current || !ready || busy) return false
+      const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+      if (!liveAccess.canMutateHost) return false
       submittingRef.current = true
       setBusy(true)
       setError(null)
@@ -310,11 +352,18 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
       }
       const wasExisting = activeEntryId !== null
       try {
-        const saved = await host('memory.save', {
-          scope,
-          id: activeEntryId,
-          draft: savedSnapshot,
-        })
+        const result = await guardBotMemoryMutation(liveAccess, (hostId) =>
+          hostAt(hostId, 'memory.save', {
+            scope,
+            id: activeEntryId,
+            draft: savedSnapshot,
+          }),
+        )
+        if (!result.executed) {
+          if (mountedRef.current) setBusy(false)
+          return false
+        }
+        const saved = result.value
         const savedBaseline: MemoryEntry = {
           ...saved,
           title: trimmedTitle,
@@ -337,7 +386,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
         }
         await useBotsStore
           .getState()
-          .load(home)
+          .load(liveAccess.homeHostId)
           .catch(() => {})
         if (!mountedRef.current) return false
         // Compare the live draft to the saved snapshot so edits typed during save are never lost.
@@ -371,15 +420,16 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     [
       activeEntryId,
       body,
+      bot.id,
       busy,
       degraded,
       description,
       entry,
       entryKey,
       goBack,
-      home,
       isReadOnly,
       loadedEntry,
+      offlineHost,
       ready,
       scope,
       t,
@@ -392,9 +442,9 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     try {
       await navigator.clipboard.writeText(
         formatMemoryMarkdown({
-          title: title.trim() || entry?.title || '',
-          description: description.trim(),
-          body: body.trim(),
+          title: (isReadOnly ? (entry?.title ?? title) : title).trim() || entry?.title || '',
+          description: (isReadOnly ? (entry?.description ?? description) : description).trim(),
+          body: (isReadOnly ? (entry?.body ?? body) : body).trim(),
         }),
       )
       setCopied(true)
@@ -408,12 +458,20 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
 
   const confirmDelete = async () => {
     if (!entry || !canDelete || busy) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canMutateHost) return
     setBusy(true)
     try {
-      await host('memory.remove', { scope, id: entry.id })
+      const result = await guardBotMemoryMutation(liveAccess, (hostId) =>
+        hostAt(hostId, 'memory.remove', { scope, id: entry.id }),
+      )
+      if (!result.executed) {
+        setBusy(false)
+        return
+      }
       await useBotsStore
         .getState()
-        .load(home)
+        .load(liveAccess.homeHostId)
         .catch(() => {})
       toast(t('memory.removed'))
       setRemoving(false)
@@ -426,15 +484,19 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
 
   const switchBotLayerToBuiltin = async () => {
     if (resetting) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canMutateHost) return
     setResetting(true)
     try {
-      await enqueueMemoryProvidersChange(home, {
-        targets: ['layer:bot'],
-        fallbackBase: providers,
-        plan: (base) => buildResetLayerProviderChange(base, 'bot', backends),
-        submit: (update) => hostAt(home, 'memory.setProviders', update),
+      const result = await switchBotLayerToBuiltinOnHost({
+        access: liveAccess,
+        providers,
+        backends,
+        enqueueChange: enqueueMemoryProvidersChange,
+        setProviders: (hostId, update) => hostAt(hostId, 'memory.setProviders', update),
+        refreshOverview: refreshBotMemoryOverview,
       })
-      await refreshBotMemoryOverview(home)
+      if (!result.executed) return
       toast(
         t('settings:memory.degraded.switchedBuiltinToast', {
           layer: t('settings:memory.providers.layerShort.bot'),
@@ -454,9 +516,9 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     sourceSessionId ? s.byId[sourceSessionId] : undefined,
   )
   useEffect(() => {
-    if (!sourceSessionId || sourceSummary) return
+    if (!canAccessHost || !sourceSessionId || sourceSummary) return
     void hydrateSessionSummary(sourceSessionId, home)
-  }, [sourceSessionId, sourceSummary, home])
+  }, [canAccessHost, sourceSessionId, sourceSummary, home])
   const sourceLabel = useMemo(() => {
     if (!sourceSessionId) return null
     const chats = botChats(bot)
@@ -491,16 +553,31 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
   }
 
   const openProviderSource = () => {
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
     if (botStatus.state === 'missing') {
-      openHostSettingsRow(home, 'memory', null, 'providers')
+      openHostSettingsRow(liveAccess.homeHostId, 'memory', null, 'providers')
     } else {
-      openMemoryBackendPlugin(botStatus.backendId, home, {
+      openMemoryBackendPlugin(botStatus.backendId, liveAccess.homeHostId, {
         setup: botStatus.state === 'needs_setup',
       })
     }
   }
 
-  const missing = !degraded && target.mode === 'edit' && loadedEntry && !entry
+  const openDegradedPluginAction = () => {
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
+    if (botStatus.state === 'missing') {
+      openMemoryPluginsInMarketplace(liveAccess.homeHostId)
+    } else {
+      openMemoryBackendPlugin(botStatus.backendId, liveAccess.homeHostId, {
+        setup: botStatus.state === 'needs_setup',
+      })
+    }
+  }
+
+  const missing =
+    !degraded && !offlineUnavailable && target.mode === 'edit' && loadedEntry && !entry
   const byUser = !entry || (entry.source.agentId === null && entry.source.sessionId === null)
   const writer =
     entry && entry.source.agentId !== null
@@ -664,17 +741,13 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
             {botStatus.state === 'error' && botStatus.error && (
               <span className="kbp-empty-card__detail">{botStatus.error}</span>
             )}
+            {!canMutateHost && <span className="kbp-empty-card__detail">{offlineTitle}</span>}
             <div className="kbp-empty-card__acts">
               <Button
                 type="button"
                 size="sm"
-                onClick={() =>
-                  botStatus.state === 'missing'
-                    ? openMemoryPluginsInMarketplace(home)
-                    : openMemoryBackendPlugin(botStatus.backendId, home, {
-                        setup: botStatus.state === 'needs_setup',
-                      })
-                }
+                disabled={!canAccessHost}
+                onClick={openDegradedPluginAction}
               >
                 {botStatus.state === 'missing'
                   ? t('settings:memory.providers.browsePlugins')
@@ -684,12 +757,18 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={resetting}
+                disabled={resetting || !canMutateHost}
                 onClick={() => void switchBotLayerToBuiltin()}
               >
                 {t('settings:memory.degraded.switchToBuiltin')}
               </Button>
             </div>
+          </div>
+        ) : offlineUnavailable ? (
+          <div className="kbp-empty-card" role="status">
+            <Glyph icon={Alert02Icon} size={18} className="kbp-empty-card__muted" />
+            <b>{offlineTitle}</b>
+            <span>{offlineBody}</span>
           </div>
         ) : missing ? (
           <div className="kbp-none">{t('memory.gone')}</div>
@@ -710,8 +789,15 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
               {isExternal && (
                 <Badge
                   variant="outline"
-                  className="max-w-55 cursor-pointer gap-1.25 font-medium text-secondary hover:border-strong hover:bg-hover hover:text-primary"
-                  render={<button type="button" onClick={openProviderSource} />}
+                  className={cn(
+                    'max-w-55 gap-1.25 font-medium text-secondary',
+                    canAccessHost
+                      ? 'cursor-pointer hover:border-strong hover:bg-hover hover:text-primary'
+                      : 'cursor-not-allowed opacity-60',
+                  )}
+                  render={
+                    <button type="button" disabled={!canAccessHost} onClick={openProviderSource} />
+                  }
                 >
                   <span
                     className="ks-dot"
@@ -755,8 +841,15 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
               {isExternal && (
                 <Badge
                   variant="outline"
-                  className="max-w-55 cursor-pointer gap-1.25 font-medium text-secondary hover:border-strong hover:bg-hover hover:text-primary"
-                  render={<button type="button" onClick={openProviderSource} />}
+                  className={cn(
+                    'max-w-55 gap-1.25 font-medium text-secondary',
+                    canAccessHost
+                      ? 'cursor-pointer hover:border-strong hover:bg-hover hover:text-primary'
+                      : 'cursor-not-allowed opacity-60',
+                  )}
+                  render={
+                    <button type="button" disabled={!canAccessHost} onClick={openProviderSource} />
+                  }
                 >
                   <span
                     className="ks-dot"
@@ -776,7 +869,7 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
             {isReadOnly ? (
               <>
                 <h1 className="kbmd-ro-title">{entry?.title ?? title}</h1>
-                {(entry?.description || description) && (
+                {(entry?.description ?? description) && (
                   <p className="kbmd-ro-summary">{entry?.description ?? description}</p>
                 )}
               </>
@@ -904,9 +997,9 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
               </div>
             ) : (
               <div className="kbmd-preview" data-selectable="">
-                {body.trim() ? (
+                {(isReadOnly ? (entry?.body ?? body) : body).trim() ? (
                   <Markdown
-                    markdown={body}
+                    markdown={isReadOnly ? (entry?.body ?? body) : body}
                     className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
                   />
                 ) : (

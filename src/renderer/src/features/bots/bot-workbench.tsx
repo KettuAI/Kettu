@@ -33,6 +33,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { highestGrantLevel } from '@shared/bot-grants'
+import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
   BOT_WORKING_STATUSES,
@@ -296,7 +297,15 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     return status !== 'running' && status !== 'awaiting_permission'
   })
   const sessionsLoaded = useSessionsStore((s) => s.loaded)
-  const homeHostId = useBotsStore((s) => s.homes?.[botId] ?? null) ?? botHost(botId) ?? backupHostId
+  const mappedHome = useBotsStore((s) =>
+    s.homes && Object.hasOwn(s.homes, botId) ? (s.homes[botId] ?? null) : undefined,
+  )
+  const homeHostId =
+    resolveBotHomeHostId({
+      botId,
+      homes: mappedHome === undefined ? undefined : { [botId]: mappedHome },
+      learnedHostId: botHost(botId),
+    }) ?? backupHostId
   const home = useOtherHost(homeHostId)
   const offline = Boolean(home && isAway(home.connection)) || Boolean(!liveBot && backupBot)
   const localName = useLocalHostLabel(t('thisComputer'))
@@ -727,7 +736,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     content = (
       <div className="ks-session relative flex h-full min-h-0 flex-col">
         {topBar}
-        <BotMemoryDocPage key={docKey} bot={bot} target={memoryDoc} />
+        <BotMemoryDocPage
+          key={docKey}
+          bot={bot}
+          target={memoryDoc}
+          offlineHost={offline ? hostName : null}
+        />
       </div>
     )
   } else if (settingsPage) {
