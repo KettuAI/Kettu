@@ -20,6 +20,8 @@ import { catalogServer, REGISTRY_URL, type Listing } from './registry'
 const SEARCH_MS = 5 * 60_000
 const SEARCHES = 50
 const SEARCH_LIMIT = 30
+// The official MCP Registry rejects search queries shorter than 3 characters with HTTP 422.
+const REGISTRY_SEARCH_MIN = 3
 const TIMEOUT_MS = 15_000
 const ENTRY_BYTES = 1024 * 1024
 const SEARCH_BYTES = 4 * 1024 * 1024
@@ -73,11 +75,13 @@ export const LISTINGS: Readonly<Record<string, Listing>> = {
     official: true,
     brand: 'kling',
     title: 'Kling AI',
+    keywords: ['可灵', 'keling'],
   },
   'io.github.klingai-dev/kling-ai-cn': {
     official: true,
     brand: 'kling',
     title: 'Kling AI (China)',
+    keywords: ['可灵', 'keling', 'china', 'cn'],
   },
 }
 
@@ -164,17 +168,26 @@ export interface CatalogFile {
   version: 1
   fetchedAt: number | null
   entries: Record<string, unknown>
+  /** Unique curated section ids present when `entries` was fetched. */
+  ids?: string[]
 }
 
 export function parseCatalogFile(data: Record<string, unknown>): CatalogFile | string {
-  const { fetchedAt, entries } = data
+  const { fetchedAt, entries, ids } = data
   if (fetchedAt !== null && (typeof fetchedAt !== 'number' || !Number.isFinite(fetchedAt))) {
     return 'fetchedAt is not a time'
   }
   if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
     return 'entries is not an object'
   }
-  return { version: 1, fetchedAt, entries: entries as Record<string, unknown> }
+  const parsedIds =
+    Array.isArray(ids) && ids.every((id): id is string => typeof id === 'string') ? ids : undefined
+  return {
+    version: 1,
+    fetchedAt,
+    entries: entries as Record<string, unknown>,
+    ...(parsedIds ? { ids: parsedIds } : {}),
+  }
 }
 
 export function catalogFile(userDataPath: string, log: LogFn): JsonFile<CatalogFile> {
@@ -216,6 +229,31 @@ async function cappedJson(response: Response, limit: number): Promise<unknown> {
   } catch {
     throw new RegistryError({ key: 'marketCatalog.notJson' })
   }
+}
+
+function curatedIds(): string[] {
+  return [...new Set(SECTIONS.flatMap((section) => section.ids))]
+}
+
+/** Whether the current curated sections contain server ids missing from the cached snapshot. */
+function hasMissingCuratedIds(kept: CatalogFile): boolean {
+  const known = kept.ids ? new Set(kept.ids) : null
+  return curatedIds().some((id) => (known ? !known.has(id) : !Object.hasOwn(kept.entries, id)))
+}
+
+function matchesAny(parts: readonly (string | undefined)[], key: string): boolean {
+  return parts.some((part) => part !== undefined && part.toLowerCase().includes(key))
+}
+
+function matchesCuratedServer(server: CatalogServer, key: string): boolean {
+  return matchesAny(
+    [server.id, server.title, server.publisher, server.description, ...(server.keywords ?? [])],
+    key,
+  )
+}
+
+function matchesCuratedMetadata(id: string, listing: Listing, key: string): boolean {
+  return matchesAny([id, listing.title, listing.description, ...(listing.keywords ?? [])], key)
 }
 
 /** Builds the sections from the entries the registry gave for the listed names. */
@@ -261,7 +299,10 @@ export class MarketCatalogService {
    */
   async catalog(refresh = false, cached = false): Promise<MarketCatalog> {
     const kept = await this.load()
-    const old = kept.fetchedAt === null || this.now() - kept.fetchedAt >= MARKET_KEPT_MS.catalog
+    const old =
+      kept.fetchedAt === null ||
+      this.now() - kept.fetchedAt >= MARKET_KEPT_MS.catalog ||
+      hasMissingCuratedIds(kept)
     if (!refresh && kept.fetchedAt !== null && (!old || cached)) {
       const sections = catalogSections(kept.entries)
       return { sections, fetchedAt: kept.fetchedAt, error: null, ...(cached && { stale: old }) }
@@ -272,38 +313,68 @@ export class MarketCatalogService {
 
   /**
    * The registry's runnable servers whose name has `query` in it, after the listed servers the
-   * day's copy has that match it by name or title, which the registry's alphabetical page of
-   * results may not reach.
+   * day's copy has that match it by name, title, description, or aliases, which the registry's
+   * alphabetical page of results may not reach.
    */
   async search(query: string): Promise<MarketSearch> {
-    const key = query.toLowerCase()
+    const trimmed = query.trim()
+    const key = trimmed.toLowerCase()
+    if (!key) return { query, items: [], error: null }
     const hit = this.searches.get(key)
     if (hit && this.now() - hit.at < SEARCH_MS) return hit.result
     const kept = await this.load()
-    const listed = Object.keys(LISTINGS).flatMap((id) => {
-      if (!Object.hasOwn(kept.entries, id)) return []
-      const server = catalogServer(kept.entries[id], LISTINGS[id])
-      const matches =
-        server?.id.toLowerCase().includes(key) || server?.title.toLowerCase().includes(key)
-      return server && matches ? [server] : []
-    })
-    let found: CatalogServer[]
-    try {
-      const params = new URLSearchParams({
-        search: query,
-        version: 'latest',
-        limit: String(SEARCH_LIMIT),
-      })
-      const answer = await this.get(`${REGISTRY_URL}/servers?${params}`, SEARCH_BYTES)
-      const servers = isRecord(answer) && Array.isArray(answer.servers) ? answer.servers : []
-      found = servers.flatMap((entry: unknown) => {
-        const id = isRecord(entry) && isRecord(entry.server) ? entry.server.name : undefined
-        const listing =
-          typeof id === 'string' && Object.hasOwn(LISTINGS, id) ? LISTINGS[id] : undefined
-        return catalogServer(entry, listing) ?? []
-      })
-    } catch (error) {
-      return { query, items: listed, error: (error as Error).message }
+    const listed: CatalogServer[] = []
+    const missing: string[] = []
+    for (const id of Object.keys(LISTINGS)) {
+      const listing = LISTINGS[id]!
+      if (Object.hasOwn(kept.entries, id)) {
+        const server = catalogServer(kept.entries[id], listing)
+        if (server && matchesCuratedServer(server, key)) listed.push(server)
+      } else if (matchesCuratedMetadata(id, listing, key)) {
+        missing.push(id)
+      }
+    }
+    let missingFailed = false
+    if (missing.length > 0) {
+      const fetched = await Promise.all(
+        missing.map(async (id) => {
+          try {
+            const entry = await this.get(
+              `${REGISTRY_URL}/servers/${encodeURIComponent(id)}/versions/latest`,
+              ENTRY_BYTES,
+            )
+            if (entry === null) return null
+            const server = catalogServer(entry, LISTINGS[id])
+            return server?.id === id ? server : null
+          } catch {
+            missingFailed = true
+            return null
+          }
+        }),
+      )
+      for (const server of fetched) {
+        if (server) listed.push(server)
+      }
+    }
+    let found: CatalogServer[] = []
+    if (trimmed.length >= REGISTRY_SEARCH_MIN) {
+      try {
+        const params = new URLSearchParams({
+          search: trimmed,
+          version: 'latest',
+          limit: String(SEARCH_LIMIT),
+        })
+        const answer = await this.get(`${REGISTRY_URL}/servers?${params}`, SEARCH_BYTES)
+        const servers = isRecord(answer) && Array.isArray(answer.servers) ? answer.servers : []
+        found = servers.flatMap((entry: unknown) => {
+          const id = isRecord(entry) && isRecord(entry.server) ? entry.server.name : undefined
+          const listing =
+            typeof id === 'string' && Object.hasOwn(LISTINGS, id) ? LISTINGS[id] : undefined
+          return catalogServer(entry, listing) ?? []
+        })
+      } catch (error) {
+        return { query, items: listed, error: (error as Error).message }
+      }
     }
     const shown = new Set(listed.map((server) => server.id))
     const rest = found.filter((server) => !shown.has(server.id))
@@ -312,9 +383,11 @@ export class MarketCatalogService {
       (a, b) => Number(Object.hasOwn(LISTINGS, b.id)) - Number(Object.hasOwn(LISTINGS, a.id)),
     )
     const result: MarketSearch = { query, items: [...listed, ...rest], error: null }
-    this.searches.delete(key)
-    this.searches.set(key, { at: this.now(), result })
-    if (this.searches.size > SEARCHES) this.searches.delete(this.searches.keys().next().value!)
+    if (!missingFailed) {
+      this.searches.delete(key)
+      this.searches.set(key, { at: this.now(), result })
+      if (this.searches.size > SEARCHES) this.searches.delete(this.searches.keys().next().value!)
+    }
     return result
   }
 
@@ -343,7 +416,7 @@ export class MarketCatalogService {
    */
   private async read(): Promise<MarketCatalog> {
     const kept = await this.load()
-    const ids = [...new Set(SECTIONS.flatMap((section) => section.ids))]
+    const ids = curatedIds()
     const entries: Record<string, unknown> = {}
     const failures: unknown[] = []
     let next = 0
@@ -369,7 +442,8 @@ export class MarketCatalogService {
       return { sections: catalogSections(entries), fetchedAt: kept.fetchedAt, error }
     }
     const fetchedAt = this.now()
-    this.kept = { version: 1, fetchedAt, entries }
+    this.kept = { version: 1, fetchedAt, entries, ids }
+    this.searches.clear()
     this.options.file.save(this.kept)
     return { sections: catalogSections(entries), fetchedAt, error: null }
   }
