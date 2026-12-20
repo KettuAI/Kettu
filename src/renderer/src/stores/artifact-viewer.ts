@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { normalizeArtifactVersionPatch, type ArtifactCompareState } from '@shared/artifact-compare'
 
 /** What the viewer lets the user do with the content: look, pin comments, or change it. */
 export type ViewerMode = 'view' | 'comment' | 'edit'
@@ -33,8 +34,10 @@ export interface ViewerState {
   /** The left card as the user left it; null follows the width tier. */
   left: boolean | null
   right: RightCard | null
-  /** An earlier version on screen, from the history; null for the latest. */
+  /** An earlier version on screen, from the history or compare toggle; null for the latest. */
   version: number | null
+  /** Explicit before-and-after comparison state, non-null only while comparing via the toggle. */
+  compare: ArtifactCompareState | null
   /** A canvas document's canvas on screen, or null for its first. */
   page: string | null
   /** The frame opened at reading size, by its id; for a canvas of one file, its page index. */
@@ -53,6 +56,7 @@ export const VIEWER_DEFAULTS: ViewerState = {
   left: null,
   right: null,
   version: null,
+  compare: null,
   page: null,
   opened: null,
   file: null,
@@ -82,7 +86,9 @@ export function setViewerState(
 ): void {
   useArtifactViewerStore.setState((s) => {
     const was = s.byId[id] ?? VIEWER_DEFAULTS
-    const next = { ...was, ...(typeof patch === 'function' ? patch(was) : patch) }
+    const partial = typeof patch === 'function' ? patch(was) : patch
+    const normalized = normalizeArtifactVersionPatch(was, partial)
+    const next: ViewerState = { ...was, ...partial, ...normalized }
     const same = (Object.keys(next) as Array<keyof ViewerState>).every((k) => next[k] === was[k])
     return same ? s : { byId: { ...s.byId, [id]: next } }
   })
