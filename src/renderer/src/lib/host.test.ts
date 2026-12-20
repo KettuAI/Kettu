@@ -8,6 +8,7 @@ import {
 } from '@shared/bot-routine-workspace'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
+import { resolveRoutineBot, routineBotHostsToLoad } from '@shared/routine-bot'
 import {
   agentInboxHost,
   artifactHost,
@@ -1852,6 +1853,8 @@ describe('synced Bots sharing botId across hosts', () => {
       homes: {},
       requestsById: {},
       syncedAt: {},
+      loadedHosts: {},
+      loadingHosts: {},
       memoryProposals: {},
       channels: [],
       remoteChannels: {},
@@ -2043,6 +2046,7 @@ describe('synced Bots sharing botId across hosts', () => {
       expect(state.byId[sharedId]?.name).toBe('Local Dev')
       expect(state.remoteChannels[HOST_B]).toBeUndefined()
       expect(state.syncedAt[HOST_B]).toBeUndefined()
+      expect(state.loadedHosts[HOST_B]).toBeUndefined()
     } finally {
       followBotHosts(() => true)
       forgetBotHost(sharedId, null)
@@ -2053,6 +2057,8 @@ describe('synced Bots sharing botId across hosts', () => {
         homes: {},
         requestsById: {},
         syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
         memoryProposals: {},
         channels: [],
         remoteChannels: {},
@@ -3515,5 +3521,183 @@ describe('cross-host manual delegation routing and summary normalization (#7686)
     expect(res.summary.projectOwner).toBe(onHost(HOST_B, '/target/app'))
     expect(upserted).toEqual([res.summary])
     forgetSessionHost('sess-del-b')
+  })
+})
+
+describe('remote routine Bot resolution with host qualification and store sync (#7376)', () => {
+  it('keeps remote routine Bot loading until bots.list arrives even if bot.request touched syncedAt, then resolves strictly per host', () => {
+    const sharedRawBotId = 'bot-shared-7376'
+    const remoteOnlyRawBotId = 'bot-wsl-only-7376'
+    const localOnlyRawBotId = 'bot-local-only-7376'
+    const remoteRoutineId = 'r-wsl-7376-1'
+    const missingRemoteRoutineId = 'r-wsl-7376-2'
+    const localRoutineId = 'r-local-7376-1'
+
+    useBotsStore.setState({
+      byId: {},
+      homes: {},
+      requestsById: {},
+      syncedAt: {},
+      loadedHosts: {},
+      loadingHosts: {},
+      memoryProposals: {},
+      channels: [],
+      remoteChannels: {},
+      channelGrace: {},
+      pendingMain: {},
+      pendingChat: {},
+      emptyStart: {},
+      chatShown: {},
+      loaded: false,
+      error: null,
+      remoteErrors: {},
+    })
+    followBotHosts(() => true)
+
+    try {
+      // Local computer has both sharedRawBotId and localOnlyRawBotId.
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [
+            makeBotView({ id: sharedRawBotId, name: 'Local Shared', handle: 'local-shared' }),
+            makeBotView({ id: localOnlyRawBotId, name: 'Local Only', handle: 'local-only' }),
+          ],
+          requests: [],
+          channels: [],
+        },
+        null,
+      )
+      learnRoutineHost(localRoutineId, null)
+
+      // Remote host sends its routines list before its bots.list finishes.
+      const qualifiedList = fromHost(HOST_B, 'routines.list', {
+        routines: [
+          { id: remoteRoutineId, botId: remoteOnlyRawBotId, projectPath: '/srv/app' },
+          { id: missingRemoteRoutineId, botId: localOnlyRawBotId, projectPath: '/srv/app' },
+        ],
+      }) as { routines: Array<{ id: string; botId: string }> }
+      for (const r of qualifiedList.routines) learnRoutineHost(r.id, HOST_B)
+
+      const wslRoutine = qualifiedList.routines[0]!
+      const missingRoutine = qualifiedList.routines[1]!
+      expect(wslRoutine.botId).toBe(botKey(HOST_B, remoteOnlyRawBotId))
+      expect(routineHost(wslRoutine.id)).toBe(HOST_B)
+
+      // Simulate a bot_main session learning sharedRawBotId on HOST_B and a bot.request event
+      // arriving BEFORE bots.list completes: syncedAt[HOST_B] is set, but loadedHosts[HOST_B] must stay unset.
+      learnBotHost(botKey(HOST_B, sharedRawBotId), HOST_B)
+      useBotsStore
+        .getState()
+        .receiveRequest(
+          makeBotRequest({ id: 'req-early-7376', botId: sharedRawBotId, title: 'Early work' }),
+          HOST_B,
+        )
+
+      let state = useBotsStore.getState()
+      expect(HOST_B in state.syncedAt).toBe(true)
+      expect(HOST_B in state.loadedHosts).toBe(false)
+
+      // Before HOST_B's bots.list finishes, RoutinesPage must still request HOST_B's Bot list
+      // and must NOT show "Removed Bot" for the remote routine.
+      expect(
+        routineBotHostsToLoad({
+          windowHostId: undefined,
+          windowHostAway: false,
+          routines: [wslRoutine, missingRoutine],
+          hostOfRoutine: routineHost,
+          loadedHosts: state.loadedHosts,
+          loadingHosts: state.loadingHosts,
+        }),
+      ).toEqual([HOST_B])
+
+      expect(
+        resolveRoutineBot({
+          hostId: routineHost(wslRoutine.id),
+          botId: wslRoutine.botId,
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_B in state.loadedHosts,
+          botsLoading: HOST_B in state.loadingHosts,
+          botsError: HOST_B in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', bot: null, missingBot: false })
+
+      // Once HOST_B's bots.list arrives, wslRoutine resolves its remote Bot while missingRoutine
+      // (whose raw botId only exists locally) is flagged missing without matching the local Bot.
+      useBotsStore.getState().receiveBotList(
+        {
+          bots: [
+            makeBotView({ id: sharedRawBotId, name: 'Remote Shared', handle: 'remote-shared' }),
+            makeBotView({ id: remoteOnlyRawBotId, name: 'WSL Bot', handle: 'wsl-bot' }),
+          ],
+          requests: [],
+          channels: [],
+        },
+        HOST_B,
+      )
+      state = useBotsStore.getState()
+      expect(HOST_B in state.loadedHosts).toBe(true)
+
+      const resolvedRemote = resolveRoutineBot({
+        hostId: routineHost(wslRoutine.id),
+        botId: wslRoutine.botId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: HOST_B in state.loadedHosts,
+      })
+      expect(resolvedRemote.status).toBe('resolved')
+      expect(resolvedRemote.missingBot).toBe(false)
+      expect(resolvedRemote.bot?.name).toBe('WSL Bot')
+      expect(resolvedRemote.bot?.id).toBe(botKey(HOST_B, remoteOnlyRawBotId))
+
+      const resolvedMissing = resolveRoutineBot({
+        hostId: routineHost(missingRoutine.id),
+        botId: missingRoutine.botId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: HOST_B in state.loadedHosts,
+      })
+      expect(resolvedMissing).toEqual({
+        status: 'missing',
+        bot: null,
+        scopedBotId: botKey(HOST_B, localOnlyRawBotId),
+        missingBot: true,
+      })
+
+      const resolvedLocal = resolveRoutineBot({
+        hostId: routineHost(localRoutineId),
+        botId: sharedRawBotId,
+        byId: state.byId,
+        homes: state.homes,
+        botsLoaded: '' in state.loadedHosts,
+      })
+      expect(resolvedLocal.status).toBe('resolved')
+      expect(resolvedLocal.bot?.name).toBe('Local Shared')
+      expect(resolvedLocal.missingBot).toBe(false)
+    } finally {
+      followBotHosts(() => true)
+      forgetBotHost(sharedRawBotId, null)
+      forgetBotHost(localOnlyRawBotId, null)
+      forgetHostSessions(HOST_B)
+      useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
+        memoryProposals: {},
+        channels: [],
+        remoteChannels: {},
+        channelGrace: {},
+        pendingMain: {},
+        pendingChat: {},
+        emptyStart: {},
+        chatShown: {},
+        loaded: false,
+        error: null,
+        remoteErrors: {},
+      })
+    }
   })
 })
