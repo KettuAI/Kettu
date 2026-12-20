@@ -730,6 +730,7 @@ export class DaemonUpdater implements AdminUpdates {
   private status: UpdateStatus
   private verified: StagedRelease | null = null
   private checkInFlight: Promise<UpdateStatus> | null = null
+  private activeCheck: AbortController | null = null
   private downloadToken = 0
   private activeDownload: AbortController | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -749,7 +750,6 @@ export class DaemonUpdater implements AdminUpdates {
   private stagedChannel: UpdateChannel | null = null
   private channelGeneration = 0
   private activeCheckGeneration: number | null = null
-  private activeCheckChannel: UpdateChannel | null = null
   private stopped = false
 
   constructor(private readonly deps: DaemonUpdaterDeps) {
@@ -837,8 +837,8 @@ export class DaemonUpdater implements AdminUpdates {
 
   /**
    * Synchronizes update channel changes from daemon settings: broadcasts the updated status to
-   * connected clients, triggers an immediate background check when switching `stable -> beta`, and
-   * discards uninstalled beta update state when switching `beta -> stable`.
+   * connected clients, aborts any superseded check/download and checks immediately on
+   * `stable -> beta`, and discards pending beta or superseded in-flight state on `beta -> stable`.
    */
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     if (this.stopped || !changed.has('updates')) return
@@ -848,20 +848,24 @@ export class DaemonUpdater implements AdminUpdates {
     this.lastChannel = nextChannel
     this.channelGeneration++
     if (!this.supported) return
-    // Opting into beta checks immediately; returning to stable never downgrades, but discards any
-    // pending beta update so a stable daemon never advertises or stages a beta release.
+    // Opting into beta checks immediately after aborting any superseded stable check/download;
+    // returning to stable never downgrades, but discards any pending beta update or superseded
+    // in-flight check/download so a channel switch never strands the updater in a busy phase.
     if (prevChannel === 'stable' && nextChannel === 'beta') {
-      if (this.checkInFlight) {
-        this.setStatus({ ...this.status })
-        const pending = this.checkInFlight
-        void pending.finally(() => {
-          if (!this.stopped && this.channel() === 'beta' && !this.isBusyPhase(this.status.phase)) {
-            void this.check().catch(() => {})
-          }
-        })
+      if (this.hasSupersededInFlightCheckOrDownload()) {
+        const gen = this.channelGeneration
+        this.resetPreInstallState()
+        if (!this.stopped && this.channelGeneration === gen && this.channel() === 'beta') {
+          void this.check().catch(() => {})
+        }
         return
       }
       if (!this.isBusyPhase(this.status.phase)) {
+        this.status = {
+          ...this.status,
+          requestId: null,
+          initiator: null,
+        }
         void this.check().catch(() => {})
         return
       }
@@ -874,29 +878,51 @@ export class DaemonUpdater implements AdminUpdates {
     this.setStatus({ ...this.status })
   }
 
-  /** Whether switching `beta -> stable` has an uninstalled beta update or in-flight beta check to discard. */
+  /**
+   * Whether an active check or download is in flight whose completion will be ignored after
+   * `channelGeneration` advances (excludes post-download confirmation/wait/restart phases).
+   */
+  private hasSupersededInFlightCheckOrDownload(): boolean {
+    const { phase } = this.status
+    if (
+      phase === 'restarting' ||
+      phase === 'awaiting_confirmation' ||
+      phase === 'waiting_for_idle'
+    ) {
+      return false
+    }
+    return (
+      this.checkInFlight !== null ||
+      this.activeDownload !== null ||
+      phase === 'checking' ||
+      phase === 'accepted' ||
+      phase === 'downloading'
+    )
+  }
+
+  /** Whether switching `beta -> stable` has an uninstalled beta update or superseded in-flight work to discard. */
   private hasDiscardableBetaState(): boolean {
     if (this.status.phase === 'restarting') return false
+    if (this.hasSupersededInFlightCheckOrDownload()) return true
     const { kind } = this.status.state
     if (kind === 'off' || kind === 'idle') return false
-    if (kind === 'checking') {
-      return this.activeCheckChannel === 'beta' || this.stagedChannel === 'beta'
-    }
     if (this.stagedChannel === 'stable') return false
     return kind === 'available' || kind === 'downloading' || kind === 'ready' || kind === 'error'
   }
 
-  /** Synchronously cancels and clears any pre-install beta update when switching back to stable. */
-  private resetPendingBetaUpdate(): void {
+  /**
+   * Synchronously aborts any in-flight check or download, cancels confirmation/idle watches,
+   * discards staged artifacts, and resets status to a clean idle snapshot without broadcasting.
+   */
+  private resetPreInstallState(): void {
     this.downloadToken++
-    this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearConfirmationWatch()
     this.discardVerified()
     this.stagedChannel = null
-    this.activeCheckChannel = null
-    this.setStatus({
+    this.status = {
       ...this.status,
+      channel: this.channel(),
       state: { kind: 'idle', checkedAt: null },
       phase: 'idle',
       requestId: null,
@@ -906,7 +932,15 @@ export class DaemonUpdater implements AdminUpdates {
       restartWhenIdle: null,
       outcome: null,
       progress: null,
-    })
+    }
+    this.abortActiveCheck()
+    this.abortActiveDownload()
+  }
+
+  /** Synchronously cancels and clears any pre-install beta update when switching back to stable. */
+  private resetPendingBetaUpdate(): void {
+    this.resetPreInstallState()
+    this.setStatus({ ...this.status })
   }
 
   /** Called when agent-host reports a change in active session counts. */
@@ -965,12 +999,18 @@ export class DaemonUpdater implements AdminUpdates {
     if (this.status.phase === 'awaiting_confirmation') {
       await this.refreshConfirmation()
     }
+    if (this.stopped) return this.getStatus()
+    if (this.checkInFlight && this.activeCheckGeneration === this.channelGeneration) {
+      return this.checkInFlight
+    }
     if (this.isBusyPhase(this.status.phase)) return this.getStatus()
 
+    this.abortActiveCheck()
+    const controller = new AbortController()
     const checkGen = this.channelGeneration
     const checkChannel = this.channel()
+    this.activeCheck = controller
     this.activeCheckGeneration = checkGen
-    this.activeCheckChannel = checkChannel
 
     this.setStatus({
       ...this.status,
@@ -980,11 +1020,13 @@ export class DaemonUpdater implements AdminUpdates {
       progress: null,
     })
 
-    const run = this.performCheck(checkGen, checkChannel).finally(() => {
+    const run = this.performCheck(checkGen, checkChannel, controller.signal).finally(() => {
+      if (this.activeCheck === controller) {
+        this.activeCheck = null
+      }
       if (this.checkInFlight === run) {
         this.checkInFlight = null
         this.activeCheckGeneration = null
-        this.activeCheckChannel = null
       }
     })
     this.checkInFlight = run
@@ -1012,6 +1054,7 @@ export class DaemonUpdater implements AdminUpdates {
     if (this.status.phase === 'ready' && verified && verified.staged) {
       const requestId = randomUUID()
       const token = ++this.downloadToken
+      this.abortActiveCheck()
       this.abortActiveDownload()
       this.clearIdleWatch()
       this.clearConfirmationWatch()
@@ -1038,6 +1081,7 @@ export class DaemonUpdater implements AdminUpdates {
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
+    this.abortActiveCheck()
     this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearConfirmationWatch()
@@ -1097,6 +1141,7 @@ export class DaemonUpdater implements AdminUpdates {
 
     const requestId = randomUUID()
     const token = ++this.downloadToken
+    this.abortActiveCheck()
     this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearConfirmationWatch()
@@ -1199,6 +1244,7 @@ export class DaemonUpdater implements AdminUpdates {
     if (!this.supported) return this.getStatus()
     if (this.status.phase === 'restarting') return this.getStatus()
     this.downloadToken++
+    this.abortActiveCheck()
     this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearConfirmationWatch()
@@ -1234,6 +1280,7 @@ export class DaemonUpdater implements AdminUpdates {
   stop(): void {
     this.stopped = true
     this.downloadToken++
+    this.abortActiveCheck()
     this.abortActiveDownload()
     this.clearIdleWatch()
     this.clearConfirmationWatch()
@@ -1286,6 +1333,15 @@ export class DaemonUpdater implements AdminUpdates {
     if (!this.stopped) this.deps.onChanged(structuredClone(withChannel))
   }
 
+  private abortActiveCheck(): void {
+    const active = this.activeCheck
+    this.activeCheck = null
+    this.checkInFlight = null
+    this.activeCheckGeneration = null
+    if (!active) return
+    active.abort(new Error('Update check cancelled'))
+  }
+
   private abortActiveDownload(): void {
     const active = this.activeDownload
     if (!active) return
@@ -1316,13 +1372,20 @@ export class DaemonUpdater implements AdminUpdates {
     }
   }
 
-  private async performCheck(checkGen: number, checkChannel: UpdateChannel): Promise<UpdateStatus> {
+  private async performCheck(
+    checkGen: number,
+    checkChannel: UpdateChannel,
+    signal: AbortSignal,
+  ): Promise<UpdateStatus> {
     const releases = this.sources()
     const ua = this.userAgent()
     let lastError: unknown = null
     let foundVersion: string | null = null
 
     for (const source of releases) {
+      if (this.stopped || checkGen !== this.channelGeneration || signal.aborted) {
+        return this.getStatus()
+      }
       try {
         const version = await latestVersion({
           releases: source,
@@ -1330,16 +1393,22 @@ export class DaemonUpdater implements AdminUpdates {
           githubBetaCache: this.githubBetaCache,
           userAgent: ua,
           fetch: this.deps.fetch,
+          signal,
         })
         if (isNewer(this.deps.version, version)) continue
         foundVersion = version
         break
       } catch (error) {
+        if (this.stopped || checkGen !== this.channelGeneration || signal.aborted) {
+          return this.getStatus()
+        }
         lastError = error
       }
     }
 
-    if (this.stopped || checkGen !== this.channelGeneration) return this.getStatus()
+    if (this.stopped || checkGen !== this.channelGeneration || signal.aborted) {
+      return this.getStatus()
+    }
 
     if (foundVersion === null) {
       const message = lastError instanceof Error ? lastError.message : 'Could not check for updates'
@@ -1364,7 +1433,9 @@ export class DaemonUpdater implements AdminUpdates {
         this.verified &&
         this.verified.version === foundVersion &&
         (await this.hasStagedFileOnDisk(this.verified))
-      if (this.stopped || checkGen !== this.channelGeneration) return this.getStatus()
+      if (this.stopped || checkGen !== this.channelGeneration || signal.aborted) {
+        return this.getStatus()
+      }
       this.stagedChannel = checkChannel
       if (hasStaged) {
         this.setStatus({
@@ -1570,6 +1641,9 @@ export class DaemonUpdater implements AdminUpdates {
         initiator,
         progress: 100,
       })
+      if (this.activeDownload === controller) {
+        this.activeDownload = null
+      }
       await this.evaluateBusyAndInstall(token, requestId, initiator, verified)
     } catch (error) {
       if (

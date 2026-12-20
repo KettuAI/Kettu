@@ -371,6 +371,526 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
   })
 })
 
+describe('DaemonUpdater stable -> beta in-flight cancellation and rapid channel switches (#8089)', () => {
+  const initiator = { kind: 'remote' as const, deviceId: 'dev-mac-8089', deviceName: 'Mac' }
+
+  function waitForAbort(signal: AbortSignal | null | undefined): Promise<never> {
+    return new Promise<never>((_resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('Aborted'))
+        return
+      }
+      signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('Aborted')), {
+        once: true,
+      })
+    })
+  }
+
+  async function makeDualChannelFixture(options: {
+    initialChannel?: UpdateChannel
+    stableVersion?: string
+    betaVersion?: string
+    interceptFetch?: (
+      url: string,
+      init: RequestInit | undefined,
+      delegate: typeof fetch,
+    ) => Promise<Response>
+    runInstall?: ReturnType<typeof vi.fn>
+    busyWork?: () => Promise<DaemonBusyWork>
+  }) {
+    const stableVersion = options.stableVersion ?? '0.1.86'
+    const betaVersion = options.betaVersion ?? '0.1.87'
+    const bundleDir = await makeInstalledBundle('0.1.85')
+    const tmpDir = await makeTempDir('kettu-daemon-updater-8089-')
+    const key = keyPair()
+    const pkgName = daemonPackageFile('linux', 'x64')
+    const stableBytes = Buffer.from('verified-stable-0.1.86-daemon-archive-payload')
+    const stableSha = createHash('sha256').update(stableBytes).digest('hex')
+    const stableChecksums = `${stableSha}  ${pkgName}\n`
+    const betaBytes = Buffer.from('verified-beta-0.1.87-daemon-archive-payload')
+    const betaSha = createHash('sha256').update(betaBytes).digest('hex')
+    const betaChecksums = `${betaSha}  ${pkgName}\n`
+
+    let channel: UpdateChannel = options.initialChannel ?? 'stable'
+    const changes: UpdateStatus[] = []
+    const runInstall = options.runInstall ?? vi.fn(async () => ({}))
+    const base = releasesFetch({
+      [BASE]: {
+        latest: stableVersion,
+        betaLatest: betaVersion,
+        files: {
+          ...signedFiles(
+            stableVersion,
+            {
+              'install.sh': `#!/bin/sh\necho ${stableVersion}\n`,
+              'kettu-daemon-sha256sums.txt': stableChecksums,
+            },
+            key.privateKey,
+          ),
+          [`${stableVersion}/${pkgName}`]: stableBytes,
+          ...signedFiles(
+            betaVersion,
+            {
+              'install.sh': `#!/bin/sh\necho ${betaVersion}\n`,
+              'kettu-daemon-sha256sums.txt': betaChecksums,
+            },
+            key.privateKey,
+          ),
+          [`${betaVersion}/${pkgName}`]: betaBytes,
+        },
+      },
+    })
+
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      if (options.interceptFetch) {
+        return options.interceptFetch(url, init, base.fetch)
+      }
+      return base.fetch(input, init)
+    }) as typeof fetch
+
+    const updater = new DaemonUpdater({
+      version: '0.1.85',
+      bundleDir,
+      service: true,
+      platform: 'linux',
+      arch: 'x64',
+      env: { [RELEASES_ENV]: BASE },
+      tmpDir,
+      keys: [key.raw],
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel }),
+      fetch: fetchImpl,
+      busyWork: options.busyWork ?? (async () => ({ sessions: [], terminals: [] })),
+      runInstall: runInstall as never,
+      installFlushMs: 0,
+      onChanged: (status) => changes.push(status),
+    })
+    activeUpdaters.push(updater)
+
+    return {
+      updater,
+      tmpDir,
+      pkgName,
+      stableVersion,
+      betaVersion,
+      stableBytes,
+      betaBytes,
+      requests: base.requests,
+      changes,
+      runInstall,
+      setChannel: (next: UpdateChannel) => {
+        channel = next
+      },
+    }
+  }
+
+  it('aborts an in-flight stable check on stable -> beta and immediately checks beta', async () => {
+    let stableSignal: AbortSignal | null | undefined
+    const seenUrls: string[] = []
+
+    const fixture = await makeDualChannelFixture({
+      interceptFetch: async (url, init, delegate) => {
+        seenUrls.push(url)
+        if (url === `${BASE}/latest`) {
+          stableSignal = init?.signal
+          // Never resolves on its own; only completes if the updater aborts it.
+          return waitForAbort(init?.signal)
+        }
+        return delegate(url, init)
+      },
+    })
+
+    const stableCheck = fixture.updater.check()
+    await waitFor(() => seenUrls.includes(`${BASE}/latest`))
+    expect(fixture.updater.getStatus().phase).toBe('checking')
+
+    fixture.setChannel('beta')
+    fixture.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+
+    expect(stableSignal?.aborted).toBe(true)
+    await stableCheck
+
+    await waitFor(() => fixture.updater.getStatus().phase === 'available')
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.betaVersion, mode: 'install' },
+      requestId: null,
+      initiator: null,
+    })
+
+    // Manual update actions work afterward on the beta channel.
+    const started = fixture.updater.startRemoteDownload(initiator)
+    expect(started.phase).toBe('accepted')
+    await waitFor(() => fixture.runInstall.mock.calls.length === 1)
+    expect(fixture.runInstall).toHaveBeenCalledWith(
+      expect.stringContaining(fixture.betaVersion),
+      ['--version', fixture.betaVersion],
+      expect.any(Object),
+    )
+  })
+
+  it('aborts an in-flight stable release lookup during accepted on stable -> beta and lets manual actions proceed', async () => {
+    let metadataSignal: AbortSignal | null | undefined
+    let metadataFetchStarted = false
+
+    const fixture = await makeDualChannelFixture({
+      interceptFetch: async (url, init, delegate) => {
+        if (url === `${BASE}/download/v0.1.86/install.sh`) {
+          metadataFetchStarted = true
+          metadataSignal = init?.signal
+          return waitForAbort(init?.signal)
+        }
+        return delegate(url, init)
+      },
+    })
+
+    await fixture.updater.check()
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.stableVersion, mode: 'install' },
+    })
+
+    const accepted = fixture.updater.startRemoteDownload(initiator)
+    expect(accepted.phase).toBe('accepted')
+    await waitFor(() => metadataFetchStarted)
+    expect(fixture.updater.getStatus().phase).toBe('accepted')
+
+    fixture.setChannel('beta')
+    fixture.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+
+    expect(metadataSignal?.aborted).toBe(true)
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'checking',
+      state: { kind: 'checking', manual: true },
+      requestId: null,
+      initiator: null,
+      progress: null,
+    })
+
+    await waitFor(() => fixture.updater.getStatus().phase === 'available')
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.betaVersion, mode: 'install' },
+    })
+    expect(
+      readdirSync(fixture.tmpDir).filter((name) => name.startsWith('kettu-daemon-stage-')),
+    ).toHaveLength(0)
+
+    // Subsequent check() and restart() are no longer blocked by a stale accepted phase.
+    const checked = await fixture.updater.check()
+    expect(checked).toMatchObject({
+      channel: 'beta',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.betaVersion, mode: 'install' },
+    })
+    const restarted = fixture.updater.restart(initiator)
+    expect(restarted.phase).toBe('accepted')
+    await waitFor(() => fixture.runInstall.mock.calls.length === 1)
+    expect(fixture.runInstall).toHaveBeenCalledWith(
+      expect.stringContaining(fixture.betaVersion),
+      ['--version', fixture.betaVersion],
+      expect.any(Object),
+    )
+  })
+
+  it('aborts an in-flight stable package stream during downloading on stable -> beta, cleans up temp artifacts, and unblocks manual updates', async () => {
+    let downloadSignal: AbortSignal | null | undefined
+    let streamCancelled = false
+    let firstChunkSent = false
+    const stablePkgUrl = `${BASE}/download/v0.1.86/${daemonPackageFile('linux', 'x64')}`
+
+    const fixture = await makeDualChannelFixture({
+      interceptFetch: async (url, init, delegate) => {
+        if (url === stablePkgUrl) {
+          downloadSignal = init?.signal
+          const firstHalf = Buffer.from('verified-stable-0.1.86-')
+          const totalLen = Buffer.from('verified-stable-0.1.86-daemon-archive-payload').byteLength
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(firstHalf)
+              firstChunkSent = true
+            },
+            cancel() {
+              streamCancelled = true
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { 'content-length': String(totalLen) },
+          })
+        }
+        return delegate(url, init)
+      },
+    })
+
+    await fixture.updater.check()
+    fixture.updater.startRemoteDownload(initiator)
+    await waitFor(() => firstChunkSent && fixture.updater.getStatus().phase === 'downloading')
+
+    fixture.setChannel('beta')
+    fixture.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+
+    expect(downloadSignal?.aborted).toBe(true)
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'checking',
+      state: { kind: 'checking', manual: true },
+      requestId: null,
+      initiator: null,
+      progress: null,
+    })
+
+    await waitFor(() => streamCancelled && fixture.updater.getStatus().phase === 'available')
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.betaVersion, mode: 'install' },
+      requestId: null,
+      initiator: null,
+      progress: null,
+    })
+    expect(
+      readdirSync(fixture.tmpDir).filter((name) => name.startsWith('kettu-daemon-stage-')),
+    ).toHaveLength(0)
+    expect(fixture.runInstall).not.toHaveBeenCalled()
+
+    // Manual download now installs the beta package cleanly.
+    await fixture.updater.download(initiator)
+    await waitFor(() => fixture.runInstall.mock.calls.length === 1)
+    expect(fixture.updater.getStatus().phase).toBe('restarting')
+    expect(fixture.runInstall).toHaveBeenCalledWith(
+      expect.stringContaining(fixture.betaVersion),
+      ['--version', fixture.betaVersion],
+      expect.any(Object),
+    )
+  })
+
+  it('discards late stable download completion if a superseded transfer finishes after stable -> beta', async () => {
+    let releaseStablePackage!: () => void
+    const stablePackageGate = new Promise<void>((resolve) => {
+      releaseStablePackage = resolve
+    })
+    let stablePkgRequested = false
+    const stablePkgUrl = `${BASE}/download/v0.1.86/${daemonPackageFile('linux', 'x64')}`
+
+    const fixture = await makeDualChannelFixture({
+      interceptFetch: async (url, init, delegate) => {
+        if (url === stablePkgUrl) {
+          stablePkgRequested = true
+          // Intentionally ignore init.signal until released to test late completion cleanup.
+          await stablePackageGate
+          return delegate(url, { ...init, signal: undefined })
+        }
+        return delegate(url, init)
+      },
+    })
+
+    fixture.updater.startRemoteDownload(initiator)
+    await waitFor(() => stablePkgRequested && fixture.updater.getStatus().phase === 'downloading')
+
+    fixture.setChannel('beta')
+    fixture.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+    await waitFor(() => fixture.updater.getStatus().phase === 'available')
+
+    releaseStablePackage()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.betaVersion, mode: 'install' },
+    })
+    expect(
+      readdirSync(fixture.tmpDir).filter((name) => name.startsWith('kettu-daemon-stage-')),
+    ).toHaveLength(0)
+    expect(fixture.runInstall).not.toHaveBeenCalled()
+  })
+
+  it('keeps restarting intact when switching stable -> beta after install launch', async () => {
+    let resolveExit!: (result: { code: number | null; signal: NodeJS.Signals | null }) => void
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve) => {
+        resolveExit = resolve
+      },
+    )
+    const runInstall = vi.fn(async () => ({ exited }))
+
+    const fixture = await makeDualChannelFixture({ runInstall })
+
+    fixture.updater.startRemoteDownload(initiator)
+    await waitFor(() => fixture.updater.getStatus().phase === 'restarting')
+    const requestsBeforeSwitch = [...fixture.requests]
+
+    fixture.setChannel('beta')
+    fixture.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'restarting',
+      state: { kind: 'ready', version: fixture.stableVersion },
+    })
+    expect(fixture.requests).toEqual(requestsBeforeSwitch)
+
+    // The in-flight install handle still settles normally if the install script fails.
+    resolveExit({ code: 1, signal: null })
+    await waitFor(() => fixture.updater.getStatus().phase === 'failed')
+    expect(fixture.updater.getStatus().channel).toBe('beta')
+  })
+
+  it('handles rapid stable -> beta -> stable switches during an active download and beta -> stable during accepted without stranding busy state', async () => {
+    // Part A: stable downloading -> switch to beta (check in flight) -> immediately switch back to stable.
+    let stableDownloadSignal: AbortSignal | null | undefined
+    let betaCheckSignal: AbortSignal | null | undefined
+    let stablePkgStarted = false
+    let betaCheckStarted = false
+    const stablePkgUrl = `${BASE}/download/v0.1.86/${daemonPackageFile('linux', 'x64')}`
+
+    const rapid = await makeDualChannelFixture({
+      interceptFetch: async (url, init, delegate) => {
+        if (url === stablePkgUrl && !stablePkgStarted) {
+          stablePkgStarted = true
+          stableDownloadSignal = init?.signal
+          return waitForAbort(init?.signal)
+        }
+        if (url === `${BASE}/beta/latest`) {
+          betaCheckStarted = true
+          betaCheckSignal = init?.signal
+          return waitForAbort(init?.signal)
+        }
+        return delegate(url, init)
+      },
+    })
+
+    rapid.updater.startRemoteDownload(initiator)
+    await waitFor(() => stablePkgStarted && rapid.updater.getStatus().phase === 'downloading')
+
+    rapid.setChannel('beta')
+    rapid.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+    expect(stableDownloadSignal?.aborted).toBe(true)
+    await waitFor(() => betaCheckStarted && rapid.updater.getStatus().phase === 'checking')
+
+    rapid.setChannel('stable')
+    rapid.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+    expect(betaCheckSignal?.aborted).toBe(true)
+    expect(rapid.updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      phase: 'idle',
+      state: { kind: 'idle', checkedAt: null },
+      requestId: null,
+      initiator: null,
+      progress: null,
+    })
+
+    // Manual stable check and install succeed afterward.
+    const checked = await rapid.updater.check()
+    expect(checked).toMatchObject({
+      channel: 'stable',
+      phase: 'available',
+      state: { kind: 'available', version: rapid.stableVersion, mode: 'install' },
+    })
+    rapid.updater.startRemoteDownload(initiator)
+    await waitFor(() => rapid.runInstall.mock.calls.length === 1)
+    expect(rapid.runInstall).toHaveBeenCalledWith(
+      expect.stringContaining(rapid.stableVersion),
+      ['--version', rapid.stableVersion],
+      expect.any(Object),
+    )
+
+    // Part B: beta -> stable while in accepted started directly from idle (state.kind === 'checking').
+    let betaLookupSignal: AbortSignal | null | undefined
+    let betaLookupStarted = false
+    const betaAccepted = await makeDualChannelFixture({
+      initialChannel: 'beta',
+      interceptFetch: async (url, init, delegate) => {
+        if (url === `${BASE}/beta/latest`) {
+          betaLookupStarted = true
+          betaLookupSignal = init?.signal
+          return waitForAbort(init?.signal)
+        }
+        return delegate(url, init)
+      },
+    })
+
+    const started = betaAccepted.updater.startRemoteDownload(initiator)
+    expect(started).toMatchObject({
+      channel: 'beta',
+      phase: 'accepted',
+      state: { kind: 'checking', manual: true },
+    })
+    await waitFor(() => betaLookupStarted)
+
+    betaAccepted.setChannel('stable')
+    betaAccepted.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+    expect(betaLookupSignal?.aborted).toBe(true)
+    expect(betaAccepted.updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      phase: 'idle',
+      state: { kind: 'idle', checkedAt: null },
+      requestId: null,
+      initiator: null,
+      progress: null,
+    })
+
+    const stableAfterBeta = await betaAccepted.updater.check()
+    expect(stableAfterBeta).toMatchObject({
+      channel: 'stable',
+      phase: 'available',
+      state: { kind: 'available', version: betaAccepted.stableVersion, mode: 'install' },
+    })
+  })
+
+  it('cancels a just-staged stable download awaiting busyWork on stable -> beta and cleans up the staged directory', async () => {
+    let releaseBusyProbe!: () => void
+    const busyProbeGate = new Promise<void>((resolve) => {
+      releaseBusyProbe = resolve
+    })
+    let busyProbeStarted = false
+
+    const fixture = await makeDualChannelFixture({
+      busyWork: async () => {
+        busyProbeStarted = true
+        await busyProbeGate
+        return { sessions: [], terminals: [] }
+      },
+    })
+
+    fixture.updater.startRemoteDownload(initiator)
+    await waitFor(
+      () =>
+        busyProbeStarted &&
+        fixture.updater.getStatus().phase === 'downloading' &&
+        fixture.updater.getStatus().progress === 100,
+    )
+    expect(
+      readdirSync(fixture.tmpDir).filter((name) => name.startsWith('kettu-daemon-stage-')),
+    ).toHaveLength(1)
+
+    fixture.setChannel('beta')
+    fixture.updater.settingsChanged(new Set<SettingsSection>(['updates']))
+
+    // Staged stable directory must be removed and beta check must start immediately.
+    await waitFor(
+      () =>
+        readdirSync(fixture.tmpDir).filter((name) => name.startsWith('kettu-daemon-stage-'))
+          .length === 0 && fixture.updater.getStatus().phase === 'available',
+    )
+
+    // Completing the stale busyWork probe must NOT launch the superseded stable install.
+    releaseBusyProbe()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(fixture.runInstall).not.toHaveBeenCalled()
+    expect(fixture.updater.getStatus()).toMatchObject({
+      channel: 'beta',
+      phase: 'available',
+      state: { kind: 'available', version: fixture.betaVersion, mode: 'install' },
+    })
+  })
+})
+
 describe('DaemonUpdater Linux systemd cgroup background-process confirmation (#6719)', () => {
   it('enters awaiting_confirmation with now/cancel choices, rejects disallowed actions, and launches install on confirm(now)', async () => {
     const bundleDir = await makeInstalledBundle('0.1.77')
