@@ -3150,6 +3150,60 @@ describe('Withdrawn Agoragentic retirement (#6055)', () => {
   })
 })
 
+describe('Harn retirement from active catalog (#7461)', () => {
+  it('removes harn from buildCatalog and bundled harness versions while ignoring persisted config and cache', async () => {
+    const catalog = buildCatalog(null)
+    expect(catalog.some((def) => def.id === 'harn')).toBe(false)
+    expect(
+      catalog.some((def) => def.launch.kind === 'binary' && def.launch.command === 'harn'),
+    ).toBe(false)
+    expect(BUNDLED.registry.has('harn')).toBe(false)
+
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () =>
+        makeSettings({
+          agents: {
+            opencode: { enabled: true },
+            harn: { enabled: true, binaryPath: '/usr/local/bin/harn' },
+          },
+        }),
+      detect: async () => availableBinaryDetection('/usr/local/bin/opencode'),
+    })
+    try {
+      expect(agents.has('harn')).toBe(false)
+      expect((await agents.list()).some((status) => status.id === 'harn')).toBe(false)
+      await expect(agents.check('harn')).rejects.toThrow()
+      await expect(agents.install('harn')).rejects.toThrow()
+      expect(() =>
+        agents.restore({
+          version: 1,
+          agents: {
+            harn: {
+              account: null,
+              limits: [],
+            },
+          },
+        }),
+      ).not.toThrow()
+      expect(() =>
+        agents.restoreUpdates({
+          version: 1,
+          agents: {
+            harn: {
+              latest: null,
+              checkedAt: null,
+              attemptedAt: null,
+            },
+          },
+        }),
+      ).not.toThrow()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
 describe('OpenCode usage cold-start preservation and error retry recovery (#6054)', () => {
   it('preserves persisted limits on cold-start usage error and retries immediately without 60s cooldown', async () => {
     const root = await tempFolder('kettu-opencode-usage-')

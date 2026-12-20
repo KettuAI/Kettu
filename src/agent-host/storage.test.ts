@@ -2773,4 +2773,31 @@ describe('the host files', () => {
       expect(parsed.sessions[0]?.agentId).toBe('agoragentic')
     }
   })
+
+  it('keeps parsing persisted sessions that reference retired harn (#7461)', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-retired-harn-1',
+          agentId: 'harn',
+          acpSessionId: 'acp-harn-1',
+          projectPath: '/tmp/project',
+          title: 'Legacy Harn session',
+          createdAt: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions).toHaveLength(1)
+      expect(parsed.sessions[0]?.agentId).toBe('harn')
+    }
+  })
 })

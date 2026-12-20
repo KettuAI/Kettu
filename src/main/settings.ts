@@ -66,12 +66,12 @@ async function migrateAgentRegistration(
 ): Promise<void> {
   const used = new Set<HarnessId>()
   const keep = (id: AgentId | null): void => {
-    if (isHarnessId(id)) used.add(id)
+    if (isHarnessId(id) && !isRetiredHarness(id)) used.add(id)
   }
   keep(settings.general.defaultAgent)
   settings.mcp.kettu.off.forEach(keep)
   for (const id of HARNESS_IDS) {
-    if (settings.agents[id]?.configDir) used.add(id)
+    if (!isRetiredHarness(id) && settings.agents[id]?.configDir) used.add(id)
   }
   const readIndex = async (name: string): Promise<Record<string, unknown> | null> => {
     const file = join(userDataPath, 'state', name)
@@ -112,7 +112,12 @@ async function migrateAgentRegistration(
           `Cannot migrate agent registration: agent-options.json: malformed remembered options ${id}`,
         )
       }
-      if (isHarnessId(id) && isRecord(entry.remembered) && Object.keys(entry.remembered).length > 0)
+      if (
+        isHarnessId(id) &&
+        !isRetiredHarness(id) &&
+        isRecord(entry.remembered) &&
+        Object.keys(entry.remembered).length > 0
+      )
         used.add(id)
     }
   }
@@ -187,6 +192,7 @@ export class SettingsStore {
         // Keeping every harness is the safe side: an unreadable index must not drop a used agent.
         log.error('Could not read the history to register agents; keeping all harnesses', error)
         for (const id of HARNESS_IDS) {
+          if (isRetiredHarness(id)) continue
           settings.agents[id] = { ...settings.agents[id], enabled: true }
         }
         settings.agentRegistrationVersion = 1

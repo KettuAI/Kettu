@@ -88,6 +88,7 @@ import {
   type ThemeInstallResult,
   type ThemeMarketplaceInstallResult,
 } from '@shared/themes'
+import { isRetiredHarness } from '@shared/agents'
 import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
@@ -843,7 +844,8 @@ export class HostAdmin {
       }
       case 'settings.setAgentBinary': {
         const { harnessId, path: file } = fields(params)
-        if (!isHarnessId(harnessId)) throw invalid(`Unknown harness "${String(harnessId)}"`)
+        if (!isHarnessId(harnessId) || isRetiredHarness(harnessId))
+          throw invalid(`Unknown harness "${String(harnessId)}"`)
         const program = await runnableProgram(typedPath(file, 'path', platform), platform)
         settings.setAgentBinary(harnessId, program)
         return this.hostPart()

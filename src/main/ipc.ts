@@ -78,7 +78,7 @@ import {
   normalizeExtensionVersion,
   type BrowserExtensionDownloadTarget,
 } from '@shared/browser-extension-updates'
-import { isAgentId } from '@shared/agents'
+import { isAgentId, isRetiredHarness } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
   isNotificationSoundPreset,
@@ -430,7 +430,8 @@ function on<C extends keyof IpcSendContract>(
 }
 
 function harnessId(value: unknown): HarnessId {
-  if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
+  if (!isHarnessId(value) || isRetiredHarness(value))
+    throw new Error(`Unknown harness "${String(value)}"`)
   return value
 }
 

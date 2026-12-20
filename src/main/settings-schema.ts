@@ -175,6 +175,7 @@ import {
   validateScratchRootPath,
   type ScratchRootIssue,
 } from '../agent-host/scratch'
+import { isRetiredHarness } from '@shared/agents'
 import {
   AUTO_AGENT_HARNESSES,
   HARNESS_IDS,
@@ -2937,6 +2938,7 @@ export function withFirstStart(current: SettingsFile, found: unknown): SettingsF
     (id) =>
       wanted.has(id) &&
       !AUTO_AGENT_HARNESSES.includes(id) &&
+      !isRetiredHarness(id) &&
       next.agents[id]?.enabled === undefined,
   )
   for (const id of added) next.agents[id] = { ...next.agents[id], enabled: true }

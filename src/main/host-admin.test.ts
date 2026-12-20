@@ -1805,5 +1805,17 @@ describe('host-admin-remote', () => {
         expect.objectContaining({ kind: 'remote', deviceId: OTHER_ID }),
       )
     })
+
+    it('rejects setting a binary path for retired harness harn (#7461)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+
+      const rejected = await admin.answer(CALLER_ID, 'settings.setAgentBinary', {
+        harnessId: 'harn',
+        path: '/usr/local/bin/harn',
+      })
+      expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().agents.harn).toBeUndefined()
+    })
   })
 })
