@@ -15430,10 +15430,11 @@ body[data-sidebar-sorting]
 .kettu-pg-empty {
   display: flex;
   align-items: center;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 5px 8px;
   border-radius: var(--radius-sm);
   font-size: var(--text-small);
+  line-height: 1.45;
   color: var(--faint);
 }
 .kettu-pg-empty[data-drop='into'] {

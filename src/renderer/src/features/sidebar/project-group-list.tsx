@@ -43,6 +43,7 @@ import {
   projectGroupCollapseKey,
   reorderProjectGroupIds,
   resolveProjectDropPlan,
+  resolveProjectGroupEmptyState,
   validateProjectGroupName,
   type ProjectDropPlan,
   type ProjectGroupStatusCounts,
@@ -971,19 +972,28 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
     </button>
   )
 
+  const emptyState = resolveProjectGroupEmptyState({
+    groupId: group.id,
+    canDragProjects,
+    isDropInto,
+    away,
+  })
+  const allowProjectDrop = emptyState.dropTargetId !== undefined
+  const allowGroupDrag = canDragGroup && !away
+
   return (
     <section
       className="kettu-pg-section"
-      data-pg-group-id={group.id}
-      data-dragging={isDraggingGroup || undefined}
-      data-drop={groupDropPos || undefined}
+      data-pg-group-id={allowGroupDrag ? group.id : undefined}
+      data-dragging={allowGroupDrag && isDraggingGroup ? true : undefined}
+      data-drop={allowGroupDrag ? groupDropPos || undefined : undefined}
       aria-label={group.name}
     >
       <div
         className="kettu-pg-head-row"
-        data-pg-header-id={group.id}
+        data-pg-header-id={allowProjectDrop ? group.id : undefined}
         data-menu={moreOpen || ctxOpen || undefined}
-        data-drop={isDropInto ? 'into' : undefined}
+        data-drop={emptyState.dropState}
       >
         {rename.renaming ? (
           <div className="kettu-pg-rename">
@@ -1080,10 +1090,10 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
           ) : (
             <div
               className="kettu-pg-empty"
-              data-pg-empty-id={group.id}
-              data-drop={isDropInto ? 'into' : undefined}
+              data-pg-empty-id={emptyState.dropTargetId}
+              data-drop={emptyState.dropState}
             >
-              {t('projectGroup.emptyHint')}
+              {t(emptyState.hintKey)}
             </div>
           )}
         </div>
