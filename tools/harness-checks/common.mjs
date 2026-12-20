@@ -122,8 +122,14 @@ export async function npmVersions(name, range) {
     npmView(`${name}@${range}`, ['version']),
     npmView(name, ['time']),
   ])
-  const versions = matching === null ? [] : Array.isArray(matching) ? matching : [matching]
-  return versions.map((version) => ({ version, publishedAt: times?.[version] ?? null }))
+  const versions = (
+    matching === null ? [] : Array.isArray(matching) ? matching : [matching]
+  ).filter((version) => typeof version === 'string')
+  // npm 11 prints `time` as an object; npm 12+ wraps single-package results in a JSON array.
+  const rawTimes = Array.isArray(times) ? times.at(-1) : times
+  const timeMap =
+    typeof rawTimes === 'object' && rawTimes !== null && !Array.isArray(rawTimes) ? rawTimes : null
+  return versions.map((version) => ({ version, publishedAt: timeMap?.[version] ?? null }))
 }
 
 /**
