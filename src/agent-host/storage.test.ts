@@ -1,10 +1,13 @@
 import {
+  chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
   realpath as fsRealpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -30,6 +33,7 @@ import {
   runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
+  writeFileAtomicExclusive,
   type Migration,
   type SessionRecord,
 } from './storage'
@@ -131,6 +135,50 @@ describe('writeFileAtomic', () => {
     await mkdir(`${file}.tmp`)
     await expect(writeFileAtomic(file, 'new')).rejects.toThrow()
     expect(await readFile(file, 'utf8')).toBe('old')
+  })
+})
+
+describe('writeFileAtomicExclusive', () => {
+  it('creates a new file without leaving temp files and refuses to overwrite an existing file', async () => {
+    const file = path.join(dir, 'state', 'entry.md')
+    await writeFileAtomicExclusive(file, 'old')
+    expect(await readFile(file, 'utf8')).toBe('old')
+    expect(await readdir(path.join(dir, 'state'))).toEqual(['entry.md'])
+
+    await expect(writeFileAtomicExclusive(file, 'new')).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(await readFile(file, 'utf8')).toBe('old')
+    expect(await readdir(path.join(dir, 'state'))).toEqual(['entry.md'])
+  })
+
+  it('refuses to overwrite an unreadable file, an existing directory, or a dangling symlink (#7561)', async () => {
+    const folderTarget = path.join(dir, 'folder.md')
+    await mkdir(folderTarget)
+    await expect(writeFileAtomicExclusive(folderTarget, 'new')).rejects.toMatchObject({
+      code: expect.stringMatching(/^(EEXIST|EISDIR)$/),
+    })
+    expect((await lstat(folderTarget)).isDirectory()).toBe(true)
+
+    const dangling = path.join(dir, 'dangling.md')
+    await symlink(path.join(dir, 'missing-target.md'), dangling)
+    await expect(writeFileAtomicExclusive(dangling, 'new')).rejects.toMatchObject({
+      code: 'EEXIST',
+    })
+    expect((await lstat(dangling)).isSymbolicLink()).toBe(true)
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const locked = path.join(dir, 'locked.md')
+      await writeFile(locked, 'secret-old', 'utf8')
+      await chmod(locked, 0o000)
+      try {
+        await expect(readFile(locked, 'utf8')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(writeFileAtomicExclusive(locked, 'new')).rejects.toMatchObject({
+          code: 'EEXIST',
+        })
+      } finally {
+        await chmod(locked, 0o600)
+      }
+      expect(await readFile(locked, 'utf8')).toBe('secret-old')
+    }
   })
 })
 

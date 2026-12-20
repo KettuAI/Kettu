@@ -1,4 +1,15 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,6 +34,7 @@ import {
   type PluginMemoryScope,
 } from '@shared/plugin-memory'
 import type { InstalledMemoryBackend } from '../plugins/service'
+import { writeFileAtomicExclusive } from '../storage'
 import { BuiltinMarkdownDriver, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { INDEX_BYTES } from './index-text'
@@ -428,6 +440,222 @@ describe('MemoryService store', () => {
     const moved = await memory.moveToGlobal(project, 'occupied')
     expect(moved.id).toBe('occupied-2')
     expect((await memory.get(GLOBAL, 'occupied-2'))?.body).toBe('From project.')
+  })
+
+  it('never overwrites a temporarily unreadable same-name file when creating an entry (#7561)', async () => {
+    const driver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+    })
+    const memory = service()
+    const layer = driver.globalLayer()
+    const first = await driver.saveWithRaw(
+      layer,
+      null,
+      { title: 'Ideas', description: 'original', body: 'old' },
+      USER,
+    )
+    expect(first.entry.id).toBe('ideas')
+    const ideasFile = path.join(layer.dir, 'ideas.md')
+    const originalRaw = await readFile(ideasFile, 'utf8')
+
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await chmod(ideasFile, 0o000)
+      try {
+        await expect(readFile(ideasFile, 'utf8')).rejects.toMatchObject({ code: 'EACCES' })
+        // Direct read/update/remove/syncUpsert distinguish EACCES from ENOENT and refuse to overwrite.
+        await expect(driver.readEntry(layer, 'ideas')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(memory.get(GLOBAL, 'ideas')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(
+          driver.saveWithRaw(
+            layer,
+            'ideas',
+            { title: 'Ideas', description: 'edit', body: 'overwrite' },
+            USER,
+          ),
+        ).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(driver.removeWithRaw(layer, 'ideas')).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+        await expect(
+          memory.syncUpsert(GLOBAL, {
+            id: 'ideas',
+            title: 'Ideas',
+            description: 'synced',
+            body: 'synced overwrite',
+            source: USER,
+            updatedAt: now + 1000,
+          }),
+        ).rejects.toMatchObject({ code: 'EACCES' })
+
+        // Creating a same-title entry via saveWithRaw allocates ideas-2 instead of overwriting ideas.md.
+        const second = await driver.saveWithRaw(
+          layer,
+          null,
+          { title: 'Ideas', description: 'replacement', body: 'new' },
+          USER,
+        )
+        expect(second.entry.id).toBe('ideas-2')
+        expect(second.existing).toBe(false)
+        expect(second.before).toBeNull()
+        expect(second.entry.body).toBe('new')
+
+        // Clean up ideas-2 and verify MemoryService.save + undo also preserves ideas.md.
+        await driver.removeEntry(layer, 'ideas-2')
+        const viaService = await memory.save(
+          GLOBAL,
+          null,
+          { title: 'Ideas', description: 'via service', body: 'new service' },
+          USER,
+        )
+        expect(viaService.entry.id).toBe('ideas-2')
+        expect(await memory.undo(viaService.undo)).toBe('undone')
+        expect(await memory.get(GLOBAL, 'ideas-2')).toBeNull()
+      } finally {
+        await chmod(ideasFile, 0o644)
+      }
+      // After restoring read permissions, the original ideas.md body is intact byte-for-byte.
+      expect(await readFile(ideasFile, 'utf8')).toBe(originalRaw)
+      expect((await driver.readEntry(layer, 'ideas'))?.body).toBe('old')
+    }
+  })
+
+  it('reserves unreadable, case-variant, symlink, and index-colliding filenames on create, import, and undo (#7561)', async () => {
+    const memory = service()
+    const globalDir = path.join(root, 'global')
+    await mkdir(globalDir, { recursive: true })
+
+    // 1. Existing directory (`EISDIR`), dangling symlink, and case-variant `.md` files are reserved.
+    await mkdir(path.join(globalDir, 'folder-hit.md'))
+    await symlink(path.join(globalDir, 'missing-target.md'), path.join(globalDir, 'dangling.md'))
+    await writeFile(path.join(globalDir, 'Upper.md'), 'old upper\n')
+    await writeFile(path.join(globalDir, 'mixed.MD'), 'old mixed\n')
+
+    const createdDir = await memory.save(GLOBAL, null, draft('Folder hit', 'new dir'), USER)
+    const createdSymlink = await memory.save(GLOBAL, null, draft('Dangling', 'new sym'), USER)
+    const createdUpper = await memory.save(GLOBAL, null, draft('Upper', 'new upper'), USER)
+    const createdMixed = await memory.save(GLOBAL, null, draft('Mixed', 'new mixed'), USER)
+    // Title "Memory" never collides with the generated MEMORY.md index on case-insensitive FS.
+    const createdIndexName = await memory.save(GLOBAL, null, draft('Memory', 'safe body'), USER)
+
+    expect(createdDir.entry.id).toBe('folder-hit-2')
+    expect(createdSymlink.entry.id).toBe('dangling-2')
+    expect(createdUpper.entry.id).toBe('upper-2')
+    expect(createdMixed.entry.id).toBe('mixed-2')
+    expect(createdIndexName.entry.id).toBe('memory-2')
+    expect((await lstat(path.join(globalDir, 'folder-hit.md'))).isDirectory()).toBe(true)
+    expect((await lstat(path.join(globalDir, 'dangling.md'))).isSymbolicLink()).toBe(true)
+    expect(await readFile(path.join(globalDir, 'Upper.md'), 'utf8')).toBe('old upper\n')
+    expect(await readFile(path.join(globalDir, 'mixed.MD'), 'utf8')).toBe('old mixed\n')
+    expect((await memory.get(GLOBAL, 'memory-2'))?.body).toBe('safe body')
+    expect(await readFile(path.join(globalDir, 'MEMORY.md'), 'utf8')).toContain('(memory-2.md)')
+
+    // 2. syncUpsert refuses to silently overwrite an unreadable target directory.
+    await expect(
+      memory.syncUpsert(GLOBAL, {
+        id: 'folder-hit',
+        title: 'Folder hit',
+        description: 'synced',
+        body: 'overwrite',
+        source: USER,
+        updatedAt: now,
+      }),
+    ).rejects.toMatchObject({ code: 'EISDIR' })
+    expect((await lstat(path.join(globalDir, 'folder-hit.md'))).isDirectory()).toBe(true)
+
+    // 3. Undoing a delete refuses to overwrite a dangling symlink that appeared at the deleted path.
+    const deletable = await memory.save(GLOBAL, null, draft('Temp note', 'keep me'), USER)
+    const removed = await memory.remove(GLOBAL, deletable.entry.id, USER)
+    const deletedPath = path.join(globalDir, `${deletable.entry.id}.md`)
+    await symlink(path.join(globalDir, 'does-not-exist.md'), deletedPath)
+    expect(await memory.undo(removed.undo)).toBe('changed')
+    expect((await lstat(deletedPath)).isSymbolicLink()).toBe(true)
+
+    // 4. Concurrent TOCTOU collision after readdir never overwrites the planted file (saveWithRaw & createPreservingId).
+    const plantedFile = path.join(globalDir, 'race.md')
+    const plantedPreserved = path.join(globalDir, 'move-race.md')
+    let plantedOnce = false
+    let plantedMoveOnce = false
+    const racingDriver = new BuiltinMarkdownDriver({
+      root,
+      log: () => {},
+      projects: () => projects,
+      now: () => now,
+      writeNewFile: async (file, contents) => {
+        if (!plantedOnce && file === plantedFile) {
+          plantedOnce = true
+          await writeFile(plantedFile, 'planted old\n', 'utf8')
+          if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+            await chmod(plantedFile, 0o000)
+          }
+        }
+        if (!plantedMoveOnce && file === plantedPreserved) {
+          plantedMoveOnce = true
+          await writeFile(plantedPreserved, 'planted move old\n', 'utf8')
+        }
+        await writeFileAtomicExclusive(file, contents)
+      },
+    })
+    try {
+      const racedCreate = await racingDriver.saveWithRaw(
+        racingDriver.globalLayer(),
+        null,
+        { title: 'Race', description: 'new race', body: 'race new' },
+        USER,
+      )
+      expect(racedCreate.entry.id).toBe('race-2')
+      expect(racedCreate.entry.body).toBe('race new')
+
+      const racedMove = await racingDriver.createPreservingId(
+        racingDriver.globalLayer(),
+        { title: 'Move race', description: 'moved', body: 'move new' },
+        USER,
+        'move-race',
+      )
+      expect(racedMove.id).toBe('move-race-2')
+      expect(racedMove.body).toBe('move new')
+    } finally {
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        await chmod(plantedFile, 0o644).catch(() => {})
+      }
+    }
+    expect(await readFile(plantedFile, 'utf8')).toBe('planted old\n')
+    expect(await readFile(plantedPreserved, 'utf8')).toBe('planted move old\n')
+
+    // 5. Importing avoids overwriting an unreadable/colliding file on disk.
+    const claudeFolder = claudeMemoryDir(claudeDir, project)
+    await mkdir(claudeFolder, { recursive: true })
+    await writeFile(
+      path.join(claudeFolder, 'use-pnpm.md'),
+      '---\nname: use-pnpm\ndescription: Use pnpm\ntype: user\n---\n\nAlways pnpm.\n',
+    )
+    const collidingImportTarget = path.join(globalDir, 'use-pnpm.md')
+    await writeFile(collidingImportTarget, 'existing unreadable\n', 'utf8')
+    const canChmod = process.platform !== 'win32' && process.getuid?.() !== 0
+    if (canChmod) {
+      await chmod(collidingImportTarget, 0o000)
+    } else {
+      await rm(collidingImportTarget, { force: true })
+      await mkdir(collidingImportTarget)
+    }
+    try {
+      const scan = await memory.importScan()
+      const key = scan.sources[0]!.entries[0]!.key
+      const imported = await memory.import([{ agentId: AGENT, project }], [key])
+      expect(imported).toEqual({ imported: 1, skipped: 0, global: 1 })
+      expect((await memory.get(GLOBAL, 'use-pnpm-2'))?.body).toBe('Always pnpm.')
+    } finally {
+      if (canChmod) {
+        await chmod(collidingImportTarget, 0o644)
+      }
+    }
+    if (canChmod) {
+      expect(await readFile(collidingImportTarget, 'utf8')).toBe('existing unreadable\n')
+    } else {
+      expect((await lstat(collidingImportTarget)).isDirectory()).toBe(true)
+    }
   })
 
   it('keeps the switch in settings.json, on by default', async () => {
