@@ -198,6 +198,8 @@ export interface PullRequest {
   crossRepository?: boolean
   checks: {
     state: 'none' | 'pending' | 'passing' | 'failing'
+    /** True when the hosting CLI omitted CI/pipeline status so `'none'` cannot be treated as confirmed no-CI. */
+    unknown?: boolean
     passed: number
     failed: number
     pending: number
@@ -230,6 +232,20 @@ export function pullRequestNumberPrefix(pr: Pick<PullRequest, 'provider'>): '#' 
   return pr.provider === 'gitlab' ? '!' : '#'
 }
 
+/** Open, with nothing failing, nothing pending, CI status known, no conflicts and no review that blocks it. */
+export function isPullRequestReadyToMerge(
+  pr: Pick<PullRequest, 'state' | 'checks' | 'mergeable' | 'review'>,
+): boolean {
+  return (
+    pr.state === 'open' &&
+    !pr.checks.unknown &&
+    (pr.checks.state === 'passing' || pr.checks.state === 'none') &&
+    pr.mergeable === 'clean' &&
+    pr.review !== 'review_required' &&
+    pr.review !== 'changes_requested'
+  )
+}
+
 export interface PullRequestAuthor {
   login: string // a bot's as `<slug>[bot]`, its user name on GitHub
   name: string | null
@@ -245,6 +261,36 @@ export type ChangeStatus =
   | 'typechange'
   | 'untracked'
   | 'conflicted'
+
+const CHANGE_STATUSES: ReadonlySet<string> = new Set<ChangeStatus>([
+  'added',
+  'modified',
+  'deleted',
+  'renamed',
+  'copied',
+  'typechange',
+  'untracked',
+  'conflicted',
+])
+
+/** True when `value` is a known `ChangeStatus`. */
+export function isChangeStatus(value: unknown): value is ChangeStatus {
+  return typeof value === 'string' && CHANGE_STATUSES.has(value)
+}
+
+/** A specific working-tree change entry, disambiguating same-path records (e.g. `D ` + `??`). */
+export interface ChangeSelection {
+  path: string
+  status: ChangeStatus
+}
+
+/** Identifies a working-tree change by path alone (must match unambiguously) or by path and status. */
+export type ChangeTarget = string | ChangeSelection
+
+/** Stable key distinguishing change entries that share the same repository-relative path. */
+export function changeEntryKey(file: Pick<ChangedFile, 'path' | 'status'>): string {
+  return `${file.status}\0${file.path}`
+}
 
 /** A file changed in the working tree or by a commit; paths are relative to the repository root. */
 export interface ChangedFile {

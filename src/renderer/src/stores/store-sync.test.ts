@@ -8,9 +8,11 @@ import type {
   Project,
   SessionSummary,
 } from '@shared/agent-host'
+import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
+import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
   Attachment,
@@ -20,6 +22,7 @@ import type {
   ThreadEntry,
   ThreadState,
   ToolEntry,
+  UserContent,
 } from '@shared/thread'
 
 const hostMock = vi.fn()
@@ -27,9 +30,57 @@ const hostAtMock = vi.fn()
 const terminalsMock = vi.fn()
 const terminalsAtMock = vi.fn()
 const notifyTerminalMock = vi.fn()
+const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+const ownBots = new Set<string>()
+const remoteBotHosts = new Map<string, Set<string>>()
+const botRequestHosts = new Map<string, string>()
+
+const BOT_HOST_PREFIX = 'kettu-host:'
+
+function mockRawBotId(botId: string): string {
+  let cur = botId
+  while (cur.startsWith(BOT_HOST_PREFIX)) {
+    const sep = cur.indexOf(':', BOT_HOST_PREFIX.length)
+    if (sep <= BOT_HOST_PREFIX.length || sep + 1 >= cur.length) break
+    cur = cur.slice(sep + 1)
+  }
+  return cur
+}
+
+function mockHostOfBotKey(botId: string): string | null {
+  if (!botId.startsWith(BOT_HOST_PREFIX)) return null
+  const sep = botId.indexOf(':', BOT_HOST_PREFIX.length)
+  if (sep <= BOT_HOST_PREFIX.length || sep + 1 >= botId.length) return null
+  return botId.slice(BOT_HOST_PREFIX.length, sep)
+}
+
+function mockBotKey(hostId: string | null, rawId: string): string {
+  const raw = mockRawBotId(rawId)
+  return hostId === null ? raw : `${BOT_HOST_PREFIX}${hostId}:${raw}`
+}
+
+function mockBotHost(id: string): string | null {
+  const embedded = mockHostOfBotKey(id)
+  if (embedded !== null) return embedded
+  if (ownBots.has(id)) return null
+  const hosts = remoteBotHosts.get(id)
+  if (hosts && hosts.size === 1) return hosts.values().next().value ?? null
+  return null
+}
+
+vi.mock('@renderer/components/ui/toast', () => ({
+  toast: (...args: unknown[]) => toastMock(...args),
+  undoToast: vi.fn(),
+  showToast: vi.fn(),
+  dismissToast: vi.fn(),
+  lastingToast: vi.fn(),
+  progressToast: vi.fn(),
+  eventToast: vi.fn(),
+  noticeToast: vi.fn(),
+}))
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
@@ -51,14 +102,54 @@ vi.mock('@renderer/lib/host', () => ({
   routineHost: () => null,
   learnRoutineHost: () => true,
   learnAgentInboxHost: () => {},
-  botHost: () => null,
-  botKey: (hostId: string | null, rawId: string) =>
-    hostId ? `kettu-host:${hostId}:${rawId}` : rawId,
-  forgetBotHost: () => {},
+  botHost: (id: string) => mockBotHost(id),
+  botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
+  botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
+  learnBotRequestHost: (id: string, hostId: string | null) => {
+    if (hostId === null) botRequestHosts.delete(id)
+    else botRequestHosts.set(id, hostId)
+  },
+  forgetBotHost: (id: string, hostId: string | null) => {
+    const embedded = mockHostOfBotKey(id)
+    if (embedded !== null && embedded !== hostId) return
+    const raw = mockRawBotId(id)
+    if (!raw) return
+    if (hostId === null) {
+      ownBots.delete(raw)
+      return
+    }
+    const hosts = remoteBotHosts.get(raw)
+    if (!hosts) return
+    hosts.delete(hostId)
+    if (hosts.size === 0) remoteBotHosts.delete(raw)
+  },
   fromHost: (_hostId: string | null, value: string) => value,
-  hasBotOnHost: () => false,
-  hostOfBotKey: () => null,
-  learnBotHost: () => true,
+  hasBotOnHost: (id: string, hostId: string | null) => {
+    const embedded = mockHostOfBotKey(id)
+    if (embedded !== null && embedded !== hostId) return false
+    const raw = mockRawBotId(id)
+    if (!raw) return false
+    if (hostId === null) return ownBots.has(raw)
+    return remoteBotHosts.get(raw)?.has(hostId) ?? false
+  },
+  hostOfBotKey: (id: string) => mockHostOfBotKey(id),
+  learnBotHost: (id: string, hostId: string | null) => {
+    const embedded = mockHostOfBotKey(id)
+    if (embedded !== null && embedded !== hostId) return false
+    const raw = mockRawBotId(id)
+    if (!raw) return false
+    if (hostId === null) {
+      ownBots.add(raw)
+      return true
+    }
+    let hosts = remoteBotHosts.get(raw)
+    if (!hosts) {
+      hosts = new Set()
+      remoteBotHosts.set(raw, hosts)
+    }
+    hosts.add(hostId)
+    return true
+  },
   attachmentHost: (id: string) => attachmentHosts.get(id) ?? null,
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
@@ -196,9 +287,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     terminalsMock.mockReset()
     terminalsAtMock.mockReset()
     notifyTerminalMock.mockReset()
+    toastMock.mockReset()
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    ownBots.clear()
+    remoteBotHosts.clear()
+    botRequestHosts.clear()
     setUnsavedMock = vi.fn()
     kettuClient = 'desktop'
     vi.stubGlobal('localStorage', createMemoryStorage())
@@ -4030,8 +4125,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const secondFetch = deferred<{ items: ReturnType<typeof makeEntry>[]; hasMore: boolean }>()
       let queryCalls = 0
 
-      hostMock.mockImplementation((method: string) => {
-        if (method === 'memory.query') {
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'memory.query' && hostId === null) {
           queryCalls++
           if (queryCalls === 1) return firstFetch.promise
           if (queryCalls === 2) return secondFetch.promise
@@ -4081,6 +4176,43 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const custom = await botMem.refreshBotMemory('bot-1', customFetch)
       expect(customFetch).toHaveBeenCalledTimes(1)
       expect(custom.map((item) => item.id)).toEqual(['m-custom'])
+    })
+
+    it('never downgrades a host-scoped remote Bot memory query to local null (#6843)', async () => {
+      const botMem = await import('@renderer/features/bots/bot-memory-store')
+      const scopedBotId = 'kettu-host:host-remote-1:bot-alpha'
+      const routedHosts: Array<string | null> = []
+
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'memory.query') {
+          routedHosts.push(hostId)
+          return Promise.resolve({
+            items: [
+              {
+                id: `m-${routedHosts.length}`,
+                title: 'Remote memory',
+                description: 'Scoped',
+                body: 'Body',
+                createdAt: 1,
+                updatedAt: 1,
+                source: { agentId: null, sessionId: null },
+              },
+            ],
+            hasMore: true,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Even if a caller passes home: null, the embedded remote host must win.
+      await botMem.refreshBotMemory(scopedBotId, { home: null, force: true })
+      await botMem.loadMoreBotMemory(scopedBotId, null)
+
+      expect(routedHosts).toEqual(['host-remote-1', 'host-remote-1'])
+      expect(botMem.useBotMemoryStore.getState().fetchedVersion[scopedBotId]).toEqual({
+        hostKey: 'host-remote-1',
+        version: 0,
+      })
     })
   })
 
@@ -6887,6 +7019,545 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('batch archive finished running-terminal guards (#7541)', () => {
+    const makeSummary = (id: string, overrides: Partial<SessionSummary> = {}): SessionSummary => ({
+      id,
+      agentId: 'claude-code',
+      projectPath: '/project',
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+      lastTurn: { reason: 'end_turn', endedAt: 190, workedMs: 500 },
+      stillRunning: null,
+      ...overrides,
+    })
+
+    const makeTerminal = (
+      id: string,
+      sessionId: string | null,
+      overrides: Partial<import('@renderer/stores/terminals').TerminalState> = {},
+    ): import('@renderer/stores/terminals').TerminalState => ({
+      id,
+      projectPath: '/project',
+      sessionId,
+      owner: null,
+      agentAllowed: false,
+      control: { kind: 'idle' },
+      waiting: null,
+      shell: 'zsh',
+      title: 'build',
+      name: 'build',
+      namedBy: null,
+      busy: true,
+      exitCode: null,
+      createdAt: 100,
+      activity: false,
+      stale: false,
+      localUrl: null,
+      ...overrides,
+    })
+
+    const fakeT = ((key: string, params?: Record<string, unknown>) =>
+      params
+        ? `${key}:${JSON.stringify(params)}`
+        : key) as unknown as import('i18next').TFunction<'sidebar'>
+
+    it('archives confirmed-idle sessions and skips sessions with busy local terminals or busy descendant terminals', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(true)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const terminalsMod = await import('./terminals')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-idle': makeSummary('s-idle', { projectPath: '/repo-idle' }),
+          's-exited-term': makeSummary('s-exited-term', { projectPath: '/repo-idle' }),
+          's-busy': makeSummary('s-busy', { projectPath: '/repo-busy' }),
+          's-parent': makeSummary('s-parent', { projectPath: '/repo-tree' }),
+          's-child': makeSummary('s-child', {
+            parentId: 's-parent',
+            projectPath: '/repo-tree',
+          }),
+        },
+      })
+
+      terminalsMod.useTerminalsStore.setState({
+        byId: {
+          't-exited': makeTerminal('t-exited', 's-exited-term', {
+            projectPath: '/repo-idle',
+            busy: false,
+            exitCode: 0,
+          }),
+          't-stale': makeTerminal('t-stale', 's-idle', {
+            projectPath: '/repo-idle',
+            busy: true,
+            stale: true,
+          }),
+          't-busy': makeTerminal('t-busy', 's-busy', {
+            projectPath: '/repo-busy',
+            busy: true,
+            exitCode: null,
+            stale: false,
+          }),
+          't-child-busy': makeTerminal('t-child-busy', 's-child', {
+            projectPath: '/repo-tree',
+            busy: true,
+            exitCode: null,
+            stale: false,
+          }),
+        },
+      })
+
+      const archivedCalls: string[] = []
+      const unarchivedCalls: string[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.runningWork') return Promise.resolve({ sessions: [] })
+        return Promise.resolve(undefined)
+      })
+      terminalsMock.mockResolvedValue([])
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedCalls.push(params.sessionId)
+          return Promise.resolve(undefined)
+        }
+        if (method === 'sessions.unarchive' && params?.sessionId) {
+          unarchivedCalls.push(params.sessionId)
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        // 1. Single session with busy terminal: never calls sessions.archive and warns user.
+        archiveFinishedMod.archiveFinishedSessions(['s-busy'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual([])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinishedSkippedOnly:{"count":1}')
+        expect(toastMock.mock.calls[0]![2]).toEqual({ tone: 'warning' })
+
+        // 2. Mixed batch: idle & exited-terminal sessions archive; busy-terminal session and
+        // parent whose child has a busy terminal are both skipped.
+        toastMock.mockClear()
+        archiveFinishedMod.archiveFinishedSessions(
+          ['s-idle', 's-exited-term', 's-busy', 's-parent'],
+          fakeT,
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual(['s-idle', 's-exited-term'])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).toBe(
+          'project.archivedFinishedWithSkipped:{"count":2,"skipped":2}',
+        )
+        expect(toastMock.mock.calls[0]![2]).toEqual({ tone: 'warning' })
+
+        // Clicking Undo only unarchives the sessions that were actually archived.
+        const undoAction = toastMock.mock.calls[0]![1] as { onClick: () => void }
+        undoAction.onClick()
+        await flushMicrotasks()
+        expect(unarchivedCalls).toEqual(['s-idle', 's-exited-term'])
+      } finally {
+        archiveFinishedMod.resetArchiveFinishedState()
+      }
+    })
+
+    it('loads worktree and remote-host terminals and fails closed on runningWork, terminal list, and running() errors', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(true)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const hostsMod = await import('./hosts')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      hostsMod.noteTerminalHosts([
+        {
+          id: 'host-2',
+          name: 'Remote Mac',
+          connection: { state: 'online', via: 'direct', terminal: true },
+        },
+      ] as unknown as import('@shared/remote/hosts').HostStatus[])
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local-ok': makeSummary('s-local-ok', { projectPath: '/repo-ok' }),
+          's-local-retry': makeSummary('s-local-retry', { projectPath: '/repo-retry' }),
+          's-worktree': makeSummary('s-worktree', {
+            projectPath: '/repo-main',
+            worktree: {
+              path: '/repo-wt/feat-7541',
+              branch: 'feat/7541',
+              base: 'dev',
+              baseOid: 'abc1234',
+              state: 'ready',
+            },
+          }),
+          's-remote-busy': makeSummary('s-remote-busy', {
+            projectPath: 'kettu-host:host-2:/remote/repo-busy',
+          }),
+          's-remote-fail': makeSummary('s-remote-fail', {
+            projectPath: 'kettu-host:host-3:/remote/repo-fail',
+          }),
+          's-term-err': makeSummary('s-term-err', { projectPath: '/repo-term-err' }),
+          's-term-bad': makeSummary('s-term-bad', { projectPath: '/repo-term-bad' }),
+        },
+      })
+      sessionHosts.set('s-remote-busy', 'host-2')
+      sessionHosts.set('s-remote-fail', 'host-3')
+
+      const archivedCalls: string[] = []
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedCalls.push(params.sessionId)
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === 'host-3') return Promise.reject(new Error('host-3 timed out'))
+        return Promise.resolve({ sessions: [] })
+      })
+      terminalsMock.mockImplementation((_method: string, params: { projectPath?: string }) => {
+        if (params?.projectPath === '/repo-wt/feat-7541') {
+          return Promise.resolve([
+            makeTerminal('t-wt', 's-worktree', {
+              projectPath: '/repo-wt/feat-7541',
+              name: 'vite build',
+            }),
+          ])
+        }
+        if (params?.projectPath === 'kettu-host:host-2:/remote/repo-busy') {
+          terminalHosts.set('t-remote', 'host-2')
+          return Promise.resolve([
+            makeTerminal('t-remote', 's-remote-busy', {
+              projectPath: 'kettu-host:host-2:/remote/repo-busy',
+              name: 'cargo test',
+            }),
+          ])
+        }
+        if (params?.projectPath === '/repo-term-err') {
+          return Promise.reject(new Error('terminal list failed'))
+        }
+        if (params?.projectPath === '/repo-term-bad') {
+          return Promise.resolve('not-an-array')
+        }
+        return Promise.resolve([])
+      })
+
+      try {
+        archiveFinishedMod.archiveFinishedSessions(
+          [
+            's-local-ok',
+            's-worktree',
+            's-remote-busy',
+            's-remote-fail',
+            's-term-err',
+            's-term-bad',
+          ],
+          fakeT,
+        )
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+
+        // Only the verified idle local session is archived; worktree busy terminal, remote busy
+        // terminal, failed remote host, failed terminal list, and malformed terminal list all skip.
+        expect(archivedCalls).toEqual(['s-local-ok'])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(toastMock.mock.calls[0]![0]).toBe(
+          'project.archivedFinishedWithSkipped:{"count":1,"skipped":5}',
+        )
+
+        // When window.kettu.terminals.running() itself rejects, fail closed and release the guard
+        // so a subsequent retry succeeds once the terminal host recovers.
+        archivedCalls.length = 0
+        toastMock.mockClear()
+        terminalsRunning.mockRejectedValueOnce(new Error('terminal host crashed'))
+        archiveFinishedMod.archiveFinishedSessions(['s-local-retry'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual([])
+        expect(toastMock).toHaveBeenCalledWith('terminal host crashed', undefined, {
+          tone: 'warning',
+        })
+
+        // Retry after recovery works cleanly (inFlightFinished was released).
+        toastMock.mockClear()
+        terminalsRunning.mockResolvedValueOnce(false)
+        archiveFinishedMod.archiveFinishedSessions(['s-local-retry'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual(['s-local-retry'])
+        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinished:{"count":1}')
+
+        // A session missing from useSessionsStore.byId cannot have its terminals verified and
+        // must fail closed instead of being archived as idle.
+        archivedCalls.length = 0
+        toastMock.mockClear()
+        archiveFinishedMod.archiveFinishedSessions(['s-missing-from-store'], fakeT)
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual([])
+        expect(toastMock.mock.calls[0]![0]).toBe('project.archivedFinishedSkippedOnly:{"count":1}')
+      } finally {
+        archiveFinishedMod.resetArchiveFinishedState()
+        hostsMod.noteTerminalHosts([])
+      }
+    })
+
+    it('fails closed on unseen host descendants and guards homologous Activity and Session Family batch archives', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(true)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const terminalsMod = await import('./terminals')
+      const actionsMod = await import('@renderer/app/actions')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-local-a': makeSummary('s-local-a', { projectPath: '/repo-a' }),
+          's-remote-ok': makeSummary('s-remote-ok', {
+            projectPath: 'kettu-host:host-2:/remote/ok',
+          }),
+          'fam-root': makeSummary('fam-root', { projectPath: '/repo-fam' }),
+          'fam-idle': makeSummary('fam-idle', {
+            parentId: 'fam-root',
+            projectPath: '/repo-fam',
+          }),
+          'fam-busy': makeSummary('fam-busy', {
+            parentId: 'fam-root',
+            projectPath: '/repo-fam',
+          }),
+        },
+      })
+      sessionHosts.set('s-remote-ok', 'host-2')
+
+      // 1. Unseen descendant runningWork on local host blocks local candidates while keeping
+      // verified remote candidates archivable.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        if (hostId === null) {
+          return Promise.resolve({
+            sessions: [
+              {
+                sessionId: 'unseen-child-on-local',
+                agentId: 'claude-code',
+                title: 'New child',
+                turn: true,
+                waiting: 0,
+                commands: [],
+                tasks: [],
+                subagents: [],
+                scheduled: 0,
+                unnamed: false,
+              },
+            ],
+          })
+        }
+        return Promise.resolve({ sessions: [] })
+      })
+      terminalsMock.mockResolvedValue([])
+
+      const filtered = await archiveFinishedMod.filterArchivableFinishedSessions([
+        's-local-a',
+        's-remote-ok',
+      ])
+      expect(filtered).toEqual({
+        archivable: ['s-remote-ok'],
+        skipped: ['s-local-a'],
+        checkError: null,
+      })
+
+      // 2. Activity View batch archive skips sessions with busy terminals while still archiving
+      // verified idle sessions and completed workflow tasks.
+      terminalsMod.useTerminalsStore.setState({
+        byId: {
+          't-fam-busy': makeTerminal('t-fam-busy', 'fam-busy', {
+            projectPath: '/repo-fam',
+            busy: true,
+            exitCode: null,
+            stale: false,
+          }),
+        },
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.runningWork') return Promise.resolve({ sessions: [] })
+        return Promise.resolve(undefined)
+      })
+      const archivedSessions: string[] = []
+      const archivedTasks: string[] = []
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedSessions.push(params.sessionId)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        await archiveFinishedMod.archiveCompletedActivityBatch({
+          sessionIds: ['s-local-a', 'fam-busy'],
+          taskIds: ['task-1'],
+          archiveTask: async (id) => {
+            archivedTasks.push(id)
+          },
+          unarchiveTask: async () => undefined,
+          t: fakeT,
+        })
+        expect(archivedSessions).toEqual(['s-local-a'])
+        expect(archivedTasks).toEqual(['task-1'])
+        expect(toastMock.mock.calls.at(-1)?.[0]).toBe(
+          'activity.archivedCompletedWithSkipped:{"count":2,"skipped":1}',
+        )
+
+        // 3. Session Family batch archive excludes sub-sessions with busy terminals before calling
+        // sessions.archiveCompletedSubsessions.
+        const familyRpcParams: unknown[] = []
+        hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+          if (method === 'sessions.archiveCompletedSubsessions') {
+            familyRpcParams.push(params)
+            return Promise.resolve({
+              archived: [{ id: 'fam-idle', title: 'Session fam-idle' }],
+              skipped: [{ id: 'fam-busy', title: 'Session fam-busy', reason: 'excluded' }],
+            })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const familyRes = await actionsMod.archiveCompletedSubsessions('fam-root', {
+          includeFailed: true,
+          excludeIds: ['fam-root'],
+          candidateIds: ['fam-idle', 'fam-busy'],
+        })
+        expect(familyRpcParams).toEqual([
+          {
+            sessionId: 'fam-root',
+            includeFailed: true,
+            excludeIds: ['fam-root', 'fam-busy'],
+          },
+        ])
+        expect(familyRes.archived).toEqual([{ id: 'fam-idle', title: 'Session fam-idle' }])
+        expect(familyRes.skippedForTerminals).toBe(1)
+
+        // 4. Session Family fails closed without calling host RPC when terminal listing fails for
+        // the family project.
+        familyRpcParams.length = 0
+        terminalsMock.mockRejectedValueOnce(new Error('terminal list down'))
+        const unverifiedFamily = await actionsMod.archiveCompletedSubsessions('fam-root', {
+          includeFailed: true,
+          excludeIds: ['fam-root'],
+          candidateIds: ['fam-idle', 'fam-busy'],
+        })
+        expect(familyRpcParams).toEqual([])
+        expect(unverifiedFamily.archived).toEqual([])
+        expect(unverifiedFamily.skippedForTerminals).toBe(2)
+      } finally {
+        archiveFinishedMod.resetArchiveFinishedState()
+      }
+    })
+
+    it('guards overlapping batch archive triggers and skips sessions under an active confirmArchive flow', async () => {
+      const terminalsRunning = vi.fn().mockResolvedValue(false)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: terminalsRunning },
+        },
+      })
+
+      const sessionsMod = await import('./sessions')
+      const confirmMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      const archiveFinishedMod = await import('@renderer/features/sidebar/archive-finished')
+
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          's-dup': makeSummary('s-dup', { projectPath: '/repo-dup' }),
+          's-confirming': makeSummary('s-confirming', { projectPath: '/repo-dup' }),
+        },
+      })
+
+      const confirmGate = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+      const batchGate = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+      const runningWorkCalls: string[][] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        const ids = (params as { sessionIds: string[] }).sessionIds
+        runningWorkCalls.push(ids)
+        if (ids.includes('s-confirming')) return confirmGate.promise
+        return batchGate.promise
+      })
+
+      const archivedCalls: string[] = []
+      hostMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId) {
+          archivedCalls.push(params.sessionId)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        // Start single-session confirmArchive on s-confirming first.
+        const confirmFlow = confirmMod.confirmArchive(['s-confirming'])
+        await flushMicrotasks()
+
+        // Trigger batch archive twice in a row with both sessions: s-confirming is excluded by
+        // active confirmArchive, and the second overlapping batch call sends no duplicate RPC.
+        archiveFinishedMod.archiveFinishedSessions(['s-dup', 's-confirming'], fakeT)
+        archiveFinishedMod.archiveFinishedSessions(['s-dup', 's-confirming'], fakeT)
+        await flushMicrotasks()
+        expect(runningWorkCalls).toEqual([['s-confirming'], ['s-dup']])
+
+        batchGate.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        await flushMicrotasks()
+        expect(archivedCalls).toEqual(['s-dup'])
+
+        confirmGate.resolve({ sessions: [] })
+        expect(await confirmFlow).toEqual({ subSessions: true })
+      } finally {
+        confirmMod.resetArchiveConfirmState()
+        archiveFinishedMod.resetArchiveFinishedState()
+      }
+    })
+  })
+
   describe('config sync master_key_exists auto-refresh and key replacement cache invalidation (#6405)', () => {
     function makeSyncState(
       overrides: Partial<import('@shared/config-sync').ConfigSyncState> = {},
@@ -7094,6 +7765,3133 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       syncMod.useSyncDialogStore.getState().close()
       // Non-dialog errors remain intact when closing a dialog.
       expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
+    })
+  })
+
+  describe('marketplace connections null-state push and OAuth install flow (#7554)', () => {
+    const makeOAuthCatalogServer = (
+      id = 'io.github.github/github-mcp-server',
+    ): import('@shared/marketplace').CatalogServer => ({
+      id,
+      title: 'GitHub',
+      publisher: 'github',
+      official: true,
+      description: 'GitHub MCP server',
+      version: '1.0.0',
+      updated: null,
+      repository: null,
+      website: 'https://github.com',
+      brand: 'github',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://api.githubcopilot.com/mcp/',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    })
+
+    it('initializes connections on marketConnectionChanged when null without marking connectionsLoaded and keeps visitAuxiliary eligible', async () => {
+      vi.setSystemTime(0)
+      const marketMod = await import('./marketplace')
+
+      const snapshot = deferred<import('@shared/marketplace').MarketConnections>()
+      const calls: string[] = []
+      const remoteRequest = vi.fn((method: string) => {
+        calls.push(method)
+        if (method === 'market.connections') return snapshot.promise
+        if (method === 'market.mcpChecks') return Promise.resolve({})
+        if (method === 'market.mcpToolChanges') return Promise.resolve([])
+        if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+        if (method === 'market.mcpTerminal') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const remoteStore = marketMod.createMarketplaceStore(
+        remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      expect(remoteStore.getState().connections).toBeNull()
+      expect(remoteStore.getState().connectionsLoaded).toBe(false)
+
+      marketMod.marketConnectionChanged(
+        {
+          type: 'market.connectionChanged',
+          serverId: 'io.github.github/github-mcp-server',
+          connection: { state: 'connected', account: 'octocat' },
+          loginId: 'login-null-init',
+        },
+        remoteStore,
+      )
+
+      // The pushed server state is visible immediately, while full snapshot load remains pending.
+      expect(remoteStore.getState().connections).toEqual({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'octocat' },
+      })
+      expect(remoteStore.getState().connectionsLoaded).toBe(false)
+
+      // visitAuxiliary still fetches market.connections even when Date.now() is 0.
+      remoteStore.getState().visitAuxiliary()
+      expect(calls).toContain('market.connections')
+
+      snapshot.resolve({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'octocat' },
+        'app.linear/mcp': { state: 'disconnected' },
+      })
+      await flushMicrotasks()
+
+      expect(remoteStore.getState().connectionsLoaded).toBe(true)
+      expect(remoteStore.getState().connectionsError).toBeNull()
+      expect(remoteStore.getState().connections).toEqual({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'octocat' },
+        'app.linear/mcp': { state: 'disconnected' },
+      })
+    })
+
+    it('preserves newer pushed connection updates over an in-flight loadConnections snapshot and keeps them on load error', async () => {
+      const marketMod = await import('./marketplace')
+
+      const read1 = deferred<import('@shared/marketplace').MarketConnections>()
+      const read2 = deferred<import('@shared/marketplace').MarketConnections>()
+      const read3 = deferred<import('@shared/marketplace').MarketConnections>()
+      let readCount = 0
+
+      const remoteRequest = vi.fn((method: string) => {
+        if (method === 'market.connections') {
+          readCount++
+          if (readCount === 1) return read1.promise
+          if (readCount === 2) return read2.promise
+          return read3.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      const remoteStore = marketMod.createMarketplaceStore(
+        remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Start read1 while connections is still null, then receive newer pushes mid-flight.
+      const pendingRead1 = remoteStore.getState().loadConnections()
+      marketMod.marketConnectionChanged(
+        {
+          type: 'market.connectionChanged',
+          serverId: 'server-a',
+          connection: { state: 'connected', account: 'alice' },
+        },
+        remoteStore,
+      )
+      remoteStore.getState().putConnection('server-b', { state: 'disconnected' })
+
+      // Stale snapshot must not overwrite server-a or server-b, while still adding server-c.
+      read1.resolve({
+        'server-a': { state: 'disconnected' },
+        'server-b': { state: 'connected', account: 'stale-bob' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+      await pendingRead1
+
+      expect(remoteStore.getState().connectionsLoaded).toBe(true)
+      expect(remoteStore.getState().connections).toEqual({
+        'server-a': { state: 'connected', account: 'alice' },
+        'server-b': { state: 'disconnected' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+
+      // A later snapshot started after those pushes is authoritative (uninstalled server-a is dropped).
+      const pendingRead2 = remoteStore.getState().loadConnections()
+      read2.resolve({
+        'server-b': { state: 'disconnected' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+      await pendingRead2
+
+      expect(remoteStore.getState().connections).toEqual({
+        'server-b': { state: 'disconnected' },
+        'server-c': { state: 'connected', account: 'carol' },
+      })
+
+      // A failing read on a fresh store keeps pushed connection entries and leaves connectionsLoaded false.
+      const freshStore = marketMod.createMarketplaceStore(
+        vi.fn().mockImplementation((method: string) => {
+          if (method === 'market.connections') return read3.promise
+          return Promise.resolve(undefined)
+        }) as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      freshStore.getState().putConnection('server-z', { state: 'connected', account: 'zoe' })
+      const pendingRead3 = freshStore.getState().loadConnections()
+      read3.reject(new Error('host offline'))
+      await pendingRead3
+
+      expect(freshStore.getState().connectionsLoaded).toBe(false)
+      expect(freshStore.getState().connectionsError).toBe('host offline')
+      expect(freshStore.getState().connections).toEqual({
+        'server-z': { state: 'connected', account: 'zoe' },
+      })
+    })
+
+    it('advances single-host remote OAuth install from Connecting… to ready when connections starts null and pins submittedHostId', async () => {
+      vi.doMock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+      try {
+        const { create } = await import('zustand')
+        const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+        const marketMod = await import('./marketplace')
+        const actionsMod = await import('@renderer/features/marketplace/actions')
+        const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+        const server = makeOAuthCatalogServer()
+        const connectDeferred = deferred<import('@shared/marketplace').ConnectStart>()
+        const connectParams: unknown[] = []
+        const remoteRequest = vi.fn((method: string, params?: unknown) => {
+          if (method === 'market.connect') {
+            connectParams.push(params)
+            return connectDeferred.promise
+          }
+          if (method === 'market.checkMcp' || method === 'market.disconnect') {
+            return Promise.resolve(undefined)
+          }
+          return Promise.resolve(undefined)
+        })
+        const remoteMarketStore = marketMod.createMarketplaceStore(
+          remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const remoteSettingsStore = create<import('./settings').SettingsStore>()((set, get) => ({
+          settings: structuredClone(DEFAULT_SETTINGS),
+          loaded: true,
+          load: vi.fn().mockResolvedValue(undefined),
+          update: vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+            const edit = patch.marketplace?.mcpEdit
+            if (edit) {
+              const current = get().settings
+              set({
+                settings: {
+                  ...current,
+                  marketplace: {
+                    ...current.marketplace,
+                    mcp: applyListEdit(current.marketplace.mcp, edit),
+                  },
+                },
+              })
+            }
+          }),
+        }))
+        const remoteScope = {
+          hostId: 'remote-7554',
+          request: remoteRequest,
+          useMarketplaceStore: remoteMarketStore,
+          useSettingsStore: remoteSettingsStore,
+        } as unknown as import('./host-scope').HostScope
+
+        // Submit single-host OAuth install on remote-7554 while connections is still null.
+        const submittedHostId = 'remote-7554'
+        const connectPromise = actionsMod.connectServer(remoteScope, server, 'all')
+
+        // Before market.connect returns, flow is starting -> Connecting... fallback while stage stays oauth.
+        const startingFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(startingFlow?.phase).toBe('starting')
+        expect(dialogStateMod.resolveMcpInstallOAuthView(startingFlow)).toBe('connecting')
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: startingFlow,
+            connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
+          }),
+        ).toBe('oauth')
+
+        await flushMicrotasks()
+        // editServers added the server to remote-7554, which drops it from multi-host `targets` ([]).
+        // Pinning submittedHostId keeps targetHostId on remote-7554 instead of flipping to local (null).
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp.map((s) => s.id)).toEqual([
+          server.id,
+        ])
+        expect(
+          dialogStateMod.resolveMcpInstallTargetHostId({
+            signIn: null,
+            nowId: undefined,
+            submittedHostId,
+            targets: [],
+          }),
+        ).toBe('remote-7554')
+        expect(connectParams).toEqual([{ serverId: server.id, openOnHost: true }])
+
+        // Host starts browser OAuth -> dialog shows browser waiting view.
+        connectDeferred.resolve({
+          loginId: 'login-remote-ok',
+          kind: 'browser',
+          url: 'https://github.com/login/oauth/authorize?state=ok',
+          openedOnHost: true,
+        })
+        await flushMicrotasks()
+        const waitingFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(waitingFlow?.phase).toBe('waiting')
+        expect(dialogStateMod.resolveMcpInstallOAuthView(waitingFlow)).toBe('browser')
+
+        // Browser OAuth completes on remote host while connections was still null.
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'login-remote-ok',
+            connection: { state: 'connected', account: 'octocat' },
+          },
+          remoteMarketStore,
+        )
+
+        expect(await connectPromise).toBe(true)
+        const settledFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        const settledConnection = remoteMarketStore.getState().connections?.[server.id] ?? null
+        expect(settledFlow).toBeNull()
+        expect(settledConnection).toEqual({ state: 'connected', account: 'octocat' })
+        expect(remoteMarketStore.getState().connectionsLoaded).toBe(false)
+
+        // Dialog advances to Ready instead of stalling on Connecting...
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: settledFlow,
+            connection: settledConnection,
+          }),
+        ).toBe('ready')
+
+        // Disconnecting from a store whose connections starts null also records disconnected without
+        // claiming the full connections snapshot was loaded.
+        const freshDisconnectStore = marketMod.createMarketplaceStore(
+          remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const disconnectScope = {
+          ...remoteScope,
+          useMarketplaceStore: freshDisconnectStore,
+        } as unknown as import('./host-scope').HostScope
+        await actionsMod.disconnectServer(
+          disconnectScope,
+          remoteSettingsStore.getState().settings.marketplace.mcp[0]!,
+        )
+        expect(freshDisconnectStore.getState().connections).toEqual({
+          [server.id]: { state: 'disconnected' },
+        })
+        expect(freshDisconnectStore.getState().connectionsLoaded).toBe(false)
+      } finally {
+        vi.doUnmock('@renderer/components/ui/toast')
+      }
+    })
+
+    it('rolls back fresh server and enters failed state on OAuth error, needs-reconnect, or timeout from connections === null', async () => {
+      vi.doMock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+      try {
+        const { create } = await import('zustand')
+        const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+        const marketMod = await import('./marketplace')
+        const actionsMod = await import('@renderer/features/marketplace/actions')
+        const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+        const server = makeOAuthCatalogServer('app.linear/mcp')
+        const cancelledLogins: string[] = []
+        let attempt = 0
+        const remoteRequest = vi.fn((method: string, params?: Record<string, unknown>) => {
+          if (method === 'market.connect') {
+            attempt++
+            return Promise.resolve({
+              loginId: `login-fail-${attempt}`,
+              kind: 'browser',
+              url: `https://linear.app/oauth/${attempt}`,
+              openedOnHost: true,
+            })
+          }
+          if (method === 'market.cancelConnect') {
+            cancelledLogins.push(String(params?.loginId))
+            return Promise.resolve(undefined)
+          }
+          return Promise.resolve(undefined)
+        })
+        const remoteMarketStore = marketMod.createMarketplaceStore(
+          remoteRequest as unknown as import('@renderer/lib/host').HostRequest,
+          vi.fn().mockResolvedValue({}),
+        )
+        const remoteSettingsStore = create<import('./settings').SettingsStore>()((set, get) => ({
+          settings: structuredClone(DEFAULT_SETTINGS),
+          loaded: true,
+          load: vi.fn().mockResolvedValue(undefined),
+          update: vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+            const edit = patch.marketplace?.mcpEdit
+            if (edit) {
+              const current = get().settings
+              set({
+                settings: {
+                  ...current,
+                  marketplace: {
+                    ...current.marketplace,
+                    mcp: applyListEdit(current.marketplace.mcp, edit),
+                  },
+                },
+              })
+            }
+          }),
+        }))
+        const remoteScope = {
+          hostId: 'remote-err',
+          request: remoteRequest,
+          useMarketplaceStore: remoteMarketStore,
+          useSettingsStore: remoteSettingsStore,
+        } as unknown as import('./host-scope').HostScope
+
+        // 1. OAuth error event while connections is null.
+        const errRun = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toHaveLength(1)
+
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'login-fail-1',
+            connection: { state: 'error', message: 'Access denied' },
+            error: 'Access denied',
+          },
+          remoteMarketStore,
+        )
+        expect(await errRun).toBe(false)
+        // Fresh server is removed again, connection records the error, and dialog shows failed view.
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        expect(remoteMarketStore.getState().connections).toEqual({
+          [server.id]: { state: 'error', message: 'Access denied' },
+        })
+        const failedFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(failedFlow).toMatchObject({ phase: 'failed', error: 'Access denied', fresh: false })
+        expect(dialogStateMod.resolveMcpInstallOAuthView(failedFlow)).toBe('failed')
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: failedFlow,
+            connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
+          }),
+        ).toBe('oauth')
+
+        // 2. Retry hits needs-reconnect without an explicit event.error -> falls back to connection reason.
+        const reconnectRun = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'login-fail-2',
+            connection: { state: 'needs-reconnect', reason: 'Token revoked' },
+          },
+          remoteMarketStore,
+        )
+        expect(await reconnectRun).toBe(false)
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        expect(remoteMarketStore.getState().connecting[server.id]).toMatchObject({
+          phase: 'failed',
+          error: 'Token revoked',
+        })
+
+        // 3. Retry times out after 5 minutes -> cancels login on host, drops fresh server, shows failed.
+        const timeoutRun = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        await vi.advanceTimersByTimeAsync(5 * 60_000)
+        expect(await timeoutRun).toBe(false)
+        expect(cancelledLogins).toEqual(['login-fail-3'])
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        const timedOutFlow = remoteMarketStore.getState().connecting[server.id] ?? null
+        expect(timedOutFlow?.phase).toBe('failed')
+        expect(timedOutFlow?.error).toBeTruthy()
+        expect(dialogStateMod.resolveMcpInstallOAuthView(timedOutFlow)).toBe('failed')
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: null,
+            signInReady: false,
+            flow: timedOutFlow,
+            connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
+          }),
+        ).toBe('oauth')
+
+        // Multi-host state helpers keep agents at 'all' after the first host installs and pick the right ready host.
+        const multiSignIn: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+          {
+            order: ['remote-a', 'remote-b'],
+            outcome: { 'remote-a': 'done' },
+          }
+        expect(
+          dialogStateMod.resolveMcpInstallAgents({
+            several: false,
+            signIn: multiSignIn,
+            batchReady: false,
+            chosenAgents: ['claude-code'],
+          }),
+        ).toBe('all')
+        expect(
+          dialogStateMod.resolveMcpInstallTargetHostId({
+            signIn: multiSignIn,
+            nowId: 'remote-b',
+            submittedHostId: undefined,
+            targets: ['remote-b'],
+          }),
+        ).toBe('remote-b')
+        expect(dialogStateMod.resolveMcpInstallReadyHostId(['remote-a', 'remote-b'])).toBe(
+          'remote-a',
+        )
+        expect(dialogStateMod.resolveMcpInstallReadyHostId(['remote-a', null])).toBeNull()
+        expect(
+          dialogStateMod.resolveMcpInstallEffectiveStage({
+            stage: 'oauth',
+            signIn: multiSignIn,
+            signInReady: true,
+            flow: null,
+            connection: null,
+          }),
+        ).toBe('ready')
+      } finally {
+        vi.doUnmock('@renderer/components/ui/toast')
+      }
+    })
+
+    it('routes remote hostScopeEvent market.connectionChanged into that remote store without touching LOCAL_SCOPE', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          hosts: {
+            request: vi.fn().mockResolvedValue({}),
+          },
+        },
+      })
+      hostAtMock.mockResolvedValue({ plugins: [] })
+
+      const hostScopeMod = await import('./host-scope')
+      const remoteScope = hostScopeMod.hostScope('remote-scope-7554')
+
+      expect(remoteScope.useMarketplaceStore.getState().connections).toBeNull()
+      expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().connections).toBeNull()
+
+      hostScopeMod.hostScopeEvent('remote-scope-7554', {
+        type: 'market.connectionChanged',
+        serverId: 'io.github.github/github-mcp-server',
+        loginId: 'login-scope-1',
+        connection: { state: 'connected', account: 'remote-octocat' },
+      })
+
+      expect(remoteScope.useMarketplaceStore.getState().connections).toEqual({
+        'io.github.github/github-mcp-server': { state: 'connected', account: 'remote-octocat' },
+      })
+      expect(remoteScope.useMarketplaceStore.getState().connectionsLoaded).toBe(false)
+      expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().connections).toBeNull()
+    })
+  })
+
+  describe('synced Bots remote work-request hostId forwarding (#7553)', () => {
+    const HOST_A = 'a'.repeat(32)
+    const HOST_B = 'b'.repeat(32)
+    const SELF_ID_ON_REMOTE = 'f'.repeat(32)
+    const SHARED_BOT_ID = 'bot-synced-7553'
+    const PEER_BOT_ID = 'bot-peer-7553'
+
+    const makeBot = (overrides: Partial<BotView> & { id: string }): BotView => ({
+      name: 'Synced Bot',
+      handle: 'dev',
+      description: '',
+      roleMarkdown: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      grants: [],
+      authorizedHosts: [],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'selected',
+      targets: [],
+      scope: { level: 'read', web: true },
+      limits: {
+        maxConcurrent: 2,
+        maxDaily: 20,
+        timeLimitMinutes: 60,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      unread: false,
+      status: 'idle',
+      mainSessionId: null,
+      chats: [],
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      lastActivityAt: null,
+      ...overrides,
+    })
+
+    const makeRequest = (
+      overrides: Partial<BotRequest> & { id: string; botId: string },
+    ): BotRequest => ({
+      title: 'Fix build',
+      prompt: 'Run checks',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Remote Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/work/app',
+      projectName: 'app',
+      agentId: 'codex',
+      model: null,
+      scope: { level: 'read', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: null,
+      status: 'waiting_host',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      startedAt: null,
+      endedAt: null,
+      archivedAt: null,
+      ...overrides,
+    })
+
+    it('preserves remote Bot ownership and targetHostId across all 5 work-request actions when local shares the synced botId', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const remoteBotKeyB = mockBotKey(HOST_B, SHARED_BOT_ID)
+      const remotePeerKeyB = mockBotKey(HOST_B, PEER_BOT_ID)
+
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Local Bot' })],
+          requests: [makeRequest({ id: 'req-local', botId: SHARED_BOT_ID, status: 'running' })],
+          channels: [],
+        },
+        null,
+      )
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot B' })],
+          requests: [
+            makeRequest({
+              id: 'req-remote',
+              botId: SHARED_BOT_ID,
+              targetHostId: null,
+              status: 'failed',
+            }),
+          ],
+          channels: [],
+        },
+        HOST_B,
+      )
+      const localSyncedBefore = botsMod.useBotsStore.getState().syncedAt['']
+      vi.advanceTimersByTime(500)
+
+      const cases: Array<{
+        name: string
+        method: string
+        expectedParams: Record<string, unknown>
+        run: () => Promise<BotRequest>
+        response: BotRequest
+        expectedStatus: BotRequest['status']
+        expectedTargetHostId: string | null
+      }> = [
+        {
+          name: 'retryPending',
+          method: 'bots.retryPending',
+          expectedParams: { requestId: 'req-remote' },
+          run: () => botsMod.useBotsStore.getState().retryPending('req-remote'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            handoffChain: [PEER_BOT_ID, SHARED_BOT_ID],
+            targetHostId: null,
+            status: 'queued',
+          }),
+          expectedStatus: 'queued',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'cancelRequest',
+          method: 'bots.cancelRequest',
+          expectedParams: { requestId: 'req-remote' },
+          run: () => botsMod.useBotsStore.getState().cancelRequest('req-remote'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: 'cancelled',
+          }),
+          expectedStatus: 'cancelled',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'moveToFront',
+          method: 'bots.moveToFront',
+          expectedParams: { requestId: 'req-remote' },
+          run: () => botsMod.useBotsStore.getState().moveToFront('req-remote'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: 'queued',
+            updatedAt: 2_000,
+          }),
+          expectedStatus: 'queued',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'deliveryAction',
+          method: 'bots.deliveryAction',
+          expectedParams: { requestId: 'req-remote', action: 'discard' },
+          run: () => botsMod.useBotsStore.getState().deliveryAction('req-remote', 'discard'),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: 'delivered',
+          }),
+          expectedStatus: 'delivered',
+          expectedTargetHostId: HOST_B,
+        },
+        {
+          name: 'moveRequest (to peer remote host)',
+          method: 'bots.moveRequest',
+          expectedParams: { requestId: 'req-remote', hostId: HOST_A },
+          run: () => botsMod.useBotsStore.getState().moveRequest('req-remote', HOST_A),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: HOST_A,
+            status: 'queued',
+          }),
+          expectedStatus: 'queued',
+          expectedTargetHostId: HOST_A,
+        },
+        {
+          name: 'moveRequest (to this computer as seen by HOST_B)',
+          method: 'bots.moveRequest',
+          expectedParams: { requestId: 'req-remote', hostId: SELF_ID_ON_REMOTE },
+          run: () => botsMod.useBotsStore.getState().moveRequest('req-remote', SELF_ID_ON_REMOTE),
+          response: makeRequest({
+            id: 'req-remote',
+            botId: SHARED_BOT_ID,
+            targetHostId: SELF_ID_ON_REMOTE,
+            status: 'running',
+          }),
+          expectedStatus: 'running',
+          expectedTargetHostId: null,
+        },
+      ]
+
+      for (const tc of cases) {
+        hostMock.mockClear()
+        hostAtMock.mockReset()
+        const rpcDeferred = deferred<BotRequest>()
+        hostAtMock.mockReturnValueOnce(rpcDeferred.promise)
+
+        const pending = tc.run()
+        expect(hostMock).not.toHaveBeenCalled()
+        expect(hostAtMock).toHaveBeenCalledWith(HOST_B, tc.method, tc.expectedParams)
+
+        // Simulate a live bot.request event arriving with the right hostId before the RPC resolves.
+        botsMod.useBotsStore.getState().receiveRequest(tc.response, HOST_B)
+        rpcDeferred.resolve({ ...tc.response })
+        const returned = await pending
+
+        expect(returned.botId, tc.name).toBe(remoteBotKeyB)
+        if (tc.response.handoffChain) {
+          expect(returned.handoffChain, tc.name).toEqual([remotePeerKeyB, remoteBotKeyB])
+        }
+
+        const state = botsMod.useBotsStore.getState()
+        const stored = state.requestsById['req-remote']
+        expect(stored, tc.name).toBeDefined()
+        expect(stored?.botId, tc.name).toBe(remoteBotKeyB)
+        expect(stored?.status, tc.name).toBe(tc.expectedStatus)
+        expect(stored?.targetHostId, tc.name).toBe(tc.expectedTargetHostId)
+        expect(
+          botsMod.requestsOfBot(state.requestsById, SHARED_BOT_ID).map((r) => r.id),
+          tc.name,
+        ).toEqual(['req-local'])
+        expect(
+          botsMod.requestsOfBot(state.requestsById, remoteBotKeyB).map((r) => r.id),
+          tc.name,
+        ).toEqual(['req-remote'])
+        expect(state.syncedAt[''], tc.name).toBe(localSyncedBefore)
+      }
+    })
+
+    it('updates instead of dropping requests when the synced botId lives on two remote hosts only', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const remoteBotKeyB = mockBotKey(HOST_B, SHARED_BOT_ID)
+
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot A' })],
+          requests: [],
+          channels: [],
+        },
+        HOST_A,
+      )
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot B' })],
+          requests: [makeRequest({ id: 'req-b-only', botId: SHARED_BOT_ID, status: 'failed' })],
+          channels: [],
+        },
+        HOST_B,
+      )
+
+      // Ambiguous bare lookup across HOST_A and HOST_B resolves to null.
+      expect(mockBotHost(SHARED_BOT_ID)).toBeNull()
+
+      const actions: Array<{
+        method: string
+        run: () => Promise<BotRequest>
+        status: BotRequest['status']
+      }> = [
+        {
+          method: 'bots.retryPending',
+          run: () => botsMod.useBotsStore.getState().retryPending('req-b-only'),
+          status: 'queued',
+        },
+        {
+          method: 'bots.moveToFront',
+          run: () => botsMod.useBotsStore.getState().moveToFront('req-b-only'),
+          status: 'queued',
+        },
+        {
+          method: 'bots.deliveryAction',
+          run: () => botsMod.useBotsStore.getState().deliveryAction('req-b-only', 'hold'),
+          status: 'delivered',
+        },
+        {
+          method: 'bots.moveRequest',
+          run: () => botsMod.useBotsStore.getState().moveRequest('req-b-only', null),
+          status: 'waiting_host',
+        },
+        {
+          method: 'bots.cancelRequest',
+          run: () => botsMod.useBotsStore.getState().cancelRequest('req-b-only'),
+          status: 'cancelled',
+        },
+      ]
+
+      for (const action of actions) {
+        hostAtMock.mockResolvedValueOnce(
+          makeRequest({
+            id: 'req-b-only',
+            botId: SHARED_BOT_ID,
+            targetHostId: null,
+            status: action.status,
+          }),
+        )
+        await action.run()
+        expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, action.method, expect.any(Object))
+        const stored = botsMod.useBotsStore.getState().requestsById['req-b-only']
+        expect(stored?.botId).toBe(remoteBotKeyB)
+        expect(stored?.targetHostId).toBe(HOST_B)
+        expect(stored?.status).toBe(action.status)
+      }
+    })
+
+    it('falls back to botRequestHost when requestId is not in requestsById and keeps local Bot requests local', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const remoteBotKeyB = mockBotKey(HOST_B, SHARED_BOT_ID)
+
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Local Bot' })],
+          requests: [makeRequest({ id: 'req-local-keep', botId: SHARED_BOT_ID, status: 'failed' })],
+          channels: [],
+        },
+        null,
+      )
+      store.receiveBotList(
+        {
+          bots: [makeBot({ id: SHARED_BOT_ID, name: 'Remote Bot B' })],
+          requests: [],
+          channels: [],
+        },
+        HOST_B,
+      )
+
+      // Request known only via botRequestHosts (e.g. learned from a thread card before bots.list).
+      botRequestHosts.set('req-from-card', HOST_B)
+      hostAtMock.mockResolvedValueOnce(
+        makeRequest({
+          id: 'req-from-card',
+          botId: SHARED_BOT_ID,
+          targetHostId: null,
+          status: 'queued',
+        }),
+      )
+      await botsMod.useBotsStore.getState().retryPending('req-from-card')
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.retryPending', {
+        requestId: 'req-from-card',
+      })
+      expect(botsMod.useBotsStore.getState().requestsById['req-from-card']).toMatchObject({
+        botId: remoteBotKeyB,
+        targetHostId: HOST_B,
+        status: 'queued',
+      })
+
+      // Local Bot's own request still routes to null and keeps bare local botId and null targetHostId.
+      hostAtMock.mockResolvedValueOnce(
+        makeRequest({
+          id: 'req-local-keep',
+          botId: SHARED_BOT_ID,
+          targetHostId: null,
+          status: 'queued',
+        }),
+      )
+      await botsMod.useBotsStore.getState().retryPending('req-local-keep')
+      expect(hostAtMock).toHaveBeenLastCalledWith(null, 'bots.retryPending', {
+        requestId: 'req-local-keep',
+      })
+      expect(botsMod.useBotsStore.getState().requestsById['req-local-keep']).toMatchObject({
+        botId: SHARED_BOT_ID,
+        targetHostId: null,
+        status: 'queued',
+      })
+    })
+
+    it('switches chatShown away from a chat archived via incoming bot.changed update (#7860)', async () => {
+      const botsMod = await import('./bots')
+      const store = botsMod.useBotsStore.getState()
+      const botId = 'bot-chat-shown-sync'
+      store.receiveBot(
+        makeBot({
+          id: botId,
+          mainSessionId: 'sess-main',
+          defaultChatId: 'main',
+          chats: [
+            {
+              id: 'main',
+              kind: 'main',
+              sessionId: 'sess-main',
+              title: 'Main',
+              archived: false,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            {
+              id: 'chat-2',
+              kind: 'user',
+              sessionId: 'sess-2',
+              title: 'Side',
+              archived: false,
+              createdAt: 3,
+              updatedAt: 4,
+            },
+          ],
+        }),
+        null,
+      )
+      botsMod.useBotsStore.getState().showChat(botId, 'chat-2')
+      expect(botsMod.useBotsStore.getState().chatShown[botId]).toBe('chat-2')
+
+      // Simulate bot.changed pushed after agent calls archive_session inside chat-2.
+      botsMod.useBotsStore.getState().receiveBot(
+        makeBot({
+          id: botId,
+          mainSessionId: 'sess-main',
+          defaultChatId: 'main',
+          chats: [
+            {
+              id: 'main',
+              kind: 'main',
+              sessionId: 'sess-main',
+              title: 'Main',
+              archived: false,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            {
+              id: 'chat-2',
+              kind: 'user',
+              sessionId: 'sess-2',
+              title: 'Side',
+              archived: true,
+              createdAt: 3,
+              updatedAt: 5,
+            },
+          ],
+        }),
+        null,
+      )
+      expect(botsMod.useBotsStore.getState().chatShown[botId]).toBe('main')
+    })
+  })
+
+  describe('composer restoreAttachments / resetAttachments remote host routing (#7613)', () => {
+    const REMOTE_HOST = '76137613761376137613761376137613'
+
+    const makeAttachment = (id: string, name: string): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      mimeType: 'image/png',
+      size: 64,
+      thumb: null,
+      uri: null,
+      sent: null,
+      blob: null,
+    })
+
+    const attachmentRef = (attachment: Attachment): UserContent => ({
+      type: 'ref',
+      ref: { kind: 'attachment', attachment },
+    })
+
+    it('learns remote hostId in restoreAttachments, routes overflow/remove to remote host, and survives restart', async () => {
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const storeMod = await import('./attachments')
+
+      const draft = 'remote-sess-restore-1'
+      const removedRemote: string[] = []
+      const removedLocal: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'attachments.remove') removedLocal.push(String(params?.id))
+        if (method === 'attachments.held') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'attachments.remove' && hostId === REMOTE_HOST) {
+            removedRemote.push(String(params?.id))
+          }
+          if (method === 'attachments.held' && hostId === REMOTE_HOST) {
+            return Promise.resolve((params?.ids as string[]) ?? [])
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await attachmentsMod.restoreDraftAttachments()
+
+      // Fill the draft near the attachment limit, then restore two remote attachments so one fits
+      // and the second overflows and must be removed on the remote host.
+      const existing = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
+        makeAttachment(`pre-${i}`, `pre-${i}.png`),
+      )
+      expect(
+        attachmentsMod.restoreAttachments(draft, existing.map(attachmentRef), REMOTE_HOST),
+      ).toBe(0)
+
+      const keptRemote = makeAttachment('remote-keep-1', 'keep.png')
+      const overflowRemote = makeAttachment('remote-overflow-1', 'overflow.png')
+      const dropped = attachmentsMod.restoreAttachments(
+        draft,
+        [attachmentRef(keptRemote), attachmentRef(overflowRemote)],
+        REMOTE_HOST,
+      )
+      expect(dropped).toBe(1)
+      expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
+      expect(attachmentHosts.get(overflowRemote.id)).toBe(REMOTE_HOST)
+      expect(removedRemote).toEqual([overflowRemote.id])
+      expect(removedLocal).toEqual([])
+
+      // Persisted draft entries must carry hostId so a restart queries the remote host.
+      draftsMod.flushDraft(draft)
+      const persisted = draftsMod.readDraftAttachments(draft)
+      expect(persisted).toHaveLength(ATTACHMENT_LIMIT)
+      expect(persisted.every((item) => item.hostId === REMOTE_HOST)).toBe(true)
+
+      // Removing a restored attachment from the composer routes attachments.remove to the remote host.
+      const firstTile = storeMod.draftAttachments(draft)[0]!
+      attachmentsMod.removeAttachment(draft, firstTile.key)
+      expect(removedRemote).toEqual([overflowRemote.id, firstTile.attachment!.id])
+      expect(removedLocal).toEqual([])
+      draftsMod.flushDraft(draft)
+
+      // Simulate a window restart: wipe in-memory attachment host tracking and reload modules.
+      vi.resetModules()
+      attachmentHosts.clear()
+      hostMock.mockClear()
+      hostAtMock.mockClear()
+
+      const restartedAttachments = await import('@renderer/features/session/composer/attachments')
+      const restartedStore = await import('./attachments')
+      await restartedAttachments.restoreDraftAttachments()
+
+      expect(hostMock).not.toHaveBeenCalledWith('attachments.held', expect.anything())
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', {
+        ids: expect.arrayContaining([keptRemote.id]),
+      })
+      expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
+      const restoredTiles = restartedStore.draftAttachments(draft)
+      expect(restoredTiles.find((item) => item.attachment?.id === keptRemote.id)?.status).toBe(
+        'ready',
+      )
+      expect(restoredTiles.every((item) => item.status === 'ready')).toBe(true)
+    })
+
+    it('learns remote hostId in resetAttachments, cleans discarded remote attachments, and survives restart', async () => {
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const storeMod = await import('./attachments')
+
+      const draft = 'remote-sess-reset-1'
+      const removedRemote: string[] = []
+      const removedLocal: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'attachments.remove') removedLocal.push(String(params?.id))
+        if (method === 'attachments.held') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'attachments.remove' && hostId === REMOTE_HOST) {
+            removedRemote.push(String(params?.id))
+          }
+          if (method === 'attachments.held' && hostId === REMOTE_HOST) {
+            return Promise.resolve((params?.ids as string[]) ?? [])
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await attachmentsMod.restoreDraftAttachments()
+
+      // Seed composer with a kept tile (missing host registration to cover legacy drafts) and a
+      // rewound-message tile that Put back will discard.
+      const keptAtt = makeAttachment('remote-kept', 'kept.png')
+      const discardedAtt = makeAttachment('remote-discarded', 'discarded.png')
+      const broughtBackAtt = makeAttachment('remote-back', 'back.png')
+
+      attachmentsMod.restoreAttachments(
+        draft,
+        [attachmentRef(keptAtt), attachmentRef(discardedAtt)],
+        null,
+      )
+      draftsMod.flushDraft(draft)
+      expect(attachmentHosts.get(keptAtt.id)).toBeUndefined()
+
+      // Put back wants [keptAtt, broughtBackAtt] on REMOTE_HOST and discards discardedAtt.
+      attachmentsMod.resetAttachments(
+        draft,
+        [attachmentRef(keptAtt), attachmentRef(broughtBackAtt)],
+        REMOTE_HOST,
+      )
+      draftsMod.flushDraft(draft)
+
+      expect(removedRemote).toEqual([discardedAtt.id])
+      expect(removedLocal).toEqual([])
+      expect(attachmentHosts.get(keptAtt.id)).toBe(REMOTE_HOST)
+      expect(attachmentHosts.get(broughtBackAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(draft)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: keptAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: broughtBackAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+
+      // Removing a brought-back tile also routes to the remote host.
+      const backTile = storeMod
+        .draftAttachments(draft)
+        .find((item) => item.attachment?.id === broughtBackAtt.id)!
+      attachmentsMod.removeAttachment(draft, backTile.key)
+      expect(removedRemote).toEqual([discardedAtt.id, broughtBackAtt.id])
+      expect(removedLocal).toEqual([])
+
+      // Restore broughtBackAtt again and simulate a restart.
+      attachmentsMod.resetAttachments(
+        draft,
+        [attachmentRef(keptAtt), attachmentRef(broughtBackAtt)],
+        REMOTE_HOST,
+      )
+      draftsMod.flushDraft(draft)
+
+      vi.resetModules()
+      attachmentHosts.clear()
+      hostMock.mockClear()
+      hostAtMock.mockClear()
+
+      const restartedAttachments = await import('@renderer/features/session/composer/attachments')
+      const restartedStore = await import('./attachments')
+      await restartedAttachments.restoreDraftAttachments()
+
+      expect(hostMock).not.toHaveBeenCalledWith('attachments.held', expect.anything())
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'attachments.held', {
+        ids: [keptAtt.id, broughtBackAtt.id],
+      })
+      expect(attachmentHosts.get(keptAtt.id)).toBe(REMOTE_HOST)
+      expect(attachmentHosts.get(broughtBackAtt.id)).toBe(REMOTE_HOST)
+      expect(restartedStore.draftAttachments(draft).every((item) => item.status === 'ready')).toBe(
+        true,
+      )
+    })
+
+    it('propagates remote hostId through editFromMessage, putBackRewound, takeReturnedMessages, and createSession fallback', async () => {
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const actionsMod = await import('@renderer/app/actions')
+
+      const remoteSessionId = 'sess-remote-7613'
+      sessionHosts.set(remoteSessionId, REMOTE_HOST)
+
+      const rewoundAtt = makeAttachment('att-rewound-1', 'rewound.png')
+      const putBackAtt = makeAttachment('att-putback-1', 'putback.png')
+      const returnedSessAtt = makeAttachment('att-returned-sess', 'returned-sess.png')
+      const returnedNewAtt = makeAttachment('att-returned-new', 'returned-new.png')
+      const failedCreateAtt = makeAttachment('att-create-fail', 'create-fail.png')
+      const removedRemote: string[] = []
+      const removedLocal: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          return Promise.resolve({
+            content: [{ type: 'text', text: 'rewound text' }, attachmentRef(rewoundAtt)],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({
+            draft: [{ type: 'text', text: 'original draft' }, attachmentRef(putBackAtt)],
+          })
+        }
+        if (method === 'sessions.create') {
+          return Promise.reject(new Error('start failed'))
+        }
+        if (method === 'attachments.remove') {
+          removedLocal.push(String(params?.id))
+        }
+        if (method === 'attachments.held') {
+          return Promise.resolve([])
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'sessions.takeReturned' && hostId === REMOTE_HOST) {
+            if (params?.sessionId === remoteSessionId) {
+              return Promise.resolve([
+                {
+                  sessionId: remoteSessionId,
+                  content: [
+                    { type: 'text', text: 'returned session prompt' },
+                    attachmentRef(returnedSessAtt),
+                  ],
+                },
+              ])
+            }
+            if (params?.sessionId === null) {
+              return Promise.resolve([
+                {
+                  sessionId: null,
+                  content: [
+                    { type: 'text', text: 'returned new prompt' },
+                    attachmentRef(returnedNewAtt),
+                  ],
+                },
+              ])
+            }
+          }
+          if (method === 'sessions.create' && hostId === REMOTE_HOST) {
+            return Promise.reject(new Error('start failed'))
+          }
+          if (method === 'attachments.remove' && hostId === REMOTE_HOST) {
+            removedRemote.push(String(params?.id))
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      await attachmentsMod.restoreDraftAttachments()
+
+      // 1. editFromMessage restores remote message attachment with REMOTE_HOST.
+      await actionsMod.editFromMessage(remoteSessionId, 'entry-1')
+      expect(attachmentHosts.get(rewoundAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(remoteSessionId)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: rewoundAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+
+      // 2. putBackRewound discards rewoundAtt on REMOTE_HOST and restores putBackAtt with REMOTE_HOST.
+      await actionsMod.putBackRewound(remoteSessionId)
+      expect(removedRemote).toEqual([rewoundAtt.id])
+      expect(removedLocal).toEqual([])
+      expect(attachmentHosts.get(putBackAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(remoteSessionId)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: putBackAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+
+      // 3. takeReturnedMessages restores remote session & remote New session attachments with REMOTE_HOST.
+      await actionsMod.takeReturnedMessages(remoteSessionId, REMOTE_HOST)
+      expect(attachmentHosts.get(returnedSessAtt.id)).toBe(REMOTE_HOST)
+      expect(
+        draftsMod
+          .readDraftAttachments(remoteSessionId)
+          .some((item) => item.attachment.id === returnedSessAtt.id && item.hostId === REMOTE_HOST),
+      ).toBe(true)
+
+      await actionsMod.takeReturnedMessages(null, REMOTE_HOST)
+      expect(attachmentHosts.get(returnedNewAtt.id)).toBe(REMOTE_HOST)
+
+      // 4. Failed remote createSession fallback restores prompt attachments with REMOTE_HOST.
+      const remoteProject = `kettu-host:${REMOTE_HOST}:/srv/app`
+      const draftKey = draftsMod.newSessionDraftId({ projectPath: remoteProject })
+      await actionsMod.createSession('claude-code', remoteProject, null, [
+        { type: 'text', text: 'initial prompt' },
+        attachmentRef(failedCreateAtt),
+      ])
+      expect(attachmentHosts.get(failedCreateAtt.id)).toBe(REMOTE_HOST)
+      expect(draftsMod.readDraftAttachments(draftKey)).toEqual([
+        expect.objectContaining({
+          attachment: expect.objectContaining({ id: failedCreateAtt.id }),
+          hostId: REMOTE_HOST,
+        }),
+      ])
+      expect(removedLocal).toEqual([])
+    })
+  })
+
+  describe('marketplace store loadMcpChecks and loadMcpToolChanges snapshot merge (#7556)', () => {
+    const connectedCheck = (tools = 4): import('@shared/mcp-discovery').McpCheck => ({
+      state: 'connected',
+      tools,
+      startMs: 10,
+      initializeMs: 8,
+      toolsMs: 12,
+    })
+
+    const makeToolChanges = (
+      serverId: string,
+      added: string[],
+      since = 100,
+    ): import('@shared/mcp-insight').McpToolChanges => ({
+      serverId,
+      guard: 'hold',
+      added,
+      changed: [],
+      removed: [],
+      since,
+    })
+
+    it('overwrites stale cached error, needs-sign-in, and checking states with the host snapshot and prunes removed entries', async () => {
+      const marketMod = await import('./marketplace')
+
+      const snapshots: Record<string, import('@shared/mcp-discovery').McpCheck>[] = [
+        {
+          'server-err': connectedCheck(5),
+          'server-auth': connectedCheck(3),
+          'server-stuck': connectedCheck(2),
+          'server-added': connectedCheck(1),
+        },
+        {},
+        {},
+      ]
+      let call = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'market.mcpChecks') {
+          return Promise.resolve(snapshots[call++] ?? {})
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Seed stale failure/checking states from earlier pushes, plus an entry that will be removed.
+      store.getState().mcpCheckChanged('server-err', {
+        state: 'error',
+        reason: 'timeout',
+        seconds: 30,
+      })
+      store.getState().mcpCheckChanged('server-auth', { state: 'needs-sign-in' })
+      store.getState().mcpCheckChanged('server-stuck', { state: 'checking' })
+      store.getState().mcpCheckChanged('server-removed', { state: 'error', reason: 'exited' })
+
+      // Fresh host snapshot replaces every stale entry and removes server-removed.
+      await store.getState().loadMcpChecks()
+      expect(store.getState().mcpChecks).toEqual({
+        'server-err': connectedCheck(5),
+        'server-auth': connectedCheck(3),
+        'server-stuck': connectedCheck(2),
+        'server-added': connectedCheck(1),
+      })
+
+      // Empty snapshot after host restart or uninstall clears all previously cached checks.
+      await store.getState().loadMcpChecks()
+      expect(store.getState().mcpChecks).toEqual({})
+
+      // A subsequent empty snapshot when cache is already empty does not notify subscribers.
+      const listener = vi.fn()
+      const unsub = store.subscribe(listener)
+      await store.getState().loadMcpChecks()
+      unsub()
+      expect(listener).not.toHaveBeenCalled()
+      expect(store.getState().mcpChecks).toEqual({})
+    })
+
+    it('preserves newer mid-flight mcpCheckChanged pushes while dropping stale entries and guarding out-of-order loads', async () => {
+      vi.setSystemTime(0)
+      const marketMod = await import('./marketplace')
+
+      const read1 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const read2 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const read3 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const read4 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      let calls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.mcpChecks') {
+          calls++
+          if (calls === 1) return read1.promise
+          if (calls === 2) return read2.promise
+          if (calls === 3) return read3.promise
+          return read4.promise
+        }
+        if (method === 'market.connections') return Promise.resolve({})
+        if (method === 'market.mcpToolChanges') return Promise.resolve([])
+        if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+        if (method === 'market.mcpTerminal') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Seed prior stale entries before read1 starts.
+      store.getState().mcpCheckChanged('server-a', { state: 'error', reason: 'cannot-connect' })
+      store.getState().mcpCheckChanged('server-stale', { state: 'checking' })
+
+      const pendingRead1 = store.getState().loadMcpChecks()
+
+      // Newer pushes arrive while read1 is in flight.
+      store.getState().mcpCheckChanged('server-a', connectedCheck(6))
+      store.getState().mcpCheckChanged('server-new', { state: 'checking' })
+
+      // read1 resolves with a stale snapshot captured before the mid-flight pushes.
+      read1.resolve({
+        'server-a': { state: 'error', reason: 'cannot-connect' },
+        'server-b': connectedCheck(2),
+      })
+      await pendingRead1
+
+      // Mid-flight pushes win over read1, server-b is applied, and unpushed server-stale is pruned.
+      expect(store.getState().mcpChecks).toEqual({
+        'server-a': connectedCheck(6),
+        'server-b': connectedCheck(2),
+        'server-new': { state: 'checking' },
+      })
+
+      // Overlapping read2 and read3 started after those pushes: read3 settles first, read2 last.
+      const pendingRead2 = store.getState().loadMcpChecks()
+      const pendingRead3 = store.getState().loadMcpChecks()
+
+      read3.resolve({
+        'server-b': connectedCheck(2),
+      })
+      await pendingRead3
+
+      // Subsequent snapshot is authoritative and drops server-a and server-new.
+      expect(store.getState().mcpChecks).toEqual({
+        'server-b': connectedCheck(2),
+      })
+
+      // Out-of-order older read2 must be discarded.
+      read2.resolve({
+        'server-a': { state: 'error', reason: 'timeout' },
+      })
+      await pendingRead2
+      expect(store.getState().mcpChecks).toEqual({
+        'server-b': connectedCheck(2),
+      })
+
+      // A failing read on a fresh store keeps pushed checks intact and leaves visitAuxiliary eligible.
+      const failDeferred = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const freshCalls: string[] = []
+      const freshStore = marketMod.createMarketplaceStore(
+        vi.fn((method: string) => {
+          freshCalls.push(method)
+          if (method === 'market.mcpChecks') {
+            return freshCalls.filter((m) => m === 'market.mcpChecks').length === 1
+              ? failDeferred.promise
+              : read4.promise
+          }
+          if (method === 'market.connections') return Promise.resolve({})
+          if (method === 'market.mcpToolChanges') return Promise.resolve([])
+          if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+          if (method === 'market.mcpTerminal') return Promise.resolve([])
+          return Promise.resolve(undefined)
+        }) as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      freshStore.getState().mcpCheckChanged('server-z', connectedCheck(9))
+      const failedLoad = freshStore.getState().loadMcpChecks()
+      failDeferred.reject(new Error('host offline'))
+      await failedLoad
+
+      expect(freshStore.getState().mcpChecks).toEqual({
+        'server-z': connectedCheck(9),
+      })
+
+      // Because the failed load did not record auxReadAt.mcpChecks, visitAuxiliary retries.
+      freshStore.getState().visitAuxiliary()
+      expect(freshCalls.filter((m) => m === 'market.mcpChecks')).toHaveLength(2)
+      read4.resolve({})
+      await flushMicrotasks()
+      expect(freshStore.getState().mcpChecks).toEqual({})
+    })
+
+    it('routes remote hostScopeEvent market.mcpCheckChanged through push-version tracking without touching LOCAL_SCOPE', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          hosts: {
+            request: vi.fn().mockResolvedValue({}),
+          },
+        },
+      })
+
+      const snapshot1 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      const snapshot2 = deferred<Record<string, import('@shared/mcp-discovery').McpCheck>>()
+      let checkCalls = 0
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'market.mcpChecks') {
+          checkCalls++
+          return checkCalls === 1 ? snapshot1.promise : snapshot2.promise
+        }
+        if (method === 'plugins.list') return Promise.resolve({ plugins: [] })
+        return Promise.resolve({})
+      })
+
+      const hostScopeMod = await import('./host-scope')
+      const remoteScope = hostScopeMod.hostScope('remote-scope-7556')
+      await flushMicrotasks()
+
+      // Seed a stale error on the remote scope before snapshot1 starts.
+      hostScopeMod.hostScopeEvent('remote-scope-7556', {
+        type: 'market.mcpCheckChanged',
+        serverId: 'server-stale',
+        check: { state: 'error', reason: 'timeout' },
+      })
+
+      const pending1 = remoteScope.useMarketplaceStore.getState().loadMcpChecks()
+
+      // Mid-flight remote push arrives via hostScopeEvent.
+      hostScopeMod.hostScopeEvent('remote-scope-7556', {
+        type: 'market.mcpCheckChanged',
+        serverId: 'server-a',
+        check: connectedCheck(7),
+      })
+
+      snapshot1.resolve({
+        'server-a': { state: 'error', reason: 'cannot-connect' },
+        'server-b': connectedCheck(2),
+      })
+      await pending1
+
+      expect(remoteScope.useMarketplaceStore.getState().mcpChecks).toEqual({
+        'server-a': connectedCheck(7),
+        'server-b': connectedCheck(2),
+      })
+      expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().mcpChecks).toEqual({})
+
+      // A later empty snapshot from the remote host clears cached checks cleanly.
+      const pending2 = remoteScope.useMarketplaceStore.getState().loadMcpChecks()
+      snapshot2.resolve({})
+      await pending2
+      expect(remoteScope.useMarketplaceStore.getState().mcpChecks).toEqual({})
+    })
+
+    it('merges loadMcpToolChanges snapshots with mid-flight mcpToolsChanged updates, null clearances, and revision guards', async () => {
+      vi.setSystemTime(0)
+      const marketMod = await import('./marketplace')
+
+      const read1 = deferred<import('@shared/mcp-insight').McpToolChanges[]>()
+      const read2 = deferred<import('@shared/mcp-insight').McpToolChanges[]>()
+      const read3 = deferred<import('@shared/mcp-insight').McpToolChanges[]>()
+      let calls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.mcpToolChanges') {
+          calls++
+          if (calls === 1) return read1.promise
+          if (calls === 2) return read2.promise
+          return read3.promise
+        }
+        if (method === 'market.connections') return Promise.resolve({})
+        if (method === 'market.mcpChecks') return Promise.resolve({})
+        if (method === 'market.discoverMcp') return Promise.resolve({ servers: [], agents: [] })
+        if (method === 'market.mcpTerminal') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Seed prior stale entries before read1 starts.
+      store
+        .getState()
+        .mcpToolsChanged('server-stale', makeToolChanges('server-stale', ['old-tool'], 10))
+      store
+        .getState()
+        .mcpToolsChanged(
+          'server-accepted-cached',
+          makeToolChanges('server-accepted-cached', ['t1'], 20),
+        )
+
+      const pendingRead1 = store.getState().loadMcpToolChanges()
+
+      // Mid-flight: two servers are accepted (one cached, one not yet in local cache) and one drifts.
+      store.getState().mcpToolsChanged('server-accepted-cached', null)
+      store.getState().mcpToolsChanged('server-accepted-uncached', null)
+      const freshDrift = makeToolChanges('server-drifted', ['new-tool'], 200)
+      store.getState().mcpToolsChanged('server-drifted', freshDrift)
+
+      const hostOnly = makeToolChanges('server-host', ['host-tool'], 150)
+      read1.resolve([
+        makeToolChanges('server-accepted-cached', ['t1'], 20),
+        makeToolChanges('server-accepted-uncached', ['t2'], 30),
+        makeToolChanges('server-drifted', ['stale-tool'], 50),
+        hostOnly,
+      ])
+      await pendingRead1
+
+      // Cleared servers stay absent, mid-flight drift wins, host-only is added, stale entry is pruned.
+      expect(store.getState().mcpToolChanges).toEqual({
+        'server-drifted': freshDrift,
+        'server-host': hostOnly,
+      })
+
+      // Overlapping read2 and read3: older read2 settling first must not clear auxInFlight or write state.
+      const pendingRead2 = store.getState().loadMcpToolChanges()
+      const pendingRead3 = store.getState().loadMcpToolChanges()
+      expect(calls).toBe(3)
+
+      read2.resolve([makeToolChanges('server-stale', ['resurrected'], 1)])
+      await pendingRead2
+      expect(store.getState().mcpToolChanges).toEqual({
+        'server-drifted': freshDrift,
+        'server-host': hostOnly,
+      })
+
+      // Because read3 is still in flight, visitAuxiliary must not issue a duplicate read4.
+      store.getState().visitAuxiliary()
+      expect(calls).toBe(3)
+
+      // read3 settles as authoritative empty snapshot and clears all tool-change alerts.
+      read3.resolve([])
+      await pendingRead3
+      expect(store.getState().mcpToolChanges).toEqual({})
+    })
+  })
+
+  describe('session delete, remove, and archive cache cleanup (#7720)', () => {
+    function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: '/project',
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    function makeSideImage(key: string, thumb: string, data: string) {
+      return {
+        key,
+        name: `${key}.png`,
+        status: 'ready' as const,
+        mimeType: 'image/png',
+        size: data.length,
+        thumb,
+        pixels: { width: 100, height: 100 },
+        scaled: null,
+        data,
+        blob: null,
+        error: null,
+      }
+    }
+
+    it('clears side-chat drafts/images, thought translations, usage context, file reviews, reply comments, and composer draft stores on deleteSession and sessionRemoved without touching other sessions', async () => {
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const actionsMod = await import('../app/actions')
+        const sessionsMod = await import('./sessions')
+        const threadsMod = await import('./threads')
+        const sideChatMod = await import('./side-chat')
+        const thoughtsMod = await import('./thought-translations')
+        const usageMod = await import('./usage')
+        const fileReviewsMod = await import('./file-reviews')
+        const replyCommentsMod = await import('./reply-comments')
+        const draftsMod = await import('../features/session/composer/drafts')
+        const mentionsMod = await import('../features/session/composer/plugin-mentions')
+        const sessionMentionsMod = await import('../features/session/composer/session-mentions')
+        const delegationMod = await import('../features/session/composer/delegation')
+
+        // Seed parent + child subtree, a prefix-similar survivor ('s-parent-2'), a removed-by-host session, and an active survivor.
+        sessionsMod.useSessionsStore
+          .getState()
+          .setAll([
+            makeSession('s-parent'),
+            makeSession('s-child', { parentId: 's-parent' }),
+            makeSession('s-parent-2'),
+            makeSession('s-rem'),
+            makeSession('s-active'),
+          ])
+        await flushMicrotasks()
+
+        // Seed persisted localStorage reply comments before reading via commentsOf() so module-level `stored` caches them.
+        const seedStoredComment = (sessionId: string, commentId: string) => {
+          localStorage.setItem(
+            `draft:${sessionId}`,
+            JSON.stringify({
+              text: `draft-${sessionId}`,
+              attachments: [],
+              comments: [
+                {
+                  id: commentId,
+                  entryId: 'e1',
+                  passage: 'quoted',
+                  start: 0,
+                  end: 6,
+                  comment: `note-${sessionId}`,
+                },
+              ],
+            }),
+          )
+        }
+        seedStoredComment('s-parent', 'c-parent')
+        seedStoredComment('s-child', 'c-child')
+        seedStoredComment('s-parent-2', 'c-parent-2')
+        seedStoredComment('s-rem', 'c-rem')
+        seedStoredComment('s-active', 'c-active')
+
+        const parentStoredRef = replyCommentsMod.commentsOf('s-parent')
+        const childStoredRef = replyCommentsMod.commentsOf('s-child')
+        const parent2StoredRef = replyCommentsMod.commentsOf('s-parent-2')
+        const remStoredRef = replyCommentsMod.commentsOf('s-rem')
+        const activeStoredRef = replyCommentsMod.commentsOf('s-active')
+        expect(parentStoredRef).toHaveLength(1)
+        expect(childStoredRef).toHaveLength(1)
+
+        // Also populate in-memory `bySession` on s-parent and s-active, while leaving s-child and s-rem only in module-level `stored`.
+        replyCommentsMod.editComment('s-parent', 'c-parent', 'edited-parent')
+        replyCommentsMod.editComment('s-active', 'c-active', 'edited-active')
+        replyCommentsMod.hoverComment('c-parent')
+
+        // Seed replicas, side-chat drafts/images/overrides/focus/seen, thought translations, usage context, file reviews, and composer draft stores.
+        const allIds = ['s-parent', 's-child', 's-parent-2', 's-rem', 's-active']
+        const reviewIds: Record<string, string> = {}
+        for (const id of allIds) {
+          threadsMod.useThreadsStore.setState((s) => ({
+            replicas: {
+              ...s.replicas,
+              [id]: {
+                state: null,
+                seq: 1,
+                status: 'ready',
+                error: null,
+                older: null,
+                loadingOlder: false,
+                olderFailure: null,
+                gap: null,
+                plan: null,
+                writingStalled: false,
+              },
+            },
+          }))
+          sideChatMod.setSideDraft(id, {
+            text: `side-${id}`,
+            quote: `quote-${id}`,
+            images: [makeSideImage(`k-${id}`, `blob:side-${id}`, `BASE64_${id}`)],
+          })
+          sideChatMod.setSideOverride(id, { model: `model-${id}` })
+          sideChatMod.useSideChatStore.setState((s) => ({
+            focus: { ...s.focus, [id]: 2 },
+            seen: { ...s.seen, [id]: 100 },
+          }))
+          await thoughtsMod.useThoughtTranslationsStore
+            .getState()
+            .translate(id, 'e1', 'thinking', 'zh', async () => ({
+              translation: `zh-${id}`,
+              agent: 'claude-code',
+            }))
+          usageMod.useUsageStore.setState((s) => ({
+            context: {
+              ...s.context,
+              [id]: { key: '10/100', breakdown: null, loading: false, error: null },
+            },
+          }))
+          const review = fileReviewsMod.addFileReview(id, {
+            projectPath: '/project',
+            path: 'a.ts',
+            startLine: 1,
+            endLine: 2,
+            text: 'const x = 1',
+            comment: `review-${id}`,
+          })
+          reviewIds[id] = review.id
+          fileReviewsMod.setReviewDraft(id, 'a.ts', 5, 6, `draft-review-${id}`)
+          mentionsMod.setDraftMentions(id, [
+            { pluginId: 'p1', source: 's', item: 'i1', word: 'item', name: 'Item' },
+          ])
+          sessionMentionsMod.setDraftSessionMentions(id, [
+            {
+              kind: 'session',
+              id: 'sm1',
+              sessionId: 'other',
+              hostId: null,
+              projectPath: '/project',
+              projectName: 'project',
+              title: 'Other',
+            },
+          ])
+          delegationMod.setDraftDelegateTarget(id, {
+            agentId: 'codex',
+            name: 'Codex',
+          })
+        }
+        fileReviewsMod.hoverFileReview(reviewIds['s-parent']!)
+
+        // Failed delete must preserve every store and never revoke ObjectURLs.
+        hostMock.mockImplementationOnce(() => Promise.reject(new Error('delete failed')))
+        await expect(actionsMod.deleteSession('s-parent')).rejects.toThrow('delete failed')
+        expect(revokeSpy).not.toHaveBeenCalled()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-parent']).toBeDefined()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-child']).toBeDefined()
+        expect(usageMod.useUsageStore.getState().context['s-parent']).toBeDefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-parent']).toBeDefined()
+        expect(
+          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-parent'],
+        ).toBeDefined()
+
+        // Successful delete of s-parent cleans both s-parent and s-child, keeping s-parent-2, s-rem, s-active.
+        hostMock.mockResolvedValue(undefined)
+        await actionsMod.deleteSession('s-parent')
+
+        for (const gone of ['s-parent', 's-child']) {
+          expect(threadsMod.useThreadsStore.getState().replicas[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().drafts[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().overrides[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().focus[gone]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().seen[gone]).toBeUndefined()
+          expect(usageMod.useUsageStore.getState().context[gone]).toBeUndefined()
+          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[gone]).toBeUndefined()
+          expect(
+            Object.keys(fileReviewsMod.useFileReviewsStore.getState().drafts).filter((k) =>
+              k.startsWith(`${gone}\0`),
+            ),
+          ).toEqual([])
+          expect(
+            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+              k.startsWith(`${gone}\0`),
+            ),
+          ).toEqual([])
+          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[gone]).toBeUndefined()
+          expect(replyCommentsMod.commentsOf(gone)).toEqual([])
+          expect(draftsMod.readDraft(gone)).toBe('')
+          expect(mentionsMod.draftMentions(gone)).toEqual([])
+          expect(sessionMentionsMod.draftSessionMentions(gone)).toEqual([])
+          expect(delegationMod.draftDelegateTarget(gone)).toBeNull()
+        }
+        // Deleted session's hovered review and reply comment were cleared.
+        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
+        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBeNull()
+        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-parent')
+        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-child')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-parent-2')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-active')
+
+        // Active and prefix-similar sessions remain untouched.
+        for (const kept of ['s-parent-2', 's-rem', 's-active']) {
+          expect(threadsMod.useThreadsStore.getState().replicas[kept]).toBeDefined()
+          expect(sideChatMod.useSideChatStore.getState().drafts[kept]?.text).toBe(`side-${kept}`)
+          expect(sideChatMod.useSideChatStore.getState().overrides[kept]?.model).toBe(
+            `model-${kept}`,
+          )
+          expect(sideChatMod.useSideChatStore.getState().focus[kept]).toBe(2)
+          expect(sideChatMod.useSideChatStore.getState().seen[kept]).toBe(100)
+          expect(usageMod.useUsageStore.getState().context[kept]).toBeDefined()
+          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[kept]).toHaveLength(1)
+          expect(fileReviewsMod.getReviewDraft(kept, 'a.ts', 5, 6)).toBe(`draft-review-${kept}`)
+          expect(
+            thoughtsMod.thoughtTranslationOf(
+              thoughtsMod.useThoughtTranslationsStore.getState().records,
+              kept,
+              'e1',
+              'thinking',
+              'zh',
+            ).translation,
+          ).toBe(`zh-${kept}`)
+          expect(mentionsMod.draftMentions(kept)).toHaveLength(1)
+          expect(sessionMentionsMod.draftSessionMentions(kept)).toHaveLength(1)
+          expect(delegationMod.draftDelegateTarget(kept)).toEqual({
+            agentId: 'codex',
+            name: 'Codex',
+          })
+        }
+        expect(replyCommentsMod.commentsOf('s-parent-2')).toBe(parent2StoredRef)
+        expect(replyCommentsMod.commentsOf('s-rem')).toBe(remStoredRef)
+        expect(replyCommentsMod.commentsOf('s-active')).toHaveLength(1)
+        expect(activeStoredRef).toHaveLength(1)
+
+        // Now hover active session's review and comment, then remove s-rem via host sessionRemoved().
+        fileReviewsMod.hoverFileReview(reviewIds['s-active']!)
+        replyCommentsMod.hoverComment('c-active')
+        revokeSpy.mockClear()
+
+        actionsMod.sessionRemoved('s-rem')
+
+        expect(threadsMod.useThreadsStore.getState().replicas['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().overrides['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().focus['s-rem']).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().seen['s-rem']).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context['s-rem']).toBeUndefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-rem']).toBeUndefined()
+        expect(fileReviewsMod.getReviewDraft('s-rem', 'a.ts', 5, 6)).toBe('')
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-rem']).toBeUndefined()
+        expect(replyCommentsMod.commentsOf('s-rem')).toEqual([])
+        expect(revokeSpy).toHaveBeenCalledTimes(1)
+        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-rem')
+
+        // Active session's hovered review and reply comment are preserved when another session is removed.
+        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBe(reviewIds['s-active'])
+        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBe('c-active')
+
+        // Idempotent second removal does not double-revoke or error.
+        revokeSpy.mockClear()
+        actionsMod.sessionRemoved('s-rem')
+        expect(revokeSpy).not.toHaveBeenCalled()
+      } finally {
+        revokeSpy.mockRestore()
+      }
+    })
+
+    it('clears ephemeral caches on archiveSession and archiveMany while preserving persisted drafts and failed archives', async () => {
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const actionsMod = await import('../app/actions')
+        const sessionsMod = await import('./sessions')
+        const threadsMod = await import('./threads')
+        const sideChatMod = await import('./side-chat')
+        const thoughtsMod = await import('./thought-translations')
+        const usageMod = await import('./usage')
+        const fileReviewsMod = await import('./file-reviews')
+        const replyCommentsMod = await import('./reply-comments')
+
+        sessionsMod.useSessionsStore
+          .getState()
+          .setAll([makeSession('s-arch'), makeSession('s-batch-ok'), makeSession('s-batch-fail')])
+        await flushMicrotasks()
+
+        for (const id of ['s-arch', 's-batch-ok', 's-batch-fail']) {
+          localStorage.setItem(
+            `draft:${id}`,
+            JSON.stringify({
+              text: `keep-draft-${id}`,
+              attachments: [],
+              comments: [
+                {
+                  id: `c-${id}`,
+                  entryId: 'e1',
+                  passage: 'p',
+                  start: 0,
+                  end: 1,
+                  comment: `persisted-${id}`,
+                },
+              ],
+            }),
+          )
+          threadsMod.useThreadsStore.setState((s) => ({
+            replicas: {
+              ...s.replicas,
+              [id]: {
+                state: null,
+                seq: 1,
+                status: 'ready',
+                error: null,
+                older: null,
+                loadingOlder: false,
+                olderFailure: null,
+                gap: null,
+                plan: null,
+                writingStalled: false,
+              },
+            },
+          }))
+          sideChatMod.setSideDraft(id, {
+            text: `side-${id}`,
+            images: [makeSideImage(`k-${id}`, `blob:arch-${id}`, `BIG_${id}`)],
+          })
+          sideChatMod.setSideOverride(id, { effort: 'high' })
+          await thoughtsMod.useThoughtTranslationsStore
+            .getState()
+            .translate(id, 'e1', 'thought', 'zh', async () => ({
+              translation: `t-${id}`,
+              agent: 'claude-code',
+            }))
+          usageMod.useUsageStore.setState((s) => ({
+            context: {
+              ...s.context,
+              [id]: { key: '5/100', breakdown: null, loading: false, error: null },
+            },
+          }))
+          fileReviewsMod.addFileReview(id, {
+            projectPath: '/project',
+            path: 'b.ts',
+            startLine: 1,
+            endLine: 1,
+            text: 'x',
+            comment: 'c',
+          })
+          fileReviewsMod.setReviewDraft(id, 'b.ts', 2, 3, 'unfinished')
+          // Hydrate into module-level `stored` cache.
+          expect(replyCommentsMod.commentsOf(id)).toHaveLength(1)
+        }
+
+        const cachedBeforeArchive = replyCommentsMod.commentsOf('s-arch')
+        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+          if (method === 'sessions.archive' && params?.sessionId === 's-batch-fail') {
+            return Promise.reject(new Error('archive failed'))
+          }
+          return Promise.resolve(undefined)
+        })
+
+        await actionsMod.archiveSession('s-arch')
+        await actionsMod.archiveMany(['s-batch-ok', 's-batch-fail'])
+
+        for (const id of ['s-arch', 's-batch-ok']) {
+          expect(threadsMod.useThreadsStore.getState().replicas[id]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().drafts[id]).toBeUndefined()
+          expect(sideChatMod.useSideChatStore.getState().overrides[id]).toBeUndefined()
+          expect(usageMod.useUsageStore.getState().context[id]).toBeUndefined()
+          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[id]).toBeUndefined()
+          expect(fileReviewsMod.getReviewDraft(id, 'b.ts', 2, 3)).toBe('')
+          expect(
+            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+              k.startsWith(`${id}\0`),
+            ),
+          ).toEqual([])
+          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[id]).toBeUndefined()
+        }
+        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-arch')
+        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-batch-ok')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:arch-s-batch-fail')
+
+        // Module-level `stored` cache was evicted on archive, yet persisted localStorage comments remain restorable on unarchive.
+        const reloadedAfterArchive = replyCommentsMod.commentsOf('s-arch')
+        expect(reloadedAfterArchive).not.toBe(cachedBeforeArchive)
+        expect(reloadedAfterArchive[0]?.comment).toBe('persisted-s-arch')
+
+        // Failed archive in archiveMany stays intact across all stores.
+        expect(threadsMod.useThreadsStore.getState().replicas['s-batch-fail']).toBeDefined()
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-batch-fail']).toBeDefined()
+        expect(usageMod.useUsageStore.getState().context['s-batch-fail']).toBeDefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-batch-fail']).toHaveLength(
+          1,
+        )
+      } finally {
+        revokeSpy.mockRestore()
+      }
+    })
+
+    it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {
+      const prepareCalls = new Map<
+        string,
+        Deferred<{
+          thumb: string
+          width: number
+          height: number
+          bytes: ArrayBuffer
+          mimeType: string
+          scaled: null
+          ms: number
+        }>
+      >()
+      vi.doMock('@renderer/features/session/composer/image-work', () => ({
+        prepareImage: (blob: Blob) => {
+          const d = deferred<{
+            thumb: string
+            width: number
+            height: number
+            bytes: ArrayBuffer
+            mimeType: string
+            scaled: null
+            ms: number
+          }>()
+          prepareCalls.set((blob as File).name, d)
+          return d.promise
+        },
+      }))
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const actionsMod = await import('../app/actions')
+        const threadsMod = await import('./threads')
+        const thoughtsMod = await import('./thought-translations')
+        const usageMod = await import('./usage')
+        const sideChatMod = await import('./side-chat')
+        const replyCommentsMod = await import('./reply-comments')
+
+        // 1. In-flight thought translations (resolve and reject) discarded after forgetSession.
+        const tOk = deferred<{ translation: string; agent: string }>()
+        const tErr = deferred<{ translation: string; agent: string }>()
+        const tLive = deferred<{ translation: string; agent: string }>()
+        const pOk = thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate('s-t-ok', 'e1', 'raw', 'zh', () => tOk.promise)
+        const pErr = thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate('s-t-err', 'e1', 'raw', 'zh', () => tErr.promise)
+        const pLive = thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate('s-t-live', 'e1', 'raw', 'zh', () => tLive.promise)
+
+        threadsMod.forgetSession('s-t-ok')
+        threadsMod.forgetSession('s-t-err')
+
+        tOk.resolve({ translation: 'stale-ok', agent: 'claude-code' })
+        tErr.reject(new Error('stale-err'))
+        tLive.resolve({ translation: 'live-ok', agent: 'claude-code' })
+        await Promise.all([pOk, pErr, pLive])
+
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            's-t-ok',
+            'e1',
+            'raw',
+            'zh',
+          ).status,
+        ).toBe('idle')
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            's-t-err',
+            'e1',
+            'raw',
+            'zh',
+          ).status,
+        ).toBe('idle')
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            's-t-live',
+            'e1',
+            'raw',
+            'zh',
+          ).translation,
+        ).toBe('live-ok')
+
+        // 2. In-flight usage context reads (resolve and reject) discarded after forgetSession.
+        const ctxOk = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+        const ctxErr = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+        const ctxLive = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+          if (method === 'sessions.context') {
+            if (params?.sessionId === 's-c-ok') return ctxOk.promise
+            if (params?.sessionId === 's-c-err') return ctxErr.promise
+            if (params?.sessionId === 's-c-live') return ctxLive.promise
+          }
+          return Promise.resolve(undefined)
+        })
+        usageMod.loadContext('s-c-ok', '1/10')
+        usageMod.loadContext('s-c-err', '1/10')
+        usageMod.loadContext('s-c-live', '1/10')
+
+        threadsMod.forgetSession('s-c-ok')
+        threadsMod.forgetSession('s-c-err')
+
+        ctxOk.resolve({ used: 5, size: 10, observedAt: Date.now(), parts: [] })
+        ctxErr.reject(new Error('gone'))
+        ctxLive.resolve({ used: 7, size: 10, observedAt: Date.now(), parts: [] })
+        await flushMicrotasks()
+
+        expect(usageMod.useUsageStore.getState().context['s-c-ok']).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context['s-c-err']).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context['s-c-live']?.key).toBe('7/10')
+
+        // 3. In-flight side-chat image prepareImage discarded and blob thumb revoked after sessionRemoved.
+        const goneFile = new File([new Uint8Array([1, 2, 3])], 'gone.png', { type: 'image/png' })
+        const liveFile = new File([new Uint8Array([4, 5, 6])], 'live.png', { type: 'image/png' })
+        sideChatMod.attachSideImages('s-img-gone', [goneFile])
+        sideChatMod.attachSideImages('s-img-live', [liveFile])
+
+        actionsMod.sessionRemoved('s-img-gone')
+
+        prepareCalls.get('gone.png')!.resolve({
+          thumb: 'blob:late-gone-thumb',
+          width: 10,
+          height: 10,
+          bytes: new Uint8Array([1, 2, 3]).buffer,
+          mimeType: 'image/png',
+          scaled: null,
+          ms: 1,
+        })
+        prepareCalls.get('live.png')!.resolve({
+          thumb: 'data:image/webp;base64,LIVE',
+          width: 10,
+          height: 10,
+          bytes: new Uint8Array([4, 5, 6]).buffer,
+          mimeType: 'image/png',
+          scaled: null,
+          ms: 1,
+        })
+        await flushMicrotasks()
+
+        expect(sideChatMod.useSideChatStore.getState().drafts['s-img-gone']).toBeUndefined()
+        expect(revokeSpy).toHaveBeenCalledWith('blob:late-gone-thumb')
+        expect(
+          sideChatMod.useSideChatStore.getState().drafts['s-img-live']?.images[0]?.status,
+        ).toBe('ready')
+
+        // 4. Empty reply-comments sessions share a stable empty reference and removeComments deletes empty bySession keys.
+        const emptyA = replyCommentsMod.commentsOf('s-never-commented-a')
+        const emptyB = replyCommentsMod.commentsOf('s-never-commented-b')
+        expect(emptyA).toBe(emptyB)
+        expect(emptyA).toEqual([])
+        replyCommentsMod.addComment('s-temp', {
+          id: 'c-temp',
+          entryId: 'e1',
+          passage: 'x',
+          start: 0,
+          end: 1,
+          comment: 'temp',
+        })
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toHaveLength(
+          1,
+        )
+        replyCommentsMod.removeComments('s-temp')
+        expect(
+          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp'],
+        ).toBeUndefined()
+      } finally {
+        vi.doUnmock('@renderer/features/session/composer/image-work')
+        revokeSpy.mockRestore()
+      }
+    })
+  })
+
+  describe('remote Bot blank chat slash command host routing', () => {
+    it('routes commands.list to the remote Bot home host and isolates local vs remote slash command caches', async () => {
+      const { resolveBotEmptyComposerTarget } = await import('@shared/sidebar-drafts')
+      const { loadKettuCommands, useKettuCommandsStore } =
+        await import('@renderer/stores/kettu-commands')
+
+      const REMOTE_HOST = 'a'.repeat(32)
+      const REMOTE_BOT_KEY = `kettu-host:${REMOTE_HOST}:bot-remote1`
+      const localCommands = [
+        { name: 'local-only', description: 'Local command', source: 'user' as const },
+      ]
+      const remoteCommands = [
+        { name: 'remote-deploy', description: 'Remote deploy', source: 'user' as const },
+      ]
+
+      useKettuCommandsStore.setState({ byHost: {} })
+      hostAtMock.mockImplementation(async (targetHostId: string | null, method: string) => {
+        if (method === 'commands.list') {
+          return { commands: targetHostId === REMOTE_HOST ? remoteCommands : localCommands }
+        }
+        return {}
+      })
+
+      const mainTarget = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-main',
+        isMain: true,
+        hostId: REMOTE_HOST,
+      })
+      const subTarget = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-sub1',
+        isMain: false,
+        hostId: null,
+      })
+
+      expect(mainTarget.hostId).toBe(REMOTE_HOST)
+      expect(subTarget.hostId).toBe(REMOTE_HOST)
+
+      await loadKettuCommands(mainTarget.hostId)
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'commands.list', undefined)
+      expect(hostAtMock).not.toHaveBeenCalledWith(null, 'commands.list', undefined)
+      expect(useKettuCommandsStore.getState().byHost[REMOTE_HOST]).toEqual(remoteCommands)
+      expect(useKettuCommandsStore.getState().byHost['']).toBeUndefined()
+
+      await loadKettuCommands(null)
+      expect(useKettuCommandsStore.getState().byHost['']).toEqual(localCommands)
+      expect(useKettuCommandsStore.getState().byHost[REMOTE_HOST]).toEqual(remoteCommands)
+    })
+
+    it('loads and isolates Bot blank-chat agent skills/commands across local and remote hosts and degrades cleanly on older hosts (#7486)', async () => {
+      const { resolveBotEmptyComposerTarget } = await import('@shared/sidebar-drafts')
+      const { botDraftSlashCommands } = await import('@shared/slash')
+      const { botCommandsKey, forgetHostBotCommands, loadBotCommands, useBotCommandsStore } =
+        await import('@renderer/stores/bot-commands')
+
+      const REMOTE_HOST = 'b'.repeat(32)
+      const REMOTE_BOT_KEY = `kettu-host:${REMOTE_HOST}:bot-remote7486`
+      const LOCAL_BOT_KEY = 'bot-local7486'
+
+      const localAgentCommands = [
+        { name: 'btw', description: 'Side question' },
+        { name: 'compact', description: 'Compact context' },
+        { name: 'local-skill', description: 'Local skill', kind: 'skill' as const },
+      ]
+      const remoteAgentCommands = [
+        { name: 'remote-skill', description: 'Remote skill', kind: 'skill' as const },
+      ]
+
+      useBotCommandsStore.setState({ byKey: {} })
+      hostAtMock.mockReset()
+      hostAtMock.mockImplementation(
+        async (targetHostId: string | null, method: string, params: unknown) => {
+          if (method === 'bots.listCommands') {
+            const payload = params as { botId: string; agentId?: string; model?: string | null }
+            if (targetHostId === REMOTE_HOST) {
+              return { commands: remoteAgentCommands, seen: payload }
+            }
+            return { commands: localAgentCommands, seen: payload }
+          }
+          return {}
+        },
+      )
+
+      const remoteMain = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-main',
+        isMain: true,
+        hostId: REMOTE_HOST,
+      })
+      const remoteSub = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-sub1',
+        isMain: false,
+        hostId: null,
+      })
+
+      // Both main and sibling blank Bot chats route bots.listCommands to the Bot's home host.
+      expect(remoteMain.hostId).toBe(REMOTE_HOST)
+      expect(remoteSub.hostId).toBe(REMOTE_HOST)
+      await loadBotCommands(remoteMain.hostId, remoteMain.botId, 'claude-code', 'claude-opus-4-6')
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'bots.listCommands', {
+        botId: REMOTE_BOT_KEY,
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+      })
+
+      const remoteKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'claude-code')
+      expect(useBotCommandsStore.getState().byKey[remoteKey]).toEqual({
+        commands: remoteAgentCommands,
+        loaded: true,
+        loading: false,
+      })
+
+      // Local Bot blank chat stays isolated from remote cache and merges into slash commands without /btw.
+      await loadBotCommands(null, LOCAL_BOT_KEY, 'claude-code', null)
+      const localKey = botCommandsKey(null, LOCAL_BOT_KEY, 'claude-code')
+      expect(useBotCommandsStore.getState().byKey[localKey]).toEqual({
+        commands: localAgentCommands,
+        loaded: true,
+        loading: false,
+      })
+      const mergedLocal = botDraftSlashCommands({
+        kettu: [],
+        agent: useBotCommandsStore.getState().byKey[localKey]!.commands,
+      })
+      expect(mergedLocal).toEqual([
+        { name: 'compact', description: 'Compact context' },
+        { name: 'local-skill', description: 'Local skill', kind: 'skill' },
+      ])
+
+      // Disconnecting the remote host clears only remote Bot caches, preserving local caches.
+      forgetHostBotCommands(REMOTE_HOST)
+      expect(useBotCommandsStore.getState().byKey[remoteKey]).toBeUndefined()
+      expect(useBotCommandsStore.getState().byKey[localKey]?.commands).toEqual(localAgentCommands)
+
+      // Older hosts that reject bots.listCommands settle loaded=true, loading=false without throwing.
+      hostAtMock.mockRejectedValueOnce(new Error('Unknown method: bots.listCommands'))
+      await loadBotCommands(REMOTE_HOST, REMOTE_BOT_KEY, 'codex', null)
+      const fallbackKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'codex')
+      expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
+        commands: [],
+        loaded: true,
+        loading: false,
+      })
+    })
+  })
+
+  describe('QueueStack editQueuedMessage artifact and browser annotation restore (#7717)', () => {
+    const ART_DOC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const ART_SHEET = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    const ART_WEB = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D5'
+
+    const makeAnnotation = (
+      id: string,
+      selector: string,
+      text: string,
+    ): import('@shared/browser').BrowserElementAnnotation => ({
+      id,
+      url: 'http://localhost:3000/dashboard',
+      pageTitle: 'Dashboard',
+      selector,
+      tag: 'button',
+      domId: 'save-btn',
+      role: 'button',
+      accessibleName: text,
+      text,
+      attributes: { type: 'button', title: 'Save draft' },
+      rect: { x: 10, y: 20, width: 120, height: 36 },
+      viewport: { width: 1280, height: 800 },
+    })
+
+    const makeQueueAttachment = (id: string, name: string): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      uri: null,
+      mimeType: 'image/png',
+      size: 256,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+
+    it('restores artifact chips (including sheet), browser annotations, attachments, and clean user text without dumping internal prompt blocks', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-queue-edit-7717'
+      const docArtifact: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_DOC,
+        title: 'Design Spec [v2]',
+        kind: 'document',
+      }
+      const sheetArtifact: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_SHEET,
+        title: 'Q4 Budget',
+        kind: 'sheet',
+      }
+      const annotation = makeAnnotation('ba-1', 'button#save-btn', 'Save changes')
+      const fileAtt = makeQueueAttachment('att-q-1', 'shot.png')
+
+      const withBrowser = browserMod.formatBrowserAnnotationsPrompt('Check button spacing', [
+        annotation,
+      ])
+      const wireText = artifactsMod.formatAttachedArtifactsPrompt(withBrowser, [
+        docArtifact,
+        sheetArtifact,
+      ])
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.unqueue') return Promise.resolve(undefined)
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        const overflow = await actionsMod.editQueuedMessage(
+          sessionId,
+          {
+            id: 'q-1',
+            content: [
+              { type: 'text', text: wireText },
+              { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
+            ],
+          },
+          null,
+        )
+
+        expect(overflow).toBe(0)
+        expect(hostMock).toHaveBeenCalledWith('sessions.unqueue', { sessionId, itemId: 'q-1' })
+
+        const draftText = draftsMod.readDraft(sessionId)
+        expect(draftText).toBe('Check button spacing')
+        expect(draftText).not.toContain('Attached artifact')
+        expect(draftText).not.toContain('Referenced browser element')
+
+        expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([
+          docArtifact,
+          sheetArtifact,
+        ])
+        expect(draftsMod.readDraftArtifacts(sessionId)).toEqual([docArtifact, sheetArtifact])
+
+        const restoredAnnotations = browserMod.draftBrowserAnnotations(sessionId)
+        expect(restoredAnnotations).toHaveLength(1)
+        expect(restoredAnnotations[0]).toMatchObject({
+          url: annotation.url,
+          pageTitle: annotation.pageTitle,
+          selector: annotation.selector,
+          tag: annotation.tag,
+          domId: annotation.domId,
+          role: annotation.role,
+          accessibleName: annotation.accessibleName,
+          text: annotation.text,
+          attributes: annotation.attributes,
+          rect: annotation.rect,
+          viewport: annotation.viewport,
+        })
+        expect(draftsMod.readDraftBrowserAnnotations(sessionId)).toHaveLength(1)
+
+        expect(attachmentsStore.draftAttachments(sessionId)).toEqual([
+          expect.objectContaining({
+            status: 'ready',
+            attachment: expect.objectContaining({ id: fileAtt.id }),
+          }),
+        ])
+        expect(events).toEqual([{ kind: 'draft-written', draft: sessionId, focus: true }])
+      } finally {
+        stopEvents()
+      }
+    })
+
+    it('restores chip-only queued messages without writing raw prompt text or overwriting existing draft text', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+      hostMock.mockResolvedValue(undefined)
+
+      try {
+        // 1. Artifact-only queued item into an empty composer leaves text empty and focuses composer.
+        const emptySession = 'sess-queue-chip-only-empty'
+        const artifact: import('@shared/prompt-stash').AttachedArtifact = {
+          id: ART_DOC,
+          title: 'Architecture Doc',
+          kind: 'document',
+        }
+        const artifactOnlyText = artifactsMod.formatAttachedArtifactsPrompt('', [artifact])
+
+        await actionsMod.editQueuedMessage(
+          emptySession,
+          { id: 'q-art-only', content: [{ type: 'text', text: artifactOnlyText }] },
+          null,
+        )
+
+        expect(draftsMod.readDraft(emptySession)).toBe('')
+        expect(artifactsMod.draftArtifactAttachments(emptySession)).toEqual([artifact])
+        expect(events).toEqual([{ kind: 'focus-composer', sessionId: emptySession }])
+
+        // 2. Browser-annotation-only queued item preserves existing draft text and existing chips.
+        events.length = 0
+        const draftedSession = 'sess-queue-chip-only-drafted'
+        const existingAnn = makeAnnotation('ba-existing', 'header > nav', 'Navigation')
+        const queuedAnn = makeAnnotation('ba-queued', 'main > button.submit', 'Submit')
+        draftsMod.writeDraft(draftedSession, 'Keep my existing draft')
+        browserMod.setDraftBrowserAnnotations(draftedSession, [existingAnn])
+
+        const browserOnlyText = browserMod.formatBrowserAnnotationsPrompt('', [queuedAnn])
+        await actionsMod.editQueuedMessage(
+          draftedSession,
+          { id: 'q-browser-only', content: [{ type: 'text', text: browserOnlyText }] },
+          null,
+        )
+
+        expect(draftsMod.readDraft(draftedSession)).toBe('Keep my existing draft')
+        expect(
+          browserMod.draftBrowserAnnotations(draftedSession).map((item) => item.selector),
+        ).toEqual([queuedAnn.selector, existingAnn.selector])
+        expect(events).toEqual([{ kind: 'focus-composer', sessionId: draftedSession }])
+      } finally {
+        stopEvents()
+      }
+    })
+
+    it('merges into non-empty drafts, deduplicates chips, keeps link refs separate from trailing blocks, strips legacy bot context, and preserves remote hostId', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+
+      const REMOTE_HOST = 'b'.repeat(32)
+      const sessionId = 'sess-queue-merge-remote'
+      sessionHosts.set(sessionId, REMOTE_HOST)
+
+      const existingArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_DOC,
+        title: 'Existing Spec',
+        kind: 'document',
+        hostId: REMOTE_HOST,
+      }
+      const newArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_WEB,
+        title: 'Live Preview',
+        kind: 'web',
+      }
+      const existingAnn = makeAnnotation('ba-a', 'button#primary', 'Primary')
+      const newAnn = makeAnnotation('ba-b', 'button#secondary', 'Secondary')
+
+      draftsMod.writeDraft(sessionId, 'Existing note')
+      artifactsMod.setDraftArtifactAttachments(sessionId, [existingArt])
+      browserMod.setDraftBrowserAnnotations(sessionId, [existingAnn])
+
+      const withBrowser = browserMod.formatBrowserAnnotationsPrompt('Queued follow-up', [
+        existingAnn,
+        newAnn,
+      ])
+      const withArtifacts = artifactsMod.formatAttachedArtifactsPrompt(withBrowser, [
+        existingArt,
+        newArt,
+      ])
+      const withLegacy = `<kettu-bot-context>internal</kettu-bot-context>\n\n${withArtifacts}`
+
+      hostMock.mockResolvedValue(undefined)
+
+      await actionsMod.editQueuedMessage(
+        sessionId,
+        {
+          id: 'q-remote-1',
+          content: [
+            { type: 'text', text: withLegacy },
+            {
+              type: 'ref',
+              ref: { kind: 'link', uri: 'https://example.com/pr/42', name: 'PR 42' },
+            },
+          ],
+        },
+        REMOTE_HOST,
+      )
+
+      expect(draftsMod.readDraft(sessionId)).toBe(
+        'Existing note\n\nQueued follow-up https://example.com/pr/42',
+      )
+      expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([
+        { ...newArt, hostId: REMOTE_HOST },
+        existingArt,
+      ])
+      expect(browserMod.draftBrowserAnnotations(sessionId).map((item) => item.selector)).toEqual([
+        newAnn.selector,
+        existingAnn.selector,
+      ])
+    })
+
+    it('leaves composer text, chips, attachments, and events untouched when sessions.unqueue rejects', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-queue-unqueue-fail'
+      const artifact: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_DOC,
+        title: 'Spec',
+        kind: 'document',
+      }
+      const annotation = makeAnnotation('ba-fail', 'button#run', 'Run')
+      const fileAtt = makeQueueAttachment('att-fail-1', 'fail.png')
+      const wireText = artifactsMod.formatAttachedArtifactsPrompt(
+        browserMod.formatBrowserAnnotationsPrompt('Should not restore', [annotation]),
+        [artifact],
+      )
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+      hostMock.mockRejectedValueOnce(new Error('already sending'))
+
+      try {
+        await expect(
+          actionsMod.editQueuedMessage(
+            sessionId,
+            {
+              id: 'q-fail',
+              content: [
+                { type: 'text', text: wireText },
+                { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
+              ],
+            },
+            null,
+          ),
+        ).rejects.toThrow('already sending')
+
+        expect(draftsMod.readDraft(sessionId)).toBe('')
+        expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([])
+        expect(browserMod.draftBrowserAnnotations(sessionId)).toEqual([])
+        expect(attachmentsStore.draftAttachments(sessionId)).toEqual([])
+        expect(events).toEqual([])
+      } finally {
+        stopEvents()
+      }
+    })
+  })
+
+  describe('pending session retry preserves worktree and start configuration (#7515)', () => {
+    beforeEach(() => {
+      vi.doMock('@renderer/features/session/markdown/preload', () => ({
+        loadMarkdown: () => Promise.resolve(undefined),
+        preloadRenderers: () => {},
+      }))
+    })
+
+    afterEach(() => {
+      vi.doUnmock('@renderer/features/session/markdown/preload')
+    })
+
+    const makeCreatedSummary = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'claude-code',
+    ): SessionSummary => ({
+      id,
+      agentId,
+      projectPath,
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    const makeCreatedSnapshot = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'claude-code',
+    ): SessionSnapshot => {
+      const snap = makeSnapshot(id, 1)
+      return {
+        ...snap,
+        session: {
+          ...snap.session,
+          id,
+          agentId,
+          projectPath,
+        },
+      }
+    }
+
+    const settlePendingRetry = async (predicate: () => boolean): Promise<void> => {
+      for (let i = 0; i < 40; i += 1) {
+        await flushMicrotasks()
+        if (predicate()) return
+      }
+    }
+
+    it('preserves full worktree (base, branch, repositories) and createSession options across retry, isolated from caller mutation', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+      const worktreeChoiceMod = await import('./worktree-choice')
+
+      const projectPath = '/repo/workspace'
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      worktreeChoiceMod.writeSlug('retry-worktree')
+      worktreeChoiceMod.setManualWhere(projectPath, 'worktree')
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const retryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) {
+            return Promise.reject(
+              Object.assign(new Error('Sign in required'), { code: 'auth_required' }),
+            )
+          }
+          return retryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-wt-1'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const worktree = {
+        base: 'origin/main',
+        branch: 'feat/retry-worktree',
+        repositories: ['/repo/workspace', '/repo/shared'],
+      }
+      const options = {
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        'service-tier': 'fast',
+        mode: 'full-access',
+      }
+      const provider = {
+        providerId: 'prov-custom',
+        model: 'claude-opus-4-6',
+      }
+      const prompt: UserContent[] = [{ type: 'text', text: 'Investigate in isolated worktree' }]
+
+      const firstAttempt = actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        prompt,
+        options,
+        'prep-stale-1',
+        paneId,
+        worktree,
+        'reviewer',
+        null,
+        { draft: `new:${projectPath}`, text: 'Investigate in isolated worktree' },
+        provider,
+      )
+
+      // Mutate caller-owned worktree after submission to verify PendingSession keeps an isolated copy.
+      worktree.branch = 'mutated-branch'
+      worktree.repositories.push('/repo/mutated')
+
+      await firstAttempt
+
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]).toMatchObject({
+        agentId: 'claude-code',
+        projectPath,
+        options,
+        provider,
+        prompt,
+        worktree: {
+          base: 'origin/main',
+          branch: 'feat/retry-worktree',
+          repositories: ['/repo/workspace', '/repo/shared'],
+        },
+        role: 'reviewer',
+      })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('worktree')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().slug).toBe('retry-worktree')
+
+      const failedPending = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        paneId,
+      )
+      expect(failedPending).not.toBeNull()
+      expect(failedPending?.error).toEqual({ message: 'Sign in required', code: 'auth_required' })
+      expect(failedPending?.worktree).toEqual({
+        base: 'origin/main',
+        branch: 'feat/retry-worktree',
+        repositories: ['/repo/workspace', '/repo/shared'],
+      })
+
+      actionsMod.retryPendingSession(failedPending!.id)
+      await settlePendingRetry(() => createCalls.length === 2)
+
+      expect(createCalls).toHaveLength(2)
+      expect(createCalls[1]).toMatchObject({
+        agentId: 'claude-code',
+        projectPath,
+        options,
+        provider,
+        prompt,
+        worktree: {
+          base: 'origin/main',
+          branch: 'feat/retry-worktree',
+          repositories: ['/repo/workspace', '/repo/shared'],
+        },
+        role: 'reviewer',
+      })
+      expect(createCalls[1]).not.toHaveProperty('preparedId')
+
+      retryDone.resolve(makeCreatedSummary('sess-wt-1', projectPath))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().slug).toBeNull()
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+    })
+
+    it('preserves worktree across consecutive retries when a retry also fails', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/multi-retry'
+      viewMod.openNewSession(projectPath, 'codex')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const thirdAttempt = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) {
+            return Promise.reject(new Error('first failure'))
+          }
+          if (createCalls.length === 2) {
+            return Promise.reject(new Error('second failure'))
+          }
+          return thirdAttempt.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-wt-3'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath, 'codex'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const expectedWorktree = {
+        base: 'dev',
+        branch: 'fix/multi-retry',
+        repositories: ['/repo/multi-retry/a', '/repo/multi-retry/b'],
+      }
+
+      await actionsMod.createSession(
+        'codex',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Retry twice' }],
+        { mode: 'auto' },
+        null,
+        paneId,
+        expectedWorktree,
+      )
+
+      const firstFailed = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+      expect(firstFailed?.error?.message).toBe('first failure')
+      expect(firstFailed?.worktree).toEqual(expectedWorktree)
+
+      // First retry also fails and must keep worktree on the replacement PendingSession entry.
+      actionsMod.retryPendingSession(firstFailed!.id)
+      await settlePendingRetry(() => {
+        const current = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+        return current !== null && current.id !== firstFailed!.id && current.error !== null
+      })
+
+      const secondFailed = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        paneId,
+      )
+      expect(secondFailed).not.toBeNull()
+      expect(secondFailed?.id).not.toBe(firstFailed?.id)
+      expect(secondFailed?.error?.message).toBe('second failure')
+      expect(secondFailed?.worktree).toEqual(expectedWorktree)
+      expect(createCalls[1]?.worktree).toEqual(expectedWorktree)
+
+      // Second retry via focused pane (no explicit id) must still forward the same worktree.
+      actionsMod.retryPendingSession()
+      await settlePendingRetry(() => createCalls.length === 3)
+
+      expect(createCalls).toHaveLength(3)
+      expect(createCalls[2]?.worktree).toEqual(expectedWorktree)
+
+      thirdAttempt.resolve(makeCreatedSummary('sess-wt-3', projectPath, 'codex'))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+
+    it('keeps worktree omitted for non-worktree sessions and preserves remote hostId and null provider on retry', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const localProject = '/repo/local-only'
+      viewMod.openNewSession(localProject, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const localCalls: HostParams<'sessions.create'>[] = []
+      const localRetryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          localCalls.push(params as HostParams<'sessions.create'>)
+          if (localCalls.length === 1) return Promise.reject(new Error('transient error'))
+          return localRetryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId =
+            (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-local-1'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, localProject))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'claude-code',
+        localProject,
+        null,
+        [{ type: 'text', text: 'Normal local session' }],
+        null,
+        null,
+        paneId,
+        null,
+      )
+
+      const failedLocal = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+      expect(failedLocal?.worktree).toBeNull()
+      expect(localCalls[0]).not.toHaveProperty('worktree')
+
+      actionsMod.retryPendingSession(failedLocal!.id)
+      await settlePendingRetry(() => localCalls.length === 2)
+
+      expect(localCalls[1]).not.toHaveProperty('worktree')
+      localRetryDone.resolve(makeCreatedSummary('sess-local-1', localProject))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+
+      // Remote scratch session (projectPath: null, targetHostId set, provider explicitly null).
+      const REMOTE_HOST = 'c'.repeat(32)
+      viewMod.openNewSession(null, 'claude-code', true, REMOTE_HOST)
+      const remotePaneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const remoteCalls: Array<{ hostId: string | null; params: HostParams<'sessions.create'> }> =
+        []
+      const remoteRetryDone = deferred<SessionSummary>()
+      hostAtMock.mockImplementation((hostId: string | null, method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          remoteCalls.push({ hostId, params: params as HostParams<'sessions.create'> })
+          if (remoteCalls.length === 1) return Promise.reject(new Error('remote start failed'))
+          return remoteRetryDone.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'claude-code',
+        null,
+        null,
+        [{ type: 'text', text: 'Remote scratch' }],
+        { effort: 'medium' },
+        null,
+        remotePaneId,
+        null,
+        null,
+        REMOTE_HOST,
+        null,
+        null,
+      )
+
+      const failedRemote = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        remotePaneId,
+      )
+      expect(failedRemote?.hostId).toBe(REMOTE_HOST)
+      expect(failedRemote?.provider).toBeNull()
+      expect(failedRemote?.worktree).toBeNull()
+
+      actionsMod.retryPendingSession(failedRemote!.id)
+      await settlePendingRetry(() => remoteCalls.length === 2)
+
+      expect(remoteCalls[1]).toEqual({
+        hostId: REMOTE_HOST,
+        params: expect.objectContaining({
+          agentId: 'claude-code',
+          projectPath: null,
+          options: { effort: 'medium' },
+          provider: null,
+        }),
+      })
+      expect(remoteCalls[1]?.params).not.toHaveProperty('worktree')
+
+      remoteRetryDone.resolve(makeCreatedSummary('sess-remote-1', '/tmp/scratch'))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+
+    it('preserves base-only worktree without adding undefined optional keys across retry', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/base-only'
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const retryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) return Promise.reject(new Error('temporary error'))
+          return retryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId =
+            (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-base-only'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Base only worktree' }],
+        null,
+        null,
+        paneId,
+        { base: 'main' },
+      )
+
+      const failed = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+      expect(failed?.worktree).toEqual({ base: 'main' })
+      expect(Object.keys(failed?.worktree ?? {})).toEqual(['base'])
+
+      actionsMod.retryPendingSession(failed!.id)
+      await settlePendingRetry(() => createCalls.length === 2)
+
+      expect(createCalls[1]?.worktree).toEqual({ base: 'main' })
+      expect(Object.keys(createCalls[1]?.worktree ?? {})).toEqual(['base'])
+
+      retryDone.resolve(makeCreatedSummary('sess-base-only', projectPath))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+      expect(pendingMod.hasPendingSessions()).toBe(false)
     })
   })
 })

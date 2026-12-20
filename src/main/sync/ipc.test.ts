@@ -22,7 +22,18 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import type { MarketServer } from '@shared/marketplace'
+import { isPortError } from '@shared/port-rpc'
 import { readOnlyHostKeys } from '@shared/remote/host-admin'
+import { generateKeyPair } from '@shared/remote/noise'
+import { ActivityLog } from '../../remote-host/activity'
+import { HostClient } from '../../remote-host/client'
+import { DataLaneRouter } from '../../remote-host/data-lane'
+import { DeviceStore } from '../../remote-host/devices'
+import { HostStore } from '../../remote-host/hosts'
+import { PairingCodes } from '../../remote-host/pairing'
+import { RemoteServer } from '../../remote-host/server'
+import { SyncRelayService } from '../../remote-host/sync-relay'
+import { memoryPorts, memoryTransports } from '../../remote-host/testing/memory'
 import { SyncBackendError } from './cloud-backend'
 import { encodeKeyHandoff, InMemorySyncKeyStore, masterKeyFingerprint } from './crypto'
 import { registerConfigSyncIpc, type SafeConfigSyncHandle } from './ipc'
@@ -2464,6 +2475,572 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     } finally {
       serviceA.stop()
       serviceB.stop()
+    }
+  })
+
+  it('completes local unauthenticated key handoff via real SyncRelayService for own-relay and plugin backends while keeping signed-in account isolation', async () => {
+    async function createPairedRelayBridge(options: {
+      hostAccount: string | null
+      clientAccount: string | null
+      hostDeviceId: string
+      clientDeviceId: string
+    }) {
+      const dir = await makeTempDir()
+      const log = () => {}
+      const hostDir = join(dir, 'host')
+      const clientDir = join(dir, 'client')
+      const [devices, activity, hosts] = await Promise.all([
+        DeviceStore.load(hostDir, log),
+        ActivityLog.load(hostDir, log),
+        HostStore.load(clientDir, log),
+      ])
+      const hostKey = await generateKeyPair()
+      const deviceKey = await generateKeyPair()
+      const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+      await devices.add({
+        publicKey: toB64(deviceKey.publicKey),
+        name: 'PairedLaptop',
+        kind: 'desktop',
+        platform: 'macOS',
+        model: 'MacBook Pro',
+      })
+      const pairing = new PairingCodes({
+        hostKey: hostKey.publicKey,
+        addresses: () => [{ host: '127.0.0.1', port: 47823 }],
+        send: () => {},
+      })
+      const hostRouter = new DataLaneRouter()
+      const server = new RemoteServer({
+        staticKey: hostKey,
+        devices,
+        activity,
+        pairing,
+        host: { name: 'SourceHost', platform: process.platform, version: '1.0.0-test' },
+        uploads: join(hostDir, 'uploads'),
+        openAgentPort: async () => memoryPorts()[0],
+        dataLaneRouter: hostRouter,
+        account: () => options.hostAccount,
+        changed: () => {},
+        log,
+      })
+      const knownHost = (await hosts.add({
+        publicKey: toB64(hostKey.publicKey),
+        name: 'SourceHost',
+        platform: process.platform,
+        version: '1.0.0-test',
+        addresses: [{ host: '127.0.0.1', port: 47823 }],
+        deviceName: 'PairedLaptop',
+      }))!
+      const client = new HostClient({
+        key: deviceKey,
+        hosts,
+        client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS' },
+        name: () => 'PairedLaptop',
+        account: () => options.clientAccount,
+        changed: () => {},
+        pairing: () => {},
+        log,
+        networkCheckMs: null,
+        connect: async () => {
+          const [deviceSide, hostSide] = memoryTransports()
+          server.accept(hostSide, 'direct')
+          return deviceSide
+        },
+      })
+
+      let nextConfirmId = 1
+      let sourceService: ConfigSyncService | null = null
+      const pendingConfirms = new Map<
+        number,
+        (answer: { approved: boolean; masterKeyBase64?: string }) => void
+      >()
+      const pendingKeys = new Map<string, Uint8Array>()
+
+      const hostRelay = new SyncRelayService({
+        getAccountId: () => options.hostAccount,
+        getLocalDeviceId: () => options.hostDeviceId,
+        confirmKeyHandoff: (request) => {
+          const confirmId = nextConfirmId++
+          const createdAt = Date.now()
+          return new Promise<boolean>((resolve) => {
+            pendingConfirms.set(confirmId, (answer) => {
+              pendingConfirms.delete(confirmId)
+              if (answer.approved && typeof answer.masterKeyBase64 === 'string') {
+                const decoded = Buffer.from(answer.masterKeyBase64, 'base64')
+                if (decoded.length === 32) {
+                  pendingKeys.set(request.accountId, new Uint8Array(decoded))
+                  resolve(true)
+                  return
+                }
+              }
+              resolve(false)
+            })
+            sourceService?.handleIncomingKeyHandoffConfirm({
+              confirmId,
+              accountId: request.accountId,
+              targetDeviceId: request.targetDeviceId,
+              requestingDeviceId: request.requestingDevice?.id ?? request.targetDeviceId,
+              requestingDeviceName: request.requestingDevice?.name ?? request.targetDeviceId,
+              via: request.via ?? 'relay',
+              sasCode: request.sasCode ?? '000 000',
+              createdAt,
+              expiresAt: createdAt + 60_000,
+            })
+          })
+        },
+        getMasterKey: async (accountId) => {
+          const key = pendingKeys.get(accountId) ?? null
+          pendingKeys.delete(accountId)
+          return key
+        },
+        log,
+      })
+      hostRelay.register(hostRouter)
+
+      const clientRelay = new SyncRelayService({
+        openDataStream: (hostId, target, meta, opts) =>
+          client.openDataStream(hostId, target, meta, opts),
+        listPeerHostIds: () => [knownHost.id],
+        getAccountId: () => options.clientAccount,
+        getLocalDeviceId: () => options.clientDeviceId,
+        log,
+      })
+
+      return {
+        knownHost,
+        attachSourceService: (service: ConfigSyncService) => {
+          sourceService = service
+        },
+        answerConfirm: (confirmId: number, approved: boolean, masterKeyBase64?: string) => {
+          const resolver = pendingConfirms.get(confirmId)
+          if (!resolver) return false
+          resolver({
+            approved,
+            ...(masterKeyBase64 !== undefined ? { masterKeyBase64 } : {}),
+          })
+          return true
+        },
+        requestRemoteKeyHandoff: async (params: {
+          hostId: string
+          accountId: string
+          targetDeviceId: string
+          nonce: string
+          ttlMs?: number
+        }) => {
+          try {
+            const received = await clientRelay.requestKeyHandoff(params.hostId, {
+              accountId: params.accountId,
+              targetDeviceId: params.targetDeviceId,
+              nonce: params.nonce,
+              ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
+            })
+            return {
+              ok: true as const,
+              masterKeyBase64: Buffer.from(received.masterKey).toString('base64'),
+              envelope: received.envelope,
+            }
+          } catch (error) {
+            return {
+              ok: false as const,
+              code: isPortError(error) ? error.code : ('unavailable' as const),
+              message: error instanceof Error ? error.message : String(error),
+            }
+          }
+        },
+        close: async () => {
+          await client.stop()
+          await server.stop('stopping')
+        },
+      }
+    }
+
+    const signedOut = (): AccountStatus => ({ state: 'signed-out', reason: null, failure: null })
+    const waitForHandoffStatus = (
+      service: ConfigSyncService,
+      expected: 'completed' | 'rejected' | 'failed',
+    ): Promise<ConfigSyncState> =>
+      new Promise<ConfigSyncState>((resolve, reject) => {
+        const unsub = service.onChange((next) => {
+          const handoff = next.handoff
+          if (handoff?.direction !== 'outgoing') return
+          if (handoff.status === expected && (expected !== 'completed' || next.status === 'idle')) {
+            unsub()
+            resolve(next)
+            return
+          }
+          if (
+            handoff.status !== 'pending' &&
+            handoff.status !== expected &&
+            handoff.status !== 'approved'
+          ) {
+            unsub()
+            reject(
+              new Error(
+                `Unexpected outgoing handoff status "${handoff.status}" (expected "${expected}"): ${handoff.error ?? 'no error'}`,
+              ),
+            )
+          }
+        })
+      })
+
+    // 1) Local unauthenticated mode with self-hosted relay backend succeeds end-to-end.
+    {
+      const vault = new FakeCloudVaultBackend()
+      const dirA = await makeTempDir()
+      const dirB = await makeTempDir()
+      const adapterA = new MemoryLocalAdapter()
+      const adapterB = new MemoryLocalAdapter()
+      adapterA.commandsRoles.set('local-relay-cmd', {
+        id: 'local-relay-cmd',
+        kind: 'command',
+        name: 'local-relay-cmd',
+        content: 'Synced over self-hosted relay in local mode',
+      })
+      const ownRelayConfig = {
+        url: 'https://relay.example.com',
+        pin: null,
+        supportsSync: true,
+        getAccessKey: async () => 'own-relay-secret-key',
+      }
+      const bridge = await createPairedRelayBridge({
+        hostAccount: null,
+        clientAccount: null,
+        hostDeviceId: 'dev-local-own-a',
+        clientDeviceId: 'dev-local-own-b',
+      })
+      const serviceA = new ConfigSyncService({
+        userDataPath: dirA,
+        getDeviceId: () => 'dev-local-own-a',
+        getDeviceName: () => 'Local OwnRelay Source',
+        getAccountStatus: signedOut,
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: adapterA,
+        getOwnRelaySyncConfig: () => ownRelayConfig,
+        createBackend: () => vault,
+        answerRemoteKeyHandoffConfirm: bridge.answerConfirm,
+      })
+      const serviceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'dev-local-own-b',
+        getDeviceName: () => 'Local OwnRelay Target',
+        getAccountStatus: signedOut,
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: adapterB,
+        getOwnRelaySyncConfig: () => ownRelayConfig,
+        createBackend: () => vault,
+        listOnlinePeers: () => [
+          { hostId: bridge.knownHost.id, name: 'SourceHost', platform: process.platform },
+        ],
+        requestRemoteKeyHandoff: bridge.requestRemoteKeyHandoff,
+      })
+      bridge.attachSourceService(serviceA)
+      try {
+        await serviceA.start()
+        await serviceB.start()
+        await serviceA.setBackend('own-relay')
+        await serviceB.setBackend('own-relay')
+        const { state: enabledA } = await serviceA.enableFresh()
+
+        const donePromise = waitForHandoffStatus(serviceB, 'completed')
+        await serviceB.requestKeyHandoff(bridge.knownHost.id)
+        const completedB = await donePromise
+        expect(completedB.keyInitialized).toBe(true)
+        expect(completedB.keyFingerprint).toBe(enabledA.keyFingerprint)
+        expect(completedB.enabled).toBe(true)
+        expect(adapterB.commandsRoles.get('local-relay-cmd')?.content).toBe(
+          'Synced over self-hosted relay in local mode',
+        )
+      } finally {
+        serviceA.stop()
+        serviceB.stop()
+        await bridge.close()
+      }
+    }
+
+    // 2) Local unauthenticated mode with third-party plugin backend succeeds end-to-end.
+    {
+      const vault = new FakeCloudVaultBackend()
+      const dirA = await makeTempDir()
+      const dirB = await makeTempDir()
+      const adapterA = new MemoryLocalAdapter()
+      const adapterB = new MemoryLocalAdapter()
+      adapterA.commandsRoles.set('local-plugin-cmd', {
+        id: 'local-plugin-cmd',
+        kind: 'command',
+        name: 'local-plugin-cmd',
+        content: 'Synced over plugin backend in local mode',
+      })
+      const pluginBackendId = 'plugin:s3-sync:vault'
+      const pluginOption = {
+        id: pluginBackendId,
+        name: 'S3 Vault',
+        kind: 'plugin' as const,
+        pluginId: 's3-sync',
+        requiresPro: false,
+      }
+      const bridge = await createPairedRelayBridge({
+        hostAccount: null,
+        clientAccount: null,
+        hostDeviceId: 'dev-local-plugin-a',
+        clientDeviceId: 'dev-local-plugin-b',
+      })
+      const serviceA = new ConfigSyncService({
+        userDataPath: dirA,
+        getDeviceId: () => 'dev-local-plugin-a',
+        getDeviceName: () => 'Local Plugin Source',
+        getAccountStatus: signedOut,
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: adapterA,
+        listPluginBackends: () => [pluginOption],
+        createBackend: () => vault,
+        answerRemoteKeyHandoffConfirm: bridge.answerConfirm,
+      })
+      const serviceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'dev-local-plugin-b',
+        getDeviceName: () => 'Local Plugin Target',
+        getAccountStatus: signedOut,
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: adapterB,
+        listPluginBackends: () => [pluginOption],
+        createBackend: () => vault,
+        listOnlinePeers: () => [
+          { hostId: bridge.knownHost.id, name: 'SourceHost', platform: process.platform },
+        ],
+        requestRemoteKeyHandoff: bridge.requestRemoteKeyHandoff,
+      })
+      bridge.attachSourceService(serviceA)
+      try {
+        await serviceA.start()
+        await serviceB.start()
+        await serviceA.setBackend(pluginBackendId)
+        await serviceB.setBackend(pluginBackendId)
+        const { state: enabledA } = await serviceA.enableFresh()
+
+        const donePromise = waitForHandoffStatus(serviceB, 'completed')
+        await serviceB.requestKeyHandoff(bridge.knownHost.id)
+        const completedB = await donePromise
+        expect(completedB.keyInitialized).toBe(true)
+        expect(completedB.keyFingerprint).toBe(enabledA.keyFingerprint)
+        expect(completedB.enabled).toBe(true)
+        expect(adapterB.commandsRoles.get('local-plugin-cmd')?.content).toBe(
+          'Synced over plugin backend in local mode',
+        )
+      } finally {
+        serviceA.stop()
+        serviceB.stop()
+        await bridge.close()
+      }
+    }
+
+    // 3) Signed-in source host must reject an unauthenticated local device's handoff request.
+    {
+      const vault = new FakeCloudVaultBackend()
+      const dirA = await makeTempDir()
+      const dirB = await makeTempDir()
+      const ownRelayConfig = {
+        url: 'https://relay.example.com',
+        pin: null,
+        supportsSync: true,
+        getAccessKey: async () => 'own-relay-secret-key',
+      }
+      const bridge = await createPairedRelayBridge({
+        hostAccount: 'acc_pro_1',
+        clientAccount: null,
+        hostDeviceId: 'dev-signed-source',
+        clientDeviceId: 'dev-unsigned-target',
+      })
+      const serviceA = new ConfigSyncService({
+        userDataPath: dirA,
+        getDeviceId: () => 'dev-signed-source',
+        getDeviceName: () => 'Signed Source',
+        getAccountStatus: makeProAccount,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'tok-pro',
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: new MemoryLocalAdapter(),
+        getOwnRelaySyncConfig: () => ownRelayConfig,
+        createBackend: () => vault,
+        answerRemoteKeyHandoffConfirm: bridge.answerConfirm,
+      })
+      const serviceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'dev-unsigned-target',
+        getDeviceName: () => 'Unsigned Target',
+        getAccountStatus: signedOut,
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: new MemoryLocalAdapter(),
+        getOwnRelaySyncConfig: () => ownRelayConfig,
+        createBackend: () => vault,
+        listOnlinePeers: () => [
+          { hostId: bridge.knownHost.id, name: 'SourceHost', platform: process.platform },
+        ],
+        requestRemoteKeyHandoff: bridge.requestRemoteKeyHandoff,
+      })
+      bridge.attachSourceService(serviceA)
+      try {
+        await serviceA.start()
+        await serviceB.start()
+        await serviceA.setBackend('own-relay')
+        await serviceB.setBackend('own-relay')
+        await serviceA.enableFresh()
+
+        const rejectedPromise = waitForHandoffStatus(serviceB, 'rejected')
+        await serviceB.requestKeyHandoff(bridge.knownHost.id)
+        const rejectedB = await rejectedPromise
+        expect(rejectedB.keyInitialized).toBe(false)
+        expect(rejectedB.handoff?.status).toBe('rejected')
+      } finally {
+        serviceA.stop()
+        serviceB.stop()
+        await bridge.close()
+      }
+    }
+
+    // 4) Unauthenticated local source host must reject a signed-in device's handoff request.
+    {
+      const vault = new FakeCloudVaultBackend()
+      const dirA = await makeTempDir()
+      const dirB = await makeTempDir()
+      const ownRelayConfig = {
+        url: 'https://relay.example.com',
+        pin: null,
+        supportsSync: true,
+        getAccessKey: async () => 'own-relay-secret-key',
+      }
+      const bridge = await createPairedRelayBridge({
+        hostAccount: null,
+        clientAccount: 'acc_pro_1',
+        hostDeviceId: 'dev-unsigned-source',
+        clientDeviceId: 'dev-signed-target',
+      })
+      const serviceA = new ConfigSyncService({
+        userDataPath: dirA,
+        getDeviceId: () => 'dev-unsigned-source',
+        getDeviceName: () => 'Unsigned Source',
+        getAccountStatus: signedOut,
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: new MemoryLocalAdapter(),
+        getOwnRelaySyncConfig: () => ownRelayConfig,
+        createBackend: () => vault,
+        answerRemoteKeyHandoffConfirm: bridge.answerConfirm,
+      })
+      const serviceB = new ConfigSyncService({
+        userDataPath: dirB,
+        getDeviceId: () => 'dev-signed-target',
+        getDeviceName: () => 'Signed Target',
+        getAccountStatus: makeProAccount,
+        isCloudEnabled: () => true,
+        getAccessToken: async () => 'tok-pro',
+        keyStore: new InMemorySyncKeyStore(),
+        adapter: new MemoryLocalAdapter(),
+        getOwnRelaySyncConfig: () => ownRelayConfig,
+        createBackend: () => vault,
+        listOnlinePeers: () => [
+          { hostId: bridge.knownHost.id, name: 'SourceHost', platform: process.platform },
+        ],
+        requestRemoteKeyHandoff: bridge.requestRemoteKeyHandoff,
+      })
+      bridge.attachSourceService(serviceA)
+      try {
+        await serviceA.start()
+        await serviceB.start()
+        await serviceA.setBackend('own-relay')
+        await serviceB.setBackend('own-relay')
+        await serviceA.enableFresh()
+
+        const rejectedPromise = waitForHandoffStatus(serviceB, 'rejected')
+        await serviceB.requestKeyHandoff(bridge.knownHost.id)
+        const rejectedB = await rejectedPromise
+        expect(rejectedB.keyInitialized).toBe(false)
+        expect(rejectedB.handoff?.status).toBe('rejected')
+      } finally {
+        serviceA.stop()
+        serviceB.stop()
+        await bridge.close()
+      }
+    }
+  })
+
+  it('surfaces cloud HTTP 507 quota_exceeded through ConfigSyncService without refreshing lastSyncAt (#7673)', async () => {
+    const dir = await makeTempDir()
+    const keyStore = new InMemorySyncKeyStore()
+    const adapter = new MemoryLocalAdapter()
+    const vault = new FakeCloudVaultBackend()
+    let clock = 1_706_500_000_000
+    let rejectWithQuota507 = false
+
+    const backend: SyncStorageBackend = {
+      id: vault.id,
+      status: () => vault.status(),
+      list: (params) => vault.list(params),
+      get: (domain, itemId) => vault.get(domain, itemId),
+      put: async (params) => {
+        if (rejectWithQuota507) {
+          return {
+            ok: false,
+            reason: 'quota_exceeded',
+            usedBytes: 20 * 1024 * 1024,
+            quotaBytes: 20 * 1024 * 1024,
+            message: 'Cloud vault quota exceeded',
+          }
+        }
+        return vault.put(params)
+      },
+      delete: (params) => vault.delete(params),
+      reset: () => vault.reset(),
+    }
+
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-quota-svc',
+      getDeviceName: () => 'Quota Service Host',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => 'tok-pro',
+      keyStore,
+      adapter,
+      now: () => (clock += 100),
+      createBackend: () => backend,
+    })
+
+    try {
+      await service.start()
+      const { state: enabled } = await service.enableFresh()
+      expect(enabled.status).toBe('idle')
+      expect(enabled.error).toBeNull()
+      expect(enabled.lastSyncAt).not.toBeNull()
+      const baselineLastSyncAt = enabled.lastSyncAt!
+
+      adapter.settings = { appearance: { theme: 'ocean', zoom: 1.1 } }
+      rejectWithQuota507 = true
+      const failed = await service.syncNow()
+      expect(failed.status).toBe('error')
+      expect(failed.error).toContain('quota exceeded')
+      expect(failed.error).toContain('Cloud vault quota exceeded')
+      expect(failed.usedBytes).toBe(20 * 1024 * 1024)
+      expect(failed.quotaBytes).toBe(20 * 1024 * 1024)
+      expect(failed.lastSyncAt).toBe(baselineLastSyncAt)
+
+      rejectWithQuota507 = false
+      const recovered = await service.syncNow()
+      expect(recovered.status).toBe('idle')
+      expect(recovered.error).toBeNull()
+      expect(recovered.lastSyncAt).toBeGreaterThan(baselineLastSyncAt)
+    } finally {
+      service.stop()
     }
   })
 })

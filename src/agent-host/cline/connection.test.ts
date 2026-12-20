@@ -4,6 +4,7 @@
 import { EventEmitter } from 'node:events'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import type { ChildProcess } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import {
@@ -566,6 +567,28 @@ describe('Cline connection', () => {
     expect(logs.slice(before)).toEqual(['auth authenticated', 'account api_key OpenAI Compatible'])
   })
 
+  it('opens a session on a model API with it in the request, and leaves the Agent’s account as it was', async () => {
+    const host = fakeHost()
+    const { connection, logs } = await started(host)
+    const before = logs.length
+    const modelApi = {
+      providerId: 'openai-compatible' as const,
+      name: 'Example',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      apiKey: 'sk-test-key-0123456789',
+      headers: {},
+      model: 'api-a',
+      models: [{ id: 'api-a', name: 'API A', reasoning: false, images: true }],
+    }
+    await connection.newSession('/work/app', {
+      providerLaunch: { env: {}, clineProvider: modelApi },
+    })
+
+    const open = host.requests.find((request) => request.method === METHOD.open)!
+    expect(open.params).toMatchObject({ modelApi })
+    expect(logs.slice(before)).toEqual([])
+  })
+
   it('enforces PLUG-7 checkPermissionPlugin on autoApproved preflights without double-invoking interactive approvals and stays cancel-safe (#6227)', async () => {
     const host = fakeHost()
     const { connection } = await started(host)
@@ -658,20 +681,223 @@ describe('Cline conversions', () => {
 
   it('sends images as data URLs and linked files by path', () => {
     expect(
-      promptParts([
-        { type: 'text', text: 'Look' },
-        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
-        { type: 'resource_link', uri: 'file:///work/app/a%20b.txt', name: 'a b.txt' },
-        { type: 'resource_link', uri: 'https://a.test/x', name: 'x' },
-        {
-          type: 'resource',
-          resource: { uri: 'file:///work/app/c.txt', mimeType: 'text/plain', text: 'C' },
-        },
-      ]),
+      promptParts(
+        [
+          { type: 'text', text: 'Look' },
+          { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+          { type: 'resource_link', uri: 'file:///work/app/a%20b.txt', name: 'a b.txt' },
+          { type: 'resource_link', uri: 'https://a.test/x', name: 'x' },
+          {
+            type: 'resource',
+            resource: { uri: 'file:///work/app/c.txt', mimeType: 'text/plain', text: 'C' },
+          },
+        ],
+        'linux',
+      ),
     ).toEqual({
       text: 'Look\nhttps://a.test/x\n<file_content path="/work/app/c.txt">\nC\n</file_content>',
       images: ['data:image/png;base64,AAAA'],
       files: ['/work/app/a b.txt'],
+    })
+  })
+
+  it('decodes Windows drive, encoded, and UNC file URIs without a leading slash (#7551)', () => {
+    const encodedDrive = pathToFileURL('C:\\Users\\Alice\\my project\\中文 100% #1.ts', {
+      windows: true,
+    }).href
+    const encodedUnc = pathToFileURL('\\\\fileserver\\shared docs\\文档 100%.wav', {
+      windows: true,
+    }).href
+
+    expect(
+      promptParts(
+        [
+          { type: 'resource_link', uri: 'file:///C:/Users/Alice/app.ts', name: 'app.ts' },
+          { type: 'resource_link', uri: encodedDrive, name: '中文 100% #1.ts' },
+          {
+            type: 'audio',
+            mimeType: 'audio/wav',
+            data: '',
+            uri: 'file:///c%3a/Users/Alice/clip%20%E9%9F%B3%E9%A2%91.wav',
+          },
+          { type: 'audio', mimeType: 'audio/wav', data: '' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file://localhost/D:/my%20repo/%E6%96%87%E6%A1%A3.md',
+              mimeType: 'text/markdown',
+              text: 'hello',
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'FILE:///D:/data/archive%20100%25.bin',
+              mimeType: 'application/octet-stream',
+              blob: 'AAAA',
+            },
+          },
+          {
+            type: 'resource_link',
+            uri: 'file://fileserver/shared%20docs/dir/spec%20%231.ts',
+            name: 'spec #1.ts',
+          },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: encodedUnc },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file://127.0.0.1/C$/Users/Alice/readme.txt',
+              mimeType: 'text/plain',
+              text: 'unc',
+            },
+          },
+        ],
+        'win32',
+      ),
+    ).toEqual({
+      text: [
+        '<file_content path="D:\\my repo\\文档.md">\nhello\n</file_content>',
+        '<file_content path="\\\\127.0.0.1\\C$\\Users\\Alice\\readme.txt">\nunc\n</file_content>',
+      ].join('\n'),
+      images: [],
+      files: [
+        'C:\\Users\\Alice\\app.ts',
+        'C:\\Users\\Alice\\my project\\中文 100% #1.ts',
+        'c:\\Users\\Alice\\clip 音频.wav',
+        'D:\\data\\archive 100%.bin',
+        '\\\\fileserver\\shared docs\\dir\\spec #1.ts',
+        '\\\\fileserver\\shared docs\\文档 100%.wav',
+      ],
+    })
+  })
+
+  it('decodes POSIX file URIs with spaces, CJK, percent-encoding, and localhost authority (#7551)', () => {
+    const encodedPosix = pathToFileURL('/Users/alice/my project/中文 100% #1.ts', {
+      windows: false,
+    }).href
+
+    expect(
+      promptParts(
+        [
+          { type: 'resource_link', uri: encodedPosix, name: '中文 100% #1.ts' },
+          {
+            type: 'audio',
+            mimeType: 'audio/wav',
+            data: '',
+            uri: 'file://localhost/work/app/audio%20%E9%9F%B3%E9%A2%91.wav',
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'FILE:///work/app/notes%20100%25.md',
+              mimeType: 'text/markdown',
+              text: 'body',
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///work/app/blob%20file.bin',
+              mimeType: 'application/octet-stream',
+              blob: 'AAAA',
+            },
+          },
+        ],
+        'darwin',
+      ),
+    ).toEqual({
+      text: '<file_content path="/work/app/notes 100%.md">\nbody\n</file_content>',
+      images: [],
+      files: [
+        '/Users/alice/my project/中文 100% #1.ts',
+        '/work/app/audio 音频.wav',
+        '/work/app/blob file.bin',
+      ],
+    })
+  })
+
+  it('falls back safely for non-file and invalid file URIs (#7551)', () => {
+    expect(
+      promptParts(
+        [
+          { type: 'resource_link', uri: 'https://example.com/a%20b.ts', name: 'a b.ts' },
+          { type: 'resource_link', uri: 'C:\\Users\\Alice\\plain.ts', name: 'plain.ts' },
+          { type: 'resource_link', uri: 'file:relative.txt', name: 'relative.txt' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///C:/Users/%E0%A4%A.wav' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///C:/Users/a%2Fb.wav' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///C:/Users/a%5Cb.wav' },
+          { type: 'resource_link', uri: 'file:///work/app/posix-only.ts', name: 'posix-only.ts' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///C:/Users/%E0%A4%A.md',
+              mimeType: 'text/markdown',
+              text: 'bad',
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///C:/Users/a%2Fb.bin',
+              mimeType: 'application/octet-stream',
+              blob: 'AAAA',
+            },
+          },
+        ],
+        'win32',
+      ),
+    ).toEqual({
+      text: [
+        'https://example.com/a%20b.ts',
+        'C:\\Users\\Alice\\plain.ts',
+        'file:relative.txt',
+        'file:///work/app/posix-only.ts',
+        '<file_content path="file:///C:/Users/%E0%A4%A.md">\nbad\n</file_content>',
+      ].join('\n'),
+      images: [],
+      files: [],
+    })
+
+    expect(
+      promptParts(
+        [
+          { type: 'resource_link', uri: '/work/app/plain.ts', name: 'plain.ts' },
+          { type: 'resource_link', uri: 'file:relative.txt', name: 'relative.txt' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///tmp/%E0%A4%A.wav' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///tmp/a%2Fb.wav' },
+          {
+            type: 'resource_link',
+            uri: 'file://fileserver/share/remote.ts',
+            name: 'remote.ts',
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file://fileserver/share/remote.md',
+              mimeType: 'text/markdown',
+              text: 'remote',
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///tmp/%E0%A4%A.bin',
+              mimeType: 'application/octet-stream',
+              blob: 'AAAA',
+            },
+          },
+        ],
+        'linux',
+      ),
+    ).toEqual({
+      text: [
+        '/work/app/plain.ts',
+        'file:relative.txt',
+        'file://fileserver/share/remote.ts',
+        '<file_content path="file://fileserver/share/remote.md">\nremote\n</file_content>',
+      ].join('\n'),
+      images: [],
+      files: [],
     })
   })
 

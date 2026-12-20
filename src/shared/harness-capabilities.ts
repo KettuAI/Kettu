@@ -340,6 +340,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified plan-limits readers.
   auggie: acpProfile(SUPPORTED),
+  codebuddy: acpProfile(SUPPORTED, { contextBreakdown: SUPPORTED }),
   copilot: acpProfile(SUPPORTED),
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
@@ -360,7 +361,6 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),

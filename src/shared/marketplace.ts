@@ -68,7 +68,9 @@ export type ConnectStart =
       loginId: string
       kind: 'browser'
       url: string
-      /** 当调用方传入 `openOnHost: true` 时返回：宿主机是否成功唤起本地浏览器。 */
+      /** Timestamp (ms) when the loopback callback listener expires. */
+      expiresAt?: number
+      /** Whether the host opened its local browser when `openOnHost: true` was passed. */
       openedOnHost?: boolean
     }
   | {
@@ -254,6 +256,39 @@ export interface MarketSkill {
   version: string | null // the commit or the listing's version it was copied at; null for a folder
   agents: 'all' | AgentId[]
   on: boolean
+}
+
+/** Per-skill usage timestamps kept by the host for the Installed › Skills view. */
+export interface SkillUsageEntry {
+  /** Epoch ms when an agent last loaded or invoked this skill; null when never observed. */
+  lastUsedAt: number | null
+  /** Epoch ms when Kettu first saw this skill installed. */
+  firstSeenAt: number
+  /** Epoch ms when the skill was last turned off; null while enabled. */
+  disabledAt: number | null
+}
+
+/** Snapshot of tracked skill usage returned by the host. */
+export interface SkillUsageSnapshot {
+  /** Epoch ms when usage tracking began on this host. */
+  trackedSince: number
+  /** Usage records keyed by `MarketSkill.id`. */
+  usage: Record<string, SkillUsageEntry>
+}
+
+/** A recent Skill update kept on the host for the 7-day history and Roll back. */
+export interface SkillRecentUpdate {
+  id: string
+  name: string
+  fromVersion: string | null
+  toVersion: string | null
+  updatedAt: number
+  automatic?: boolean
+}
+
+/** Combined skill usage and recent 7-day rollbackable updates returned by `market.skillUsage`. */
+export interface MarketSkillUsageResult extends SkillUsageSnapshot {
+  recentUpdates: SkillRecentUpdate[]
 }
 
 /**

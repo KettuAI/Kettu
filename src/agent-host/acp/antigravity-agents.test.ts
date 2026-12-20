@@ -111,7 +111,8 @@ async function manager(
     ...(options.sessionRouterPath !== undefined
       ? { sessionRouterPath: options.sessionRouterPath }
       : {}),
-    drivers: { acp: noting },
+    // Antigravity starts through the driver that gives a model API a process of its own.
+    drivers: { 'acp-providers': noting },
     probeCli: async () => ({ version: options.version ?? '1.5.17' }),
     status: () => {},
     processes: () => {},
@@ -961,7 +962,7 @@ describe('an added Google Antigravity agent', () => {
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
       drivers: {
-        acp: {
+        'acp-providers': {
           kind: 'process',
           connect: () =>
             ({
@@ -1221,7 +1222,7 @@ describe('an added Google Antigravity agent', () => {
         reportsDir: path.join(root, 'reports'),
         adaptersDir: root,
         drivers: {
-          acp: {
+          'acp-providers': {
             kind: 'process',
             connect: (_transport, context) =>
               ({
@@ -1333,5 +1334,95 @@ describe('an added Google Antigravity agent', () => {
         await agents.stopAll()
       }
     }
+  })
+
+  it('drops limits and marks administrator-managed when Workspace Team usage returns empty buckets', async () => {
+    const dir = await tempFolder('kettu-agy-team-admin-quota-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+
+    const folder = await tempFolder('kettu-agy-team-home-')
+    const platform = process.platform === 'win32' ? 'win32' : 'darwin'
+    const unifiedTokenFile = antigravityUnifiedTokenFile(folder, platform)
+    await mkdir(path.dirname(unifiedTokenFile), { recursive: true })
+    await writeFile(
+      unifiedTokenFile,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.team-access',
+          refresh_token: '1//team-refresh',
+          token_type: 'Bearer',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        unified: true,
+        id_token_email: 'dev@company.com',
+        user_tier: 'ws-gemini-teams-premium-tier',
+        tier_display_name: 'Gemini Teams Premium',
+      }),
+      'utf8',
+    )
+
+    const teamUsageJson = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description:
+                'Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+              buckets: [],
+            },
+            {
+              name: 'Third-Party Models',
+              description:
+                'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [],
+            },
+          ],
+        },
+      },
+    })
+    const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+      const output = new TextRing(4096)
+      output.push(teamUsageJson)
+      return {
+        code: 0,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        output,
+        stdout: teamUsageJson,
+      }
+    })
+
+    const { agents } = await manager(program, folder, {
+      version: '1.6.0',
+      runProgram,
+    })
+    await agents.detectAll()
+
+    await agents.refreshLimits('antigravity~work', { force: true, probePlan: false })
+    expect(runProgram).toHaveBeenCalledTimes(1)
+
+    const status = agents.status('antigravity~work')
+    expect(status.limits).toEqual([])
+    expect(status.balances ?? []).toEqual([])
+    expect(status.limitsReason).toBe('administrator-managed')
+    expect(status.capabilities.reports).toBe(false)
+
+    const [snapshot] = agents.cachedUsageLimits('antigravity~work')
+    expect(snapshot?.limitsUnsupported).toBe(true)
+    expect(snapshot?.limitsReason).toBe('administrator-managed')
+    expect(snapshot?.hasLimits).toBe(false)
+
+    // Subsequent non-forced refresh skips polling because administrator-managed plans expose no numeric buckets.
+    await agents.refreshLimits('antigravity~work')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+
+    await agents.stopAll()
   })
 })

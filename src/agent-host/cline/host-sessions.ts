@@ -13,9 +13,11 @@ import {
   METHOD,
   type ApprovalParams,
   type ApprovalResult,
+  type ClineApiModel,
   type ClineEvent,
   type ClineMcpServer,
   type ClineModel,
+  type ClineModelApi,
   type ClineProvider,
   type ClineSettings,
   type CompactResult,
@@ -78,6 +80,10 @@ const AUTH_ERRORS = [
 const TOOL_NAME_LIMIT = 64
 /** The input a compaction by hand shrinks toward for a model no catalog sizes, as Cline's CLI. */
 const FALLBACK_INPUT_TOKENS = 64_000
+
+/** What a model of a model API is taken to hold and write when its provider names no figure. */
+const API_CONTEXT_WINDOW = 128_000
+const API_MAX_TOKENS = 8192
 /** Synthetic user-role notices inserted by Cline's runtime that do not count as user turns. */
 const SYNTHETIC_USER_KINDS: ReadonlySet<string> = new Set([
   'auto_compaction',
@@ -132,6 +138,8 @@ interface Session {
   autoAllowed: Set<string>
   /** True when Kettu permission plugins subscribe to `session.permissionRequested`. */
   hasPermissionPlugins: boolean
+  /** The model API the session runs on, which Cline's own providers and settings never touch. */
+  modelApi: ClineModelApi | null
 }
 
 /** The agent host, as this process reaches it. */
@@ -234,6 +242,36 @@ function kettuGatewayTarget(
     scopedName: mcpToolName(SERVICE_NAME, record.tool),
     lookupOnly: record.arguments === undefined,
   }
+}
+
+/** The SDK's description of a model of a model API, which no catalog of Cline's lists. */
+function knownModel(model: ClineApiModel): SdkModelInfo & { contextWindow: number } {
+  const window = model.contextWindow ?? API_CONTEXT_WINDOW
+  return {
+    id: model.id,
+    name: model.name,
+    contextWindow: window,
+    maxInputTokens: window,
+    maxTokens: model.maxTokens ?? API_MAX_TOKENS,
+    capabilities: [
+      'tools',
+      'streaming',
+      ...(model.images ? ['images'] : []),
+      ...(model.reasoning ? ['reasoning'] : []),
+    ],
+  }
+}
+
+/** The models a model API offers, with `model` among them even when its provider did not list it. */
+function apiModels(api: ClineModelApi, model: string): ClineApiModel[] {
+  return api.models.some((item) => item.id === model)
+    ? api.models
+    : [...api.models, { id: model, name: model, reasoning: false, images: false }]
+}
+
+/** Words of an error with the key of a model API taken out. */
+function withoutKey(text: string, api: ClineModelApi | null): string {
+  return api && api.apiKey.length >= 4 ? text.split(api.apiKey).join('***') : text
 }
 
 export class Host {
@@ -364,6 +402,7 @@ export class Host {
       if (params.hasPermissionPlugins !== undefined) {
         existing.hasPermissionPlugins = params.hasPermissionPlugins
       }
+      await this.useModelApi(existing, params.modelApi ?? null)
       return this.opened(existing, existing.messages !== null || existing.core !== null)
     }
     let messages: SdkMessage[] = []
@@ -373,20 +412,28 @@ export class Host {
       row = await store.get(params.sessionId).catch(() => undefined)
       messages = await store.readMessages(params.sessionId).catch(() => [])
     }
-    const ready = (await this.providers()).filter((provider) => provider.ready)
-    if (ready.length === 0 && !row) {
+    // A session on a model API reads none of Cline's providers, signed in or not.
+    const api = params.modelApi ?? null
+    const ready = api ? [] : (await this.providers()).filter((provider) => provider.ready)
+    if (!api && ready.length === 0 && !row) {
       throw new HostError(
         ERROR.authRequired,
         'Sign in to Cline before starting a session',
         'signIn',
       )
     }
-    const last = this.lastProvider()
+    const last = api ? null : this.lastProvider()
     const provider =
+      api?.providerId ??
       params.settings.provider ??
       row?.provider ??
       (last && ready.some((item) => item.id === last) ? last : (ready[0]?.id ?? DEFAULT_PROVIDER))
-    const model = params.settings.model ?? row?.model ?? (await this.models(provider)).model
+    const asked = params.settings.model
+    const model = api
+      ? asked && api.models.some((item) => item.id === asked)
+        ? asked
+        : api.model
+      : (asked ?? row?.model ?? (await this.models(provider)).model)
     const session: Session = {
       id: params.sessionId,
       cwd: params.cwd,
@@ -394,7 +441,7 @@ export class Host {
         provider,
         model,
         mode: params.settings.mode ?? 'act',
-        thinking: params.settings.thinking ?? this.thinks(provider),
+        thinking: params.settings.thinking ?? (api ? false : this.thinks(provider)),
         autoApprove: params.settings.autoApprove ?? false,
       },
       mcpServers: params.mcpServers,
@@ -409,18 +456,90 @@ export class Host {
       allowed: new Set(),
       autoAllowed: new Set(),
       hasPermissionPlugins: params.hasPermissionPlugins === true,
+      modelApi: api,
     }
     this.sessions.set(session.id, session)
     return this.opened(session, messages.length > 0)
   }
 
   private async opened(session: Session, stored: boolean): Promise<OpenResult> {
+    const api = session.modelApi
     return {
       stored,
       settings: session.settings,
-      providers: await this.providers(),
-      models: (await this.models(session.settings.provider)).models,
+      providers: api
+        ? [{ id: api.providerId, name: api.name, ready: true, oauth: false }]
+        : await this.providers(),
+      models: (await this.sessionModels(session)).models,
     }
+  }
+
+  /** The models a session offers: its model API's, or those of the Cline provider it runs on. */
+  private async sessionModels(session: Session): Promise<ModelsResult> {
+    const api = session.modelApi
+    if (!api) return this.models(session.settings.provider)
+    return { models: apiModels(api, session.settings.model), model: api.model }
+  }
+
+  /**
+   * Puts a session on `api`, or back on Cline's own providers when it is null. A change ends the
+   * core, so the next prompt starts one with the endpoint, key and headers it is given.
+   */
+  private async useModelApi(session: Session, api: ClineModelApi | null): Promise<void> {
+    const before = session.modelApi
+    if (!api && !before) return
+    if (session.running) return
+    if (JSON.stringify(api) !== JSON.stringify(before)) {
+      await this.teardown(session, 'kettu_model_api_change')
+    }
+    session.modelApi = api
+    if (api) {
+      session.settings.provider = api.providerId
+      if (!api.models.some((item) => item.id === session.settings.model)) {
+        session.settings.model = api.model
+      }
+    }
+  }
+
+  /** What the SDK starts a core on: Cline's saved provider, or the session's model API in memory. */
+  private providerConfig(
+    session: Pick<Session, 'modelApi'>,
+    provider: string,
+    model: string,
+  ): Record<string, unknown> {
+    const api = session.modelApi
+    if (api) {
+      const models = apiModels(api, model)
+      const info = knownModel(models.find((item) => item.id === model) ?? models[0]!)
+      return {
+        providerId: api.providerId,
+        modelId: model,
+        apiKey: api.apiKey,
+        baseUrl: api.baseUrl,
+        // Given even when empty: headers saved in Cline's settings for this provider would
+        // otherwise be sent to this endpoint.
+        headers: api.headers,
+        knownModels: Object.fromEntries(models.map((item) => [item.id, knownModel(item)])),
+        // A window or output cap saved for the same provider id would win over knownModels.
+        providerConfig: {
+          providerId: api.providerId,
+          modelId: model,
+          maxInputTokens: info.contextWindow,
+          maxOutputTokens: info.maxTokens,
+        },
+      }
+    }
+    const saved = this.settings.getProviderSettings(provider)
+    return {
+      providerId: provider,
+      modelId: model,
+      apiKey: this.sdk.getPersistedProviderApiKey(provider, saved) ?? '',
+    }
+  }
+
+  /** The code of a failed turn: a model API's refusal is never a sign-in Cline lost. */
+  private failureCode(session: Pick<Session, 'modelApi'>, message: string): number {
+    return !session.modelApi && isAuthError(message) ? ERROR.authRequired : ERROR.failed
   }
 
   /** The session's MCP servers as tools; one that cannot be reached is left out. */
@@ -450,7 +569,7 @@ export class Host {
     if (session.core) return session.core
     const { sdk } = this
     const { provider, model, mode, thinking } = session.settings
-    const saved = this.settings.getProviderSettings(provider)
+    const saved = session.modelApi ? undefined : this.settings.getProviderSettings(provider)
     const policies: Record<string, SdkToolPolicy> = { '*': { autoApprove: false } }
     for (const name of SAFE_TOOLS) policies[name] = { autoApprove: true }
     const core = await sdk.ClineCore.create({
@@ -487,9 +606,7 @@ export class Host {
         toolPolicies: policies,
         config: {
           sessionId: session.id,
-          providerId: provider,
-          modelId: model,
-          apiKey: sdk.getPersistedProviderApiKey(provider, saved) ?? '',
+          ...this.providerConfig(session, provider, model),
           systemPrompt,
           mode,
           thinking,
@@ -571,7 +688,7 @@ export class Host {
     if (event.type !== 'agent_event' || event.payload?.sessionId !== session.id) return
     const { event: agent } = event.payload as { event: ClineEvent & { error?: unknown } }
     if (agent.type === 'error') {
-      const message = messageOf(agent.error)
+      const message = withoutKey(messageOf(agent.error), session.modelApi)
       if (!agent.recoverable) session.fatal = message
       this.peer.notify(METHOD.event, {
         sessionId: session.id,
@@ -608,10 +725,7 @@ export class Host {
       const finishReason = result?.finishReason ?? 'completed'
       // The runtime reports a failure it cannot go on from as an event and still answers.
       if (session.fatal && finishReason !== 'aborted') {
-        throw new HostError(
-          isAuthError(session.fatal) ? ERROR.authRequired : ERROR.failed,
-          session.fatal,
-        )
+        throw new HostError(this.failureCode(session, session.fatal), session.fatal)
       }
       const usage = result?.usage
       return {
@@ -630,8 +744,8 @@ export class Host {
       }
     } catch (error) {
       if (error instanceof HostError) throw error
-      const message = messageOf(error)
-      throw new HostError(isAuthError(message) ? ERROR.authRequired : ERROR.failed, message)
+      const message = withoutKey(messageOf(error), session.modelApi)
+      throw new HostError(this.failureCode(session, message), message)
     } finally {
       session.running = false
     }
@@ -664,9 +778,13 @@ export class Host {
       if (conversation.length === 0) return { finishReason: 'completed', empty: true }
       const { sdk } = this
       const { provider, model } = session.settings
-      const saved = this.settings.getProviderSettings(provider)
-      const apiKey = sdk.getPersistedProviderApiKey(provider, saved)
-      const known = (await sdk.Llms.getModelsForProvider(provider).catch(() => undefined))?.[model]
+      const api = session.modelApi
+      const saved = api ? undefined : this.settings.getProviderSettings(provider)
+      const apiKey = api ? api.apiKey : sdk.getPersistedProviderApiKey(provider, saved)
+      const apiModel = api ? apiModels(api, model).find((item) => item.id === model) : undefined
+      const known = apiModel
+        ? knownModel(apiModel)
+        : (await sdk.Llms.getModelsForProvider(provider).catch(() => undefined))?.[model]
       const pass = sdk.createContextCompactionPrepareTurn(
         {
           providerConfig: sdk.toProviderConfig({
@@ -674,6 +792,14 @@ export class Host {
             provider,
             model,
             ...(apiKey ? { apiKey } : {}),
+            // Without its endpoint the summary would go to the provider's own host.
+            ...(api
+              ? {
+                  baseUrl: api.baseUrl,
+                  headers: api.headers,
+                  ...(apiModel ? { contextWindow: knownModel(apiModel).contextWindow } : {}),
+                }
+              : {}),
           }),
           providerId: provider,
           modelId: model,
@@ -722,10 +848,10 @@ export class Host {
       return { finishReason: 'completed', empty: false }
     } catch (error) {
       if (abort.signal.aborted) return { finishReason: 'aborted', empty: false }
-      const message = messageOf(error)
+      const message = withoutKey(messageOf(error), session.modelApi)
       // Ends the divider as failed; the error the turn fails with says why.
       event({ type: 'error', error: { message }, recoverable: false, iteration: 0 })
-      throw new HostError(isAuthError(message) ? ERROR.authRequired : ERROR.failed, message)
+      throw new HostError(this.failureCode(session, message), message)
     } finally {
       session.running = false
       session.compacting = null
@@ -835,7 +961,8 @@ export class Host {
       existing?.settings.provider ?? row?.provider ?? this.lastProvider() ?? DEFAULT_PROVIDER
     const model = existing?.settings.model ?? row?.model ?? (await this.models(provider)).model
     const mode = existing?.settings.mode ?? 'act'
-    const thinking = existing?.settings.thinking ?? this.thinks(provider)
+    const thinking =
+      existing?.settings.thinking ?? (existing?.modelApi ? false : this.thinks(provider))
     const cwd = params.cwd || existing?.cwd || row?.cwd || process.cwd()
     const newSessionId = `${Date.now()}_${randomBytes(4).toString('hex')}_kettu`
 
@@ -864,7 +991,7 @@ export class Host {
       beforeRunCount: target.runCount,
     })
 
-    const saved = this.settings.getProviderSettings(provider)
+    const saved = existing?.modelApi ? undefined : this.settings.getProviderSettings(provider)
     const effort = saved?.reasoning?.effort
     const core = await this.sdk.ClineCore.create({ clientName: 'kettu', backendMode: 'local' })
     try {
@@ -884,9 +1011,7 @@ export class Host {
         interactive: true,
         config: {
           sessionId: newSessionId,
-          providerId: provider,
-          modelId: model,
-          apiKey: this.sdk.getPersistedProviderApiKey(provider, saved) ?? '',
+          ...this.providerConfig(existing ?? { modelApi: null }, provider, model),
           systemPrompt,
           mode,
           thinking,
@@ -941,7 +1066,9 @@ export class Host {
     const { settings } = session
     const next = params.settings
     if (next.autoApprove !== undefined) settings.autoApprove = next.autoApprove
-    const provider = next.provider !== undefined && next.provider !== settings.provider
+    // A session on a model API keeps the one provider it was given.
+    const provider =
+      !session.modelApi && next.provider !== undefined && next.provider !== settings.provider
     const mode = next.mode !== undefined && next.mode !== settings.mode
     if (provider || mode) {
       if (session.running) {
@@ -966,7 +1093,7 @@ export class Host {
       settings.thinking = next.thinking
       await session.core?.updateSessionConnection(session.id, { thinking: next.thinking })
     }
-    return { settings, models: (await this.models(settings.provider)).models }
+    return { settings, models: (await this.sessionModels(session)).models }
   }
 
   private async close(sessionId: string): Promise<Record<string, never>> {

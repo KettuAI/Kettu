@@ -1,7 +1,10 @@
 import { BubbleChatIcon, GlobalIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isFullAccessMode } from '@shared/agents'
 import { githubReferenceFromLink } from '@shared/git'
 import type { SlashCommand } from '@shared/thread'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import type { FilePreviewSource } from '@renderer/features/files/file-hover-cache'
 import { parseLineRangeText, shouldReadAsText } from '@renderer/features/files/file-hover-model'
@@ -20,6 +23,66 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { defaultDestination } from '../link-open'
 import type { Chip } from './chips'
 import { commandSourceName } from './command-source'
+import { MODE_GLYPH, modeLook } from './modes'
+
+function ModelChipPreview({
+  chip,
+  hostId,
+}: {
+  chip: Extract<Chip, { kind: 'model' }>
+  hostId?: string | null
+}) {
+  const { t } = useTranslation('composer')
+  const dot = useAgentDot(chip.model.agentId, hostId)
+  const modeId = chip.model.mode ?? null
+  const modeLabel = chip.model.modeLabel ?? modeId
+  const look = modeId ? modeLook(modeId) : null
+  const modeIsFull = Boolean(modeId && (look === 'full' || isFullAccessMode(modeId)))
+  return (
+    <div className="flex w-76 max-w-full flex-col gap-1.5 p-2.5">
+      <div className="flex items-center gap-2 text-small">
+        <AgentDotWrap color={dot} size={16}>
+          <AgentMark agent={chip.model.agentId} size={16} hostId={hostId} />
+        </AgentDotWrap>
+        <span className="min-w-0 flex-1 truncate font-medium text-primary">
+          {chip.model.agentName} · {chip.model.modelName}
+        </span>
+      </div>
+      <div className="flex flex-col gap-0.5 text-caption text-secondary">
+        <div className="truncate">
+          <span className="text-tertiary">{t('chips.modelTargetId')}: </span>
+          <span className="font-mono">{chip.model.modelId}</span>
+        </div>
+        {chip.model.providerName && (
+          <div className="truncate">
+            <span className="text-tertiary">{t('chips.modelProvider')}: </span>
+            <span>{chip.model.providerName}</span>
+          </div>
+        )}
+        {(chip.model.effortLabel || chip.model.effort) && (
+          <div className="truncate">
+            <span className="text-tertiary">{t('controls.effort')}: </span>
+            <span>{chip.model.effortLabel ?? chip.model.effort}</span>
+          </div>
+        )}
+        {modeId && modeLabel && look && (
+          <div className="flex items-center gap-1 truncate">
+            <span className="text-tertiary">{t('controls.permissionMode')}: </span>
+            <Glyph
+              icon={MODE_GLYPH[look]}
+              className={cn('size-3 shrink-0', modeIsFull ? 'text-danger' : 'text-icon')}
+            />
+            <span className={cn(modeIsFull && 'font-medium text-danger')}>{modeLabel}</span>
+          </div>
+        )}
+      </div>
+      <div className="flex gap-3 text-caption text-tertiary">
+        <span>{t('chips.modelClickToEdit')}</span>
+        <span>{t('chips.backspaceRemoves', { key: isMac ? '⌫' : 'Backspace' })}</span>
+      </div>
+    </div>
+  )
+}
 
 /** What a chip sends, on hover: scrollable code/image preview, a folder notice, or a link card. */
 export function ChipPreview({
@@ -106,6 +169,9 @@ export function ChipPreview({
         </div>
       </div>
     )
+  }
+  if (chip.kind === 'model') {
+    return <ModelChipPreview chip={chip} hostId={hostId} />
   }
   if (chip.kind === 'bot' && chip.bot) {
     return (

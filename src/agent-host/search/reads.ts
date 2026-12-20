@@ -3,6 +3,7 @@
 // read-only when it first needs it and opens it again if the writer made it anew.
 
 import { statSync } from 'node:fs'
+import { countMatchSpans, foldBulk } from '@shared/search-fold'
 import type { ThreadDb } from '../threads/db'
 import type { Indexer } from './indexer'
 import {
@@ -55,11 +56,61 @@ export class IndexReads {
     const index = this.index()
     if (!index) return { matches: [], capped: false, indexing: this.unbuilt() }
     try {
-      return { ...index.findIn(sessionId, words, limit), indexing: index.build() }
+      const found = index.findIn(sessionId, words, limit)
+      if (found.matches.length === 0 && words.length > 0 && index.mark(sessionId) === null) {
+        return { ...this.findInThreadDb(sessionId, words, limit), indexing: index.build() }
+      }
+      return { ...found, indexing: index.build() }
     } catch (error) {
       this.failed(error)
       return { matches: [], capped: false, indexing: this.unbuilt() }
     }
+  }
+
+  /**
+   * Direct single-session scan fallback over `threads.db` when a session is excluded from
+   * `search-*.db` (such as an archived `bot_work` session opened for read-only inspection).
+   */
+  private findInThreadDb(
+    sessionId: string,
+    words: readonly string[],
+    limit: number,
+  ): { matches: SessionMatch[]; capped: boolean } {
+    if (words.length === 0 || limit <= 0) return { matches: [], capped: false }
+    const state = this.db.threadState(sessionId)
+    if (!state || state.nextPos <= 0) return { matches: [], capped: false }
+    const WINDOW = 200
+    const collected: SessionMatch[] = []
+    let capped = false
+    for (let to = state.nextPos; to > 0; to -= WINDOW) {
+      const from = Math.max(0, to - WINDOW)
+      const batch = this.db.messagesIn(sessionId, from, to)
+      for (let i = batch.length - 1; i >= 0; i--) {
+        const item = batch[i]!
+        const folded = foldBulk(item.text)
+        let allMatched = true
+        for (const word of words) {
+          if (!folded.includes(word)) {
+            allMatched = false
+            break
+          }
+        }
+        if (!allMatched) continue
+        if (collected.length >= limit) {
+          capped = true
+          break
+        }
+        collected.push({
+          pos: item.pos,
+          entryId: item.entryId,
+          role: item.role === 'user' ? 'user' : 'agent',
+          occurrences: Math.max(1, countMatchSpans(folded, words)),
+        })
+      }
+      if (capped) break
+    }
+    collected.reverse()
+    return { matches: collected, capped }
   }
 
   snippets(words: readonly string[], picks: readonly SnippetPick[]): Snippet[] {

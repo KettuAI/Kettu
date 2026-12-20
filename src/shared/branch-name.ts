@@ -4,6 +4,7 @@
 import { DEFAULT_BRANCH_TEMPLATE } from './git'
 
 export const MAX_BRANCH_LENGTH = 100
+export const MAX_BASE_REF_LENGTH = 250
 export const MAX_BRANCH_TEMPLATE_LENGTH = 200
 
 export interface TemplateValues {
@@ -80,6 +81,62 @@ export function branchFormatProblem(name: string): Exclude<BranchProblem, 'tooLo
  */
 export function branchProblem(name: string): BranchProblem | null {
   return branchFormatProblem(name) ?? (name.length > MAX_BRANCH_LENGTH ? 'tooLong' : null)
+}
+
+/**
+ * Validates a git base branch or ref name passed to worktree creation: rejects empty values,
+ * leading `-` options, whitespace/control/revision-operator chars, `..`, `@{`, empty/dot/`.lock`
+ * path components, standalone `@`, and values longer than 250 characters. Allows `HEAD`, local
+ * branch names, remote-tracking refs (e.g. `origin/dev`), and full `refs/...` names.
+ */
+export function baseRefProblem(name: string): BranchProblem | null {
+  if (name === '') return 'empty'
+  if (name.length > MAX_BASE_REF_LENGTH) return 'tooLong'
+  if (name === 'HEAD') return null
+  if (name.startsWith('-')) return 'dash'
+  if (name === '@') return 'reserved'
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\x00-\x1f\x7f~^:?*[\\]/.test(name)) return 'special'
+  if (name.includes('..')) return 'dots'
+  if (name.includes('@{')) return 'atBrace'
+  if (name.startsWith('/') || name.endsWith('/') || name.includes('//')) return 'emptyComponent'
+  if (name.endsWith('.')) return 'endsDot'
+  for (const component of name.split('/')) {
+    if (component.startsWith('.')) return 'componentDot'
+    if (component.endsWith('.lock')) return 'componentLock'
+  }
+  return null
+}
+
+/** Whether `name` is syntactically safe as a worktree base branch/ref. */
+export function isValidBaseRef(name: string): boolean {
+  return baseRefProblem(name) === null
+}
+
+/**
+ * Normalizes a worktree's source base ref into a clean target branch name for delivery cards and
+ * merge actions (e.g. `origin/dev`, `refs/heads/dev`, or `refs/remotes/origin/dev` -> `dev`).
+ * Returns null for empty values or non-branch placeholders such as `HEAD`.
+ */
+export function normalizeWorktreeBaseBranch(
+  raw: string | null | undefined,
+  remoteName?: string | null,
+): string | null {
+  if (typeof raw !== 'string') return null
+  let value = raw.trim()
+  if (!value || value === 'HEAD') return null
+  if (value.startsWith('refs/heads/')) {
+    value = value.slice('refs/heads/'.length)
+  } else if (value.startsWith('refs/remotes/')) {
+    const rest = value.slice('refs/remotes/'.length)
+    const slash = rest.indexOf('/')
+    value = slash > 0 ? rest.slice(slash + 1) : ''
+  } else if (remoteName && value.startsWith(`${remoteName}/`)) {
+    value = value.slice(remoteName.length + 1)
+  } else if (!remoteName && value.startsWith('origin/')) {
+    value = value.slice('origin/'.length)
+  }
+  return value && value !== 'HEAD' ? value : null
 }
 
 /**

@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -9,6 +10,7 @@ import {
   CHECKSUMS_ENV,
   daemonPackageFile,
   DOWNLOADS,
+  installedVersions,
   PACKAGE_FILE_ENV,
   RELEASES,
   resolveReleaseSources,
@@ -17,6 +19,7 @@ import {
   type UpdateDeps,
 } from './update'
 import { CHECKSUMS, INSTALL_SCRIPT } from './signed-release'
+import { downloadVerifiedPackage, PackageDownloadError } from './package-download'
 import { keyPair, releasesFetch, signedFiles, type TestPlace } from './testing/releases'
 
 const release = keyPair()
@@ -362,5 +365,83 @@ describe('kettu update', () => {
         write: () => {},
       }),
     ).rejects.toThrow(/does not hold/)
+  })
+
+  it('resolves the versions directory only for installed <versions>/<version>/daemon layouts', () => {
+    const installed = path.join(
+      '/home/me',
+      '.local',
+      'share',
+      'kettu',
+      'versions',
+      '0.1.85',
+      'daemon',
+    )
+    const expected = path.join('/home/me', '.local', 'share', 'kettu', 'versions')
+
+    expect(installedVersions(installed)).toBe(expected)
+    expect(installedVersions(`${installed}${path.sep}`)).toBe(expected)
+    // macOS installs into a stable real directory `<versions>/current/daemon`.
+    expect(
+      installedVersions(
+        path.join('/Users/alice', '.local', 'share', 'kettu', 'versions', 'current', 'daemon'),
+      ),
+    ).toBe(path.join('/Users/alice', '.local', 'share', 'kettu', 'versions'))
+    expect(
+      installedVersions(path.join('/home/me', '.local', 'share', 'kettu', 'versions', 'daemon')),
+    ).toBeNull()
+    expect(installedVersions(path.join('/home/me', 'repo', 'out', 'daemon'))).toBeNull()
+    expect(
+      installedVersions(
+        path.join('/home/me', '.local', 'share', 'kettu', 'versions', '0.1.85', 'bin'),
+      ),
+    ).toBeNull()
+  })
+
+  it('refuses to install and cleans temporary files when a downloaded archive fails on-disk verification (#7683)', async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'kettu-cli-update-corrupt-'))
+    try {
+      const payload = Buffer.from('kettu-daemon-verified-archive-'.repeat(64))
+      const expectedSha256 = createHash('sha256').update(payload).digest('hex')
+      const sums = `${expectedSha256}  kettu-daemon-linux-x64.tar.gz\n`
+      const files = signedFiles(
+        '0.2.0',
+        { [INSTALL_SCRIPT]: SCRIPT, [CHECKSUMS]: sums },
+        release.privateKey,
+      )
+      const packageFetch = (async () =>
+        new Response(payload, {
+          headers: { 'content-length': String(payload.byteLength) },
+        })) as typeof fetch
+
+      const t = run({ [DOWNLOADS]: place(files) }, [DOWNLOADS], {
+        platform: 'linux',
+        arch: 'x64',
+        downloadPackage: (input) =>
+          downloadVerifiedPackage({
+            ...input,
+            userAgent: 'test',
+            fetch: packageFetch,
+            tmpDir,
+            wrapPartHandle: (rawHandle) => ({
+              write: async (buffer, offset = 0, length = buffer.byteLength - offset, position) => {
+                // Simulate silent corruption on disk while claiming full bytesWritten.
+                await rawHandle.write(Buffer.alloc(length, 0), 0, length, position)
+                return { bytesWritten: length }
+              },
+              truncate: (len) => rawHandle.truncate(len),
+              sync: () => rawHandle.sync(),
+              stat: () => rawHandle.stat(),
+              close: () => rawHandle.close(),
+            }),
+          }),
+      })
+
+      await expect(t.done).rejects.toThrow(PackageDownloadError)
+      expect(t.installs).toHaveLength(0)
+      expect(readdirSync(tmpDir)).toEqual([])
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

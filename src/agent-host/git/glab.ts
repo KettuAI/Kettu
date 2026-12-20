@@ -12,9 +12,15 @@ import {
   classifyGlabFailure,
   envKnownGitlabHosts,
   gitlabEnvForRemote,
+  hasMergeRequestPipelineField,
+  isMatchingMergeRequestPayload,
   listBranchMergeRequestsArgs,
+  mapMergeRequest,
+  mergeMergeRequestPayloads,
   parseGlabConfigHosts,
-  pickBranchMergeRequest,
+  pickBranchMergeRequestEntry,
+  viewMergeRequestArgs,
+  type BranchMergeRequestEntry,
   type GlabFailureReason,
 } from './gitlab'
 import { parseGlabVersion, type KnownGitlabHost } from './parse'
@@ -48,8 +54,11 @@ function parseJson(text: string): GlabOutcome<unknown> {
 }
 
 /**
- * Looks up the merge request associated with `branch` on `remote` via read-only `glab mr list`.
- * Returns `{ ok: true, value: null }` when no merge request matches the branch.
+ * Looks up the merge request associated with `branch` on `remote` via read-only `glab mr list`,
+ * then fetches full single-MR details via `glab mr view <iid> --output=json` so fields omitted by
+ * `BasicMergeRequest` (such as `head_pipeline`, `pipeline`, and `changes_count`) are populated.
+ * Falls back safely to the list entry with unknown CI status if `glab mr view` fails or returns an
+ * incomplete payload. Returns `{ ok: true, value: null }` when no merge request matches the branch.
  */
 export async function viewCurrentMergeRequest(
   exec: Exec,
@@ -66,10 +75,11 @@ export async function viewCurrentMergeRequest(
     return { ok: false, reason: 'failed', message, log: logText(error) }
   }
 
+  const env = gitlabEnvForRemote(remote, baseEnv)
   const result = await exec('glab', args, {
     cwd,
     timeoutMs: GLAB_TIMEOUT_MS,
-    env: gitlabEnvForRemote(remote, baseEnv),
+    env,
   })
   if (result.failure !== null || result.code !== 0) return failure(result)
 
@@ -78,11 +88,49 @@ export async function viewCurrentMergeRequest(
 
   const json = parseJson(trimmed)
   if (!json.ok) return json
+  let picked: BranchMergeRequestEntry | null
   try {
-    return { ok: true, value: pickBranchMergeRequest(json.value, branch, remote) }
+    picked = pickBranchMergeRequestEntry(json.value, branch, remote, { pipelineConfirmed: false })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return { ok: false, reason: 'failed', message, log: logText(error) }
+  }
+  if (!picked) return { ok: true, value: null }
+
+  let viewArgs: string[]
+  try {
+    viewArgs = viewMergeRequestArgs(remote, picked.mr.number, baseEnv)
+  } catch {
+    return { ok: true, value: picked.mr }
+  }
+
+  const viewResult = await exec('glab', viewArgs, {
+    cwd,
+    timeoutMs: GLAB_TIMEOUT_MS,
+    env,
+  })
+  if (viewResult.failure !== null || viewResult.code !== 0) {
+    return { ok: true, value: picked.mr }
+  }
+
+  const viewTrimmed = viewResult.stdout.trim()
+  if (viewTrimmed === '') return { ok: true, value: picked.mr }
+
+  const viewJson = parseJson(viewTrimmed)
+  if (!viewJson.ok || !isMatchingMergeRequestPayload(viewJson.value, picked.mr.number)) {
+    return { ok: true, value: picked.mr }
+  }
+
+  const merged = mergeMergeRequestPayloads(picked.raw, viewJson.value)
+  try {
+    return {
+      ok: true,
+      value: mapMergeRequest(merged, remote, {
+        pipelineConfirmed: hasMergeRequestPipelineField(viewJson.value),
+      }),
+    }
+  } catch {
+    return { ok: true, value: picked.mr }
   }
 }
 

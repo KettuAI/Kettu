@@ -3,7 +3,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { TERMINAL_FLOW, type TerminalInfo } from '@shared/terminal-host'
 import { ProjectRegistry } from './projects'
 import type { TtyModes } from './password'
-import { type PtyProcess, TerminalManager } from './terminals'
+import { type PtyProcess, TerminalManager, WINDOWS_DISPOSE_TIMEOUT_MS } from './terminals'
 import type { WindowsProcess } from './windows-busy'
 
 class FakePty implements PtyProcess {
@@ -1593,8 +1593,18 @@ describe('Windows terminal shutdown and process tree teardown (#3326)', () => {
     expect(warnings).toHaveLength(1)
   })
 
-  it('starts process-tree kill and invokes pty.kill synchronously during dispose()', async () => {
-    const killWindowsTree = vi.fn(() => new Promise<void>(() => {}))
+  it('awaits killWindowsTree before invoking pty.kill during dispose() (#7049)', async () => {
+    const order: string[] = []
+    let releaseTreeKill: (() => void) | null = null
+    const killWindowsTree = vi.fn((pid: number) => {
+      order.push(`tree-start:${pid}`)
+      return new Promise<void>((resolve) => {
+        releaseTreeKill = () => {
+          order.push(`tree-end:${pid}`)
+          resolve()
+        }
+      })
+    })
     const { manager, ptys } = windowsKillHost(killWindowsTree)
     await manager.create('window', {
       projectPath: 'C:\\work\\app',
@@ -1602,11 +1612,201 @@ describe('Windows terminal shutdown and process tree teardown (#3326)', () => {
       cols: 80,
       rows: 24,
     })
+    const originalKill = ptys[0]!.kill.bind(ptys[0]!)
+    ptys[0]!.kill = () => {
+      order.push(`pty-kill:${ptys[0]!.pid}`)
+      originalKill()
+    }
 
-    manager.dispose()
+    let settled = false
+    const disposing = manager.dispose().then(() => {
+      settled = true
+    })
 
+    expect(killWindowsTree).toHaveBeenCalledTimes(1)
     expect(killWindowsTree).toHaveBeenCalledWith(ptys[0]!.pid)
+    expect(ptys[0]!.killCalls).toBe(0)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    releaseTreeKill!()
+    await disposing
+
+    expect(settled).toBe(true)
     expect(ptys[0]!.killCalls).toBe(1)
+    expect(order).toEqual([
+      `tree-start:${ptys[0]!.pid}`,
+      `tree-end:${ptys[0]!.pid}`,
+      `pty-kill:${ptys[0]!.pid}`,
+    ])
+  })
+
+  it('cleans up active and in-flight Windows terminals in parallel during dispose() and deduplicates concurrent dispose calls (#7049)', async () => {
+    const resolvers = new Map<number, () => void>()
+    const killWindowsTree = vi.fn(
+      (pid: number) =>
+        new Promise<void>((resolve) => {
+          resolvers.set(pid, resolve)
+        }),
+    )
+    const { manager, ptys } = windowsKillHost(killWindowsTree)
+    const first = await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's2',
+      cols: 80,
+      rows: 24,
+    })
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's3',
+      cols: 80,
+      rows: 24,
+    })
+
+    // Start an in-flight kill before dispose() so dispose() must await both in-flight and active PTYs.
+    manager.kill(first.id)
+    expect(killWindowsTree).toHaveBeenCalledTimes(1)
+    expect(ptys[0]!.killCalls).toBe(0)
+
+    let settled = false
+    const firstDispose = manager.dispose()
+    const secondDispose = manager.dispose()
+    expect(secondDispose).toBe(firstDispose)
+    void firstDispose.then(() => {
+      settled = true
+    })
+
+    // All three process trees start killing in parallel with no duplicate invocation for the first.
+    expect(killWindowsTree).toHaveBeenCalledTimes(3)
+    expect(killWindowsTree.mock.calls.map(([pid]) => pid)).toEqual([
+      ptys[0]!.pid,
+      ptys[1]!.pid,
+      ptys[2]!.pid,
+    ])
+    expect(ptys.map((p) => p.killCalls)).toEqual([0, 0, 0])
+
+    // Resolve out of order; dispose() stays pending until the slowest tree kill finishes.
+    resolvers.get(ptys[1]!.pid)!()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ptys.map((p) => p.killCalls)).toEqual([0, 1, 0])
+    expect(settled).toBe(false)
+
+    resolvers.get(ptys[0]!.pid)!()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ptys.map((p) => p.killCalls)).toEqual([1, 1, 0])
+    expect(settled).toBe(false)
+
+    resolvers.get(ptys[2]!.pid)!()
+    await firstDispose
+    expect(settled).toBe(true)
+    expect(ptys.map((p) => p.killCalls)).toEqual([1, 1, 1])
+  })
+
+  it('falls back to pty.kill within the shutdown timeout budget when killWindowsTree hangs (#7049)', async () => {
+    vi.useFakeTimers()
+    try {
+      expect(WINDOWS_DISPOSE_TIMEOUT_MS).toBeLessThan(6000)
+      let rejectHung: ((error: Error) => void) | null = null
+      const killWindowsTree = vi.fn((pid: number) => {
+        if (pid === 4000) {
+          return new Promise<void>((resolve) => {
+            setTimeout(resolve, 100)
+          })
+        }
+        return new Promise<void>((_, reject) => {
+          rejectHung = reject
+        })
+      })
+      const { manager, ptys, warnings } = windowsKillHost(killWindowsTree)
+      await manager.create('window', {
+        projectPath: 'C:\\work\\app',
+        sessionId: 's-fast',
+        cols: 80,
+        rows: 24,
+      })
+      await manager.create('window', {
+        projectPath: 'C:\\work\\app',
+        sessionId: 's-hung',
+        cols: 80,
+        rows: 24,
+      })
+
+      let settled = false
+      const disposing = manager.dispose().then(() => {
+        settled = true
+      })
+
+      await vi.advanceTimersByTimeAsync(100)
+      expect(ptys[0]!.killCalls).toBe(1)
+      expect(ptys[1]!.killCalls).toBe(0)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(WINDOWS_DISPOSE_TIMEOUT_MS - 101)
+      expect(ptys[1]!.killCalls).toBe(0)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await disposing
+      expect(settled).toBe(true)
+      expect(ptys[0]!.killCalls).toBe(1)
+      expect(ptys[1]!.killCalls).toBe(1)
+      expect(warnings.some((w) => w.includes('Timed out waiting'))).toBe(true)
+
+      // A late rejection from the hung taskkill must not cause an unhandled rejection or double kill.
+      rejectHung!(new Error('late taskkill failure'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(ptys[1]!.killCalls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('settles dispose() cleanly and still calls pty.kill when killWindowsTree rejects or throws (#7049)', async () => {
+    let callCount = 0
+    const killWindowsTree = vi.fn(() => {
+      callCount += 1
+      if (callCount === 1) throw new Error('sync taskkill spawn error')
+      return Promise.reject(new Error('async taskkill failure'))
+    })
+    const { manager, ptys, warnings } = windowsKillHost(killWindowsTree)
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+    await manager.create('window', {
+      projectPath: 'C:\\work\\app',
+      sessionId: 's2',
+      cols: 80,
+      rows: 24,
+    })
+
+    await manager.dispose()
+
+    expect(ptys.map((p) => p.killCalls)).toEqual([1, 1])
+    expect(warnings).toHaveLength(2)
+  })
+
+  it('kills non-Windows PTYs synchronously and resolves dispose() immediately (#7049)', async () => {
+    const { manager, ptys } = host()
+    await manager.create('window', { projectPath: '/work/app', cols: 80, rows: 24 })
+    await manager.create('window', { projectPath: '/work/app', cols: 80, rows: 24 })
+
+    const disposing = manager.dispose()
+    expect(ptys.map((p) => p.killCalls)).toEqual([1, 1])
+    await disposing
+    expect(await manager.list()).toEqual([])
   })
 })
 
@@ -1691,7 +1891,7 @@ describe('Windows auth terminal completion tracking and custom proxy passthrough
       await vi.advanceTimersByTimeAsync(300)
       expect(snapshot.mock.calls.length).toBe(callsAfterDone)
 
-      manager.dispose()
+      await manager.dispose()
     } finally {
       vi.useRealTimers()
     }
@@ -1754,7 +1954,7 @@ describe('Windows auth terminal completion tracking and custom proxy passthrough
       expect(ptys[1]!.written.join('')).toBe(`${loginCmd}\r`)
       expect(ptys[1]!.written.join('')).not.toContain('alice:secret')
 
-      manager.dispose()
+      await manager.dispose()
     } finally {
       vi.useRealTimers()
     }
@@ -2503,8 +2703,8 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     manager.ack('reconnected-window', terminal.id, chars)
     expect(ptys[0]!.resumeCalls).toBe(2)
 
-    manager.dispose()
-    manager2.dispose()
+    await manager.dispose()
+    await manager2.dispose()
   })
 })
 
@@ -2772,7 +2972,7 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     expect(await manager.list()).toEqual([])
     expect(events.at(-1)).toEqual({ kind: 'removed', id })
 
-    manager.dispose()
+    await manager.dispose()
     expect(ptys.filter((pty) => pty.killCalls === 0)).toEqual([])
   })
 
@@ -2792,7 +2992,7 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     expect(ptys[1]!.killCalls).toBe(1)
 
     manager.kill(id)
-    manager.dispose()
+    await manager.dispose()
     expect(ptys.map((pty) => pty.killCalls)).toEqual([1, 1, 1])
   })
 
@@ -2813,7 +3013,7 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     expect(recovered.exitCode).toBeNull()
     manager.input(id, 'echo recovered\r')
     expect(ptys[1]!.written).toEqual(['echo recovered\r'])
-    manager.dispose()
+    await manager.dispose()
   })
 
   it('marks a previously running terminal as exited when replacement spawn fails (#6157)', async () => {
@@ -2834,7 +3034,7 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     expect(recovered.exitCode).toBeNull()
     manager.input(id, 'echo back\r')
     expect(ptys[1]!.written).toEqual(['echo back\r'])
-    manager.dispose()
+    await manager.dispose()
   })
 })
 
@@ -2861,7 +3061,7 @@ describe('terminal attach dimensions and pending flush', () => {
     expect(resized.cols).toBe(90)
     expect(resized.rows).toBe(34)
     expect(resized.replay).toBe(initial.replay)
-    manager.dispose()
+    await manager.dispose()
   })
 
   it('flushes pending bytes into replay without duplicating terminal.data to the attaching port (#6359)', async () => {
@@ -2913,6 +3113,6 @@ describe('terminal attach dimensions and pending flush', () => {
     await vi.advanceTimersByTimeAsync(TERMINAL_FLOW.batchMs + 1)
     ptys[0]!.emit('third')
     expect(delivered).toEqual([{ id, data: 'third', ports: ['win:1', 'win:2'] }])
-    manager.dispose()
+    await manager.dispose()
   })
 })

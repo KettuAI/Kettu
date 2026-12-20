@@ -12,8 +12,10 @@ import {
   canUserDeleteBotWorkSession,
   DEFAULT_BOT_LIMITS,
   isBlankBotClone,
+  isBotLimits,
   isBotWorkProjectVisible,
   isBotWorkReadOnly,
+  normalizeBotLimits,
   normalizeBotRelocation,
   normalizeBotSpaceFolderPath,
   resolveBotEmptyPermissionMode,
@@ -852,5 +854,33 @@ describe('Single-host Bot sync mode and sidebar deduplication', () => {
       'Remote Paused',
     ])
     expect(input[0]).toBe(remotePaused)
+  })
+})
+
+describe('BotLimits inactivityLimitMinutes (#7708)', () => {
+  it('validates and normalizes optional inactivityLimitMinutes without breaking legacy 4-field limits', () => {
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS })).toBe(true)
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS, inactivityLimitMinutes: null })).toBe(true)
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS, inactivityLimitMinutes: 15 })).toBe(true)
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS, inactivityLimitMinutes: 0 })).toBe(false)
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS, inactivityLimitMinutes: 241 })).toBe(false)
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS, inactivityLimitMinutes: 1.5 })).toBe(false)
+    expect(isBotLimits({ ...DEFAULT_BOT_LIMITS, inactivityLimitMinutes: '15' })).toBe(false)
+
+    // Omitted or null stays absent so legacy 4-field payloads remain unchanged.
+    expect(normalizeBotLimits()).toEqual(DEFAULT_BOT_LIMITS)
+    expect(normalizeBotLimits({ inactivityLimitMinutes: null })).toEqual(DEFAULT_BOT_LIMITS)
+    expect(normalizeBotLimits({ inactivityLimitMinutes: 15 })).toEqual({
+      ...DEFAULT_BOT_LIMITS,
+      inactivityLimitMinutes: 15,
+    })
+    expect(normalizeBotLimits({ inactivityLimitMinutes: 0 })).toEqual({
+      ...DEFAULT_BOT_LIMITS,
+      inactivityLimitMinutes: 1,
+    })
+    expect(normalizeBotLimits({ inactivityLimitMinutes: 999 })).toEqual({
+      ...DEFAULT_BOT_LIMITS,
+      inactivityLimitMinutes: 240,
+    })
   })
 })

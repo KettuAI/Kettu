@@ -14,6 +14,7 @@ export const DROID: AgentDefinition = {
     // Its install script's folder, which it asks the user to add to PATH by hand.
     installedAt: ['.local/bin/droid'],
   },
+  protocol: 'acp-providers',
   requiresNode: '>=22',
   // With URL elicitation declared, it sends its pairing page rather than opening a browser (0.251.0).
   pageSignIns: ['device-pairing'],

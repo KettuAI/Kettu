@@ -113,7 +113,7 @@ export interface UsageLogStatus {
   agentId: AgentId
   /** The folders or files its reader looks at. */
   locations: string[]
-  /** null until a scan this run has looked. */
+  /** null until a scan this run succeeds, or when the latest scan failed. */
   found: boolean | null
   /** Requests imported, and the first and last moments they cover. */
   rows: number
@@ -123,6 +123,8 @@ export interface UsageLogStatus {
   error: string | null
   /** Present when an earlier instance of the same harness already scans these canonical folders. */
   sharedWith?: AgentId
+  /** True when the user turned off local log scanning for this agent in Settings. */
+  disabled?: boolean
 }
 
 export interface UsageStatus {

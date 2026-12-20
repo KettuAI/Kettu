@@ -74,6 +74,9 @@ import type {
   SshAddress,
   SshConfigHosts,
   SshManageResult,
+  WslDistros,
+  WslManageResult,
+  WslStartupMode,
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
@@ -286,7 +289,15 @@ export type AppCommand =
   /** Kettu was started again to debug, while this run is a normal one. */
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
-  | { kind: 'open-session'; sessionId: string; entryId?: string }
+  | {
+      kind: 'open-session'
+      sessionId: string
+      entryId?: string
+      hostId?: string
+      fromDeepLink?: boolean
+    }
+  /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
+  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
@@ -401,10 +412,17 @@ export interface PowerState {
   lowPower: boolean
 }
 
+export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legacy-pin' | 'unknown'
+
+export type AppIconBundleStatus =
+  'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
+  'app:dock-icon-status': { args: []; result: AppIconDockStatus }
+  'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
@@ -525,8 +543,8 @@ export interface IpcInvokeContract {
   'report:crash-notice': { args: []; result: number | null }
   'report:dismiss-crash-notice': { args: []; result: void }
   'shell:show-data-folder': { args: []; result: void }
-  'shell:show-item': { args: [path: string]; result: void }
-  'shell:open-file': { args: [path: string]; result: void }
+  'shell:show-item': { args: [path: string, withinRoot?: string]; result: void }
+  'shell:open-file': { args: [path: string, withinRoot?: string]; result: void }
   'editors:list': { args: []; result: EditorList }
   // `editorId`: one `editors:list` gave; `path`: an existing file or folder, absolute.
   'editors:open': { args: [editorId: string, path: string]; result: void }
@@ -890,6 +908,14 @@ export interface IpcInvokeContract {
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
+  // Local WSL 2 distributions on Windows: discovery, onboarding, lifecycle, updates, and uninstall.
+  'hosts:wsl-distros': { args: []; result: WslDistros }
+  'hosts:add-wsl': { args: [distro: string, startup: WslStartupMode]; result: HostPairStart }
+  'hosts:update-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:wake-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:disconnect-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:set-wsl-startup': { args: [id: string, startup: WslStartupMode]; result: WslManageResult }
+  'hosts:uninstall-wsl': { args: [id: string, data: boolean]; result: WslManageResult }
   // The session's agent names the page's pill while a turn uses it.
   'browser:show': {
     args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
@@ -1264,6 +1290,26 @@ export interface PreloadEventContract {
   'host-events:port': []
 }
 
+/** Auto-lock inactivity durations supported by the web client's browser lock screen (0 = off). */
+export type WebLockTimeoutMinutes = 0 | 5 | 15 | 30
+
+/** Current state of the browser-local web client lock screen. */
+export interface WebLockState {
+  enabled: boolean
+  autoLockMinutes: WebLockTimeoutMinutes
+}
+
+/** Browser-local password lock controls exposed only by the web client builds. */
+export interface WebLockApi {
+  getState(): Promise<WebLockState>
+  enable(password: string, autoLockMinutes?: WebLockTimeoutMinutes): Promise<void>
+  changePassword(currentPassword: string, newPassword: string): Promise<void>
+  disable(currentPassword: string): Promise<void>
+  setAutoLock(minutes: WebLockTimeoutMinutes): Promise<void>
+  lock(): void
+  onChanged(listener: (state: WebLockState) => void): () => void
+}
+
 /** API the preload script exposes to the renderer as `window.kettu`. */
 export interface KettuApi {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
@@ -1276,6 +1322,8 @@ export interface KettuApi {
   relayPage?: true
   /** The web client's own build version, set only by the web build. */
   clientVersion?: string
+  /** Browser-local lock screen controls, defined only in the web client. */
+  webLock?: WebLockApi
   /** The system of the host whose paths the page shows: this computer's, or the one connected. */
   hostPlatform(): Platform
   /** The interface language the system's preferred languages pick, for Language › System. */
@@ -1284,6 +1332,10 @@ export interface KettuApi {
     getInfo(): Promise<AppInfo>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>
+    /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */
+    dockIconStatus(): Promise<AppIconDockStatus>
+    /** Status of the opt-in macOS `.app` bundle icon sync (after any in-flight update settles). */
+    bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
     respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
@@ -1612,6 +1664,20 @@ export interface KettuApi {
     reconnect(id: string): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
+    /** Lists local WSL distributions on Windows via `wsl.exe`. */
+    wslDistros(): Promise<WslDistros>
+    /** Adds or links a local WSL 2 distribution on Windows, streaming progress via `onPairing`. */
+    addWsl(distro: string, startup?: WslStartupMode): Promise<HostPairStart>
+    /** Installs this computer's version inside a local WSL 2 host, then reconnects. */
+    updateWsl(id: string): Promise<WslManageResult>
+    /** Explicitly wakes a local WSL 2 host, acquires keepalive, and connects. */
+    wakeWsl(id: string): Promise<WslManageResult>
+    /** Explicitly disconnects a local WSL 2 host and releases Kettu's keepalive handle. */
+    disconnectWsl(id: string): Promise<WslManageResult>
+    /** Updates the startup policy (`on_launch`, `on_demand`, `manual`) of a local WSL 2 host. */
+    setWslStartup(id: string, startup: WslStartupMode): Promise<WslManageResult>
+    /** Uninstalls Kettu from a local WSL 2 host, its data too with `data`, then forgets it. */
+    uninstallWsl(id: string, data: boolean): Promise<WslManageResult>
     onChanged(listener: (status: HostsStatus) => void): () => void
     onPairing(listener: (event: HostPairingEvent) => void): () => void
     /**
@@ -1781,10 +1847,10 @@ export interface KettuApi {
   }
   shell: {
     showDataFolder(): Promise<void>
-    /** Shows a file or folder in the system file manager; the path must be absolute. */
-    showItem(path: string): Promise<void>
-    /** Opens an existing local regular file in the system's default app; the path must be absolute. */
-    openFile(path: string): Promise<void>
+    /** Shows a file or folder in the system file manager; optional `withinRoot` enforces canonical containment. */
+    showItem(path: string, withinRoot?: string): Promise<void>
+    /** Opens an existing local regular file in the system's default app; optional `withinRoot` enforces canonical containment. */
+    openFile(path: string, withinRoot?: string): Promise<void>
   }
   /** Open in editor: the code editors on this computer, which main finds and starts by id. */
   editors: {

@@ -29,14 +29,14 @@ import { bytes, count, monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
-import { ListingDialogs, PublishFolderDialog, type ListingDialog } from './publish-dialogs'
+import { ListingDialogs, type ListingDialog } from './publish-dialogs'
+import { openPublishFolder } from './publish-flow'
 import {
   listingMenu,
   useConvertListing,
   useNewVersionItems,
   usePublishedStore,
   useRelist,
-  type FolderChoice,
 } from './published-hooks'
 import { FindingsList } from './published-findings'
 import { previewItem } from './published-keys'
@@ -65,6 +65,7 @@ function kindLabelFor(
   if (kind === 'workflow') return t('kind.workflow')
   if (kind === 'mcp-server') return t('kind.mcp')
   if (kind === 'theme') return t('kind.theme')
+  if (kind === 'avatar-pack') return t('kind.avatarPack')
   return t('kind.plugin')
 }
 
@@ -79,7 +80,7 @@ export function PublishedListingPage({ id, back }: { id: string; back: () => voi
   const listing = published?.mine?.listings.find((l) => l.id === id) ?? null
   if (!listing || !published) {
     return (
-      <ListingFrame back={back} label={t('redesign.account.you')}>
+      <ListingFrame back={back} label={t('redesign.you.yourListings')} preserveLabel>
         {loading || !published ? (
           <ListingSkeleton />
         ) : (
@@ -109,10 +110,9 @@ function ListingDetail({
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
   const [dialog, setDialog] = useState<ListingDialog | null>(null)
-  const [folder, setFolder] = useState<FolderChoice | null>(null)
   const relist = useRelist()
-  const versionItems = useNewVersionItems(listing, published, setFolder)
-  const { convert, converting } = useConvertListing(setFolder)
+  const versionItems = useNewVersionItems(listing, published, openPublishFolder)
+  const { convert, converting } = useConvertListing(openPublishFolder)
   const closed = isClosed(listing)
   const origin = published.origins[listing.id]
   const shownFolder = origin ? folderShown(hostId, origin.path) : null
@@ -145,13 +145,19 @@ function ListingDetail({
         : t('redesign.listing.visUnlistedDesc')
 
   const openFix = () => {
-    if (origin?.path && !isWeb) setFolder({ path: origin.path, draftId: null })
-    else if (refused && !isWeb) setFolder({ path: refused.path, draftId: refused.id })
+    if (origin?.path && !isWeb) openPublishFolder({ path: origin.path, draftId: null })
+    else if (refused && !isWeb) openPublishFolder({ path: refused.path, draftId: refused.id })
     else setDialog({ kind: 'details', listing })
   }
 
   return (
-    <ListingFrame back={back} label={t('redesign.account.you')} rise>
+    <ListingFrame
+      back={back}
+      label={t('redesign.you.yourListings')}
+      crumb={listing.name}
+      preserveLabel
+      rise
+    >
       <header className="mx-hero">
         <ItemTile
           subject={listingSubject(listing, published.icons?.[listing.id] ?? null)}
@@ -357,7 +363,6 @@ function ListingDetail({
       </div>
 
       <ListingDialogs dialog={dialog} onClose={() => setDialog(null)} />
-      <PublishFolderDialog choice={folder} onClose={() => setFolder(null)} />
     </ListingFrame>
   )
 }

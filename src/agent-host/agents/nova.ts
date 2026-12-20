@@ -2,6 +2,7 @@ import type { AgentDefinition } from '../catalog'
 
 export const NOVA: AgentDefinition = {
   id: 'nova',
+  modelApi: { unsupported: 'stored-key-first' },
   limitsReason: 'not-yet-supported',
   name: 'Nova',
   registryId: 'nova',

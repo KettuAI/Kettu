@@ -1,6 +1,17 @@
-import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import type {
+  HostEvent,
+  HostMethod,
+  HostParams,
+  HostResult,
+  SessionSummary,
+} from '@shared/agent-host'
 import { filterValidAgentStatuses } from '@shared/agents'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import {
+  resolveRemoteDispatchTargetHostId,
+  type ExecuteCrossHostDelegationInput,
+} from '@shared/cross-host-delegation'
+import type { Platform } from '@shared/platform'
 import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type {
@@ -367,8 +378,13 @@ export function forgetBotHost(id: string, hostId: string | null): void {
   if (hosts.size === 0) remoteBotHosts.delete(raw)
 }
 
+/** The other host a Bot's work request is kept on, or null for this computer's and the unknown. */
+export function botRequestHost(id: string): string | null {
+  return botRequestHosts.get(id) ?? null
+}
+
 /** Remembers the host a Bot's work request is kept on: its Bot's. */
-function learnBotRequestHost(id: string, hostId: string | null): void {
+export function learnBotRequestHost(id: string, hostId: string | null): void {
   if (hostId === null) botRequestHosts.delete(id)
   else botRequestHosts.set(id, hostId)
 }
@@ -448,7 +464,7 @@ export function routeOf(method: string, params: unknown): string | null {
   // Everything of a Bot is kept on its home host, even a request naming a session elsewhere.
   if (method.startsWith('bots.')) {
     if (typeof fields.botId === 'string') return botHost(fields.botId)
-    if (typeof fields.requestId === 'string') return botRequestHosts.get(fields.requestId) ?? null
+    if (typeof fields.requestId === 'string') return botRequestHost(fields.requestId)
   }
   if (method.startsWith('memory.')) {
     const scope = fields.scope
@@ -462,6 +478,9 @@ export function routeOf(method: string, params: unknown): string | null {
       if (layer === 'project' && typeof project === 'string') return pathHost(project)
     }
     if (typeof fields.project === 'string') return pathHost(fields.project)
+  }
+  if (method.startsWith('files.') && typeof fields.projectPath === 'string') {
+    return pathHost(fields.projectPath)
   }
   if (typeof fields.sessionId === 'string') return sessionHost(fields.sessionId)
   if (method.startsWith('attachments.') && typeof fields.id === 'string') {
@@ -681,6 +700,12 @@ export function fromHost(
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.list') {
     qualifySessions(hostId, result)
+    return result
+  }
+  // A remote host's `sessions.dispatchRemote` returns the target host's SessionSummary, which may
+  // live on this computer or a third paired host rather than `hostId`. Leave it raw so the caller
+  // normalizes all path fields and `sessionHosts` against the true target host.
+  if (method === 'sessions.dispatchRemote') {
     return result
   }
   if (method === 'sessions.snapshot' || method === 'sessions.open') {
@@ -1120,6 +1145,7 @@ function qualifyProjects(hostId: string, value: unknown): void {
       folders?: unknown
       missingFolders?: unknown
       repositories?: unknown
+      worktreeRepositories?: unknown
       suggestedFolders?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
@@ -1142,6 +1168,11 @@ function qualifyProjects(hostId: string, value: unknown): void {
           entry.path = onHost(hostId, entry.path)
         }
       }
+    }
+    if (Array.isArray(record?.worktreeRepositories)) {
+      record.worktreeRepositories = record.worktreeRepositories.map((item) =>
+        typeof item === 'string' && hostOfPath(item) === null ? onHost(hostId, item) : item,
+      )
     }
     if (Array.isArray(record?.suggestedFolders)) {
       for (const suggested of record.suggestedFolders) {
@@ -1266,6 +1297,7 @@ function qualifyThreadEntry(
     case 'subagent':
     case 'session_started':
     case 'session_message':
+    case 'remote_delegation':
     case 'notice':
       return
     case 'user': {
@@ -1405,6 +1437,149 @@ function qualifyWorktree(hostId: string, value: unknown): void {
   }
 }
 
+function retargetPath(targetHostId: string | null, value: string): string {
+  const raw = hostPath(value)
+  return targetHostId !== null ? onHost(targetHostId, raw) : raw
+}
+
+function retargetNonEmptyPath(targetHostId: string | null, value: string): string {
+  return value === '' ? '' : retargetPath(targetHostId, value)
+}
+
+function retargetWorktree(
+  targetHostId: string | null,
+  worktree: NonNullable<SessionSummary['worktree']>,
+): NonNullable<SessionSummary['worktree']> {
+  return {
+    ...worktree,
+    path: retargetNonEmptyPath(targetHostId, worktree.path),
+    ...(typeof worktree.cwd === 'string'
+      ? { cwd: retargetNonEmptyPath(targetHostId, worktree.cwd) }
+      : {}),
+    ...(Array.isArray(worktree.repositories)
+      ? {
+          repositories: worktree.repositories.map((entry) => ({
+            ...entry,
+            repo: retargetNonEmptyPath(targetHostId, entry.repo),
+            path: retargetNonEmptyPath(targetHostId, entry.path),
+          })),
+        }
+      : {}),
+    ...(Array.isArray(worktree.kept)
+      ? {
+          kept: worktree.kept.map((entry) => ({
+            ...entry,
+            repo: retargetNonEmptyPath(targetHostId, entry.repo),
+            path: retargetNonEmptyPath(targetHostId, entry.path),
+          })),
+        }
+      : {}),
+  }
+}
+
+/**
+ * Re-qualifies every host-scoped path field on a `SessionSummary` (`projectPath`, `projectOwner`,
+ * `folders`, `worktree`, `agentWorktree`) to match `targetHostId` (unqualified when null).
+ * Strips any prior `kettu-host:<other>:` prefix first so summaries forwarded through a different
+ * origin host never keep that host's prefix.
+ */
+export function retargetSessionSummary(
+  targetHostId: string | null,
+  summary: SessionSummary,
+): SessionSummary {
+  return {
+    ...summary,
+    projectPath: retargetPath(targetHostId, summary.projectPath),
+    ...(typeof summary.projectOwner === 'string'
+      ? { projectOwner: retargetPath(targetHostId, summary.projectOwner) }
+      : {}),
+    ...(Array.isArray(summary.folders)
+      ? { folders: summary.folders.map((folder) => retargetPath(targetHostId, folder)) }
+      : {}),
+    ...(summary.worktree ? { worktree: retargetWorktree(targetHostId, summary.worktree) } : {}),
+    ...(summary.agentWorktree
+      ? {
+          agentWorktree: {
+            ...summary.agentWorktree,
+            path: retargetNonEmptyPath(targetHostId, summary.agentWorktree.path),
+          },
+        }
+      : {}),
+  }
+}
+
+export interface DispatchManualCrossHostDelegationDeps {
+  requestAt?: typeof hostAt
+  getSelfHostId?: () => string | null
+  upsertSession?: (summary: SessionSummary) => void
+  learnSessionHost?: (hostId: string, sessionId: string) => void
+  forgetSessionHost?: (sessionId: string) => void
+  language?: () => string | undefined
+  emptyTaskError?: () => string
+  localHostUnavailableError?: () => string
+}
+
+/**
+ * Core manual cross-host delegation dispatcher: translates `(originHostId, targetHostId)` into the
+ * origin host's perspective (resolving this computer's paired `selfHostId` when delegating from a
+ * remote session back to this computer), invokes `sessions.dispatchRemote`, and re-normalizes every
+ * host-scoped path field and `sessionHosts` entry against the true target host.
+ */
+export async function dispatchManualCrossHostDelegation(
+  input: ExecuteCrossHostDelegationInput,
+  deps: DispatchManualCrossHostDelegationDeps = {},
+): Promise<{ delegationId: string; summary: SessionSummary }> {
+  const promptText = input.promptText.trim()
+  if (!promptText) {
+    throw new Error(deps.emptyTaskError?.() ?? i18n.t('composer:crossHostDelegation.emptyTask'))
+  }
+  const requestAt = deps.requestAt ?? hostAt
+  const selfHostId = input.selfHostId ?? deps.getSelfHostId?.() ?? null
+  const targetHostId = resolveRemoteDispatchTargetHostId({
+    originHostId: input.originHostId,
+    targetHostId: input.targetHostId,
+    selfHostId,
+  })
+  if (targetHostId === undefined) {
+    throw new Error(
+      deps.localHostUnavailableError?.() ??
+        i18n.t('composer:crossHostDelegation.localHostUnavailable'),
+    )
+  }
+  const rawProjectPath = input.targetProjectPath === null ? null : hostPath(input.targetProjectPath)
+  const language = deps.language ? deps.language() : i18n.language || undefined
+  const result = await requestAt(input.originHostId, 'sessions.dispatchRemote', {
+    originSessionId: input.originSessionId,
+    targetHostId,
+    targetHostName: input.targetHostName,
+    ...(input.targetHostPlatform
+      ? { targetHostPlatform: input.targetHostPlatform as Platform }
+      : {}),
+    targetProjectPath: rawProjectPath,
+    targetProjectName: input.targetProjectName,
+    targetAgentId: input.targetAgentId,
+    targetAgentName: input.targetAgentName,
+    taskText: input.taskText,
+    promptText,
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.worktree ? { worktree: true } : {}),
+    ...(language ? { language } : {}),
+  })
+
+  const effectiveTargetHostId = input.targetHostId
+  const qualifiedSummary = retargetSessionSummary(effectiveTargetHostId, result.summary)
+
+  if (effectiveTargetHostId !== null) {
+    if (deps.learnSessionHost) deps.learnSessionHost(effectiveTargetHostId, qualifiedSummary.id)
+    else learnSessionHosts(effectiveTargetHostId, [qualifiedSummary.id])
+  } else {
+    if (deps.forgetSessionHost) deps.forgetSessionHost(qualifiedSummary.id)
+    else forgetSessionHost(qualifiedSummary.id)
+  }
+  deps.upsertSession?.(qualifiedSummary)
+  return { delegationId: result.delegationId, summary: qualifiedSummary }
+}
+
 function qualifyAgentInboxItem(hostId: string, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const record = value as {
@@ -1470,6 +1645,9 @@ function qualify(
   } else if (typeof record.kind === 'string' && record.kind.startsWith('bot_')) {
     if (typeof record.botId === 'string' && record.botId.length > 0) {
       record.botId = botKey(hostId, record.botId)
+    }
+    if (typeof record.requestId === 'string' && record.requestId.length > 0) {
+      learnBotRequestHost(record.requestId, hostId)
     }
     if (record.kind === 'bot_change') {
       const proposer = record.proposer as { botId?: unknown } | null | undefined

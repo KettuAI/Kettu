@@ -17,6 +17,13 @@ import {
   MAX_BROWSER_ANNOTATIONS,
   type BrowserElementAnnotation,
 } from './browser'
+import {
+  findModelMentionTokens,
+  formatModelMentionLabel,
+  isModelMentionRef,
+  referencedModelMentions,
+  type ModelMentionRef,
+} from './model-mentions'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from './plugin-refs'
 import { matchesShortcutEvent, type ShortcutKeyEventLike } from './shortcuts'
 import { BOT_DRAFT_PREFIX } from './sidebar-drafts'
@@ -106,6 +113,7 @@ export interface StashedPrompt {
   mentions: PluginMentionRef[]
   quotes: DraftQuote[]
   sessionMentions: SessionMentionRef[]
+  modelMentions?: ModelMentionRef[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -120,6 +128,7 @@ export interface StashedPromptInput {
   mentions: readonly PluginMentionRef[]
   quotes: readonly DraftQuote[]
   sessionMentions?: readonly SessionMentionRef[]
+  modelMentions?: readonly ModelMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget?: DelegateTarget | null
@@ -339,6 +348,7 @@ export function normalizeStashedPromptInput(
   const mentions = dedupeMentions(input.mentions, text)
   const quotes = referencedQuotesInText(text, input.quotes)
   const sessionMentions = referencedDraftSessionMentions(text, input.sessionMentions ?? [])
+  const modelMentions = referencedModelMentions(text, input.modelMentions ?? [])
   const artifacts = dedupeArtifacts(input.artifacts)
   const browserAnnotations = dedupeBrowserAnnotations(input.browserAnnotations)
   const delegateTarget = isDelegateTarget(input.delegateTarget) ? input.delegateTarget : null
@@ -349,6 +359,7 @@ export function normalizeStashedPromptInput(
     mentions,
     quotes,
     sessionMentions,
+    ...(modelMentions.length > 0 ? { modelMentions } : {}),
     artifacts,
     browserAnnotations,
     delegateTarget,
@@ -387,6 +398,10 @@ function parseEntry(value: unknown): StashedPrompt | null {
     ? value.sessionMentions.filter(isSessionMentionRef)
     : []
   const sessionMentions = referencedDraftSessionMentions(text, rawSessionMentions)
+  const rawModelMentions = Array.isArray(value.modelMentions)
+    ? value.modelMentions.filter(isModelMentionRef)
+    : []
+  const modelMentions = referencedModelMentions(text, rawModelMentions)
   const artifacts = Array.isArray(value.artifacts)
     ? dedupeArtifacts(value.artifacts.filter(isAttachedArtifact))
     : []
@@ -406,6 +421,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
     mentions,
     quotes,
     sessionMentions,
+    ...(modelMentions.length > 0 ? { modelMentions } : {}),
     artifacts,
     browserAnnotations,
     delegateTarget,
@@ -482,15 +498,17 @@ export function resolveRestoredDelegateTarget(
 export function formatStashedPromptPreview(
   entry: Pick<StashedPrompt, 'text' | 'quotes'> & {
     sessionMentions?: readonly SessionMentionRef[]
+    modelMentions?: readonly ModelMentionRef[]
   },
 ): string {
   return formatStashedPromptFullText(entry).replace(/\s+/g, ' ').trim()
 }
 
-/** Produces multi-line readable preview text with inline quote and session tokens expanded. */
+/** Produces multi-line readable preview text with inline quote, session, and model tokens expanded. */
 export function formatStashedPromptFullText(
   entry: Pick<StashedPrompt, 'text' | 'quotes'> & {
     sessionMentions?: readonly SessionMentionRef[]
+    modelMentions?: readonly ModelMentionRef[]
   },
 ): string {
   const raw = entry.text
@@ -525,6 +543,18 @@ export function formatStashedPromptFullText(
     }
   }
 
+  const modelRefs = entry.modelMentions ?? []
+  if (modelRefs.length > 0 && raw.includes('[[model:')) {
+    const modelsById = new Map(modelRefs.map((ref) => [ref.id, ref]))
+    for (const token of findModelMentionTokens(raw, (id) => modelsById.get(id) ?? null)) {
+      replacements.push({
+        from: token.from,
+        to: token.to,
+        replacement: `@${formatModelMentionLabel(token.model, { includeMode: false })}`,
+      })
+    }
+  }
+
   if (replacements.length === 0) return raw
   replacements.sort((a, b) => a.from - b.from)
 
@@ -544,6 +574,7 @@ export function formatStashedPromptFullText(
 export function countStashedMentions(
   entry: Pick<StashedPrompt, 'text' | 'mentions'> & {
     sessionMentions?: readonly SessionMentionRef[]
+    modelMentions?: readonly ModelMentionRef[]
   },
 ): number {
   const words = new Set<string>()
@@ -556,7 +587,8 @@ export function countStashedMentions(
     if (mention.word) words.add(mention.word)
   }
   const sessions = referencedSessionMentions(entry.text, entry.sessionMentions ?? [])
-  return words.size + sessions.length
+  const models = referencedModelMentions(entry.text, entry.modelMentions ?? [])
+  return words.size + sessions.length + models.length
 }
 
 /**

@@ -500,6 +500,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       getInfo: () => hostInfo(),
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
+      // macOS Dock tile and bundle icon inspection apply only to the macOS desktop app.
+      dockIconStatus: async () => 'unsupported',
+      bundleIconStatus: async () => 'unsupported',
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
@@ -803,6 +806,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       changeSsh: () => unsupported('connect to other hosts'),
       reconnect: () => unsupported('connect to other hosts'),
       uninstall: () => unsupported('connect to other hosts'),
+      wslDistros: () => unsupported('connect to other hosts'),
+      addWsl: () => unsupported('connect to other hosts'),
+      updateWsl: () => unsupported('connect to other hosts'),
+      wakeWsl: () => unsupported('connect to other hosts'),
+      disconnectWsl: () => unsupported('connect to other hosts'),
+      setWslStartup: () => unsupported('connect to other hosts'),
+      uninstallWsl: () => unsupported('connect to other hosts'),
       onChanged: never,
       onPairing: never,
       request: () => unsupported('connect to other hosts'),
@@ -1520,11 +1530,23 @@ function openWebRemoteDesktopBinaryViewer(
   }
 
   void (async () => {
-    const features = link.welcomeFeatures
-    if (!officialRelayOnly && features.length > 0 && !features.includes(DATA_LANE_FEATURE)) {
+    // Yield one microtask so callers registering `onMessage` immediately after
+    // `openBinaryViewer()` always receive synchronous fallback/phase events before `cleanup()`.
+    await Promise.resolve()
+    if (closed) return
+
+    const canFallbackToControlRpc = (): boolean => {
+      if (officialRelayOnly) return false
+      const state = link.state
+      return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
+    }
+    const fallbackRoute = (): RemoteDesktopRouteKind =>
+      dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
+
+    if (canFallbackToControlRpc()) {
       emit({
         type: 'fallback-rpc',
-        routeKind: dataLane.routeKind ?? 'direct',
+        routeKind: fallbackRoute(),
       })
       cleanup()
       return
@@ -1566,8 +1588,12 @@ function openWebRemoteDesktopBinaryViewer(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      if (!officialRelayOnly && error instanceof PortRequestError && error.code === 'unavailable') {
-        emit({ type: 'fallback-rpc', routeKind: 'direct' })
+      if (
+        error instanceof PortRequestError &&
+        error.code === 'unavailable' &&
+        canFallbackToControlRpc()
+      ) {
+        emit({ type: 'fallback-rpc', routeKind: fallbackRoute() })
         cleanup()
         return
       }

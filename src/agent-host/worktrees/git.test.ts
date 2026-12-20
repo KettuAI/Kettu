@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -382,8 +392,8 @@ describe('createWorktreeGit', () => {
     },
   )
 
-  describe('default branch resolution and WorktreeManager.createDefault (#3902)', () => {
-    it('cuts from origin/HEAD default branch instead of checked-out feature HEAD, preferring fresher remote or ahead local', async () => {
+  describe('default branch resolution and WorktreeManager.createDefault (#3902, #7492)', () => {
+    it('follows checked-out branch on create while defaultBase resolves origin/HEAD default branch, falling back cleanly on detached HEAD', async () => {
       const repoDir = path.join(dir, 'default-branch-dev')
       const remoteDir = path.join(dir, 'default-branch-dev-origin.git')
       const peerDir = path.join(dir, 'default-branch-dev-peer')
@@ -403,19 +413,31 @@ describe('createWorktreeGit', () => {
       const wipOid = git(repoDir, 'rev-parse', 'HEAD').trim()
       expect(wipOid).not.toBe(devV1)
 
-      // 1. Local dev == origin/dev: cuts from dev (not feat/user-wip).
+      // 1. defaultBase resolves origin/HEAD ('dev'), while create without base follows checked-out branch ('feat/user-wip').
       expect(await worktrees.defaultBase(repoDir)).toBe('dev')
-      const fromDev = await worktrees.create({
+      const fromCheckedOut = await worktrees.create({
         projectPath: repoDir,
         root: null,
         template: 'kettu/{slug}',
-        text: 'from dev equal',
+        text: 'from checked out branch',
       })
-      expect(fromDev.base).toBe('dev')
-      expect(fromDev.baseOid).toBe(devV1)
-      expect(git(fromDev.path, 'rev-parse', 'HEAD').trim()).toBe(devV1)
+      expect(fromCheckedOut.base).toBe('feat/user-wip')
+      expect(fromCheckedOut.baseOid).toBe(wipOid)
+      expect(git(fromCheckedOut.path, 'rev-parse', 'HEAD').trim()).toBe(wipOid)
 
-      // 2. Remote origin/dev moves ahead while local dev stays stale: cuts from origin/dev.
+      // 2. When HEAD is detached, create without base falls back cleanly to default branch.
+      git(repoDir, 'checkout', '-q', '--detach', wipOid)
+      const fromDetached = await worktrees.create({
+        projectPath: repoDir,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'from detached fallback',
+      })
+      expect(fromDetached.base).toBe('dev')
+      expect(fromDetached.baseOid).toBe(devV1)
+      expect(git(fromDetached.path, 'rev-parse', 'HEAD').trim()).toBe(devV1)
+
+      // 3. Remote origin/dev moves ahead while local dev stays stale: detached fallback picks origin/dev.
       git(dir, 'clone', '-q', '-b', 'dev', remoteDir, peerDir)
       await commit(peerDir, 'base.txt', 'v2-from-remote\n')
       git(peerDir, 'push', '-q', 'origin', 'dev')
@@ -434,12 +456,12 @@ describe('createWorktreeGit', () => {
       expect(fromRemote.baseOid).toBe(originDevV2)
       expect(git(fromRemote.path, 'rev-parse', 'HEAD').trim()).toBe(originDevV2)
 
-      // 3. Local dev advances ahead of origin/dev (unpushed commit): cuts from local dev.
+      // 4. Local dev advances ahead of origin/dev (unpushed commit): defaultBase and detached fallback pick local dev.
       git(repoDir, 'switch', '-q', 'dev')
       git(repoDir, 'merge', '-q', '--ff-only', 'origin/dev')
       await commit(repoDir, 'local.txt', 'v3-local\n')
       const localDevV3 = git(repoDir, 'rev-parse', 'dev').trim()
-      git(repoDir, 'switch', '-q', 'feat/user-wip')
+      git(repoDir, 'checkout', '-q', '--detach', wipOid)
 
       expect(await worktrees.defaultBase(repoDir)).toBe('dev')
       const fromAheadLocal = await worktrees.create({
@@ -453,20 +475,31 @@ describe('createWorktreeGit', () => {
     })
 
     it('falls back to main, master, sole remote HEAD, or current branch, and returns null outside committed repos', async () => {
-      // Local-only repo with main while checked out to feature branch.
+      // Local-only repo with main while checked out to dev branch: defaultBase stays main, create follows dev.
       const localMain = path.join(dir, 'local-main-only')
       await mkdir(localMain, { recursive: true })
       git(localMain, 'init', '-q', '-b', 'main')
       await commit(localMain, 'a.txt', 'main\n')
       const mainOid = git(localMain, 'rev-parse', 'main').trim()
-      git(localMain, 'switch', '-q', '-c', 'feat/branch')
-      await commit(localMain, 'b.txt', 'feat\n')
+      git(localMain, 'switch', '-q', '-c', 'dev')
+      await commit(localMain, 'b.txt', 'dev\n')
+      const devOid = git(localMain, 'rev-parse', 'dev').trim()
       expect(await worktrees.defaultBase(localMain)).toBe('main')
+      const devWt = await worktrees.create({
+        projectPath: localMain,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'local dev wt',
+      })
+      expect(devWt.base).toBe('dev')
+      expect(devWt.baseOid).toBe(devOid)
+      // Detached HEAD falls back to main.
+      git(localMain, 'checkout', '-q', '--detach', devOid)
       const mainWt = await worktrees.create({
         projectPath: localMain,
         root: null,
         template: 'kettu/{slug}',
-        text: 'local main wt',
+        text: 'local main detached wt',
       })
       expect(mainWt.base).toBe('main')
       expect(mainWt.baseOid).toBe(mainOid)
@@ -512,7 +545,7 @@ describe('createWorktreeGit', () => {
       expect(await worktrees.defaultBase(plain)).toBeNull()
     })
 
-    it('WorktreeManager.createDefault returns null for plain/unborn folders and cuts multi-repo projects from each repo default branch', async () => {
+    it('WorktreeManager.createDefault returns null for plain/unborn folders, follows checked-out branch per repo, supports explicit base, and falls back on detached HEAD', async () => {
       const plain = path.join(dir, 'mgr-plain')
       const unborn = path.join(dir, 'mgr-unborn')
       const ws = path.join(dir, 'mgr-multi')
@@ -526,20 +559,24 @@ describe('createWorktreeGit', () => {
 
       git(repoA, 'init', '-q', '-b', 'main')
       await commit(repoA, 'a.txt', 'main\n')
-      const oidA = git(repoA, 'rev-parse', 'main').trim()
-      git(repoA, 'switch', '-q', '-c', 'feat/a')
-      await commit(repoA, 'wip-a.txt', 'wip\n')
+      const mainOidA = git(repoA, 'rev-parse', 'main').trim()
+      git(repoA, 'switch', '-q', '-c', 'dev')
+      await commit(repoA, 'dev-a.txt', 'dev\n')
+      const devOidA = git(repoA, 'rev-parse', 'dev').trim()
 
-      git(repoB, 'init', '-q', '-b', 'dev')
-      await commit(repoB, 'b.txt', 'dev\n')
-      const oidB = git(repoB, 'rev-parse', 'dev').trim()
+      git(repoB, 'init', '-q', '-b', 'main')
+      await commit(repoB, 'b.txt', 'main\n')
+      const mainOidB = git(repoB, 'rev-parse', 'main').trim()
       const bareB = path.join(dir, 'mgr-multi-web.git')
       git(dir, 'init', '-q', '--bare', bareB)
       git(repoB, 'remote', 'add', 'origin', bareB)
-      git(repoB, 'push', '-q', '-u', 'origin', 'dev')
-      git(repoB, 'remote', 'set-head', 'origin', 'dev')
-      git(repoB, 'switch', '-q', '-c', 'feat/b')
-      await commit(repoB, 'wip-b.txt', 'wip\n')
+      git(repoB, 'push', '-q', '-u', 'origin', 'main')
+      git(repoB, 'remote', 'set-head', 'origin', 'main')
+      git(repoB, 'switch', '-q', '-c', 'release/v2')
+      await commit(repoB, 'rel-b.txt', 'rel\n')
+      const relOidB = git(repoB, 'rev-parse', 'release/v2').trim()
+      // Detach HEAD on repoB so it must fall back to repoB's default branch (`main`).
+      git(repoB, 'checkout', '-q', '--detach', relOidB)
 
       const wsReal = await realpath(ws)
       const repoAReal = await realpath(repoA)
@@ -569,15 +606,84 @@ describe('createWorktreeGit', () => {
       expect(await manager.createDefault(plain, { text: 'plain' })).toBeNull()
       expect(await manager.createDefault(unborn, { text: 'unborn' })).toBeNull()
 
+      // Default: repoA follows checked-out `dev`, repoB (detached HEAD) falls back to `main`.
       const multi = await manager.createDefault(wsReal, { text: 'bot multi fix' })
       expect(multi).not.toBeNull()
       expect(multi!.repositories).toHaveLength(2)
       const entryA = multi!.repositories!.find((r) => r.repo === repoAReal)
       const entryB = multi!.repositories!.find((r) => r.repo === repoBReal)
-      expect(entryA?.base).toBe('main')
-      expect(entryA?.baseOid).toBe(oidA)
-      expect(entryB?.base).toBe('dev')
-      expect(entryB?.baseOid).toBe(oidB)
+      expect(entryA?.base).toBe('dev')
+      expect(entryA?.baseOid).toBe(devOidA)
+      expect(entryB?.base).toBe('main')
+      expect(entryB?.baseOid).toBe(mainOidB)
+
+      // Explicit base overrides checked-out branch (`main` on repoA, `release/v2` on repoB).
+      const explicitMain = await manager.createDefault(wsReal, {
+        text: 'explicit main override',
+        base: 'main',
+        repositories: [repoAReal],
+      })
+      expect(explicitMain?.repositories?.[0]).toMatchObject({
+        repo: repoAReal,
+        base: 'main',
+        baseOid: mainOidA,
+      })
+
+      // Nonexistent or unsafe explicit base is rejected cleanly instead of silently falling back.
+      await expect(
+        manager.createDefault(wsReal, {
+          text: 'bad explicit base',
+          base: 'does-not-exist',
+          repositories: [repoAReal],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(
+        manager.createDefault(wsReal, {
+          text: 'unsafe explicit base',
+          base: '--all',
+          repositories: [repoAReal],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(
+        manager.createDefault(wsReal, {
+          text: 'range explicit base',
+          base: 'main..dev',
+          repositories: [repoAReal],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+    })
+
+    it('treats missing repository + worktree directories as gone on inspect and remove (#7492)', async () => {
+      const ephemeral = path.join(dir, 'ephemeral-repo')
+      await mkdir(ephemeral, { recursive: true })
+      git(ephemeral, 'init', '-q', '-b', 'dev')
+      await commit(ephemeral, 'x.txt', 'v1\n')
+      const record = await worktrees.create({
+        projectPath: ephemeral,
+        root: null,
+        template: 'kettu/{slug}',
+        text: 'ephemeral task',
+      })
+      expect(record.base).toBe('dev')
+
+      // Externally remove both the worktree folder and rename/delete the repo folder.
+      await rm(record.path, { recursive: true, force: true })
+      await rm(ephemeral, { recursive: true, force: true })
+
+      const state = await worktrees.inspect(ephemeral, record)
+      expect(state).toEqual({
+        exists: false,
+        branchExists: false,
+        head: null,
+        uncommitted: 0,
+        unpushed: 0,
+        merged: false,
+      })
+      const removed = await worktrees.remove(ephemeral, record, {
+        branch: 'discard',
+        expected: state,
+      })
+      expect(removed).toEqual({ branchDeleted: true })
     })
   })
 
@@ -946,6 +1052,328 @@ describe('createWorktreeGit', () => {
 
       const entries = git(project, 'worktree', 'list', '--porcelain')
       expect(entries).not.toContain('broken-dotgit-checkout')
+    })
+
+    it('copies local files and runs setup in record.cwd for subdirectory single-repo worktrees (#7676)', async () => {
+      const monoRoot = path.join(dir, 'subdir-mono-setup')
+      const subDir = path.join(monoRoot, 'packages', 'web')
+      await mkdir(path.join(subDir, 'scripts'), { recursive: true })
+      git(monoRoot, 'init', '-q', '-b', 'main')
+      await commit(monoRoot, 'root.txt', 'root\n')
+      await commit(
+        monoRoot,
+        path.join('packages', 'web', 'scripts', 'setup.mjs'),
+        [
+          "import { readFileSync, realpathSync, writeFileSync } from 'node:fs'",
+          'writeFileSync(',
+          "  'setup-result.json',",
+          '  JSON.stringify({',
+          '    cwd: realpathSync(process.cwd()),',
+          "    envFile: readFileSync('.env', 'utf8'),",
+          '    wtPath: process.env.KETTU_WORKTREE_PATH,',
+          '    wtRoot: process.env.KETTU_WORKTREE_ROOT,',
+          '    projectPath: process.env.KETTU_PROJECT_PATH,',
+          '    repos: process.env.KETTU_WORKTREE_REPOSITORIES,',
+          '  }),',
+          ')',
+          '',
+        ].join('\n'),
+      )
+      await writeFile(path.join(subDir, '.worktreeinclude'), '.env\n')
+      await writeFile(path.join(subDir, '.env'), 'WEB_ENV=1\n')
+
+      const subReal = await realpath(subDir)
+      const manager = new WorktreeManager({
+        git: worktrees,
+        platform: PLATFORM,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: `"${process.execPath}" scripts/setup.mjs`,
+          waitForSetup: true,
+        }),
+        root: () => null,
+        env: async () => ({
+          ...process.env,
+          ...ENV,
+          ...(PLATFORM === 'win32' ? {} : { SHELL: '/bin/sh' }),
+        }),
+        log: () => {},
+      })
+
+      const record = await manager.create(subReal, { base: 'main', text: 'subdir setup' })
+      expect(path.dirname(record.path)).toBe(path.join(dir, 'subdir-mono-setup-worktrees'))
+      expect(record.cwd).toBe(path.join(record.path, 'packages', 'web'))
+
+      const prepared = await manager.prepare(subReal, record, () => {})
+      expect(prepared).toEqual({ state: 'ready' })
+      expect(await readFile(path.join(record.cwd!, '.env'), 'utf8')).toBe('WEB_ENV=1\n')
+      expect(await isThere(path.join(record.path, '.env'))).toBe(false)
+
+      const setupResult = JSON.parse(
+        await readFile(path.join(record.cwd!, 'setup-result.json'), 'utf8'),
+      ) as {
+        cwd: string
+        envFile: string
+        wtPath: string
+        wtRoot: string
+        projectPath: string
+        repos: string
+      }
+      expect(setupResult).toEqual({
+        cwd: record.cwd,
+        envFile: 'WEB_ENV=1\n',
+        wtPath: record.cwd,
+        wtRoot: record.cwd,
+        projectPath: subReal,
+        repos: record.path,
+      })
+      expect(await isThere(path.join(record.path, 'setup-result.json'))).toBe(false)
+
+      // Recreating after removing the folder (keeping branch) also copies .env into record.cwd.
+      const inspected = await manager.inspect(subReal, record)
+      await manager.remove(subReal, record, { branch: 'keep', expected: inspected })
+      expect(await isThere(record.path)).toBe(false)
+      await manager.recreate(subReal, record)
+      expect(await readFile(path.join(record.cwd!, '.env'), 'utf8')).toBe('WEB_ENV=1\n')
+      expect(await isThere(path.join(record.path, '.env'))).toBe(false)
+    }, 15_000)
+
+    it('cleans leftover subdirectory single-repo worktrees when .git is gone and rejects mismatched paths (#7676)', async () => {
+      const monoRoot = path.join(dir, 'subdir-mono-leftover')
+      const subDir = path.join(monoRoot, 'packages', 'web')
+      await mkdir(subDir, { recursive: true })
+      git(monoRoot, 'init', '-q', '-b', 'main')
+      await commit(monoRoot, path.join('packages', 'web', 'index.ts'), 'export const v = 1\n')
+      const monoReal = await realpath(monoRoot)
+      const subReal = await realpath(subDir)
+
+      // 1. Half-deleted leftover recovery via inspect + remove when .git pointer is gone.
+      const record = await worktrees.create({
+        projectPath: subReal,
+        text: 'subdir leftover',
+        ...base,
+      })
+      expect(path.dirname(record.path)).toBe(path.join(dir, 'subdir-mono-leftover-worktrees'))
+      git(monoReal, 'worktree', 'remove', '--force', record.path)
+      git(monoReal, 'branch', '-D', record.branch)
+      await mkdir(path.join(record.path, 'node_modules'), { recursive: true })
+      await writeFile(path.join(record.path, 'node_modules', 'pkg.json'), '{}')
+
+      const leftoverState = await worktrees.inspect(subReal, record)
+      expect(leftoverState).toMatchObject({ exists: true, branchExists: false, uncommitted: 0 })
+      expect(
+        await worktrees.remove(subReal, record, { branch: 'delete', expected: leftoverState }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(record.path)).toBe(false)
+
+      // 2. Mid-remove Windows EBUSY partial deletion: git unregisters worktree, removes .git, then fails rmdir.
+      const ebusyRecord = await worktrees.create({
+        projectPath: subReal,
+        text: 'subdir ebusy partial',
+        ...base,
+      })
+      const ebusyState = await worktrees.inspect(subReal, ebusyRecord)
+      let injectedPartial = false
+      const ebusyWorktrees = createWorktreeGit({
+        exec: async (cmd, args, opts) => {
+          if (
+            !injectedPartial &&
+            cmd === 'git' &&
+            args.includes('worktree') &&
+            args.includes('remove')
+          ) {
+            injectedPartial = true
+            git(monoReal, 'worktree', 'remove', '--force', ebusyRecord.path)
+            await mkdir(path.join(ebusyRecord.path, 'node_modules'), { recursive: true })
+            await writeFile(path.join(ebusyRecord.path, 'node_modules', 'locked.txt'), 'busy')
+            return {
+              stdout: '',
+              stderr: `error: failed to delete '${ebusyRecord.path}': Resource busy`,
+              code: 128,
+              signal: null,
+              failure: null,
+              message: '',
+            }
+          }
+          return exec(cmd, args, opts)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+        removeRetryDelaysMs: [1],
+      })
+      expect(
+        await ebusyWorktrees.remove(subReal, ebusyRecord, {
+          branch: 'delete',
+          expected: ebusyState,
+        }),
+      ).toEqual({ branchDeleted: true })
+      expect(await isThere(ebusyRecord.path)).toBe(false)
+
+      // 3. Corrupted leftover (missing .git) is cleaned and recreated for a subdirectory project.
+      const recreateRecord = await worktrees.create({
+        projectPath: subReal,
+        text: 'subdir recreate missing dotgit',
+        ...base,
+      })
+      await rm(path.join(recreateRecord.path, '.git'), { force: true })
+      expect(await worktrees.isIntact!(recreateRecord)).toBe(false)
+      await worktrees.recreate(subReal, recreateRecord)
+      expect(await worktrees.isIntact!(recreateRecord)).toBe(true)
+      expect(await isThere(recreateRecord.cwd!)).toBe(true)
+
+      // 4. Safety: old mismatched `<subdir>-worktrees` path and repo root itself are never treated as safe leftovers.
+      const fakeSubBeside = path.join(monoReal, 'packages', 'web-worktrees', 'unrelated')
+      await mkdir(fakeSubBeside, { recursive: true })
+      await writeFile(path.join(fakeSubBeside, 'keep.txt'), 'safe')
+      for (const unsafePath of [fakeSubBeside, monoReal]) {
+        const forged: WorktreeRecord = { ...record, path: unsafePath }
+        const forgedState = await worktrees.inspect(subReal, forged)
+        expect(forgedState.exists).toBe(false)
+        await expect(
+          worktrees.remove(subReal, forged, {
+            branch: 'keep',
+            expected: { ...forgedState, exists: true },
+          }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+      }
+      expect(await isThere(path.join(fakeSubBeside, 'keep.txt'))).toBe(true)
+      expect(await isThere(path.join(monoReal, '.git'))).toBe(true)
+    }, 15_000)
+  })
+
+  describe('post-checkout hook failure rollback and branch ownership (#7475)', () => {
+    async function writePostCheckoutHook(repoDir: string, script: string): Promise<string> {
+      const hooksDir = path.join(repoDir, '.git', 'hooks')
+      await mkdir(hooksDir, { recursive: true })
+      const hookPath = path.join(hooksDir, 'post-checkout')
+      await writeFile(hookPath, script, 'utf8')
+      await chmod(hookPath, 0o755)
+      return hookPath
+    }
+
+    it('rolls back worktree registration and new branch when post-checkout fails in single-repo create, then retries with the original branch name', async () => {
+      const repoDir = path.join(dir, 'hook-single-repo')
+      const customRoot = path.join(dir, 'hook-single-root')
+      await mkdir(repoDir, { recursive: true })
+      git(repoDir, 'init', '-q', '-b', 'main')
+      await commit(repoDir, 'a.txt', 'v1\n')
+      const repoReal = await realpath(repoDir)
+
+      // Keep an unrelated prunable worktree to ensure rollback is scoped and does not prune it.
+      const unrelatedWt = path.join(dir, 'hook-single-unrelated-wt')
+      git(repoReal, 'worktree', 'add', '-q', '-b', 'unrelated-keep', unrelatedWt, 'main')
+      await rm(unrelatedWt, { recursive: true, force: true })
+
+      await writePostCheckoutHook(repoReal, '#!/bin/sh\necho checkout-error >&2\nexit 1\n')
+
+      await expect(
+        worktrees.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'single hook',
+          branch: 'single-demo',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+
+      const listedAfterFail = git(repoReal, 'worktree', 'list', '--porcelain')
+      expect(listedAfterFail).not.toContain('single-demo')
+      expect(listedAfterFail).toContain('unrelated-keep')
+      expect(git(repoReal, 'branch', '--list', 'single-demo').trim()).toBe('')
+      expect(await readdir(customRoot)).toEqual([])
+
+      // Also verify rollback when a failing hook deletes the checked-out directory (prunable entry).
+      await writePostCheckoutHook(repoReal, '#!/bin/sh\nrm -rf "$PWD"\necho gone-dir >&2\nexit 1\n')
+      await expect(
+        worktrees.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'single hook prunable',
+          branch: 'single-demo',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(git(repoReal, 'worktree', 'list', '--porcelain')).not.toContain('single-demo')
+      expect(git(repoReal, 'branch', '--list', 'single-demo').trim()).toBe('')
+
+      // Fix the hook and retry: the original branch name must be reused without a `-2` suffix.
+      await writePostCheckoutHook(repoReal, '#!/bin/sh\nexit 0\n')
+      const retried = await worktrees.create({
+        projectPath: repoReal,
+        root: customRoot,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'single hook',
+        branch: 'single-demo',
+      })
+      expect(retried.branch).toBe('single-demo')
+      expect(git(retried.path, 'branch', '--show-current').trim()).toBe('single-demo')
+      expect(await worktrees.isIntact!(retried)).toBe(true)
+    })
+
+    it('never deletes a pre-existing or concurrently created branch when git worktree add fails because the branch already exists', async () => {
+      const repoDir = path.join(dir, 'hook-single-race-repo')
+      const customRoot = path.join(dir, 'hook-single-race-root')
+      await mkdir(repoDir, { recursive: true })
+      git(repoDir, 'init', '-q', '-b', 'main')
+      await commit(repoDir, 'a.txt', 'v1\n')
+      const v1Oid = git(repoDir, 'rev-parse', 'HEAD').trim()
+      await commit(repoDir, 'a.txt', 'v2\n')
+      const repoReal = await realpath(repoDir)
+
+      // 1. Branch appears standalone right before `git worktree add -b` runs.
+      const standaloneRaceGit = createWorktreeGit({
+        exec: async (file, args, options) => {
+          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+            git(repoReal, 'branch', 'race-existing', v1Oid)
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+
+      await expect(
+        standaloneRaceGit.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'race standalone',
+          branch: 'race-existing',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-existing').trim()).toBe(v1Oid)
+
+      // 2. Branch appears checked out in another worktree right before `git worktree add -b` runs.
+      const otherWt = path.join(dir, 'hook-single-race-other-wt')
+      const checkedOutRaceGit = createWorktreeGit({
+        exec: async (file, args, options) => {
+          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+            git(repoReal, 'worktree', 'add', '-q', '-b', 'race-elsewhere', otherWt, v1Oid)
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+
+      await expect(
+        checkedOutRaceGit.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'race elsewhere',
+          branch: 'race-elsewhere',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-elsewhere').trim()).toBe(v1Oid)
+      expect(await isThere(otherWt)).toBe(true)
+      expect(git(otherWt, 'branch', '--show-current').trim()).toBe('race-elsewhere')
     })
   })
 })

@@ -1,7 +1,11 @@
 // Tests for Windows taskkill resolution, quit timeout limits, and deduplicated stop/kill teardown.
 
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawnAgent } from './agent-process'
+import { AgentTrees } from './agent-trees'
 import {
   findCommandRoots,
   findUniqueDirectChild,
@@ -10,10 +14,14 @@ import {
   processControl,
   safeSubtreeSignalTargets,
   stopCommandInTree,
+  stopTrees,
+  terminateTrees,
   toolLimits,
+  treeOf,
   type ProcessControl,
   type ProcessRow,
 } from './process-tree'
+import { agentProcessesFile } from './storage'
 
 const originalSystemRoot = process.env.SystemRoot
 
@@ -921,3 +929,207 @@ describe('targeted background command termination in agent process tree', () => 
     ).toBeNull()
   })
 })
+
+describe('detached daemon exemption in process-tree (#7430)', () => {
+  it('excludes detached process groups when excludeDetached is set while keeping default treeOf intact', async () => {
+    const root = { pid: 100, startedAt: 10_000 }
+    const rows: ProcessRow[] = [
+      { pid: 100, ppid: 50, pgid: 100, startedAt: 10_000 },
+      { pid: 101, ppid: 100, pgid: 100, startedAt: 10_500 },
+      { pid: 102, ppid: 101, pgid: 100, startedAt: 10_800 },
+      { pid: 200, ppid: 100, pgid: 200, startedAt: 11_000 },
+      { pid: 201, ppid: 200, pgid: 200, startedAt: 11_200 },
+    ]
+
+    // Default traversal keeps dedicated-group children (used by explicit background command stops).
+    expect(treeOf(rows, root, 'darwin').map((row) => row.pid)).toEqual([100, 101, 102, 200, 201])
+    // Detached-exempt traversal omits detached daemons and their descendants on POSIX.
+    expect(treeOf(rows, root, 'darwin', { excludeDetached: true }).map((row) => row.pid)).toEqual([
+      100, 101, 102,
+    ])
+    expect(treeOf(rows, root, 'linux', { excludeDetached: true }).map((row) => row.pid)).toEqual([
+      100, 101, 102,
+    ])
+    // On Windows, pgid === pid is synthetic so excludeDetached must not filter out normal children.
+    const winRows: ProcessRow[] = [
+      { pid: 100, ppid: 1, pgid: 100, startedAt: 10_000 },
+      { pid: 101, ppid: 100, pgid: 101, startedAt: 10_500 },
+      { pid: 102, ppid: 101, pgid: 102, startedAt: 10_800 },
+    ]
+    expect(treeOf(winRows, root, 'win32', { excludeDetached: true }).map((row) => row.pid)).toEqual(
+      [100, 101, 102],
+    )
+
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alivePids = new Set([100, 101, 102, 200, 201])
+    const control: ProcessControl = {
+      platform: 'darwin',
+      list: async () => rows,
+      kill: (target, signal) => {
+        signals.push({ target, signal })
+        if (signal === 0 && !alivePids.has(target)) {
+          throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+        }
+        if (signal === 'SIGKILL' && target === -100) {
+          alivePids.delete(100)
+          alivePids.delete(101)
+          alivePids.delete(102)
+        }
+      },
+      taskkill: async () => {},
+      delay: async () => {},
+    }
+
+    const terminated = await terminateTrees(control, [root], undefined, { excludeDetached: true })
+    expect(terminated.members.map((row) => row.pid)).toEqual([100, 101, 102])
+    expect(signals).toEqual([{ target: -100, signal: 'SIGTERM' }])
+
+    signals.length = 0
+    const stopped = await stopTrees(control, [root], 50, { excludeDetached: true })
+    expect(stopped.members.map((row) => row.pid)).toEqual([100, 101, 102])
+    expect(signals.filter((entry) => entry.signal !== 0)).toEqual([
+      { target: -100, signal: 'SIGTERM' },
+      { target: -100, signal: 'SIGKILL' },
+    ])
+    expect(alivePids.has(200)).toBe(true)
+    expect(alivePids.has(201)).toBe(true)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')(
+  'real POSIX detached daemon preservation (#7430)',
+  () => {
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const waitGone = async (pid: number, ms = 5_000): Promise<boolean> => {
+      for (const end = Date.now() + ms; Date.now() < end;) {
+        if (!isAlive(pid)) return true
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      return !isAlive(pid)
+    }
+
+    const AGENT_SCRIPT = `
+const { spawn } = require('node:child_process')
+const fs = require('node:fs')
+const pidFile = process.argv[2]
+const stubborn = process.argv[3] === 'stubborn'
+const normal = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], {
+  stdio: 'ignore',
+})
+const detached = spawn(
+  process.execPath,
+  [
+    '-e',
+    "const { spawn } = require('node:child_process'); const fs = require('node:fs'); const w = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' }); fs.writeFileSync(process.argv[1], JSON.stringify({ detached: process.pid, worker: w.pid })); setInterval(() => {}, 10000)",
+    pidFile + '.detached',
+  ],
+  { detached: true, stdio: 'ignore' },
+)
+detached.unref()
+fs.writeFileSync(pidFile + '.normal', String(normal.pid))
+process.stdin.resume()
+process.stdin.on('end', () => {
+  if (!stubborn) process.exit(0)
+})
+`
+
+    it.each([false, true])(
+      'preserves a real detached daemon and its worker while reaping normal children (stubborn=%s)',
+      async (stubborn) => {
+        const platform = process.platform as 'darwin' | 'linux'
+        const dir = await mkdtemp(path.join(tmpdir(), 'kettu-detached-daemon-'))
+        const scriptPath = path.join(dir, 'agent.cjs')
+        const pidBase = path.join(dir, 'pids')
+        await writeFile(scriptPath, AGENT_SCRIPT, 'utf8')
+
+        const control = processControl(platform)
+        const trees = new AgentTrees({
+          file: agentProcessesFile(dir, () => {}),
+          control,
+          graceMs: 250,
+          log: () => {},
+        })
+
+        let normalPid = 0
+        let detachedPid = 0
+        let workerPid = 0
+        const agent = spawnAgent(
+          {
+            command: process.execPath,
+            args: [scriptPath, pidBase, stubborn ? 'stubborn' : 'graceful'],
+            env: {},
+            shell: false,
+            display: { command: process.execPath, args: [], env: {} },
+          },
+          {
+            platform,
+            env: {},
+            cwd: dir,
+            onStderr: () => {},
+            timings: { eofMs: 150, termMs: 400 },
+            control,
+          },
+        )
+
+        try {
+          expect(agent.pid).not.toBeNull()
+          const root = { pid: agent.pid!, startedAt: agent.startedAt }
+          trees.launched(root)
+
+          await vi.waitFor(
+            async () => {
+              normalPid = Number((await readFile(`${pidBase}.normal`, 'utf8')).trim())
+              const detachedInfo = JSON.parse(await readFile(`${pidBase}.detached`, 'utf8')) as {
+                detached: number
+                worker: number
+              }
+              detachedPid = detachedInfo.detached
+              workerPid = detachedInfo.worker
+              expect(normalPid).toBeGreaterThan(1)
+              expect(detachedPid).toBeGreaterThan(1)
+              expect(workerPid).toBeGreaterThan(1)
+            },
+            { timeout: 5_000 },
+          )
+
+          expect(isAlive(normalPid)).toBe(true)
+          expect(isAlive(detachedPid)).toBe(true)
+          expect(isAlive(workerPid)).toBe(true)
+
+          await trees.note(root)
+          await agent.stop()
+          await trees.reap(root, 'pi')
+
+          expect(await waitGone(normalPid)).toBe(true)
+          // Wait past graceMs to ensure killSurvivors() never touches the detached daemon either.
+          await new Promise((resolve) => setTimeout(resolve, 350))
+          expect(isAlive(detachedPid)).toBe(true)
+          expect(isAlive(workerPid)).toBe(true)
+        } finally {
+          if (!agent.hasExited) agent.child.kill('SIGKILL')
+          for (const target of [
+            ...(detachedPid > 1 ? [-detachedPid, detachedPid] : []),
+            ...(workerPid > 1 ? [workerPid] : []),
+            ...(normalPid > 1 ? [normalPid] : []),
+          ]) {
+            try {
+              process.kill(target, 'SIGKILL')
+            } catch {
+              // Already exited.
+            }
+          }
+          await trees.close()
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+    )
+  },
+)

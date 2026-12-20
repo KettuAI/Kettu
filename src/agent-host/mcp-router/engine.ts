@@ -115,7 +115,7 @@ export interface InstanceOptions {
   lazy: boolean
   idleMs: number | null
   startMs: number
-  open(): Promise<Upstream>
+  open(signal?: AbortSignal): Promise<Upstream>
   answers: Answers
   client: { name: string; version: string }
   log(level: 'info' | 'warn' | 'error', message: string): void
@@ -304,6 +304,14 @@ export class Instance {
   init: Record<string, unknown> | null = null
   private upstream: Upstream | null = null
   private starting: Promise<void> | null = null
+  private generation = 0
+  private disposed = false
+  private endedNotified = false
+  private stopReason = 'The server stopped'
+  private startAbort: AbortController | null = null
+  private readonly pendingStarts = new Set<Promise<void>>()
+  private readonly pendingCloses = new Set<Promise<void>>()
+  private readonly closedTransports = new WeakMap<Transport, Promise<void>>()
   private nextId = 1
   private nextToken = 1
   private readonly forwarded = new Map<Id, Forwarded>()
@@ -326,7 +334,7 @@ export class Instance {
   constructor(readonly options: InstanceOptions) {}
 
   get running(): boolean {
-    return this.upstream !== null && this.starting === null
+    return !this.disposed && this.upstream !== null && this.starting === null
   }
 
   get sharing(): Sharing {
@@ -378,28 +386,83 @@ export class Instance {
 
   /** Starts the server for `link` unless it runs; failures reject with a reason to show. */
   ensure(link: Link | null): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error(this.stopReason))
     if (this.running) return Promise.resolve()
-    this.starting ??= this.start(link).finally(() => {
-      this.starting = null
-    })
+    if (!this.starting) {
+      const generation = this.generation
+      const abort = new AbortController()
+      this.startAbort = abort
+      const attempt = this.start(link, generation, abort.signal).finally(() => {
+        this.pendingStarts.delete(attempt)
+        if (this.starting === attempt) this.starting = null
+        if (this.startAbort === abort) this.startAbort = null
+      })
+      this.starting = attempt
+      this.pendingStarts.add(attempt)
+    }
     return this.starting
   }
 
-  private async start(link: Link | null): Promise<void> {
+  private isCurrent(generation: number): boolean {
+    return !this.disposed && this.generation === generation
+  }
+
+  private closeTransport(transport: Transport): Promise<void> {
+    const existing = this.closedTransports.get(transport)
+    if (existing) return existing
+    let promise: Promise<void>
+    try {
+      promise = Promise.resolve(transport.close()).catch(() => undefined)
+    } catch {
+      promise = Promise.resolve()
+    }
+    const closing = promise.finally(() => {
+      this.pendingCloses.delete(closing)
+    })
+    this.closedTransports.set(transport, closing)
+    this.pendingCloses.add(closing)
+    return closing
+  }
+
+  private notifyEnded(): void {
+    if (this.endedNotified) return
+    this.endedNotified = true
+    this.disposed = true
+    this.options.ended(this)
+  }
+
+  /** Resolves once every in-flight start and transport close on this instance has settled. */
+  async drain(): Promise<void> {
+    while (this.pendingStarts.size > 0 || this.pendingCloses.size > 0) {
+      await Promise.allSettled([...this.pendingStarts, ...this.pendingCloses])
+    }
+  }
+
+  private async start(link: Link | null, generation: number, signal: AbortSignal): Promise<void> {
     const { startMs, serverName } = this.options
+    const stoppedReason = (): string =>
+      typeof signal.reason === 'string' ? signal.reason : this.stopReason
     let upstream: Upstream
     try {
-      upstream = await this.options.open()
+      upstream = await this.options.open(signal)
     } catch (error) {
+      if (this.generation !== generation) throw new Error(stoppedReason(), { cause: error })
       this.error = text(error)
       this.options.status?.(this.error)
       throw error
     }
+    if (!this.isCurrent(generation)) {
+      await this.closeTransport(upstream.transport)
+      throw new Error(stoppedReason())
+    }
     this.upstream = upstream
     this.subscriptionsUnsupported = false
     const transport = upstream.transport
-    transport.onmessage = (message) => this.received(message)
+    transport.onmessage = (message) => {
+      if (this.upstream === upstream) this.received(message)
+    }
     transport.onerror = (error) => {
+      if (this.upstream !== upstream) return
       if (typeof error === 'object' && error !== null) this.reportedErrors.add(error)
       this.options.log('warn', `${serverName}: ${text(error)}`)
     }
@@ -407,32 +470,56 @@ export class Instance {
       if (this.upstream === upstream) this.closed(upstream)
     }
     let timer: ReturnType<typeof setTimeout> | null = null
-    const timeout = new Promise<never>((_, reject) => {
+    let onAbort: (() => void) | null = null
+    const abortRace = new Promise<never>((_, reject) => {
       timer = setTimeout(
         () => reject(new Error(`${serverName} did not answer in ${Math.round(startMs / 1000)} s`)),
         startMs,
       )
+      onAbort = () => reject(new Error(stoppedReason()))
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
     })
+    // Avoid an unhandled rejection if `abortRace` settles before or while another await unwinds.
+    abortRace.catch(() => undefined)
     try {
-      await transport.start()
-      const opening = this.open(link, upstream)
-      // Avoid an unhandled rejection if `timeout` settles the race before `open` unwinds.
+      const started = transport.start()
+      started.catch(() => undefined)
+      await Promise.race([started, abortRace])
+      if (!this.isCurrent(generation) || this.upstream !== upstream) {
+        throw new Error(this.generation !== generation ? stoppedReason() : 'The server exited')
+      }
+      const opening = this.open(link, upstream, generation, stoppedReason)
+      // Avoid an unhandled rejection if `abortRace` settles the race before `open` unwinds.
       opening.catch(() => undefined)
-      await Promise.race([opening, timeout])
+      await Promise.race([opening, abortRace])
+      if (!this.isCurrent(generation) || this.upstream !== upstream) {
+        throw new Error(this.generation !== generation ? stoppedReason() : 'The server exited')
+      }
       this.error = null
+      this.stopReason = 'The server stopped'
       this.startedAt = Date.now()
-      this.options.status?.(null)
       this.touch()
+      this.options.status?.(null)
     } catch (error) {
+      if (this.generation !== generation) {
+        if (this.upstream === upstream) this.upstream = null
+        await this.closeTransport(transport)
+        throw new Error(stoppedReason(), { cause: error })
+      }
       const reason = this.reason(error, upstream)
+      if (this.upstream === upstream) this.upstream = null
       this.error = reason
       this.options.status?.(reason)
-      this.upstream = null
       this.endAll(reason)
-      void transport.close().catch(() => undefined)
+      await this.closeTransport(transport)
       throw new Error(reason, { cause: error })
     } finally {
       if (timer) clearTimeout(timer)
+      if (onAbort) signal.removeEventListener('abort', onAbort)
     }
   }
 
@@ -444,7 +531,12 @@ export class Instance {
   }
 
   /** The opening exchange, in the era the link speaks first and then the other. */
-  private async open(link: Link | null, upstream: Upstream): Promise<void> {
+  private async open(
+    link: Link | null,
+    upstream: Upstream,
+    generation: number,
+    stoppedReason: () => string,
+  ): Promise<void> {
     const shared = this.sharing === 'folder' || this.sharing === 'all'
     const client = shared || !link ? this.options.client : (link.client() ?? this.options.client)
     const capabilities = shared || !link ? {} : link.capabilities()
@@ -452,13 +544,20 @@ export class Instance {
       !shared && link?.era === 'legacy'
         ? earlierVersion(link.askedVersion(), LEGACY_VERSION)
         : LEGACY_VERSION
-    const active = (): boolean => this.upstream === upstream
+    const active = (): boolean => this.isCurrent(generation) && this.upstream === upstream
+    const ensureActive = (response?: Response): void => {
+      if (active()) return
+      if (this.generation !== generation) throw new Error(stoppedReason())
+      throw new Error(response?.error?.message ?? 'The server exited')
+    }
     const askLegacy = (): { id: Id; promise: Promise<Response> } => {
+      ensureActive()
       // Clear any modern version previously placed on an HTTP transport before `initialize`.
       upstream.transport.setProtocolVersion?.('')
       return this.ask('initialize', { protocolVersion: version, capabilities, clientInfo: client })
     }
     const askModern = (): { id: Id; promise: Promise<Response> } => {
+      ensureActive()
       upstream.transport.setProtocolVersion?.(MODERN_VERSION)
       return this.ask('server/discover', {
         _meta: {
@@ -469,7 +568,7 @@ export class Instance {
       })
     }
     const accept = (era: Era, result: Record<string, unknown>): void => {
-      if (!active()) throw new Error('The server exited')
+      ensureActive()
       this.era = era
       this.init = result
       this.options.answers.opened(this.options.serverId, this.options.spec, era, result)
@@ -481,6 +580,7 @@ export class Instance {
       if (negotiated) upstream.transport.setProtocolVersion?.(negotiated)
       this.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
     }
+    ensureActive()
     if (link?.era === 'modern' && !shared) {
       const kept = this.options.answers.get(this.options.serverId, this.options.spec)
       // A server already known to speak 2026-07-28 gets half the start budget before fallback so
@@ -502,13 +602,7 @@ export class Instance {
       } finally {
         if (probeTimer) clearTimeout(probeTimer)
       }
-      if (!active()) {
-        throw new Error(
-          answer !== 'timeout'
-            ? (answer.error?.message ?? 'The server exited')
-            : 'The server exited',
-        )
-      }
+      ensureActive(answer === 'timeout' ? undefined : answer)
       if (answer === 'timeout') {
         // Keep `server/discover` tracked while trying `initialize`: a slow dual-era stdio server
         // locks modern on the queued `server/discover` and rejects the pipelined `initialize` with
@@ -518,9 +612,11 @@ export class Instance {
           { id: discover.id, era: 'modern', promise: discover.promise },
           { id: init.id, era: 'legacy', promise: init.promise },
         )
+        ensureActive()
         if ('era' in race) return accept(race.era, race.result)
         if (refusesLegacy(race.second.error) && active()) {
           const discovered = await askModern().promise
+          ensureActive(discovered)
           if (discovered.result) return accept('modern', discovered.result)
           throw new Error(
             discovered.error?.message ?? race.first.error?.message ?? 'The server refused to open',
@@ -532,9 +628,11 @@ export class Instance {
       }
       if (answer.result) return accept('modern', answer.result)
       const fallback = await askLegacy().promise
+      ensureActive(fallback)
       if (fallback.result) return accept('legacy', fallback.result)
       if (refusesLegacy(fallback.error) && active()) {
         const discovered = await askModern().promise
+        ensureActive(discovered)
         if (discovered.result) return accept('modern', discovered.result)
         throw new Error(
           discovered.error?.message ?? answer.error?.message ?? 'The server refused to open',
@@ -543,9 +641,11 @@ export class Instance {
       throw new Error(fallback.error?.message ?? 'The server refused to open')
     }
     const answer = await askLegacy().promise
+    ensureActive(answer)
     if (answer.result) return accept('legacy', answer.result)
     if (refusesLegacy(answer.error) && active()) {
       const discovered = await askModern().promise
+      ensureActive(discovered)
       if (discovered.result) return accept('modern', discovered.result)
       throw new Error(discovered.error?.message ?? 'The server refused to open')
     }
@@ -605,6 +705,11 @@ export class Instance {
       await this.ensure(link)
     } catch (error) {
       link.reply(errorResponse(request.id, SERVER_UNAVAILABLE, text(error)))
+      return
+    }
+    if (!this.links.has(link) || !link.isWaiting(request.id)) return
+    if (!this.running) {
+      link.reply(errorResponse(request.id, SERVER_UNAVAILABLE, this.stopReason))
       return
     }
     const keeps = isListMethod(request.method) && request.params?.cursor === undefined
@@ -684,6 +789,7 @@ export class Instance {
     if (!upstream) return
     this.touch()
     upstream.transport.send(message as JSONRPCMessage).catch((error: unknown) => {
+      if (this.upstream !== upstream) return
       const alreadyReported =
         typeof error === 'object' && error !== null && this.reportedErrors.has(error)
       if (!alreadyReported) {
@@ -863,6 +969,7 @@ export class Instance {
   }
 
   private touch(): void {
+    if (this.disposed || this.upstream === null) return
     this.lastActive = Date.now()
     const { idleMs } = this.options
     if (idleMs === null || this.idleTimer) return
@@ -890,10 +997,11 @@ export class Instance {
     this.upstream = null
     this.startedAt = null
     const reason = line ? `The server exited: ${line}` : 'The server exited'
+    this.stopReason = reason
     this.options.status?.(reason)
     this.endAll(reason)
     this.options.log('info', `${this.options.serverName} exited${line ? `: ${line}` : ''}`)
-    if (this.links.size === 0) this.options.ended(this)
+    if (this.links.size === 0) this.notifyEnded()
   }
 
   private endAll(reason: string): void {
@@ -912,15 +1020,27 @@ export class Instance {
 
   /** Ends the connection; links stay, and the next request starts the server again. */
   async stop(why: 'idle' | 'closed' | 'removed'): Promise<void> {
+    this.generation++
+    const reason = why === 'idle' ? 'The server stopped after being idle' : 'The server stopped'
+    this.stopReason = reason
+    const shouldEnd = this.links.size === 0 || why === 'removed'
+    if (shouldEnd) this.disposed = true
+    const abort = this.startAbort
+    this.startAbort = null
+    this.starting = null
     const upstream = this.upstream
     this.upstream = null
     this.startedAt = null
-    this.endAll(why === 'idle' ? 'The server stopped after being idle' : 'The server stopped')
+    abort?.abort(reason)
     if (upstream) {
       if (why === 'idle') this.options.log('info', `${this.options.serverName} stopped while idle`)
-      await upstream.transport.close().catch(() => undefined)
+      void this.closeTransport(upstream.transport)
     }
-    if (this.links.size === 0 || why === 'removed') this.options.ended(this)
+    this.endAll(reason)
+    if (shouldEnd) this.notifyEnded()
+    const pending = [...this.pendingStarts, ...this.pendingCloses]
+    if (pending.length > 0) await Promise.allSettled(pending)
+    if (this.links.size === 0 || why === 'removed') this.notifyEnded()
   }
 }
 

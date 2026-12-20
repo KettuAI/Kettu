@@ -753,7 +753,11 @@ button.ks-row:is([data-tone='agent'], [data-tone='asks'], [data-tone='you']):hov
   vertical-align: top;
 }
 .ks-report__sentence {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ks-report__link {
   display: inline-flex;

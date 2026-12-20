@@ -3,6 +3,7 @@ import { harnessOf } from '@shared/agents'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  protocolsForModel,
   resolveProviderRoute,
   supportsModelProviders,
   type AgentProvidersConfig,
@@ -109,12 +110,13 @@ export function modelGroups(
       const available = provider.models.filter((m) => !m.missingUpstream)
       const enabled = available.filter((m) => m.enabled)
       const candidates = enabled.length > 0 ? enabled : available
-      const list =
+      const list = (
         candidates.length > 0
           ? candidates
           : binding.mainModel?.trim()
             ? [{ id: binding.mainModel.trim(), name: binding.mainModel.trim() }]
             : []
+      ).filter((m) => protocolsForModel(harnessId, m.id).length > 0)
       if (list.length === 0) continue
       const host = hostOfEndpoints(provider.endpoints)
       rawGroups.push({

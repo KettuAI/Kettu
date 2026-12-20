@@ -82,6 +82,25 @@ func TestGeminiUpstreamURLs(t *testing.T) {
 	if got, _ := upstreamInferenceURL("https://api.anthropic.com", "claude", "claude-sonnet-4", true); got != "https://api.anthropic.com/v1/messages" {
 		t.Fatalf("anthropic URL changed: %q", got)
 	}
+	// Fixed query parameters stay on the query string when service paths are appended.
+	if got, err := upstreamInferenceURL("https://example.org/proxy/v1?api-version=2025-01-01", "openai", "demo", true); err != nil || got != "https://example.org/proxy/v1/chat/completions?api-version=2025-01-01" {
+		t.Fatalf("chat URL with query: got %q (%v)", got, err)
+	}
+	if got, err := upstreamInferenceURL("https://example.org/proxy/v1/?api-version=2025-01-01", "openai-response", "demo", true); err != nil || got != "https://example.org/proxy/v1/responses?api-version=2025-01-01" {
+		t.Fatalf("responses URL with query: got %q (%v)", got, err)
+	}
+	if got, err := upstreamInferenceURL("https://example.org/proxy?api-version=2025-01-01", "claude", "claude-sonnet-4", true); err != nil || got != "https://example.org/proxy/v1/messages?api-version=2025-01-01" {
+		t.Fatalf("claude URL with query: got %q (%v)", got, err)
+	}
+	if got, err := upstreamInferenceURL("https://example.org/v1beta?api-version=2025-01-01", "gemini", "gemini-2.5-pro", true); err != nil || got != "https://example.org/v1beta/models/gemini-2.5-pro:streamGenerateContent?api-version=2025-01-01&alt=sse" {
+		t.Fatalf("gemini stream URL with query: got %q (%v)", got, err)
+	}
+	if got, ok := upstreamCountTokensURL("https://example.org/proxy?api-version=2025-01-01", "claude", "claude-sonnet-4"); !ok || got != "https://example.org/proxy/v1/messages/count_tokens?api-version=2025-01-01" {
+		t.Fatalf("count tokens URL with query: got %q, %v", got, ok)
+	}
+	if got := upstreamModelsURL("https://example.org/proxy/v1?api-version=2025-01-01", "openai"); got != "https://example.org/proxy/v1/models?api-version=2025-01-01" {
+		t.Fatalf("models URL with query: got %q", got)
+	}
 }
 
 func TestGeminiSessionTokenFromHeaderAndQuery(t *testing.T) {

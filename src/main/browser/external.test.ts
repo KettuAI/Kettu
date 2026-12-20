@@ -593,9 +593,11 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
       dialogOpened: (tabId, type, accepted) =>
         toolsRef.current!.dialogOpened(tabId, type, accepted),
-      userTakeOver: (sessionId) => toolsRef.current!.takeOver(sessionId),
-      userHandBack: (sessionId) => toolsRef.current!.handBack(sessionId),
-      userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
+      userTakeOver: (sessionId, tabId) => toolsRef.current!.takeOver(sessionId, tabId),
+      revertUserTakeOver: (sessionId, tabId) => toolsRef.current!.revertTakeOver(sessionId, tabId),
+      userHandBack: (sessionId, tabId) => toolsRef.current!.handBack(sessionId, tabId),
+      userAnswerAsk: (sessionId, outcome, tabId) =>
+        toolsRef.current!.answerAsk(sessionId, outcome, tabId),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
       log: vi.fn(),
@@ -2259,5 +2261,132 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     ).toBe(true)
     expect(tools.control('sAuthExt').kind).toBe('agent')
     expect(ext.attached.has(88)).toBe(true)
+  })
+
+  it('resyncs or clears stale direct-CDP overlays when hand-back, take-over, or done arrives out of sync (#7588)', async () => {
+    const { server, external, tools } = await setup({
+      browserSettings: { defaultEngine: 'autoconnect', idleDetach: 'manual' },
+    })
+
+    // 1. Navigate tab 1 -> 'agent', take-over -> 'you', normal hand-back -> 'agent'.
+    await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:5173/direct-7588' })
+    const tab1 = external.agentTab('s1')!
+    const tab1Session = [...server.sessions.entries()].find(([, tid]) => tid === tab1)![0]
+    expect(tools.control('s1').kind).toBe('agent')
+
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'take-over' }))
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+
+    const cmdsBeforeNormalHandBack = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('agent')
+      expect(
+        server.commands
+          .slice(cmdsBeforeNormalHandBack)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"agent"'),
+          ),
+      ).toBe(true)
+    })
+
+    // 2. State drift (already 'agent'): stale hand-back and done must resync overlay to 'agent'.
+    const cmdsBeforeAgentDrift = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeAgentDrift)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"agent"'),
+          ),
+      ).toBe(true)
+    })
+
+    const cmdsBeforeDoneDrift = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'done' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeDoneDrift)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"agent"'),
+          ),
+      ).toBe(true)
+    })
+
+    // 3. Stale hand-back on a non-agentTab of the same session clears only that tab without handing back s1.
+    await tools.call(2, 's1', 'browser_tabs', { action: 'new' })
+    await tools.call(3, 's1', 'browser_navigate', { url: 'http://localhost:5173/direct-tab2' })
+    const tab2 = external.agentTab('s1')!
+    const tab2Session = [...server.sessions.entries()].find(([, tid]) => tid === tab2)![0]
+    server.emitBinding(tab2Session, '__kettuExternalControl', JSON.stringify({ type: 'take-over' }))
+    await vi.waitFor(() => {
+      expect(tools.control('s1').kind).toBe('you')
+    })
+
+    const cmdsBeforeWrongTab = server.commands.length
+    server.emitBinding(tab1Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeWrongTab)
+          .some(
+            (c) =>
+              c.sessionId === tab1Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"idle"'),
+          ),
+      ).toBe(true)
+    })
+    expect(tools.control('s1').kind).toBe('you')
+
+    // 4. Turn ended -> 'idle' (tab stays attached under idleDetach: 'manual'):
+    //    even after cached isolated world is invalidated by navigation, stale hand-back and take-over clear to 'idle'.
+    tools.turnEnded('s1')
+    expect(tools.control('s1').kind).toBe('idle')
+    server.emitFrameNavigated(tab2Session, 'http://localhost:5173/direct-tab2-nav')
+    await new Promise((r) => setTimeout(r, 20))
+
+    const cmdsBeforeIdleHandBack = server.commands.length
+    server.emitBinding(tab2Session, '__kettuExternalControl', JSON.stringify({ type: 'hand-back' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeIdleHandBack)
+          .some(
+            (c) =>
+              c.sessionId === tab2Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"idle"'),
+          ),
+      ).toBe(true)
+    })
+
+    const cmdsBeforeIdleTakeOver = server.commands.length
+    server.emitBinding(tab2Session, '__kettuExternalControl', JSON.stringify({ type: 'take-over' }))
+    await vi.waitFor(() => {
+      expect(
+        server.commands
+          .slice(cmdsBeforeIdleTakeOver)
+          .some(
+            (c) =>
+              c.sessionId === tab2Session &&
+              c.method === 'Runtime.evaluate' &&
+              String(c.params.expression ?? '').includes('"kind":"idle"'),
+          ),
+      ).toBe(true)
+    })
   })
 })

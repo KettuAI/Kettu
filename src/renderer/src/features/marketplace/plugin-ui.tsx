@@ -2,7 +2,7 @@
 // installed one, its controls and page, and the "From <plugin>" mark on the skills, servers and
 // workflows it brought.
 
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -24,16 +24,18 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
-import { useCanPublishNow } from './published-hooks'
 import { homeShort } from './model'
 import {
   checkPluginUpdate,
@@ -66,14 +68,11 @@ import {
   type PluginItemRow,
   type PluginTag,
 } from './plugin-model'
+import { openPublishFolder } from './publish-flow'
 import { usePublishedStore } from './published-hooks'
 import { ExternalLink } from './parts'
 import { InstalledCheck, ItemRow } from './rows'
 import { kettuPluginSubject } from './tile-art'
-
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
-)
 
 function useTagLabel(): (tag: PluginTag) => string {
   const { t } = useTranslation('marketplace')
@@ -228,11 +227,10 @@ export function PluginControls({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
-  const [publishOpen, setPublishOpen] = useState(false)
   const title = pluginTitle(plugin.contents, currentLocale())
   const busy = useBusy(pluginBusy(plugin.id))
   const rollBackTo = plugin.previous?.version
@@ -246,24 +244,19 @@ export function PluginControls({
       )),
   )
   const handleCheckUpdates = () => {
-    if (plugin.source.kind === 'kettu' && cloudOff) {
+    if (plugin.source.kind === 'kettu' && catalogOff) {
       toast(t('updates.cloudOff'), undefined, { tone: 'warning' })
       return
     }
     void checkPluginUpdate(scope, plugin)
   }
   const handlePublishClick = () => {
-    if (!canPublish) {
-      toast(t('redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
-    setPublishOpen(true)
+    if (localPath) openPublishFolder({ path: localPath, draftId: null })
   }
   return (
     <>
       <PluginStateMark plugin={plugin} />
-      {localPath && !isWeb && (
+      {localPath && !isWeb && !cloudOff && (
         <Button
           size="sm"
           variant={isPublished ? 'secondary' : 'primary'}
@@ -334,15 +327,6 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      {publishOpen && localPath && (
-        <Suspense fallback={null}>
-          <PublishWizardDialog
-            open
-            initialChoice={{ path: localPath, draftId: null }}
-            onOpenChange={setPublishOpen}
-          />
-        </Suspense>
-      )}
     </>
   )
 }

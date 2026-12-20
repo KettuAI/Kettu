@@ -2,7 +2,7 @@
 // 覆盖 Ed25519 验签/拒签、SHA-256 与体积校验、双线路回退与仅 GitHub 约束、原子落盘与版本回滚。
 
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto'
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Writable } from 'node:stream'
@@ -764,5 +764,132 @@ describe('downloadToTempFile stream error handling and backpressure cleanup', ()
     expect(createdStream!.listenerCount('error')).toBe(0)
     expect(createdStream!.listenerCount('drain')).toBe(0)
     expect(createdStream!.listenerCount('close')).toBe(0)
+  })
+
+  it('aborts downloadToTempFile mid-stream, destroys write stream, and cancels reader', async () => {
+    const dir = await makeTempDir()
+    const tempPath = join(dir, 'abort-mid-stream.tmp')
+    const chunk = Buffer.from('first-chunk-bytes', 'utf8')
+    const controller = new AbortController()
+
+    let pullCount = 0
+    let readerCancelled = false
+    let firstChunkSent!: () => void
+    const firstChunkDelivered = new Promise<void>((resolve) => {
+      firstChunkSent = resolve
+    })
+
+    const body = new ReadableStream<Uint8Array>({
+      pull(streamController) {
+        pullCount += 1
+        if (pullCount === 1) {
+          streamController.enqueue(chunk)
+          return
+        }
+        firstChunkSent()
+        return new Promise<void>(() => {})
+      },
+      cancel() {
+        readerCancelled = true
+      },
+    })
+
+    let createdStream: Writable | null = null
+    const downloadPromise = downloadToTempFile(
+      {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => new ArrayBuffer(0),
+        text: async () => '',
+        body,
+      },
+      tempPath,
+      chunk.byteLength * 4,
+      'com.test.abort-stream',
+      undefined,
+      {
+        signal: controller.signal,
+        createWriteStream: () => {
+          const stream = new Writable({
+            write(_data, _encoding, callback) {
+              callback()
+            },
+          })
+          createdStream = stream
+          return stream
+        },
+      },
+    )
+
+    await firstChunkDelivered
+    controller.abort(Object.assign(new Error('cancelled by uninstall'), { name: 'AbortError' }))
+
+    await expect(downloadPromise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(createdStream).not.toBeNull()
+    expect(createdStream!.destroyed).toBe(true)
+    expect(readerCancelled).toBe(true)
+  })
+
+  it('installNativePluginBinary cleans up staging dir and never commits when aborted mid-fetch or before commit', async () => {
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho aborted\n', 'utf8')
+    const entry = makeEntry(bytes)
+
+    // Case 1: fetcher ignores signal and resolves after abort -> rejects immediately & cancels late body.
+    const c1 = new AbortController()
+    let resolveLateFetch!: (res: NativePluginFetchResponse) => void
+    const lateFetch = new Promise<NativePluginFetchResponse>((resolve) => {
+      resolveLateFetch = resolve
+    })
+    let lateBodyCancelled = false
+
+    const p1 = installNativePluginBinary(entry, {
+      baseDir,
+      route: { downloadSource: 'github', cloudEnabled: true },
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      signal: c1.signal,
+      fetcher: () => lateFetch,
+    })
+
+    c1.abort(Object.assign(new Error('plugin uninstalled'), { name: 'AbortError' }))
+    await expect(p1).rejects.toMatchObject({ name: 'AbortError' })
+
+    resolveLateFetch({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => Uint8Array.from(bytes).buffer,
+      text: async () => bytes.toString('utf8'),
+      body: new ReadableStream<Uint8Array>({
+        cancel() {
+          lateBodyCancelled = true
+        },
+      }),
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(lateBodyCancelled).toBe(true)
+    await expect(stat(pluginRootDir(baseDir, entry.id))).rejects.toThrow()
+    expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
+
+    // Case 2: signal aborts inside withCommitLock before atomic rename -> staging cleaned, no target created.
+    const c2 = new AbortController()
+    const p2 = installNativePluginBinary(entry, {
+      baseDir,
+      route: { downloadSource: 'github', cloudEnabled: true },
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      signal: c2.signal,
+      fetcher: async () => makeBinaryResponse(bytes, 200),
+      withCommitLock: async (commit) => {
+        c2.abort(Object.assign(new Error('uninstalled before commit'), { name: 'AbortError' }))
+        return commit()
+      },
+    })
+
+    await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(stat(pluginRootDir(baseDir, entry.id))).rejects.toThrow()
+    expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
   })
 })

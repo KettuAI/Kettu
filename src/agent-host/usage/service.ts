@@ -144,15 +144,19 @@ export function startUsageService(
     const results: ScanResult[] = []
     let cancelled = false
     try {
+      const ignoreCursors = new Set(request.ignoreCursors ?? [])
       for (const agentId of request.agents) {
         const reader = resolveReader(agentId)
         if (!reader) continue
+        const extraPaths = request.extraPaths?.[agentId]
+        const ignoreCursor = ignoreCursors.has(agentId)
         const context: ScanContext = {
           env: request.envs[agentId] ?? {},
           home: request.home,
           platform: request.platform,
           signal: controller.signal,
-          cursor: (id) => store.cursor(id),
+          ...(extraPaths && extraPaths.length > 0 ? { extraPaths } : {}),
+          cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
           commit: (rows, cursor) => {
             if (store.write(rows, cursor) > 0) changed.call()
           },
@@ -177,7 +181,7 @@ export function startUsageService(
           }
           const message = (error as Error)?.message ?? String(error)
           log('warn', `Reading ${agentId}'s logs failed: ${message}`)
-          results.push({ agentId, found: true, error: message })
+          results.push({ agentId, found: null, error: message })
         }
       }
     } finally {
@@ -266,6 +270,9 @@ export function startUsageService(
         return
       case 'sessionTurnUsage':
         answer(() => store.sessionTurnUsage(request.sessionId, request.turnEntryIds))
+        return
+      case 'subagentTurnUsage':
+        answer(() => store.subagentTurnUsage(request.agentId, request.acpSessionId))
         return
       case 'stats':
         answer(() => store.stats())

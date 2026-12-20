@@ -329,19 +329,21 @@ function DiscardDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const discard = dialog?.kind === 'discard' ? dialog : null
-  const paths = discard?.paths ?? []
-  const name = paths.length === 1 ? paths[0]!.slice(paths[0]!.lastIndexOf('/') + 1) : ''
+  const rawPaths = discard?.entries?.map((entry) => entry.path) ?? discard?.paths ?? []
+  const uniquePaths = [...new Set(rawPaths)]
+  const name =
+    uniquePaths.length === 1 ? uniquePaths[0]!.slice(uniquePaths[0]!.lastIndexOf('/') + 1) : ''
   return (
     <AlertDialog open={!!discard} onOpenChange={(open) => !open && onClose()}>
       <AlertDialogContent finalFocus={returnFocus} className="sm:max-w-sm">
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {paths.length === 1
+            {uniquePaths.length === 1
               ? t('dialog.discard.titleOne', { name })
-              : t('dialog.discard.title', { count: paths.length })}
+              : t('dialog.discard.title', { count: uniquePaths.length })}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {t('dialog.discard.description', { count: paths.length })}
+            {t('dialog.discard.description', { count: uniquePaths.length })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -351,7 +353,11 @@ function DiscardDialog({
             onClick={() => {
               if (!discard) return
               onClose()
-              void runStep(status.projectPath, { kind: 'discard', paths: discard.paths })
+              void runStep(status.projectPath, {
+                kind: 'discard',
+                ...(discard.paths ? { paths: discard.paths } : {}),
+                ...(discard.entries ? { entries: discard.entries } : {}),
+              })
             }}
           >
             {t('dialog.discard.action')}

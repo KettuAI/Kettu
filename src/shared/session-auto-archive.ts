@@ -1,4 +1,6 @@
 import type { SessionSummary } from './agent-host'
+import { botDeliveryWaits, isBotDeliveryPendingDecision, type BotDelivery } from './bot-delivery'
+import type { BotRequestSource, BotRequestStatus } from './bots'
 import { canArchiveSession, type ArchivableSession } from './session-archive'
 
 /** User settings governing whether agents or Bots may auto-archive finished sessions. */
@@ -90,10 +92,10 @@ export type FinishedCandidateSummary = ArchivableSession &
 export interface FinishedCandidateNode {
   summary: FinishedCandidateSummary
   children: readonly FinishedCandidateNode[]
-  subagents?: readonly Pick<
+  subagents?: readonly (Pick<
     SessionSummary,
     'status' | 'archivedAt' | 'permissionCount' | 'stillRunning'
-  >[]
+  > & { id?: string })[]
 }
 
 function isBusyOrWaitingSummary(
@@ -119,8 +121,12 @@ function isBusyOrWaitingSummary(
   return false
 }
 
-function hasActiveSubtree(node: FinishedCandidateNode): boolean {
+function hasActiveSubtree(node: FinishedCandidateNode, options?: FinishedArchiveOptions): boolean {
   if (isBusyOrWaitingSummary(node.summary)) return true
+  if (node.summary.origin === 'bot_work' && options?.isActiveBotWork?.(node.summary.id) === true) {
+    return true
+  }
+  if (options?.hasRunningWork?.(node.summary.id) === true) return true
   if (
     node.subagents?.some(
       (sub) =>
@@ -129,17 +135,38 @@ function hasActiveSubtree(node: FinishedCandidateNode): boolean {
           sub.status === 'starting' ||
           sub.status === 'awaiting_permission' ||
           (sub.permissionCount ?? 0) > 0 ||
-          sub.stillRunning != null),
+          sub.stillRunning != null ||
+          (sub.id !== undefined && options?.hasRunningWork?.(sub.id) === true)),
     )
   ) {
     return true
   }
-  return node.children.some((child) => hasActiveSubtree(child))
+  return node.children.some((child) => hasActiveSubtree(child, options))
 }
 
 export interface FinishedArchiveOptions {
   /** Returns true when a Bot work session still has an active linked BotRequest. */
   isActiveBotWork?: (sessionId: string) => boolean
+  /** Returns true when a session currently has a running terminal or other live work. */
+  hasRunningWork?: (sessionId: string) => boolean
+}
+
+/** Collects every session and subagent ID present in `nodes` (for narrow store selectors). */
+export function collectCandidateTreeIds(nodes: readonly FinishedCandidateNode[]): Set<string> {
+  const ids = new Set<string>()
+  const walk = (list: readonly FinishedCandidateNode[]) => {
+    for (const node of list) {
+      ids.add(node.summary.id)
+      if (node.subagents) {
+        for (const sub of node.subagents) {
+          if (sub.id !== undefined) ids.add(sub.id)
+        }
+      }
+      if (node.children.length > 0) walk(node.children)
+    }
+  }
+  walk(nodes)
+  return ids
 }
 
 /**
@@ -157,6 +184,7 @@ export function isFinishedArchivableSession(
   }
   if (summary.pinnedAt != null) return false
   if (isBusyOrWaitingSummary(summary)) return false
+  if (options?.hasRunningWork?.(summary.id) === true) return false
   return (
     summary.lastTurn != null ||
     summary.status === 'closed' ||
@@ -176,8 +204,70 @@ export function collectFinishedArchivableIds(
   const ids: string[] = []
   for (const node of nodes) {
     if (!isFinishedArchivableSession(node.summary, options)) continue
-    if (hasActiveSubtree(node)) continue
+    if (hasActiveSubtree(node, options)) continue
     ids.push(node.summary.id)
   }
   return ids
+}
+
+export interface BotWorkAutoArchiveInput {
+  /** Whether `general.autoArchiveFinishedBotWork` is turned on. */
+  enabled: boolean
+  /** Current BotRequest status; only normally finished (`delivered`) work auto-archives. */
+  status: BotRequestStatus
+  /** Request source kind (`routine` runs own `origin: 'routine'` sessions, not `bot_work`). */
+  sourceKind: BotRequestSource['kind']
+  /** Non-null when the request is already archived. */
+  archivedAt: number | null
+  /** Set when this attempt was superseded by a retry. */
+  supersededBy?: string
+  /** Underlying work session ID. */
+  sessionId: string | null
+  /** Whether this work ran in an isolated Git worktree. */
+  hasWorktree: boolean
+  /** Reported delivery metadata, if any. */
+  delivery?: BotDelivery
+  /** Whether an undelivered worktree has already been cleanly removed. */
+  worktreeCleaned: boolean
+  /** Whether completion reporting to the Bot chat is still pending or in flight. */
+  reportPending: boolean
+  /** Whether finish, rework, stop, cleanup, or auto-archive is currently in flight. */
+  lifecycleBusy: boolean
+  /** Whether child folder work or outgoing nested hand-offs are still open. */
+  hasOpenChildWork: boolean
+  /** Whether the underlying session (or any descendant) is active, held, waiting, pinned, detached, or gone. */
+  sessionBlocked: boolean
+}
+
+/**
+ * Evaluates whether the host should automatically archive a finished Bot work session when
+ * `general.autoArchiveFinishedBotWork` is enabled.
+ */
+export function shouldAutoArchiveFinishedBotWork(input: BotWorkAutoArchiveInput): boolean {
+  if (!input.enabled) return false
+  if (input.status !== 'delivered') return false
+  if (input.sourceKind === 'routine') return false
+  if (input.archivedAt !== null || input.supersededBy || !input.sessionId) return false
+  if (
+    input.reportPending ||
+    input.lifecycleBusy ||
+    input.hasOpenChildWork ||
+    input.sessionBlocked
+  ) {
+    return false
+  }
+  if (input.delivery) {
+    if (botDeliveryWaits(input.delivery) || isBotDeliveryPendingDecision(input.delivery)) {
+      return false
+    }
+    if (input.delivery.steps.some((step) => step.state === 'running')) {
+      return false
+    }
+    if (input.hasWorktree && input.delivery.cleanedAt === undefined) {
+      return false
+    }
+  } else if (input.hasWorktree && !input.worktreeCleaned) {
+    return false
+  }
+  return true
 }

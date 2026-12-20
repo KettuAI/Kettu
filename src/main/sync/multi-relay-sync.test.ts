@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  encodeSyncItemId,
   isOwnRelaySyncBackendId,
   OWN_RELAY_SYNC_BACKEND_ID,
   ownRelaySyncBackendId,
@@ -17,7 +18,13 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
-import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../remote-identity'
+import {
+  deleteAccessKeyFor,
+  loadAccessKeys,
+  OwnRelayAccessKeysStore,
+  setAccessKeyFor,
+  type IdentityCipher,
+} from '../remote-identity'
 import { SettingsStore } from '../settings'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
@@ -601,6 +608,327 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
     expect(settingsB.get().remote.ownRelays.map((r) => r.id)).toEqual(['office'])
     expect(await loadAccessKeys(dirB, NO_SYSTEM_ENCRYPTION)).toEqual({
       office: 'krk_office_concurrent_2222222222',
+    })
+  })
+
+  it('guards service:own-relay-key:* with secrets.ownRelay on decryption failure and recovers cleanly (#7538)', async () => {
+    const dirA = await makeTempDir('kettu-sync-own-unavailable-a-')
+    const dirB = await makeTempDir('kettu-sync-own-unavailable-b-')
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    const PREFIX = Buffer.from('ENC:')
+    let decryptLockedA = false
+    const makeCipher = (isLocked: () => boolean): IdentityCipher => ({
+      available: async () => true,
+      encrypt: async (text: string) => Buffer.concat([PREFIX, Buffer.from(text, 'utf8')]),
+      decrypt: async (buf: Buffer) => {
+        if (isLocked()) throw new Error('OS keychain/DPAPI decryption unavailable')
+        if (!buf.subarray(0, PREFIX.length).equals(PREFIX)) throw new Error('bad ciphertext')
+        return { result: buf.subarray(PREFIX.length).toString('utf8'), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    })
+    const cipherA = makeCipher(() => decryptLockedA)
+    const cipherB = makeCipher(() => false)
+
+    // Seed Device A with two encrypted self-hosted relay keys and an unrelated Cloudflare token.
+    await setAccessKeyFor(dirA, cipherA, 'home', 'krk_home_secret_1111111111111111')
+    await setAccessKeyFor(dirA, cipherA, 'lab', 'krk_lab_secret_22222222222222222')
+    let cfTokenA: string | null = 'cf-token-initial'
+    let cfTokenB: string | null = null
+
+    let revision = 0
+    const store = new Map<
+      string,
+      {
+        domain: ConfigSyncDomain
+        itemId: string
+        schemaVersion: number
+        vaultGeneration: number
+        etag: string
+        revision: number
+        updatedAt: number
+        deleted: boolean
+        ciphertext: Uint8Array
+        deviceId: string | null
+      }
+    >()
+    const backend: SyncStorageBackend = {
+      id: 'kettu-cloud',
+      status: async () => ({
+        enabled: true,
+        vaultGeneration: 1,
+        cursor: revision,
+        usedBytes: 0,
+        quotaBytes: 1024 * 1024,
+      }),
+      list: async (params) => {
+        const since = params?.since ?? 0
+        const items: SyncRemoteItemMeta[] = []
+        for (const item of store.values()) {
+          if (item.revision <= since) continue
+          if (params?.domain && item.domain !== params.domain) continue
+          if (!params?.includeDeleted && item.deleted) continue
+          items.push({
+            domain: item.domain,
+            itemId: item.itemId,
+            schemaVersion: item.schemaVersion,
+            etag: item.etag,
+            revision: item.revision,
+            updatedAt: item.updatedAt,
+            deleted: item.deleted,
+            sizeBytes: item.ciphertext.byteLength,
+            deviceId: item.deviceId,
+          })
+        }
+        items.sort((a, b) => a.revision - b.revision)
+        return { vaultGeneration: 1, nextCursor: revision, items }
+      },
+      get: async (domain, itemId): Promise<SyncRemoteGetResult> => {
+        const found = store.get(`${domain}\0${itemId}`)
+        if (!found) return null
+        if (found.deleted) {
+          return {
+            deleted: true,
+            revision: found.revision,
+            updatedAt: found.updatedAt,
+            etag: found.etag,
+          }
+        }
+        return {
+          deleted: false,
+          domain: found.domain,
+          itemId: found.itemId,
+          schemaVersion: found.schemaVersion,
+          vaultGeneration: found.vaultGeneration,
+          etag: found.etag,
+          revision: found.revision,
+          updatedAt: found.updatedAt,
+          ciphertext: new Uint8Array(found.ciphertext),
+          deviceId: found.deviceId,
+        }
+      },
+      put: async (params) => {
+        const key = `${params.domain}\0${params.itemId}`
+        const cur = store.get(key)
+        if (params.ifNoneMatch === '*' && cur && !cur.deleted) {
+          return { ok: false as const, reason: 'etag_mismatch' as const, currentEtag: cur.etag }
+        }
+        if (params.ifMatch && (!cur || cur.etag !== params.ifMatch)) {
+          return {
+            ok: false as const,
+            reason: 'etag_mismatch' as const,
+            currentEtag: cur?.etag ?? null,
+          }
+        }
+        revision += 1
+        const etag = `e-${revision}`
+        const updatedAt = Date.now()
+        store.set(key, {
+          domain: params.domain,
+          itemId: params.itemId,
+          schemaVersion: params.schemaVersion,
+          vaultGeneration: 1,
+          etag,
+          revision,
+          updatedAt,
+          deleted: false,
+          ciphertext: new Uint8Array(params.ciphertext),
+          deviceId: params.deviceId ?? null,
+        })
+        return { ok: true as const, etag, revision, updatedAt, vaultGeneration: 1, usedBytes: 0 }
+      },
+      delete: async (params) => {
+        const key = `${params.domain}\0${params.itemId}`
+        const cur = store.get(key)
+        if (!cur || cur.deleted) return { ok: false as const, reason: 'not_found' as const }
+        revision += 1
+        const updatedAt = Date.now()
+        store.set(key, { ...cur, deleted: true, revision, updatedAt, etag: `del-${revision}` })
+        return { ok: true as const, revision, updatedAt, vaultGeneration: 1, usedBytes: 0 }
+      },
+      reset: async () => {
+        store.clear()
+        revision = 0
+        return { vaultGeneration: 2, usedBytes: 0 }
+      },
+    }
+
+    const enabledDomains: ConfigSyncDomain[] = ['settings', 'hosts-network', 'secrets']
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+
+    let ownRelayStoreA = await OwnRelayAccessKeysStore.load(dirA, cipherA)
+    const ownRelayStoreB = await OwnRelayAccessKeysStore.load(dirB, cipherB)
+    let recoveredCountA = 0
+
+    const buildAdapterA = () =>
+      new DesktopLocalSyncAdapter({
+        userDataPath: dirA,
+        settings: settingsA,
+        ownRelayKeys: {
+          read: () =>
+            ownRelayStoreA.readForSync(() => {
+              recoveredCountA += 1
+            }),
+          set: async (id, key) => {
+            await ownRelayStoreA.set(id, key)
+          },
+          delete: async (id) => {
+            await ownRelayStoreA.delete(id)
+          },
+        },
+        cloudflareToken: {
+          read: async () => cfTokenA,
+          write: async (token) => {
+            cfTokenA = token
+          },
+        },
+      })
+    const adapterB = new DesktopLocalSyncAdapter({
+      userDataPath: dirB,
+      settings: settingsB,
+      ownRelayKeys: {
+        read: () => ownRelayStoreB.readForSync(),
+        set: async (id, key) => {
+          await ownRelayStoreB.set(id, key)
+        },
+        delete: async (id) => {
+          await ownRelayStoreB.delete(id)
+        },
+      },
+      cloudflareToken: {
+        read: async () => cfTokenB,
+        write: async (token) => {
+          cfTokenB = token
+        },
+      },
+    })
+
+    const managerA1 = new ConfigSyncManager({
+      accountId: 'acc-7538',
+      deviceId: 'dev-a',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: keyStoreA,
+      backend,
+      adapter: buildAdapterA(),
+      enabledDomains,
+      requireExecutableGate: false,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7538',
+      deviceId: 'dev-b',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: keyStoreB,
+      backend,
+      adapter: adapterB,
+      enabledDomains,
+      requireExecutableGate: false,
+    })
+
+    const { recoveryCode } = await managerA1.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Baseline sync: both devices converge on home + lab own-relay keys and cfToken.
+    expect((await managerA1.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(await loadAccessKeys(dirB, cipherB)).toEqual({
+      home: 'krk_home_secret_1111111111111111',
+      lab: 'krk_lab_secret_22222222222222222',
+    })
+    expect(cfTokenB).toBe('cf-token-initial')
+
+    // Simulate Device A restarting while OS keychain/DPAPI decryption is locked.
+    decryptLockedA = true
+    const startupErrors: unknown[] = []
+    ownRelayStoreA = await OwnRelayAccessKeysStore.load(dirA, cipherA, (err) => {
+      startupErrors.push(err)
+    })
+    expect(startupErrors).toHaveLength(1)
+    expect(ownRelayStoreA.isUnreadable()).toBe(true)
+    expect(ownRelayStoreA.current()).toEqual({})
+
+    const adapterA2 = buildAdapterA()
+    const localWhileLocked = await adapterA2.readLocalInput()
+    expect(localWhileLocked.unavailableScopes).toContain('secrets.ownRelay')
+    expect(localWhileLocked.secretsVault?.ownRelayKeys).toBeUndefined()
+
+    const managerA2 = new ConfigSyncManager({
+      accountId: 'acc-7538',
+      deviceId: 'dev-a',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: keyStoreA,
+      backend,
+      adapter: adapterA2,
+      enabledDomains,
+      requireExecutableGate: false,
+    })
+
+    // Modify unrelated domains on Device A (settings + cloudflareToken) while ownRelay is locked.
+    settingsA.update({ remote: { allowUserForwards: false } })
+    cfTokenA = 'cf-token-updated-while-locked'
+
+    const lockedSyncA = await managerA2.sync()
+    expect(lockedSyncA.status).toBe('ok')
+    expect(lockedSyncA.deleted).toBe(0)
+    expect(store.get(`secrets\0${encodeSyncItemId('service:own-relay-key:home')}`)?.deleted).toBe(
+      false,
+    )
+    expect(store.get(`secrets\0${encodeSyncItemId('service:own-relay-key:lab')}`)?.deleted).toBe(
+      false,
+    )
+
+    // Device B pulls unrelated updates normally and keeps all self-hosted relay keys intact.
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(settingsB.get().remote.allowUserForwards).toBe(false)
+    expect(cfTokenB).toBe('cf-token-updated-while-locked')
+    expect(await loadAccessKeys(dirB, cipherB)).toEqual({
+      home: 'krk_home_secret_1111111111111111',
+      lab: 'krk_lab_secret_22222222222222222',
+    })
+
+    // While Device A is still locked, Device B updates `lab` and adds `office`.
+    await ownRelayStoreB.set('lab', 'krk_lab_rotated_3333333333333333')
+    await ownRelayStoreB.set('office', 'krk_office_secret_44444444444444')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    // Device A syncs while still locked: defers remote own-relay updates without failing or deleting.
+    const deferredSyncA = await managerA2.sync()
+    expect(deferredSyncA.status).toBe('ok')
+    expect(deferredSyncA.deleted).toBe(0)
+    expect(ownRelayStoreA.isUnreadable()).toBe(true)
+
+    // Unlock OS keychain/DPAPI on Device A: next sync auto-recovers store and applies deferred updates.
+    decryptLockedA = false
+    const recoveredSyncA = await managerA2.sync()
+    expect(recoveredSyncA.status).toBe('ok')
+    expect(recoveredSyncA.deleted).toBe(0)
+    expect(ownRelayStoreA.isUnreadable()).toBe(false)
+    expect(recoveredCountA).toBe(1)
+    expect(await loadAccessKeys(dirA, cipherA)).toEqual({
+      home: 'krk_home_secret_1111111111111111',
+      lab: 'krk_lab_rotated_3333333333333333',
+      office: 'krk_office_secret_44444444444444',
+    })
+    expect(ownRelayStoreA.current()).toEqual({
+      home: 'krk_home_secret_1111111111111111',
+      lab: 'krk_lab_rotated_3333333333333333',
+      office: 'krk_office_secret_44444444444444',
+    })
+
+    // Normal deletion reconciliation still works once readable: deleting `home` removes it on Device B.
+    await ownRelayStoreA.delete('home')
+    const deleteSyncA = await managerA2.sync()
+    expect(deleteSyncA.status).toBe('ok')
+    expect(deleteSyncA.deleted).toBe(1)
+    expect(store.get(`secrets\0${encodeSyncItemId('service:own-relay-key:home')}`)?.deleted).toBe(
+      true,
+    )
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(await loadAccessKeys(dirB, cipherB)).toEqual({
+      lab: 'krk_lab_rotated_3333333333333333',
+      office: 'krk_office_secret_44444444444444',
     })
   })
 })

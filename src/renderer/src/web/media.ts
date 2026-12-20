@@ -7,13 +7,14 @@
 import type { BotWorkspaceFileContent, DeviceBotWorkspaceFileContent } from '@shared/bots'
 import type { DeviceFileContent, FileContent } from '@shared/files'
 import type { MediaGrant, MediaOpenResult } from '@shared/media'
-import type {
-  FileArchiveParams,
-  FileArchiveResult,
-  FileReadParams,
-  FileReadResult,
-  MediaReadParams,
-  MediaReadResult,
+import {
+  MAX_MEDIA_STREAMS,
+  type FileArchiveParams,
+  type FileArchiveResult,
+  type FileReadParams,
+  type FileReadResult,
+  type MediaReadParams,
+  type MediaReadResult,
 } from '@shared/remote/streams'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
 import type { HostLink } from '@shared/remote/link'
@@ -36,6 +37,81 @@ const WORKER_WAIT_MS = 3_000
 
 /** How long a save's frame stays; the download goes on without it once it has begun. */
 const SAVE_FRAME_MS = 60_000
+
+/**
+ * Concurrency cap on `media.read` RPCs per web `HostLink`, kept below `MAX_MEDIA_STREAMS`
+ * so multi-image views and viewer probes queue cleanly instead of triggering host `busy` errors.
+ */
+export const MAX_CONCURRENT_MEDIA_READS = Math.max(1, MAX_MEDIA_STREAMS - 4)
+
+interface MediaReadQueueState {
+  active: number
+  queue: Array<{ probe: boolean; wake: () => void }>
+}
+
+const mediaReadQueues = new WeakMap<HostLink, MediaReadQueueState>()
+
+function mediaReadQueueOf(link: HostLink): MediaReadQueueState {
+  let state = mediaReadQueues.get(link)
+  if (!state) {
+    state = { active: 0, queue: [] }
+    mediaReadQueues.set(link, state)
+  }
+  return state
+}
+
+async function requestMediaRead(
+  link: HostLink,
+  params: MediaReadParams,
+  signal?: AbortSignal,
+): Promise<ReadResult> {
+  if (signal?.aborted) throw new DOMException('The media read was aborted', 'AbortError')
+  const state = mediaReadQueueOf(link)
+  if (state.active < MAX_CONCURRENT_MEDIA_READS) {
+    state.active++
+  } else {
+    await new Promise<void>((resolve, reject) => {
+      const entry = {
+        probe: params.length === 0,
+        wake: () => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve()
+        },
+      }
+      const onAbort = () => {
+        const index = state.queue.indexOf(entry)
+        if (index >= 0) state.queue.splice(index, 1)
+        reject(new DOMException('The media read was aborted', 'AbortError'))
+      }
+      if (entry.probe) {
+        let at = state.queue.length
+        for (let i = 0; i < state.queue.length; i++) {
+          if (!state.queue[i]!.probe) {
+            at = i
+            break
+          }
+        }
+        state.queue.splice(at, 0, entry)
+      } else {
+        state.queue.push(entry)
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+  try {
+    if (signal?.aborted) throw new DOMException('The media read was aborted', 'AbortError')
+    return (await (signal
+      ? link.request('media.read', params, signal)
+      : link.request('media.read', params))) as ReadResult
+  } finally {
+    const next = state.queue.shift()
+    if (next) {
+      next.wake()
+    } else {
+      state.active = Math.max(0, state.active - 1)
+    }
+  }
+}
 
 const urls = new Map<string, number>()
 let totalBlobBytes = 0
@@ -150,11 +226,7 @@ async function readPart(
         bytes: read.bytes,
       }
     }
-    const read = (await link.request(
-      'media.read',
-      { ...known.params, offset, length },
-      signal,
-    )) as ReadResult
+    const read = await requestMediaRead(link, { ...known.params, offset, length }, signal)
     if (read.kind !== 'granted') return { kind: read.kind === 'not_found' ? 'not_found' : 'failed' }
     if (read.bytes.byteLength !== read.length) return { kind: 'failed' }
     known.size = read.media.size
@@ -226,7 +298,7 @@ function isCount(value: unknown): value is number {
 
 /** A grant as a window's would be, for a file on the host. */
 async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpenResult> {
-  const about = (await link.request('media.read', { ...params, length: 0 })) as ReadResult
+  const about = await requestMediaRead(link, { ...params, length: 0 })
   if (about.kind !== 'granted') return about
   const { media } = about
   const token = remember({ params, name: media.name, mimeType: media.mimeType, size: media.size })
@@ -248,7 +320,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   if (streamed) return { kind: 'granted', grant: shown }
   // Without a service worker, reuse a still-held Blob URL when the file's version is unchanged
   // so revalidation avoids re-downloading the whole file.
-  const blobKey = `${params.sessionId ?? ''}\0${params.projectPath}\0${params.path}`
+  const blobKey = `${params.sessionId ?? ''}\0${params.grantSessionId ?? ''}\0${params.projectPath}\0${params.path}`
   const cachedBlob = blobsByFile.get(blobKey)
   if (
     cachedBlob &&
@@ -261,7 +333,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
     keep(cachedBlob.url, cachedBlob.size)
     return { kind: 'granted', grant: { ...shown, url: cachedBlob.url } }
   }
-  const read = (await link.request('media.read', params)) as ReadResult
+  const read = await requestMediaRead(link, params)
   if (read.kind !== 'granted') return read
   if (read.media.size > MAX_MEDIA_BYTES) {
     return { kind: 'granted', grant: { ...shown, size: read.media.size, tooLarge: true } }
@@ -321,11 +393,15 @@ export function mediaRequest(
     })
   }
   if (method !== 'files.read') return null
-  const { projectPath } = params as { projectPath: string }
+  const { projectPath, sessionId } = params as { projectPath: string; sessionId?: string }
   return link.request(method, params).then(async (result) => {
     const content = result as DeviceFileContent
     if (content.kind !== 'media') return content
-    const opened = await grant(link, { projectPath, path: content.path })
+    const opened = await grant(link, {
+      projectPath,
+      path: content.path,
+      ...(sessionId ? { grantSessionId: sessionId } : {}),
+    })
     if (opened.kind !== 'granted') {
       return { kind: 'binary', path: content.path, size: content.media.size } satisfies FileContent
     }

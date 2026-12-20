@@ -13,6 +13,7 @@ import {
   mapAgyContextBreakdown,
   parseAgySkillsReply,
   readAgyContextBreakdown,
+  scanAgySkillsOnDisk,
   type FetchFn,
 } from './agy-context'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
@@ -878,5 +879,89 @@ describe('readAgyContextBreakdown', () => {
       db2.close()
     }
     expect(await readAgyContextBreakdown(ownRowId, home, DEFAULT_AGY_APP_DATA_DIR, 1000)).toBeNull()
+  })
+
+  it('scans agy skill directories including cwd/home .gemini/config/skills, .agent/skills, explicit geminiDir, and builtin skills', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-skills-'))
+    tempDirs.push(root)
+    const cwd = path.join(root, 'repo')
+    const home = path.join(root, 'home')
+    const geminiDir = path.join(root, 'custom-gemini')
+
+    const fixtures = [
+      { dir: path.join(cwd, '.agents', 'skills', 'cwd-agents'), name: 'cwd-agents' },
+      { dir: path.join(cwd, '.agent', 'skills', 'cwd-agent'), name: 'cwd-agent' },
+      { dir: path.join(cwd, '.gemini', 'skills', 'cwd-gemini'), name: 'cwd-gemini' },
+      {
+        dir: path.join(cwd, '.gemini', 'config', 'skills', 'cwd-gemini-config'),
+        name: 'cwd-gemini-config',
+      },
+      { dir: path.join(geminiDir, 'skills', 'custom-gemini-skill'), name: 'custom-gemini-skill' },
+      {
+        dir: path.join(geminiDir, 'config', 'skills', 'custom-gemini-config'),
+        name: 'custom-gemini-config',
+      },
+      { dir: path.join(home, '.agents', 'skills', 'home-agents'), name: 'home-agents' },
+      { dir: path.join(home, '.agent', 'skills', 'home-agent'), name: 'home-agent' },
+      { dir: path.join(home, '.gemini', 'skills', 'home-gemini'), name: 'home-gemini' },
+      {
+        dir: path.join(home, '.gemini', 'config', 'skills', 'home-gemini-config'),
+        name: 'home-gemini-config',
+      },
+      {
+        dir: path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'skills', 'builtin_dir'),
+        name: 'builtin-skill',
+      },
+    ]
+
+    for (const fixture of fixtures) {
+      await mkdir(fixture.dir, { recursive: true })
+      await writeFile(
+        path.join(fixture.dir, 'SKILL.md'),
+        `---\nname: ${fixture.name}\ndescription: Desc for ${fixture.name}\n---\nBody`,
+      )
+    }
+
+    // Missing frontmatter name falls back to directory name; hidden folders are skipped.
+    await mkdir(path.join(cwd, '.agents', 'skills', 'dir-fallback'), { recursive: true })
+    await writeFile(
+      path.join(cwd, '.agents', 'skills', 'dir-fallback', 'SKILL.md'),
+      '---\ndescription: No explicit name\n---\nBody',
+    )
+    await mkdir(path.join(cwd, '.agents', 'skills', '.ignored'), { recursive: true })
+    await writeFile(
+      path.join(cwd, '.agents', 'skills', '.ignored', 'SKILL.md'),
+      '---\nname: should-skip\ndescription: Hidden\n---\nBody',
+    )
+
+    const withoutGeminiDir = await scanAgySkillsOnDisk(cwd, home)
+    expect(withoutGeminiDir.map((entry) => entry.name)).toEqual([
+      'cwd-agents',
+      'dir-fallback',
+      'cwd-agent',
+      'cwd-gemini',
+      'cwd-gemini-config',
+      'home-agents',
+      'home-agent',
+      'home-gemini',
+      'home-gemini-config',
+      'builtin-skill',
+    ])
+
+    const withGeminiDir = await scanAgySkillsOnDisk(cwd, home, geminiDir)
+    expect(withGeminiDir.map((entry) => entry.name)).toEqual([
+      'cwd-agents',
+      'dir-fallback',
+      'cwd-agent',
+      'cwd-gemini',
+      'cwd-gemini-config',
+      'custom-gemini-skill',
+      'custom-gemini-config',
+      'home-agents',
+      'home-agent',
+      'home-gemini',
+      'home-gemini-config',
+      'builtin-skill',
+    ])
   })
 })

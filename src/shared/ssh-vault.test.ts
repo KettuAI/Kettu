@@ -4,6 +4,7 @@ import enSsh from './locales/en/ssh.json'
 import zhSettings from './locales/zh-CN/settings.json'
 import zhSsh from './locales/zh-CN/ssh.json'
 import {
+  buildSshRevokeLeaseParams,
   classifySshProbeError,
   detectHighRiskSshCommand,
   formatSshDialogError,
@@ -589,6 +590,14 @@ describe('ssh-vault shared helpers', () => {
     expect(collectKeys(enSettings.sshServers.quickCred)).toEqual(
       collectKeys(zhSettings.sshServers.quickCred),
     )
+    for (const key of [
+      'clearPassphraseAction',
+      'keepPassphraseAction',
+      'passphraseWillClearPlaceholder',
+    ] as const) {
+      expect(enSettings.sshServers.credentials[key]).toBeTruthy()
+      expect(zhSettings.sshServers.credentials[key]).toBeTruthy()
+    }
   })
 
   it('reuses saved quick-credential id on bind failure retries without creating duplicates', async () => {
@@ -619,6 +628,17 @@ describe('ssh-vault shared helpers', () => {
       isSameQuickSshCredentialInput(
         { name: 'k', authType: 'managed_key', privateKey: 'PEM', passphrase: 'pass' },
         { name: 'k', authType: 'managed_key', privateKey: 'PEM' },
+      ),
+    ).toBe(false)
+    expect(
+      isSameQuickSshCredentialInput(
+        {
+          name: 'k',
+          authType: 'key_file',
+          keyFilePath: '~/.ssh/id_ed25519',
+          clearPassphrase: true,
+        },
+        { name: 'k', authType: 'key_file', keyFilePath: '~/.ssh/id_ed25519' },
       ),
     ).toBe(false)
 
@@ -777,5 +797,12 @@ describe('ssh-vault shared helpers', () => {
     expect(recreateCred).toHaveBeenCalledTimes(1)
     expect(recreateCred).toHaveBeenCalledWith(passwordInput)
     expect(recreatedEvents.map((s) => s?.id ?? null)).toEqual([null, 'cred-recreated'])
+  })
+
+  it('builds ssh.revokeLease payloads with { all: true } for revoke-all and { leaseId } for one lease', () => {
+    expect(buildSshRevokeLeaseParams()).toEqual({ all: true })
+    expect(buildSshRevokeLeaseParams(undefined)).toEqual({ all: true })
+    expect(buildSshRevokeLeaseParams(null)).toEqual({ all: true })
+    expect(buildSshRevokeLeaseParams({ id: 'lease-42' })).toEqual({ leaseId: 'lease-42' })
   })
 })

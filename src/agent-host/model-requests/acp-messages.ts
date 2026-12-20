@@ -73,6 +73,7 @@ class LazyStoredMessage implements StoredMessage {
   raw: Rec | null
   serialized: string | null
   estimatedBytes: number
+  owner: SessionLog | null
 
   constructor(
     seq: number,
@@ -82,6 +83,7 @@ class LazyStoredMessage implements StoredMessage {
     raw: Rec | null,
     serialized: string | null,
     estimatedBytes: number,
+    owner: SessionLog | null,
   ) {
     this.seq = seq
     this.at = at
@@ -90,20 +92,28 @@ class LazyStoredMessage implements StoredMessage {
     this.raw = raw
     this.serialized = serialized
     this.estimatedBytes = estimatedBytes
+    this.owner = owner
   }
 
   get text(): string {
     if (this.serialized !== null) return this.serialized
     const raw = this.raw
     this.raw = null
+    let text: string
     if (!raw) {
-      this.serialized = '{}'
-      return this.serialized
+      text = '{}'
+    } else {
+      text = JSON.stringify(raw) ?? '{}'
+      if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(raw).value) ?? '{}'
     }
-    let text = JSON.stringify(raw)
-    if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(raw).value)
     this.serialized = text
-    this.estimatedBytes = text.length
+    const nextBytes = text.length
+    const owner = this.owner
+    this.owner = null
+    if (owner !== null) {
+      owner.bytes += nextBytes - this.estimatedBytes
+    }
+    this.estimatedBytes = nextBytes
     return text
   }
 }
@@ -146,12 +156,16 @@ export class AcpMessages {
     let serialized: string | null = null
     let byteLen = estimated
     if (estimated > MESSAGE_CHARS) {
-      let text = JSON.stringify(m)
-      if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(m).value)
+      let text = JSON.stringify(m) ?? '{}'
+      if (text.length > MESSAGE_CHARS) text = JSON.stringify(foldLongStrings(m).value) ?? '{}'
       serialized = text
       raw = null
       byteLen = text.length
     }
+    const key = `${agentId}\n${sessionId}`
+    const log = this.sessions.get(key) ?? { messages: [], head: 0, bytes: 0 }
+    this.sessions.delete(key)
+    this.sessions.set(key, log)
     const entry = new LazyStoredMessage(
       ++this.seq,
       this.now(),
@@ -160,11 +174,8 @@ export class AcpMessages {
       raw,
       serialized,
       byteLen,
+      serialized === null ? log : null,
     )
-    const key = `${agentId}\n${sessionId}`
-    const log = this.sessions.get(key) ?? { messages: [], head: 0, bytes: 0 }
-    this.sessions.delete(key)
-    this.sessions.set(key, log)
     log.messages.push(entry)
     log.bytes += byteLen
     while (
@@ -173,13 +184,27 @@ export class AcpMessages {
     ) {
       const dropped = log.messages[log.head]!
       log.messages[log.head++] = undefined
+      dropped.owner = null
       log.bytes -= dropped.estimatedBytes
     }
     if (log.head >= 256 && log.head * 2 >= log.messages.length) {
       log.messages = log.messages.slice(log.head)
       log.head = 0
     }
-    while (this.sessions.size > SESSIONS) this.sessions.delete(this.sessions.keys().next().value!)
+    while (this.sessions.size > SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value!
+      const oldestLog = this.sessions.get(oldestKey)
+      this.sessions.delete(oldestKey)
+      if (oldestLog) {
+        for (let i = oldestLog.head; i < oldestLog.messages.length; i++) {
+          const msg = oldestLog.messages[i]
+          if (msg) msg.owner = null
+        }
+        oldestLog.messages.length = 0
+        oldestLog.head = 0
+        oldestLog.bytes = 0
+      }
+    }
   }
 
   of(agentId: AgentId, sessionId: string): readonly StoredMessage[] {

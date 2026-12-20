@@ -1,7 +1,7 @@
 // Export a Bot before it is deleted or save a copy of one of its local workspace files:
 // main validates paths against the Bot's workspace boundary and saves where the user chooses.
 
-import { copyFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { app, type BrowserWindow, dialog } from 'electron'
 import { BOT_EXPORT_MAX_BYTES } from '@shared/bots'
@@ -9,6 +9,7 @@ import { safeName } from '@shared/file-name'
 import type { Platform } from '@shared/platform'
 import { BOT_ID_RE } from '../agent-host/bots/storage'
 import { isAbsolutePath, isInside } from '../agent-host/paths'
+import { copyExportFileAtomic, writeExportFileAtomic } from './export-write'
 import { t } from './i18n'
 
 const MAX_NAME_CHARS = 1000
@@ -83,7 +84,7 @@ export async function saveBotWorkspaceFile(
     ? await dialog.showSaveDialog(window, options)
     : await dialog.showSaveDialog(options)
   if (result.canceled || !result.filePath) return false
-  await copyFile(targetReal, result.filePath)
+  await copyExportFileAtomic(targetReal, result.filePath)
   return true
 }
 
@@ -112,6 +113,6 @@ export async function exportBotFile(
     ? await dialog.showSaveDialog(window, options)
     : await dialog.showSaveDialog(options)
   if (result.canceled || !result.filePath) return false
-  await writeFile(result.filePath, bytes)
+  await writeExportFileAtomic(result.filePath, bytes)
   return result.filePath
 }

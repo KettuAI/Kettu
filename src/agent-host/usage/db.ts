@@ -15,7 +15,7 @@ import type {
 } from '@shared/usage'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
-import { normalizeModel, PRICES, type FileCursor, type UsageRow } from './model'
+import { normalizeModel, priceFor, PRICES, type FileCursor, type UsageRow } from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
@@ -464,7 +464,7 @@ function upgradeToV8(db: DatabaseSync): void {
 }
 
 /** The price list the queries join, in a temporary table of this connection. */
-function fillPrices(db: DatabaseSync): void {
+function fillPrices(db: DatabaseSync): Set<string> {
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS prices (
     model TEXT PRIMARY KEY,
     input REAL NOT NULL,
@@ -474,9 +474,11 @@ function fillPrices(db: DatabaseSync): void {
     cache_write_1h REAL
   )`)
   const insert = db.prepare(`
-    INSERT OR REPLACE INTO prices (model, input, output, cache_read, cache_write, cache_write_1h)
+    INSERT OR REPLACE INTO temp.prices (model, input, output, cache_read, cache_write, cache_write_1h)
     VALUES (?, ?, ?, ?, ?, ?)`)
+  const known = new Set<string>()
   for (const [model, price] of Object.entries(PRICES.models)) {
+    known.add(model)
     insert.run(
       model,
       price.input,
@@ -486,6 +488,24 @@ function fillPrices(db: DatabaseSync): void {
       price.cacheWrite1h ?? null,
     )
   }
+  // Resolve stored variant model names (e.g. -medium, -high, -tiered-high, -preview) via priceFor.
+  const storedModels = db.prepare('SELECT DISTINCT model FROM buckets').all() as Row[]
+  for (const row of storedModels) {
+    const model = String(row.model)
+    if (!model || known.has(model)) continue
+    known.add(model)
+    const resolved = priceFor(model)
+    if (!resolved) continue
+    insert.run(
+      model,
+      resolved.input,
+      resolved.output,
+      resolved.cacheRead,
+      resolved.cacheWrite,
+      resolved.cacheWrite1h ?? null,
+    )
+  }
+  return known
 }
 
 // SQLite's primary result codes, the low byte of node:sqlite's `errcode`.
@@ -640,6 +660,9 @@ function prepareAll(db: DatabaseSync) {
       WHERE quarter = ? AND source = ? AND agent_id = ? AND model = ? AND project = ? AND reported = ?
         AND rows <= 0`,
     ),
+    putPrice: sql(`
+      INSERT OR REPLACE INTO temp.prices (model, input, output, cache_read, cache_write, cache_write_1h)
+      VALUES (?, ?, ?, ?, ?, ?)`),
     putCursor: sql(`
       INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -726,6 +749,7 @@ type Statements = ReturnType<typeof prepareAll>
 export class UsageDb {
   private db: DatabaseSync | null = null
   private sql: Statements | null = null
+  private knownModels = new Set<string>()
   private writesSinceReclaim = 0
   status: UsageDbStatus = 'ok'
 
@@ -776,7 +800,7 @@ export class UsageDb {
         this.reclaimDb(db)
       }
       db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
-      fillPrices(db)
+      this.knownModels = fillPrices(db)
       this.sql = prepareAll(db)
       this.db = db
     } catch (error) {
@@ -873,6 +897,21 @@ export class UsageDb {
     }
   }
 
+  private ensureModelPrice(sql: Statements, model: string): void {
+    if (!model || this.knownModels.has(model)) return
+    this.knownModels.add(model)
+    const resolved = priceFor(model)
+    if (!resolved) return
+    sql.putPrice.run(
+      model,
+      resolved.input,
+      resolved.output,
+      resolved.cacheRead,
+      resolved.cacheWrite,
+      resolved.cacheWrite1h ?? null,
+    )
+  }
+
   /**
    * Stores rows, adding each new one to its bucket and moving a grown one by the difference,
    * and the cursor they were read up to, in one transaction. Returns how many rows changed.
@@ -882,6 +921,7 @@ export class UsageDb {
       let changed = 0
       this.transaction(db, () => {
         for (const row of rows) {
+          this.ensureModelPrice(sql, row.model)
           const cost = rowCost(row.cost)
           const stored = sql.row.get(row.key)
           if (!stored) {
@@ -1192,6 +1232,33 @@ export class UsageDb {
       }
       return result
     }, {})
+  }
+
+  /**
+   * Returns aggregated Kettu-recorded usage for an Antigravity subagent stored under
+   * `ob-sub:<agentId>:<acpSessionId>:` keys, enabling cost estimation in `sessions.usages()`.
+   */
+  subagentTurnUsage(agentId: AgentId, acpSessionId: string): TurnUsage | null {
+    const norm = acpSessionId.trim().toLowerCase()
+    if (!agentId || !norm) return null
+    return this.guard((sql) => {
+      const from = `ob-sub:${agentId}:${norm}:`
+      const to = `ob-sub:${agentId}:${norm};`
+      const rows = sql.sessionKettuRows.all(from, to)
+      if (rows.length === 0) return null
+      return buildTurnUsage(
+        rows.map((row) => ({
+          model: String(row.model),
+          input: num(row.input),
+          output: num(row.output),
+          reasoning: row.reasoning === null ? null : num(row.reasoning),
+          cacheRead: num(row.cache_read),
+          cacheWrite: num(row.cache_write),
+          cacheWrite1h: num(row.cache_write_1h),
+          cost: row.cost === null || row.cost === undefined ? null : num(row.cost),
+        })),
+      )
+    }, null)
   }
 
   /** Forgets an agent's imported rows and cursors, so the next scan reads its logs afresh. */

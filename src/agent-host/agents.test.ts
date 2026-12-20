@@ -29,6 +29,7 @@ import { CODEBUDDY } from './agents/codebuddy'
 import { CODEX } from './agents/codex'
 import { CURSOR } from './agents/cursor'
 import { DEVIN } from './agents/devin'
+import { GEMINI } from './agents/gemini'
 import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
@@ -51,6 +52,7 @@ import { Diagnostics } from './diagnostics'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
+import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
 import { tempFolder } from './testing/temp'
 
 /** 构造测试用 HostSettings，按需覆盖 agents 配置或禁用列表。 */
@@ -1806,7 +1808,7 @@ describe('AgentManager poisoned Antigravity process recycling (#5190)', () => {
         },
       },
       drivers: {
-        acp: {
+        'acp-providers': {
           kind: 'process',
           connect: () =>
             ({
@@ -3148,6 +3150,60 @@ describe('Withdrawn Agoragentic retirement (#6055)', () => {
   })
 })
 
+describe('Harn retirement from active catalog (#7461)', () => {
+  it('removes harn from buildCatalog and bundled harness versions while ignoring persisted config and cache', async () => {
+    const catalog = buildCatalog(null)
+    expect(catalog.some((def) => def.id === 'harn')).toBe(false)
+    expect(
+      catalog.some((def) => def.launch.kind === 'binary' && def.launch.command === 'harn'),
+    ).toBe(false)
+    expect(BUNDLED.registry.has('harn')).toBe(false)
+
+    const { agents } = await createManager({
+      catalog: [OPENCODE],
+      settings: () =>
+        makeSettings({
+          agents: {
+            opencode: { enabled: true },
+            harn: { enabled: true, binaryPath: '/usr/local/bin/harn' },
+          },
+        }),
+      detect: async () => availableBinaryDetection('/usr/local/bin/opencode'),
+    })
+    try {
+      expect(agents.has('harn')).toBe(false)
+      expect((await agents.list()).some((status) => status.id === 'harn')).toBe(false)
+      await expect(agents.check('harn')).rejects.toThrow()
+      await expect(agents.install('harn')).rejects.toThrow()
+      expect(() =>
+        agents.restore({
+          version: 1,
+          agents: {
+            harn: {
+              account: null,
+              limits: [],
+            },
+          },
+        }),
+      ).not.toThrow()
+      expect(() =>
+        agents.restoreUpdates({
+          version: 1,
+          agents: {
+            harn: {
+              latest: null,
+              checkedAt: null,
+              attemptedAt: null,
+            },
+          },
+        }),
+      ).not.toThrow()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
 describe('OpenCode usage cold-start preservation and error retry recovery (#6054)', () => {
   it('preserves persisted limits on cold-start usage error and retries immediately without 60s cooldown', async () => {
     const root = await tempFolder('kettu-opencode-usage-')
@@ -3726,7 +3782,7 @@ describe('Pre-init Claude Code terminal authMethods fallback (#6100)', () => {
         }),
       },
       drivers: {
-        acp: {
+        'acp-providers': {
           kind: 'process' as const,
           connect: () =>
             ({
@@ -5156,6 +5212,21 @@ describe('agentError quota/rate-limit downgrade (#6675)', () => {
       new AgentRequestError('auth_required', 'Failed to authenticate. API Error: 401'),
     )
     expect(genuineAuth.code).toBe('auth_required')
+
+    const contentRestricted = agentError(
+      new AgentRequestError('auth_required', 'HTTP 403 Forbidden', undefined, {
+        error: { code: 'content_policy_violation', message: 'Request blocked by content policy' },
+      }),
+    )
+    expect(contentRestricted.code).toBe('agent_error')
+
+    const concurrencyLimited = agentError(
+      new AgentRequestError(
+        'auth_required',
+        'HTTP 403: Too many concurrent requests for this API key (limit: 2)',
+      ),
+    )
+    expect(concurrencyLimited.code).toBe('agent_error')
   })
 })
 
@@ -6002,6 +6073,393 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
         args: ['upgrade', '--cask', 'claude-code@latest'],
       })
     } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('recycles a closed runtime connection in ensureReady instead of returning a dead CodexConnection (#7734)', async () => {
+    const dir = await tempFolder('kettu-codex-reconnect-')
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let launches = 0
+    const connections: Array<{ isClosed: boolean; closeCalls: number; id: number }> = []
+
+    const agents = new AgentManager({
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.1.85',
+      catalog: [CODEX],
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: { USERPROFILE: dir, HOME: dir },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: '24.22.0',
+          npmPath: null,
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      detect: async () => availableBinaryDetection('C:\\codex\\codex.exe', ['app-server']),
+      launcher: {
+        launch: () => {
+          launches++
+          let resolveExit!: (info: ExitInfo) => void
+          let hasExited = false
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          return {
+            pid: 4000 + launches,
+            startedAt: Date.now(),
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            exited,
+            get hasExited() {
+              return hasExited
+            },
+            stop: async () => {
+              hasExited = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              hasExited = true
+              resolveExit({ code: null, signal: 'SIGKILL' })
+            },
+          } as unknown as SpawnedAgent
+        },
+      },
+      drivers: {
+        'codex-app-server': {
+          kind: 'process',
+          connect: () => {
+            const state = { isClosed: false, closeCalls: 0, id: launches }
+            connections.push(state)
+            let resolveClosed!: () => void
+            const closed = new Promise<void>((resolve) => {
+              resolveClosed = resolve
+            })
+            return {
+              closed,
+              get isClosed() {
+                return state.isClosed
+              },
+              initialize: async () => ({
+                name: 'Codex',
+                version: '0.175.0',
+                capabilities: {
+                  loadSession: true,
+                  listSessions: true,
+                  resumeSession: true,
+                  closeSession: true,
+                  deleteSession: true,
+                  forkSession: true,
+                  forkAtMessage: true,
+                  ownTitles: null,
+                  logout: false,
+                  authStatus: true,
+                  steering: true,
+                  mcpHttp: true,
+                  mcpSse: false,
+                  mcpStdio: true,
+                  prompt: { image: true, audio: false, embeddedContext: true },
+                },
+                authMethods: [],
+                raw: {},
+              }),
+              authenticate: async () => {},
+              readAuthStatus: async () => {},
+              request: async <T>(method: string): Promise<T> => {
+                if (state.isClosed) {
+                  throw new AgentRequestError('closed', 'The agent connection closed')
+                }
+                if (method === 'config/read') {
+                  return { config: { model_auto_compact_token_limit: 96000 } } as T
+                }
+                return {} as T
+              },
+              newSession: async () => ({ sessionId: `t-${state.id}`, config: [] }),
+              loadSession: async () => ({ config: [] }),
+              listSessions: async () => ({ sessions: [], nextCursor: null }),
+              prompt: async () => ({ stopReason: 'end_turn', tokens: null, models: [] }),
+              cancel: async () => {},
+              setConfigOption: async () => [],
+              closeSession: async () => {},
+              removeHidden: async () => {},
+              register: () => () => {},
+              close: () => {
+                state.closeCalls++
+                if (!state.isClosed) {
+                  state.isClosed = true
+                  resolveClosed()
+                }
+              },
+            } as unknown as AgentConnection
+          },
+        },
+      },
+      settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
+      reportsDir: path.join(dir, 'reports'),
+      adaptersDir: dir,
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      const first = await agents.ensureReady('codex')
+      expect(launches).toBe(1)
+      expect(first.connection.isClosed).toBe(false)
+
+      // Connection closes before the child process emits exit: ensureReady must recycle it.
+      first.connection.close()
+      expect(first.connection.isClosed).toBe(true)
+
+      const second = await agents.ensureReady('codex')
+      expect(launches).toBe(2)
+      expect(second.connection).not.toBe(first.connection)
+      expect(second.connection.isClosed).toBe(false)
+
+      const autoCompact = await agents.autoCompact('codex', undefined, async () => {
+        const runtime = await agents.ensureReady('codex')
+        return runtime.connection.request!.bind(runtime.connection)
+      })
+      expect(autoCompact.all).toBe(96000)
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', () => {
+  function makeWinNvmFs(
+    files: Record<string, string>,
+    realpaths: Record<string, string> = {},
+  ): WindowsNvmProxyFs {
+    const keyOf = (file: string): string => {
+      const normalized = path.win32.normalize(file).toLowerCase()
+      return /^[a-z]:\\$/.test(normalized) ? normalized : normalized.replace(/\\+$/, '')
+    }
+    const fileMap = new Map<string, string>()
+    const dirSet = new Set<string>()
+    const children = new Map<string, Map<string, string>>()
+    const realMap = new Map<string, string>()
+
+    const registerDir = (dir: string): void => {
+      let current = path.win32.normalize(dir)
+      while (current) {
+        const key = keyOf(current)
+        dirSet.add(key)
+        const parent = path.win32.dirname(current)
+        if (!parent || keyOf(parent) === key) break
+        const parentKey = keyOf(parent)
+        const base = path.win32.basename(current)
+        let map = children.get(parentKey)
+        if (!map) {
+          map = new Map()
+          children.set(parentKey, map)
+        }
+        map.set(base.toLowerCase(), base)
+        current = parent
+      }
+    }
+
+    for (const [filePath, content] of Object.entries(files)) {
+      const normalized = path.win32.normalize(filePath)
+      fileMap.set(keyOf(normalized), content)
+      const dir = path.win32.dirname(normalized)
+      registerDir(dir)
+      const dirKey = keyOf(dir)
+      const base = path.win32.basename(normalized)
+      let map = children.get(dirKey)
+      if (!map) {
+        map = new Map()
+        children.set(dirKey, map)
+      }
+      map.set(base.toLowerCase(), base)
+    }
+    for (const [from, to] of Object.entries(realpaths)) {
+      realMap.set(keyOf(from), path.win32.normalize(to))
+    }
+
+    return {
+      isDir: async (dir) => dirSet.has(keyOf(dir)),
+      isFile: async (file) => fileMap.has(keyOf(file)),
+      readDir: async (dir) => [...(children.get(keyOf(dir))?.values() ?? [])],
+      readText: async (file, limit = 64 * 1024) => {
+        const text = fileMap.get(keyOf(file))
+        return text !== undefined && Buffer.byteLength(text, 'utf8') <= limit ? text : null
+      },
+      realpath: async (file) => {
+        const normalized = path.win32.normalize(file)
+        const exact = realMap.get(keyOf(normalized))
+        if (exact) return exact
+        for (const [fromKey, target] of realMap) {
+          if (keyOf(normalized).startsWith(`${fromKey}\\`)) {
+            return path.win32.join(target, normalized.slice(fromKey.length + 1))
+          }
+        }
+        return normalized
+      },
+    }
+  }
+
+  it('detects npm global installs behind NVM 2.0 .nodejs proxies for OpenCode and Gemini and surfaces the update plan', async () => {
+    const root = await tempFolder('kettu-win-nvm2-proxy-')
+    const home = 'C:\\Users\\alice'
+    const localAppData = `${home}\\AppData\\Local`
+    const nvmRoot = `${localAppData}\\Author Software\\nvm`
+    const v24 = `${nvmRoot}\\installs\\v24.22.2`
+    const openCodeProxy = `${nvmRoot}\\.nodejs\\opencode.exe`
+    const geminiProxy = `${nvmRoot}\\.nodejs\\gemini.exe`
+    const nodeProxy = `${nvmRoot}\\.nodejs\\node.exe`
+    const npmProxy = `${nvmRoot}\\.nodejs\\npm.exe`
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    let openCodeVersion = '2.6.4'
+    const runs: Array<{ program: string; args: string[] }> = []
+
+    const nvmFs = makeWinNvmFs(
+      {
+        [`${nvmRoot}\\proxy.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\node.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\npm.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\opencode.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\gemini.exe`]: 'MZ',
+        [`${v24}\\node.exe`]: 'MZ',
+        [`${v24}\\opencode.cmd`]:
+          '@ECHO off\r\nSET dp0=%~dp0\r\n"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe" %*\r\n',
+        [`${v24}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`]: 'MZ',
+        [`${v24}\\gemini.cmd`]:
+          '@ECHO off\r\nSET dp0=%~dp0\r\n"%dp0%\\node.exe" "%dp0%\\node_modules\\@google\\gemini-cli\\dist\\index.js" %*\r\n',
+        [`${v24}\\node_modules\\@google\\gemini-cli\\dist\\index.js`]: 'console.log(1)\n',
+      },
+      {
+        [`${nvmRoot}\\.nodejs`]: `${nvmRoot}\\.shim`,
+      },
+    )
+
+    const nodeRuntime = { command: nodeProxy, env: {} }
+    const env = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime,
+      baseEnv: {
+        PATH: `${nvmRoot}\\.nodejs`,
+        USERPROFILE: home,
+        LOCALAPPDATA: localAppData,
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({
+        nodeVersion: 'v24.22.2',
+        npmPath: npmProxy,
+        nodePath: nodeProxy,
+      }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [OPENCODE, GEMINI],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      settings: () =>
+        makeSettings({
+          agents: {
+            opencode: { enabled: true },
+            gemini: { enabled: true },
+          },
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      windowsNvmProxy: {
+        fs: nvmFs,
+        readRegistry: async () => null,
+      },
+      detect: async (def) => {
+        if (def.id === 'opencode') {
+          return {
+            ...availableBinaryDetection(openCodeProxy),
+            cli: { path: openCodeProxy, version: openCodeVersion, variable: null, problem: null },
+          }
+        }
+        return {
+          ...availableBinaryDetection(geminiProxy, ['--acp']),
+          cli: { path: geminiProxy, version: '0.1.0', variable: null, problem: null },
+        }
+      },
+      fetchLatest: async ({ package: pkg }) => ({
+        adapterVersion: pkg === '@opencode/cli' ? '2.6.5' : '0.2.0',
+        cliVersion: null,
+      }),
+      runProgram: async (run) => {
+        runs.push({ program: run.program, args: [...run.args] })
+        openCodeVersion = '2.6.5'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: 'updated\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('opencode').cli?.method).toBe('npm')
+      expect(agents.status('gemini').cli?.method).toBe('npm')
+
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('opencode').cli?.update).toEqual({
+          version: '2.6.5',
+          command: `npm install -g --prefix '${v24}' '@opencode/cli@latest'`,
+        })
+        expect(agents.status('gemini').cli?.update).toEqual({
+          version: '0.2.0',
+          command: `npm install -g --prefix '${v24}' '@google/gemini-cli@latest'`,
+        })
+      })
+
+      await agents.updateCli('opencode')
+      expect(runs).toHaveLength(1)
+      expect(runs[0]?.program).toBe(npmProxy)
+      expect(runs[0]?.args.slice(0, 5)).toEqual([
+        'install',
+        '-g',
+        '--prefix',
+        v24,
+        '@opencode/cli@latest',
+      ])
+      expect(agents.status('opencode').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
       await agents.stopAll()
     }
   })

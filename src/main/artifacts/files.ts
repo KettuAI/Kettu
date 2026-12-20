@@ -1,7 +1,8 @@
 // What the user does with an artifact's files: open them in the browser, export them, or import a
 // file or folder.
 
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -23,6 +24,7 @@ import {
 } from '@shared/artifacts'
 import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
 import { safeName } from '@shared/file-name'
+import { copyExportFileAtomic, writeExportFileAtomic } from '../export-write'
 import { t } from '../i18n'
 import { canvasExportOf, writeArtifactFolder } from './overview'
 import { isInside, isStored } from './protocol'
@@ -41,6 +43,25 @@ export function parseVersion(id: unknown, version: unknown): { id: string; versi
   if (typeof id !== 'string' || !parseArtifactRef(id)) throw new Error('Not an artifact id')
   if (!Number.isSafeInteger(version) || (version as number) < 1) throw new Error('Not a version')
   return { id, version: version as number }
+}
+
+/**
+ * Safe file or folder base name under `tempDir` for an exported copy of a version. Local artifacts
+ * keep `<id>-v<version>`; remote refs (`<hostId>:art_<ulid>`) carry a literal colon that Windows
+ * rejects for folders and treats as an NTFS Alternate Data Stream for files, so remote copies use a
+ * deterministic SHA-256 name that isolates hosts even when they share an artifact id.
+ */
+export function copyOutName(id: string, version: number): string {
+  const parsed = parseArtifactRef(id)
+  if (parsed?.hostId) {
+    const digest = createHash('sha256')
+      .update(`${parsed.hostId}\0${parsed.id}\0${version}`, 'utf8')
+      .digest('hex')
+      .slice(0, 32)
+    return `remote-${digest}-v${version}`
+  }
+  const base = parsed ? parsed.id : safeName(id, 'artifact')
+  return `${base}-v${version}`
 }
 
 /**
@@ -116,14 +137,20 @@ export class ArtifactFiles {
   private async copyOut(id: unknown, version: unknown): Promise<string> {
     const found = await this.find(id, version)
     await mkdir(this.tempDir, { recursive: true, mode: 0o700 })
-    const name = `${found.id}-v${found.version}`
+    const name = copyOutName(found.id, found.version)
     const canvasExport = await canvasExportOf(found.files, found.title)
     let page: string
     if (found.files.length === 1 && !canvasExport) {
       page = path.join(this.tempDir, `${name}.html`)
+      if (!isInside(this.tempDir, page)) {
+        throw new Error(`Refused a path outside the temporary folder: ${name}`)
+      }
       await copyFile(found.files[0]!.file, page)
     } else {
       const folder = path.join(this.tempDir, name)
+      if (!isInside(this.tempDir, folder)) {
+        throw new Error(`Refused a path outside the temporary folder: ${name}`)
+      }
       await rm(folder, { recursive: true, force: true })
       await copyInto(folder, found.files, canvasExport)
       page = path.join(folder, ARTIFACT_ENTRY)
@@ -157,7 +184,7 @@ export class ArtifactFiles {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return false
-    if (single) await copyFile(found.files[0]!.file, result.filePath)
+    if (single) await copyExportFileAtomic(found.files[0]!.file, result.filePath)
     else {
       await copyInto(result.filePath, found.files, canvasExport)
     }
@@ -204,13 +231,13 @@ export class ArtifactFiles {
     if (result.canceled || !result.filePath) return false
     const files = await make(wanted, type, format)
     if (!folder) {
-      await writeFile(result.filePath, files[0]!.bytes)
+      await writeExportFileAtomic(result.filePath, files[0]!.bytes)
       return result.filePath
     }
     const targets = placed(result.filePath, files)
     for (const [i, file] of files.entries()) {
       await mkdir(path.dirname(targets[i]!), { recursive: true })
-      await writeFile(targets[i]!, file.bytes)
+      await writeExportFileAtomic(targets[i]!, file.bytes)
     }
     return result.filePath
   }

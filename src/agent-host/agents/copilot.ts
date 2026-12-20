@@ -5,6 +5,7 @@ export const COPILOT: AgentDefinition = {
   name: 'GitHub Copilot',
   registryId: 'github-copilot-cli',
   reportsAccount: true,
+  protocol: 'acp-providers',
   launch: { kind: 'package', package: '@github/copilot', command: 'copilot', args: ['--acp'] },
   requiresNode: '>=22',
   install: {

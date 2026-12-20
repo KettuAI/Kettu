@@ -17,11 +17,14 @@ import {
 import { sendEvent } from './events'
 import { t } from './i18n'
 import { createLogger } from './log'
+import type { BusyQueryResult } from './utility-host-core'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'
 
 const log = createLogger('quit')
 
 const BUSY_TIMEOUT_MS = 2000
+// Capturing interrupted sessions right before stopping hosts can run under heavy CPU/IO load.
+const UPDATE_RESUME_TIMEOUT_MS = 5000
 // If installing an update does not quit the app, quit anyway: the hosts are already stopped.
 const INSTALL_FALLBACK_MS = 10_000
 
@@ -36,6 +39,10 @@ export interface QuitDeps {
   settings(): SettingsFile
   busySessions(timeoutMs: number): Promise<BusySession[]>
   busyTerminals(timeoutMs: number): Promise<BusyTerminal[]>
+  /** Tri-state busy session query distinguishing confirmed idle from timeouts. */
+  queryBusySessions?(timeoutMs: number): Promise<BusyQueryResult<BusySession>>
+  /** Tri-state busy terminal query distinguishing confirmed idle from timeouts. */
+  queryBusyTerminals?(timeoutMs: number): Promise<BusyQueryResult<BusyTerminal>>
   /** Stops both hosts and flushes every pending write. */
   shutDown(): Promise<void>
   /** Captures running user sessions right before stopping hosts for an immediate update restart. */
@@ -91,6 +98,8 @@ interface AskResolution {
   answer: QuitAnswer
   by: 'local' | 'remote' | 'host'
   cancelCode?: UpdateOutcomeCode
+  /** Clears an expired/idle confirmation silently back to `ready` without emitting `cancelled`. */
+  silent?: boolean
 }
 
 interface PendingAnswer {
@@ -115,6 +124,7 @@ interface QueuedQuitRequest {
  */
 export class QuitFlow {
   private phase: Phase = 'idle'
+  private runSeq = 0
   private committed = false
   private nextId = 1
   private pending: PendingAnswer | null = null
@@ -160,6 +170,45 @@ export class QuitFlow {
     return { sessions, terminals }
   }
 
+  /**
+   * Live busy summary for re-evaluating an active `awaiting_confirmation` prompt.
+   * Returns `null` when a host busy query times out or fails so callers never treat unknown as idle.
+   */
+  async confirmationBusySummary(timeoutMs = BUSY_TIMEOUT_MS): Promise<UpdateBusySummary | null> {
+    try {
+      let sessions: BusySession[]
+      let terminals: BusyTerminal[]
+      if (this.deps.queryBusySessions && this.deps.queryBusyTerminals) {
+        const [sessRes, termRes] = await Promise.all([
+          this.deps.queryBusySessions(timeoutMs),
+          this.deps.queryBusyTerminals(timeoutMs),
+        ])
+        if (!sessRes.ok || !termRes.ok) return null
+        sessions = sessRes.items
+        terminals = termRes.items
+      } else {
+        ;[sessions, terminals] = await Promise.all([
+          this.deps.busySessions(timeoutMs),
+          this.deps.busyTerminals(timeoutMs),
+        ])
+      }
+      const waitableSessions = sessions.filter(restartWaitsFor).length
+      const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
+      const terminalDetails = summarizeBusyTerminalDetails(terminals)
+      const unsavedFiles = this.unsavedFiles().length + this.unsavedGuardCount()
+      return {
+        sessions: sessions.length,
+        waitableSessions,
+        terminals: terminals.length,
+        ...(backgroundTerminals > 0 ? { backgroundTerminals } : {}),
+        ...(terminalDetails.length > 0 ? { terminalDetails } : {}),
+        unsavedFiles,
+      }
+    } catch {
+      return null
+    }
+  }
+
   /** Quits and starts Kettu again with `relaunch`'s arguments, asking first as quitting does. */
   restart(relaunch: () => Electron.RelaunchOptions, confirmed = false): boolean {
     if (this.phase !== 'idle' && (!this.askingClose || this.queuedAfterClose !== null)) {
@@ -195,9 +244,11 @@ export class QuitFlow {
     }
     void this.run(reason, confirmed, resumeAfterUpdate, options).catch(async (error: unknown) => {
       log.error('Quit failed; quitting anyway', error)
-      this.committed = true
-      this.deps.onBeforeHideWindows?.()
-      this.hideWindowsForExit()
+      if (!this.committed) {
+        this.committed = true
+        this.deps.onBeforeHideWindows?.()
+        this.hideWindowsForExit()
+      }
       await this.deps.clearUpdateResume?.().catch(() => {})
       this.phase = 'done'
       this.deps.onCleanExit?.()
@@ -242,6 +293,22 @@ export class QuitFlow {
     if (!pending || pending.updateRequestId !== requestId) return false
     this.dismissRendererPrompt(pending)
     pending.resolve({ answer: false, by: 'host', cancelCode: code })
+    return true
+  }
+
+  /**
+   * Silently dismisses a pending update confirmation (e.g. host became idle, confirmation TTL
+   * expired, or the remote initiator went offline), returning QuitFlow to `idle` without emitting
+   * a `cancelled` outcome.
+   */
+  clearPendingUpdate(requestId: string): boolean {
+    const pending = this.pending
+    if (!pending || pending.updateRequestId !== requestId) return false
+    this.dismissRendererPrompt(pending)
+    // Transition back to `idle` synchronously so an immediate follow-up `updates.restart` in the
+    // same turn (after stale confirmation expiry) is not rejected as an overlapping restart.
+    if (this.phase === 'asking') this.phase = 'idle'
+    pending.resolve({ answer: false, by: 'host', silent: true })
     return true
   }
 
@@ -431,6 +498,7 @@ export class QuitFlow {
     resumeAfterUpdate: boolean,
     options?: QuitRequestOptions,
   ): Promise<void> {
+    const runId = ++this.runSeq
     this.phase = 'asking'
     const isUpdate = reason === 'update' || reason === 'move'
     const initiator = options?.initiator ?? LOCAL_UPDATE_INITIATOR
@@ -533,28 +601,31 @@ export class QuitFlow {
             }
           }
         } finally {
-          if (isUpdate) this.deps.onUpdateConfirmation?.(null)
+          if (isUpdate && !resolution.silent && runId === this.runSeq) {
+            this.deps.onUpdateConfirmation?.(null)
+          }
         }
         const { answer } = resolution
         if (answer === 'when-idle') {
           log.info('Restart to update turned into restarting once the running work finishes')
-          this.phase = 'idle'
-          if (initiator.kind === 'remote') {
-            this.deps.restartWhenIdle(initiator, requestId ?? undefined, activeBusy)
-          } else {
-            this.deps.restartWhenIdle(undefined, requestId ?? undefined)
-          }
+          if (runId === this.runSeq) this.phase = 'idle'
+          this.deps.restartWhenIdle(
+            initiator,
+            requestId ?? undefined,
+            initiator.kind === 'remote' ? activeBusy : undefined,
+          )
           return
         }
         if (answer === 'background') {
           log.info('Quit turned into keeping the work running in the background')
-          this.phase = 'idle'
+          if (runId === this.runSeq) this.phase = 'idle'
           this.keepRunning()
           return
         }
         if (!answer) {
+          if (runId === this.runSeq) this.phase = 'idle'
+          if (resolution.silent) return
           log.info(`${reason === 'quit' ? 'Quit' : 'Restart'} cancelled`)
-          this.phase = 'idle'
           if (isUpdate) {
             this.deps.onUpdateCancelled?.({
               requestId,
@@ -588,7 +659,7 @@ export class QuitFlow {
     let pendingClearUpdateResume: Promise<void> | null = null
     if (shouldResumeAfterUpdate) {
       try {
-        await this.deps.captureUpdateResume?.(BUSY_TIMEOUT_MS)
+        await this.deps.captureUpdateResume?.(UPDATE_RESUME_TIMEOUT_MS)
         capturedUpdateResume = true
       } catch (error) {
         log.warn(`Could not capture sessions to resume after update: ${String(error)}`)
@@ -618,7 +689,11 @@ export class QuitFlow {
     }
     commitExit()
     const started = performance.now()
-    await Promise.all([this.deps.shutDown(), pendingClearUpdateResume])
+    const [shutDownResult] = await Promise.allSettled([
+      this.deps.shutDown(),
+      pendingClearUpdateResume,
+    ])
+    if (shutDownResult.status === 'rejected') throw shutDownResult.reason
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)
     this.phase = 'done'
     this.deps.onCleanExit?.()

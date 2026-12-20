@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Add01Icon, AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -44,6 +44,7 @@ import { useRelayLine } from './relay-text'
 import { daysToRemoval, daysUnseen, focusDirectPort, kindLabel, lastSeen } from './remote-text'
 import { EmptyRow, GroupNote, ItemLine, ItemRow } from './rows'
 import { useApply } from './use-apply'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 export { ThisBrowserBadge }
 
@@ -299,38 +300,26 @@ export function HostNameField({ label }: { label: string }) {
   const name = useSettingsStore((s) => s.settings.remote.name)
   const systemName = status?.systemName ?? ''
   const shown = name ?? systemName
-  const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
-  const commit = (): void => {
-    if (draft === null) return
-    const next = nextLocalHostName(name, systemName, draft)
-    setDraft(null)
-    if (next.changed) apply({ remote: { name: next.value } })
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: shown,
+    onCommit: (currentDraft) => {
+      const next = nextLocalHostName(name, systemName, currentDraft)
+      if (next.changed) apply({ remote: { name: next.value } })
+      return 'clear'
+    },
+  })
   return (
     <>
       <ControlError error={error} />
       <SetInput
         aria-label={label}
-        value={draft ?? shown}
         placeholder={systemName}
         maxLength={256}
         spellCheck={false}
         autoComplete="off"
         className="k-input--wide"
-        onFocus={() => setDraft(shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )

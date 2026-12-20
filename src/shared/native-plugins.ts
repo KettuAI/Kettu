@@ -224,6 +224,10 @@ export interface NativePluginRecord {
   installedVersion: string | null
   /** Previous working version retained for rollback on upgrade failure. */
   previousVersion: string | null
+  /** Epoch milliseconds when this native plugin was last updated on disk, or null. */
+  updatedAt?: number | null
+  /** True when the current version was restored via rollback rather than updated forward. */
+  rolledBack?: boolean
   /** Latest protocol-compatible version published on this plugin's release channel. */
   latestVersion?: string | null
   /** True when `installedVersion` is older than `latestVersion`. */
@@ -234,6 +238,8 @@ export interface NativePluginRecord {
   checkingUpdate?: boolean
   /** True when an update is queued to run automatically once active sessions end. */
   updateDeferred?: boolean
+  /** Error from the most recent failed update attempt while keeping the installed version active. */
+  updateError?: string | null
   /** Number of live sessions currently using this native plugin (e.g. Remote Desktop viewers). */
   activeSessionCount?: number
   /** Human-readable label for the active session (e.g. connected device name), when any. */

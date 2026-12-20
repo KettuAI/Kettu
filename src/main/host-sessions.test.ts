@@ -43,7 +43,7 @@ function portPair(): [FakePort, FakePort] {
   return [a, b]
 }
 
-const { HostSessions } = await import('./host-sessions')
+const { HostSessions, MAX_CONCURRENT_MEDIA_READS } = await import('./host-sessions')
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -449,6 +449,128 @@ describe('HostSessions remote harness update proxy', () => {
     })
     expect(relay.hostOfSession('spoofed-s2')).toBeNull()
     expect(relay.hostOfSession('')).toBeNull()
+
+    relay.close()
+  })
+
+  it('queues concurrent remote media.read requests per host, prioritizes length=0 probes, and cleans up on detach/disconnect (#7913)', async () => {
+    const relay = new HostSessions({
+      media: {
+        grant: (_file, media) => ({
+          url: `kettu-media://tok/${media.name}?v=1`,
+          kind: media.kind,
+          mimeType: media.mimeType,
+          size: media.size,
+        }),
+      },
+    })
+    const [windowEnd, relayWindowEnd] = portPair()
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    const windowReplies: unknown[] = []
+    windowEnd.on('message', ({ data }) => windowReplies.push(data))
+    windowEnd.start()
+
+    relay.attach(relayWindowEnd)
+    relay.opened(HOST_A, relayRemoteEnd)
+
+    const inFlightOnHost: Array<{ id: number; params: { path: string; length?: number } }> = []
+    const dispatchedPaths: string[] = []
+    let maxInFlight = 0
+    remoteEnd.on('message', ({ data }) => {
+      const msg = data as {
+        type: string
+        id: number
+        method: string
+        params: { path: string; length?: number }
+      }
+      if (msg.type !== 'request' || msg.method !== 'media.read') return
+      inFlightOnHost.push({ id: msg.id, params: msg.params })
+      dispatchedPaths.push(msg.params.path)
+      maxInFlight = Math.max(maxInFlight, inFlightOnHost.length)
+    })
+
+    const replyNext = (): void => {
+      const next = inFlightOnHost.shift()
+      if (!next) throw new Error('expected an in-flight media.read on host')
+      remoteEnd.postMessage({
+        type: 'response',
+        id: next.id,
+        result: {
+          kind: 'granted',
+          media: {
+            name: next.params.path,
+            kind: 'image',
+            mimeType: 'image/png',
+            size: 64,
+          },
+          offset: 0,
+          length: next.params.length ?? 64,
+          bytes: new ArrayBuffer(0),
+        },
+      })
+    }
+
+    // Fill all slots with byte reads, then queue 2 more byte reads and 1 metadata probe (length: 0).
+    const readPromises = Array.from({ length: MAX_CONCURRENT_MEDIA_READS + 2 }, (_, i) =>
+      relay.call(HOST_A, 'media.read', {
+        projectPath: '/proj',
+        path: `chunk-${i}.png`,
+        offset: 0,
+        length: 1024,
+      }),
+    )
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 500,
+        method: 'media.open',
+        params: { projectPath: '/proj', path: 'probe-clicked.png', sessionId: 's1' },
+      },
+    })
+
+    expect(inFlightOnHost).toHaveLength(MAX_CONCURRENT_MEDIA_READS)
+    expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+
+    // Releasing one slot must dispatch the queued length=0 probe ahead of queued byte chunks.
+    replyNext()
+    expect(dispatchedPaths.at(-1)).toBe('probe-clicked.png')
+    expect(inFlightOnHost).toHaveLength(MAX_CONCURRENT_MEDIA_READS)
+
+    // Drain everything and verify all promises and window reply resolve cleanly.
+    while (inFlightOnHost.length > 0) replyNext()
+    await Promise.all(readPromises)
+    expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+    expect(windowReplies).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: {
+        type: 'response',
+        id: 500,
+        result: {
+          kind: 'granted',
+          grant: expect.objectContaining({ url: 'kettu-media://tok/probe-clicked.png?v=1' }),
+        },
+      },
+    })
+
+    // Queue beyond capacity and drop the host: queued reads must fail with host_restarted.
+    const disconnectReads = Array.from({ length: MAX_CONCURRENT_MEDIA_READS + 2 }, (_, i) =>
+      relay.call(HOST_A, 'media.read', {
+        projectPath: '/proj',
+        path: `drop-${i}.png`,
+        offset: 0,
+        length: 1024,
+      }),
+    )
+    relay.closed(HOST_A, relayRemoteEnd)
+    const settled = await Promise.allSettled(disconnectReads)
+    expect(settled.every((item) => item.status === 'rejected')).toBe(true)
+    for (const item of settled) {
+      if (item.status === 'rejected') {
+        expect(item.reason).toMatchObject({ code: 'host_restarted' })
+      }
+    }
 
     relay.close()
   })

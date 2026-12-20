@@ -14,20 +14,15 @@ import { TextWrapIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
+import { nextCodeBlockFoldOverride, resolveCodeBlockFold } from '@shared/code-block-fold'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
-import {
-  FOLD_OVER,
-  fenceFileName,
-  fenceLanguage,
-  fenceStartLine,
-  inspectCodeLines,
-} from './code-meta'
+import { fenceFileName, fenceLanguage, fenceStartLine } from './code-meta'
 import { CommandBar } from './command-bar'
 import { isCommandLanguage, useSessionPlatform } from './command'
-import { ReplyContext, StreamGateContext } from './live'
+import { ReplyContext } from './live'
 import { SvgBlock } from './svg-block'
 
 let loadedMermaidBlock: ComponentType<BlockProps> | null = null
@@ -141,18 +136,16 @@ export function CodeFrame({
   const defaultExpand = useSettingsStore((s) => s.settings.appearance.codeBlockExpand)
   const [wrapOverride, setWrapOverride] = useState<boolean | null>(null)
   const wrap = wrapOverride ?? defaultWrap
-  // A block that arrives while the reply is being written stays open, so it never shrinks under
-  // the reader once its fence closes; one loaded with the history follows the expand default.
-  const streamGate = useContext(StreamGateContext)
-  const [startedLive] = useState(() => (streamGate?.live ?? false) || isIncomplete)
   const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null)
-  const folded = foldedOverride ?? (!startedLive && !defaultExpand)
   const lang = fenceLanguage(language)
   const file = fenceFileName(language, meta)
   const startLine = fenceStartLine(meta)
-  // A block still being written shows every line, so it never shrinks under the reader.
-  const { lineCount, shown, hidden } = inspectCodeLines(code, folded && !isIncomplete)
-  const foldable = !isIncomplete && lineCount > FOLD_OVER
+  const { folded, foldable, lineCount, shown, hidden } = resolveCodeBlockFold({
+    code,
+    defaultExpand,
+    foldedOverride,
+    isIncomplete,
+  })
   const compact = !isIncomplete && !name && !file && !foldable && lineCount <= 3
   return (
     <BlockFrame
@@ -203,7 +196,7 @@ export function CodeFrame({
             type="button"
             className="block-frame-more"
             aria-expanded={!folded}
-            onClick={() => setFoldedOverride(!folded)}
+            onClick={() => setFoldedOverride(nextCodeBlockFoldOverride(folded, defaultExpand))}
           >
             {folded ? t('block.showMore', { count: hidden }) : t('block.showLess')}
           </button>

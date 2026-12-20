@@ -14,16 +14,17 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { resolveSshLeaseHostId, revokeSshAccessLease } from '@shared/ssh-lease-revoke'
 import type { SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { SshAccessEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
-import { useHostSshState } from '@renderer/stores/ssh-vault'
+import { loadHostSshLeases, useHostSshState } from '@renderer/stores/ssh-vault'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -316,9 +317,11 @@ function SshAccessLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const { hostId } = useSessionHost(sessionId)
+  const { hostId: summaryHostId } = useSessionHost(sessionId)
+  const hostId = resolveSshLeaseHostId(summaryHostId, sessionHost(sessionId))
   const { leases } = useHostSshState(hostId)
   const [revoking, setRevoking] = useState(false)
+  const revokingRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
   const outcome = entry.outcome!
 
@@ -326,14 +329,25 @@ function SshAccessLine({
   const leaseStillActive = leaseId !== null && leases.some((l) => l.id === leaseId)
 
   const handleRevoke = async (): Promise<void> => {
-    if (!leaseId || revoking) return
+    if (!leaseId || revokingRef.current) return
+    revokingRef.current = true
     setRevoking(true)
     try {
-      await host('ssh.revokeLease', { leaseId })
-      toast(t('ssh.access.revokedToast'))
-    } catch (err) {
-      toast(errorMessage(err))
+      const result = await revokeSshAccessLease({
+        hostId,
+        leaseId,
+        request: hostAt,
+        refreshLeases: loadHostSshLeases,
+      })
+      if (result.status === 'revoked') {
+        toast(t('ssh.access.revokedToast'))
+      } else if (result.status === 'not_revoked') {
+        toast(t('ssh.access.revokeNotFoundToast'), undefined, { tone: 'warning' })
+      } else {
+        toast(errorMessage(result.error), undefined, { tone: 'warning' })
+      }
     } finally {
+      revokingRef.current = false
       setRevoking(false)
     }
   }

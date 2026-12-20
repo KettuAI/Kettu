@@ -92,4 +92,59 @@ describe('BrowserTools screenshot forwarding', () => {
       },
     })
   })
+
+  it('scopes tab-targeted takeOver/handBack/revertTakeOver/controlForTab strictly to the controlled tab', async () => {
+    const target = new FakeScreenshotTarget()
+    const views = {
+      isReadOnly: () => false,
+      hasWindow: () => true,
+      allowTab: vi.fn(),
+      userTabFor: () => null,
+      setProject: vi.fn(),
+      setStrictOrigins: vi.fn(),
+      setOriginWait: vi.fn(),
+      setDriving: vi.fn(),
+      readyAgentTab: vi.fn(async () => {}),
+      agentTab: () => 'tab-1',
+      tabContents: (tabId: string) => (tabId === 'tab-1' ? target : null),
+      pointScale: async () => 1,
+      steady: async <T>(_tabId: string, capture: () => Promise<T>) => capture(),
+    } as unknown as BrowserViews
+
+    const handedBack = vi.fn()
+    const tools = new BrowserTools({
+      views,
+      controlChanged: vi.fn(),
+      handedBack,
+      opened: vi.fn(),
+      log: vi.fn(),
+    })
+    tools.watch('tab-1', target)
+
+    await tools.call(1, 's1', 'browser_take_screenshot', {})
+    expect(tools.controlForTab('s1', 'tab-1')).toEqual({ kind: 'agent', acting: false })
+    expect(tools.controlForTab('s1', 'tab-2')).toEqual({ kind: 'idle' })
+
+    // Actions referencing a different tab must not pause or mutate the controlled tab.
+    expect(tools.takeOver('s1', 'tab-2')).toBe(false)
+    expect(tools.control('s1').kind).toBe('agent')
+
+    // Actions referencing the controlled tab transition cleanly.
+    expect(tools.takeOver('s1', 'tab-1')).toBe(true)
+    expect(tools.controlForTab('s1', 'tab-1').kind).toBe('you')
+    expect(tools.controlForTab('s1', 'tab-2').kind).toBe('idle')
+
+    expect(tools.handBack('s1', 'tab-2')).toBe(false)
+    expect(tools.revertTakeOver('s1', 'tab-2')).toBe(false)
+    expect(tools.control('s1').kind).toBe('you')
+
+    expect(tools.revertTakeOver('s1', 'tab-1')).toBe(true)
+    expect(tools.control('s1').kind).toBe('agent')
+    expect(handedBack).not.toHaveBeenCalled()
+
+    // Omitting tabId (e.g. desktop panel controls) continues acting on the session's controlled tab.
+    expect(tools.takeOver('s1')).toBe(true)
+    expect(tools.handBack('s1')).toBe(true)
+    expect(handedBack).toHaveBeenCalledTimes(1)
+  })
 })

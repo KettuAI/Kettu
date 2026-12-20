@@ -17,12 +17,24 @@ import type {
 
 import type { HostEvent } from '@shared/agent-host'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
-import type { DeviceCall } from '@shared/device-agent'
+import type {
+  ArchivedBotWorkPruneOptions,
+  ArchivedBotWorkPruneSummary,
+} from '@shared/storage-cleanup'
+import {
+  DEVICE_CALL_TIMEOUT_MS,
+  type DeviceCall,
+  type DeviceCallAnswer,
+} from '@shared/device-agent'
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
-import type { TerminalCall } from '@shared/terminal-agent'
+import {
+  TERMINAL_CALL_TIMEOUT_MS,
+  type TerminalCall,
+  type TerminalCallAnswer,
+} from '@shared/terminal-agent'
 import { statfs } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -316,11 +328,25 @@ export interface HostsOptions {
   pluginSyncBackendsChanged?(): void
   /** 自建中继特性能力列表探测或更新完成。 */
   ownRelayCapsChanged?(): void
+  /** Optional overrides for sub-host RPC timeouts (defaults to shared timeout constants). */
+  callTimeouts?: {
+    terminalMs?: number
+    deviceMs?: number
+  }
   /** 可选自定义自建中继能力探测缓存（主要用于单测注入无网络探针）。 */
   ownRelayCaps?: OwnRelayCapabilities
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
+
+interface PendingSubhostCall<Answer> {
+  settle(answer: Answer): void
+  cancel(): void
+}
+
+function validTimeoutMs(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
 
 export class Hosts {
   private readonly agent: ForkedHost<MainToHost, HostToMain>
@@ -392,8 +418,16 @@ export class Hosts {
     (status: ExternalMcpStatus | null) => void
   >()
   private nextExternalMcp = 1
-  private readonly terminalBusyRequests = new Map<number, (terminals: BusyTerminal[]) => void>()
+  private readonly terminalBusyRequests = new Map<
+    number,
+    (result: { terminals: BusyTerminal[]; covered: boolean }) => void
+  >()
   private nextTerminalBusy = 1
+  private readonly terminalCalls = new Map<number, PendingSubhostCall<TerminalCallAnswer>>()
+  private nextTerminalCall = 1
+  private readonly deviceCalls = new Map<number, PendingSubhostCall<DeviceCallAnswer>>()
+  private nextDeviceCall = 1
+  private remoteGeneration = 0
   /** The agent host's log level since detailed records last changed; a restart takes it again. */
   private logLevel: { level: 'debug' | 'info'; verbose: boolean } | null = null
   /** 最近一次从 agent-host 同步的已启用插件权限与标题，remote-host 重启后自动重放。 */
@@ -420,6 +454,11 @@ export class Hosts {
     (result: { ok: boolean; error?: string }) => void
   >()
   private nextRebuildSearchId = 1
+  private readonly pruneBotWorkRequests = new Map<
+    number,
+    (result: { ok: boolean; summary?: ArchivedBotWorkPruneSummary; error?: string }) => void
+  >()
+  private nextPruneBotWorkId = 1
   private readonly ownRelayCaps: OwnRelayCapabilities
 
   constructor(private readonly options: HostsOptions) {
@@ -511,11 +550,7 @@ export class Hosts {
       stoppedType: 'terminal-host:stopped',
       onMessage: (message) => {
         if (message.type === 'terminal-host:answer') {
-          this.agent.post({
-            type: 'terminal-result',
-            callId: message.callId,
-            answer: message.answer,
-          })
+          this.terminalCalls.get(message.callId)?.settle(message.answer)
         } else if (message.type === 'terminal-host:handed-back') {
           const { sessionId, durationMs } = message
           if (
@@ -526,15 +561,15 @@ export class Hosts {
             this.agent.post({ type: 'host:terminal-handed-back', sessionId, durationMs })
           }
         } else if (message.type === 'terminal-host:busy') {
-          const resolve = this.terminalBusyRequests.get(message.requestId)
-          if (resolve) {
-            this.terminalBusyRequests.delete(message.requestId)
-            resolve(Array.isArray(message.terminals) ? message.terminals : [])
-          }
+          this.terminalBusyRequests.get(message.requestId)?.({
+            terminals: Array.isArray(message.terminals) ? message.terminals : [],
+            covered: true,
+          })
         } else {
           log.warn(`Ignored terminal host message "${message.type}"`)
         }
       },
+      onExit: () => this.terminalExited(),
     })
     // Mobile devices: started by the first agent call or paired device that needs one.
     this.deviceHost = new ForkedHost<MainToDeviceHost, DeviceHostToMain>({
@@ -560,7 +595,7 @@ export class Hosts {
       stoppedType: 'device-host:stopped',
       onMessage: (message) => {
         if (message.type === 'device-host:answer') {
-          this.agent.post({ type: 'device-result', callId: message.callId, answer: message.answer })
+          this.deviceCalls.get(message.callId)?.settle(message.answer)
         } else if (message.type === 'device-host:handed-back') {
           const { sessionId, durationMs } = message
           if (
@@ -570,8 +605,11 @@ export class Hosts {
           ) {
             this.agent.post({ type: 'host:device-handed-back', sessionId, durationMs })
           }
+        } else {
+          log.warn(`Ignored device host message "${(message as { type: string }).type}"`)
         }
       },
+      onExit: () => this.deviceHostExited(),
     })
     // Plugins' scripts: started when the agent host wakes the first one.
     this.pluginHost = new PluginHost({
@@ -701,6 +739,7 @@ export class Hosts {
       },
       onMessage: (message) => this.receiveRemote(message),
       onExit: () => {
+        this.remoteGeneration += 1
         this.setRemoteStatus(null)
         if (this.relayNodesState) {
           this.relayNodesState = {
@@ -1027,6 +1066,41 @@ export class Hosts {
           error: 'Agent host is not ready',
         })
         this.rebuildSearchRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** Asks agent-host to prune expired archived `bot_work` history safely beyond retention. */
+  pruneArchivedBotWork(
+    options?: ArchivedBotWorkPruneOptions,
+    timeoutMs = 120_000,
+  ): Promise<ArchivedBotWorkPruneSummary> {
+    if (this.agent.state !== 'ready') {
+      return Promise.reject(new Error('Agent host is not ready'))
+    }
+    const requestId = this.nextPruneBotWorkId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pruneBotWorkRequests.delete(requestId)
+        reject(new Error(`Archived bot_work retention prune timed out after ${timeoutMs} ms`))
+      }, timeoutMs)
+      this.pruneBotWorkRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        if (result.ok && result.summary) resolve(result.summary)
+        else reject(new Error(result.error ?? 'Failed to prune archived bot_work history'))
+      })
+      if (
+        !this.agent.post({
+          type: 'host:storage-prune-bot-work-request',
+          requestId,
+          ...(options ? { options } : {}),
+        })
+      ) {
+        this.pruneBotWorkRequests.get(requestId)?.({
+          ok: false,
+          error: 'Agent host is not ready',
+        })
+        this.pruneBotWorkRequests.delete(requestId)
       }
     })
   }
@@ -1445,13 +1519,13 @@ export class Hosts {
     if (this.terminal.state !== 'ready') return Promise.resolve({ terminals: [], covered: false })
     const requestId = this.nextTerminalBusy++
     return new Promise((resolve) => {
-      const done = (terminals: BusyTerminal[], covered: boolean): void => {
+      const done = (result: { terminals: BusyTerminal[]; covered: boolean }): void => {
         clearTimeout(timer)
         this.terminalBusyRequests.delete(requestId)
-        resolve({ terminals, covered })
+        resolve(result)
       }
-      const timer = setTimeout(() => done([], false), timeoutMs)
-      this.terminalBusyRequests.set(requestId, (terminals) => done(terminals, true))
+      const timer = setTimeout(() => done({ terminals: [], covered: false }), timeoutMs)
+      this.terminalBusyRequests.set(requestId, done)
       const payload =
         excludePids && excludePids.length > 0
           ? {
@@ -1460,7 +1534,7 @@ export class Hosts {
               excludePids: [...excludePids],
             }
           : { type: 'terminal-host:busy-request' as const, requestId }
-      if (!this.terminal.post(payload)) done([], false)
+      if (!this.terminal.post(payload)) done({ terminals: [], covered: false })
     })
   }
 
@@ -2074,18 +2148,82 @@ export class Hosts {
     return true
   }
 
-  /** Runs an agent's device call on the device host, starting it on the first one. */
-  private async deviceCall(callId: number, call: DeviceCall): Promise<void> {
-    try {
-      await this.deviceHost.ready()
-      if (this.deviceHost.post({ type: 'device-host:call', callId, call })) return
-    } catch (error) {
-      log.warn(`A device call cannot run: the device host is ${(error as Error).message}`)
+  /**
+   * Forwards an agent sub-host RPC with bounded timeout and exit cleanup. Allocates a daemon-owned
+   * call id so restarting the agent host cannot collide with late answers from a sub-host.
+   */
+  private async forwardSubhostCall<ToChild, FromChild extends { type: string }, Answer>(params: {
+    host: ForkedHost<ToChild, FromChild>
+    label: 'terminal' | 'device'
+    calls: Map<number, PendingSubhostCall<Answer>>
+    hostCallId: number
+    agentCallId: number
+    timeoutMs: number
+    toChild(hostCallId: number): ToChild
+    toAgent(agentCallId: number, answer: Answer): MainToHost
+    timeoutAnswer(): Answer
+    notRunningAnswer(): Answer
+  }): Promise<void> {
+    const {
+      host,
+      label,
+      calls,
+      hostCallId,
+      agentCallId,
+      timeoutMs,
+      toChild,
+      toAgent,
+      timeoutAnswer,
+      notRunningAnswer,
+    } = params
+
+    const settle = (answer: Answer): void => {
+      if (!calls.delete(hostCallId)) return
+      clearTimeout(timer)
+      this.agent.post(toAgent(agentCallId, answer))
     }
-    this.agent.post({
-      type: 'device-result',
-      callId,
-      answer: { error: { code: 'unavailable', message: t('deviceHost.notRunning') } },
+    const cancel = (): void => {
+      if (!calls.delete(hostCallId)) return
+      clearTimeout(timer)
+    }
+    const timer = setTimeout(() => {
+      log.warn(`A ${label} call timed out after ${timeoutMs} ms`)
+      settle(timeoutAnswer())
+    }, timeoutMs)
+
+    calls.set(hostCallId, { settle, cancel })
+
+    try {
+      await host.ready()
+      if (!calls.has(hostCallId)) return
+      if (host.post(toChild(hostCallId))) return
+    } catch (error) {
+      if (!calls.has(hostCallId)) return
+      log.warn(`A ${label} call cannot run: the ${label} host is ${(error as Error).message}`)
+    }
+    settle(notRunningAnswer())
+  }
+
+  /** Runs an agent's device call on the device host, starting it on the first one. */
+  private deviceCall(callId: number, call: DeviceCall, timeoutMs?: number): Promise<void> {
+    return this.forwardSubhostCall({
+      host: this.deviceHost,
+      label: 'device',
+      calls: this.deviceCalls,
+      hostCallId: this.nextDeviceCall++,
+      agentCallId: callId,
+      timeoutMs: validTimeoutMs(
+        timeoutMs ?? this.options.callTimeouts?.deviceMs,
+        DEVICE_CALL_TIMEOUT_MS,
+      ),
+      toChild: (id): MainToDeviceHost => ({ type: 'device-host:call', callId: id, call }),
+      toAgent: (agentCallId, answer) => ({ type: 'device-result', callId: agentCallId, answer }),
+      timeoutAnswer: (): DeviceCallAnswer => ({
+        error: { code: 'failed', message: t('deviceHost.silent') },
+      }),
+      notRunningAnswer: (): DeviceCallAnswer => ({
+        error: { code: 'unavailable', message: t('deviceHost.notRunning') },
+      }),
     })
   }
 
@@ -2220,22 +2358,31 @@ export class Hosts {
   }
 
   /** Runs an agent's terminal call on the terminal host, starting it on the first one. */
-  private async terminalCall(callId: number, call: TerminalCall): Promise<void> {
-    try {
-      await this.terminal.ready()
-      if (this.terminal.post({ type: 'terminal-host:call', callId, call })) return
-    } catch (error) {
-      log.warn(`A terminal call cannot run: the terminal host is ${(error as Error).message}`)
-    }
-    this.agent.post({
-      type: 'terminal-result',
-      callId,
-      answer: { error: { code: 'unavailable', message: t('terminalHost.notRunning') } },
+  private terminalCall(callId: number, call: TerminalCall, timeoutMs?: number): Promise<void> {
+    return this.forwardSubhostCall({
+      host: this.terminal,
+      label: 'terminal',
+      calls: this.terminalCalls,
+      hostCallId: this.nextTerminalCall++,
+      agentCallId: callId,
+      timeoutMs: validTimeoutMs(
+        timeoutMs ?? this.options.callTimeouts?.terminalMs,
+        TERMINAL_CALL_TIMEOUT_MS,
+      ),
+      toChild: (id): MainToTerminalHost => ({ type: 'terminal-host:call', callId: id, call }),
+      toAgent: (agentCallId, answer) => ({ type: 'terminal-result', callId: agentCallId, answer }),
+      timeoutAnswer: (): TerminalCallAnswer => ({
+        error: { code: 'failed', message: t('terminalHost.silent') },
+      }),
+      notRunningAnswer: (): TerminalCallAnswer => ({
+        error: { code: 'unavailable', message: t('terminalHost.notRunning') },
+      }),
     })
   }
 
   /** The device host's socket for a paired device's mobile devices, starting it. */
   private async openDevices(requestId: number): Promise<void> {
+    const generation = this.remoteGeneration
     let socketPath: string | null = null
     try {
       await this.deviceHost.ready()
@@ -2243,11 +2390,14 @@ export class Hosts {
     } catch (error) {
       log.warn(`A device's devices cannot open: the device host is ${(error as Error).message}`)
     }
-    this.remote.post({ type: 'remote-host:device-socket', requestId, socketPath })
+    if (this.remoteGeneration === generation) {
+      this.remote.post({ type: 'remote-host:device-socket', requestId, socketPath })
+    }
   }
 
   /** 为已配对设备的终端请求按需启动终端宿主并返回其套接字路径 */
   private async openTerminal(requestId: number): Promise<void> {
+    const generation = this.remoteGeneration
     let socketPath: string | null = null
     try {
       await this.terminal.ready()
@@ -2255,7 +2405,9 @@ export class Hosts {
     } catch (error) {
       log.warn(`A device's terminal cannot open: the terminal host is ${(error as Error).message}`)
     }
-    this.remote.post({ type: 'remote-host:terminal-socket', requestId, socketPath })
+    if (this.remoteGeneration === generation) {
+      this.remote.post({ type: 'remote-host:terminal-socket', requestId, socketPath })
+    }
   }
 
   private initDirect(): DirectSettings {
@@ -2309,6 +2461,8 @@ export class Hosts {
       this.deviceHost.stop(),
       this.pluginHost.stop(),
     ])
+    this.terminalExited()
+    this.deviceHostExited()
   }
 
   private setRemoteStatus(status: RemoteHostStatus | null): void {
@@ -2569,7 +2723,11 @@ export class Hosts {
         }
         break
       case 'host:device-call':
-        if (Number.isSafeInteger(message.callId) && typeof message.call === 'object') {
+        if (
+          Number.isSafeInteger(message.callId) &&
+          typeof message.call === 'object' &&
+          message.call !== null
+        ) {
           void this.deviceCall(message.callId, message.call)
         }
         break
@@ -2579,7 +2737,11 @@ export class Hosts {
         }
         break
       case 'host:terminal-call':
-        if (Number.isSafeInteger(message.callId) && typeof message.call === 'object') {
+        if (
+          Number.isSafeInteger(message.callId) &&
+          typeof message.call === 'object' &&
+          message.call !== null
+        ) {
           void this.terminalCall(message.callId, message.call)
         }
         break
@@ -2780,6 +2942,9 @@ export class Hosts {
           )
         }
         break
+      case 'host:focus-window':
+        // Headless daemon has no desktop window to focus.
+        break
       case 'host:decision-render':
         if (Number.isSafeInteger(message.callId)) {
           // Headless daemon has no offscreen Electron renderer; reply null immediately.
@@ -2895,9 +3060,38 @@ export class Hosts {
         }
         break
       }
+      case 'host:storage-prune-bot-work': {
+        const resolve = this.pruneBotWorkRequests.get(message.requestId)
+        if (resolve) {
+          this.pruneBotWorkRequests.delete(message.requestId)
+          resolve({
+            ok: message.ok,
+            ...(message.summary ? { summary: message.summary } : {}),
+            ...(message.error ? { error: message.error } : {}),
+          })
+        }
+        break
+      }
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
+  }
+
+  private terminalExited(): void {
+    const answer: TerminalCallAnswer = {
+      error: { code: 'unavailable', message: t('terminalHost.stopped') },
+    }
+    for (const call of [...this.terminalCalls.values()]) call.settle(answer)
+    for (const resolve of [...this.terminalBusyRequests.values()]) {
+      resolve({ terminals: [], covered: false })
+    }
+  }
+
+  private deviceHostExited(): void {
+    const answer: DeviceCallAnswer = {
+      error: { code: 'unavailable', message: t('deviceHost.stopped') },
+    }
+    for (const call of [...this.deviceCalls.values()]) call.settle(answer)
   }
 
   private agentExited(clean: boolean): void {
@@ -2905,6 +3099,10 @@ export class Hosts {
     this.pluginHost.setWanted(false)
     this.wantsHostBridgeEvents = false
     this.wantsBotRemoteEvents = false
+    // Drop in-flight sub-host call waiters belonging to the exited agent host so late replies or
+    // timers never post stale callIds to a restarted agent host.
+    for (const call of [...this.terminalCalls.values()]) call.cancel()
+    for (const call of [...this.deviceCalls.values()]) call.cancel()
     // No turn of the agent host runs now, so none uses a device or a terminal.
     this.deviceHost.post({ type: 'device-host:turn-ended', sessionId: null })
     this.terminal.post({ type: 'terminal-host:turn-ended', sessionId: null })
@@ -2925,6 +3123,10 @@ export class Hosts {
       answer({ ok: false, error: 'Agent host exited' })
     }
     this.rebuildSearchRequests.clear()
+    for (const answer of [...this.pruneBotWorkRequests.values()]) {
+      answer({ ok: false, error: 'Agent host exited' })
+    }
+    this.pruneBotWorkRequests.clear()
     if (this.pluginSyncBackends.length > 0) {
       this.pluginSyncBackends = []
       this.options.pluginSyncBackendsChanged?.()
@@ -2936,7 +3138,7 @@ export class Hosts {
     log.warn(`Stopping ${roots.length} agent process tree(s) left by the agent host`)
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS).then(
+    stopTrees(processControl(process.platform), trees, GRACE_MS, { excludeDetached: true }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },

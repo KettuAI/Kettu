@@ -12,7 +12,10 @@ import {
   QuoteDownIcon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
+import { isFullAccessMode } from '@shared/agents'
 import { githubReferenceFromLink, type GitHubReference } from '@shared/git'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
@@ -31,6 +34,7 @@ import { cn } from '@renderer/lib/utils'
 import { loadReference, referenceSummaryOf, useGitStore } from '@renderer/stores/git'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
+import { MODE_GLYPH, modeLook } from './modes'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 /** How a chip stands: as typed, under the pointer, chosen in the text, or naming what is gone. */
@@ -58,6 +62,7 @@ export function ChipView({
     chip.kind !== 'link' &&
     chip.kind !== 'quote' &&
     chip.kind !== 'session' &&
+    chip.kind !== 'model' &&
     !!chip.missing
   return (
     <span
@@ -81,14 +86,15 @@ export function ChipView({
                   : 'border-default bg-subtle hover:border-strong hover:bg-hover',
               )
             : cn(
-                'mx-0.5 mb-0.5 max-w-80 gap-1.5 rounded-[7px]',
-                chip.kind === 'bot' ? 'pr-2 pl-1' : 'pr-2 pl-1.5',
+                'mx-0.5 mb-0.5 gap-1.5 rounded-[7px]',
+                chip.kind === 'model' ? 'max-w-110 pr-1.5 pl-1.25' : 'max-w-80',
+                chip.kind === 'bot' ? 'pr-2 pl-1' : chip.kind === 'model' ? '' : 'pr-2 pl-1.5',
                 surface ? 'h-5.5' : 'h-6',
                 missing
                   ? 'text-tertiary outline-1 -outline-offset-1 outline-border-strong outline-dashed'
                   : state === 'selected'
                     ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[inset_0_0_0_1.5px_var(--control-on)]'
-                    : chip.kind === 'bot' || chip.kind === 'session'
+                    : chip.kind === 'bot' || chip.kind === 'session' || chip.kind === 'model'
                       ? 'bg-[color-mix(in_srgb,var(--control-on)_9%,var(--bg-raised))] shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_34%,var(--border-default)),var(--elevation-raised)] hover:shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_52%,var(--border-strong)),var(--elevation-raised)]'
                       : chip.kind === 'skill'
                         ? 'bg-[color-mix(in_srgb,var(--control-on)_6%,var(--bg-raised))] shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_28%,var(--border-default)),var(--elevation-raised)] hover:shadow-[inset_0_0_0_0.5px_color-mix(in_srgb,var(--control-on)_45%,var(--border-strong)),var(--elevation-raised)]'
@@ -207,9 +213,63 @@ function SessionBody({
   )
 }
 
+function ModelBody({
+  chip,
+  surface,
+}: {
+  chip: Extract<Chip, { kind: 'model' }>
+  surface: boolean
+}) {
+  const hostId = useGitHostId()
+  const dot = useAgentDot(chip.model.agentId, hostId)
+  const modeId = chip.model.mode ?? null
+  const modeLabel = chip.model.modeLabel ?? modeId
+  const look = modeId ? modeLook(modeId) : null
+  const modeIsFull = Boolean(modeId && (look === 'full' || isFullAccessMode(modeId)))
+  const effortLabel = chip.model.effortLabel ?? chip.model.effort ?? null
+
+  return (
+    <>
+      <span
+        data-chip-part="model"
+        className={cn('inline-flex min-w-0 items-center gap-1.25', !surface && 'cursor-pointer')}
+      >
+        <AgentDotWrap color={dot} size={surface ? 13 : 14}>
+          <AgentMark agent={chip.model.agentId} size={surface ? 13 : 14} hostId={hostId} />
+        </AgentDotWrap>
+        <span className="max-w-28 shrink-0 truncate text-small font-medium text-secondary">
+          {chip.model.agentName}
+        </span>
+        <span aria-hidden className="shrink-0 text-tertiary">
+          ·
+        </span>
+        <span className="min-w-0 truncate font-medium text-control-on">{chip.model.modelName}</span>
+        {effortLabel && <span className="shrink-0 text-small text-secondary">{effortLabel}</span>}
+      </span>
+      {modeId && modeLabel && look && (
+        <>
+          <span aria-hidden className="h-3 w-px shrink-0 bg-border-default" />
+          <span
+            data-chip-part="mode"
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1 rounded-sm px-1 py-0.25 text-caption font-medium transition-colors',
+              !surface && 'cursor-pointer hover:bg-hover',
+              modeIsFull ? 'text-danger' : 'text-secondary',
+            )}
+          >
+            <Glyph icon={MODE_GLYPH[look]} className="size-3 shrink-0" />
+            <span className="max-w-22 truncate">{modeLabel}</span>
+          </span>
+        </>
+      )}
+    </>
+  )
+}
+
 function ChipBody({ chip, missing, surface }: { chip: Chip; missing: boolean; surface: boolean }) {
   if (chip.kind === 'quote') return <QuoteBody chip={chip} />
   if (chip.kind === 'session') return <SessionBody chip={chip} surface={surface} />
+  if (chip.kind === 'model') return <ModelBody chip={chip} surface={surface} />
   if (chip.kind === 'command') {
     return (
       <span>

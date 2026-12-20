@@ -19,7 +19,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { AttachmentBytes, PromptCapabilities } from '@shared/agent-host'
 import {
   ATTACHMENT_BYTES,
@@ -34,10 +34,11 @@ import {
 } from '@shared/attachments'
 import type { Platform } from '@shared/platform'
 import type { Attachment } from '@shared/thread'
+import type { StepInputAttachment } from '@shared/workflow'
 import type { PromptBlock } from './connection'
 import { HostError, invalidParams, notFound } from './errors'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath } from './paths'
+import { canonicalizePath, folderName, isAbsolutePath, isInside } from './paths'
 import { JsonFile, notifyStorageWrite, type LogFn } from './storage'
 import type { StoredBlob } from './threads/model'
 
@@ -1250,4 +1251,70 @@ function attachmentOf(record: AttachmentRecord): Attachment {
 
 export function toArrayBuffer(data: Uint8Array): ArrayBuffer {
   return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+}
+
+export interface MaterializedStepAttachment {
+  /** Durable readable path on this host (`attachments/sent/...` or resolved granted file). */
+  path: string
+  /** MIME type known by the host's attachment store. */
+  mimeType: string | null
+}
+
+/**
+ * Validates an uploaded host `attachmentId` and materializes it to a durable readable file path
+ * on this host for workflow step input / retrigger context. Rejects unknown/expired records and
+ * folders; uploaded byte records are copied into `attachments/sent/` so they survive draft release.
+ */
+export async function materializeStepAttachment(
+  store: Attachments,
+  attachmentId: string,
+  options?: {
+    copyProtectedPath?: (realPath: string, sentDir: string) => Promise<string | null>
+  },
+): Promise<MaterializedStepAttachment> {
+  const record = store.get(attachmentId)
+  if (record.type === 'folder') {
+    throw invalidParams(t('attachment.isFolder', { name: record.name }))
+  }
+  if (record.hash !== null) {
+    const data = await store.bytes(record)
+    const uri = await store.sentLink(record, data)
+    return { path: fileURLToPath(uri), mimeType: record.mimeType }
+  }
+  const resolved = await store.resolve(record)
+  if (options?.copyProtectedPath) {
+    const copiedPath = await options
+      .copyProtectedPath(resolved.real, store.sentFolder)
+      .catch(() => null)
+    if (copiedPath) {
+      return { path: copiedPath, mimeType: record.mimeType }
+    }
+  }
+  return { path: resolved.real, mimeType: record.mimeType }
+}
+
+/**
+ * Reads bounded UTF-8 text from an uploaded step attachment already materialized inside this
+ * host's `attachments/sent/` folder. Enforces realpath containment so arbitrary host paths can
+ * never be read and forwarded to remote workflow steps.
+ */
+export async function readMaterializedAttachmentText(
+  store: Attachments,
+  attachment: Pick<StepInputAttachment, 'attachmentId' | 'path'>,
+  maxBytes: number,
+  platform: Platform = process.platform,
+): Promise<string | null> {
+  if (!attachment.attachmentId || !attachment.path || maxBytes <= 0) return null
+  try {
+    const sentRoot = await realpath(store.sentFolder)
+    const realTarget = await realpath(attachment.path)
+    if (!isInside(realTarget, sentRoot, platform)) return null
+    const info = await stat(realTarget)
+    if (!info.isFile() || info.size === 0 || info.size > maxBytes) return null
+    const data = await readFile(realTarget)
+    if (data.byteLength > maxBytes) return null
+    return textOf(data)
+  } catch {
+    return null
+  }
 }

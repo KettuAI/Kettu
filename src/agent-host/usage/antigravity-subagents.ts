@@ -23,6 +23,7 @@ import {
 import { AGY_APP_DATA_DIRS, isSafeAgyAppDataDir, isSafeAgySessionId } from '../acp/agy-store'
 import type { LogFn } from '../storage'
 import type { UsageRow } from './model'
+import { buildTurnUsage } from './record'
 import {
   agySubagentUsageKey,
   parseWorkspaceUris,
@@ -80,6 +81,18 @@ interface SeenChildState {
   statSig: string
   project: string | null
   totals: TokenTotals | null
+}
+
+export interface AntigravitySessionUsageSnapshot {
+  totals: TokenTotals
+  costUsd: number | null
+}
+
+export interface AntigravitySessionUsageTarget {
+  agentId: AgentId
+  configDir?: string | null
+  acpSessionId: string
+  project?: string | null
 }
 
 export interface AntigravitySubagentCollectorDeps {
@@ -419,6 +432,33 @@ export class AntigravitySubagentUsageCollector {
       }
     }
     return totalsByChild
+  }
+
+  /**
+   * Reads one Antigravity session's cumulative on-disk tokens and list-price USD estimate
+   * without writing to `usage.db`, so `endTurn()` never double-counts.
+   */
+  async readSessionSnapshot(
+    target: AntigravitySessionUsageTarget,
+  ): Promise<AntigravitySessionUsageSnapshot | null> {
+    if (this.stopped || !target.acpSessionId.trim()) return null
+    const home = target.configDir?.trim() ? target.configDir.trim() : this.deps.home
+    const result = await readAntigravitySessionUsage({
+      agentId: target.agentId,
+      sessionId: target.acpSessionId,
+      project: target.project ?? null,
+      home,
+      platform: this.deps.platform,
+      source: 'kettu',
+      keyOf: (normCid, stepIndex) => agySubagentUsageKey(target.agentId, normCid, stepIndex),
+      signal: this.abort.signal,
+    })
+    if (!result || result.rows.length === 0 || !result.totals) return null
+    const built = buildTurnUsage(result.rows)
+    return {
+      totals: result.totals,
+      costUsd: built?.costUsd ?? null,
+    }
   }
 
   private collectChildSerialized(

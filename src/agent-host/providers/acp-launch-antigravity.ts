@@ -1,0 +1,148 @@
+// Google Antigravity (`agy acp`) on a model API of the user's, through the gateway agy's own
+// environment variables describe: its address, key, request headers and the models it offers. agy
+// keeps no sign-in for a gateway, so the process needs none, and it is never sent the ACP
+// `authenticate` for an API key, which would send its requests to Google instead. The process runs
+// on a folder of its own that links only the user's sessions, so that nothing of the user's
+// sign-in, settings or auth state is read or changed, and the file token storage keeps agy off the
+// keychain entry the user's own sign-in lives in. The gateway reaches an address exactly when it
+// ends in `/v1beta` for Gemini or `/v1` for OpenAI chat; any other goes through the protocol bridge.
+
+import path from 'node:path'
+import { agyTakesGateway } from '@shared/agent-providers'
+import { splitGeminiEndpoint } from '@shared/providers'
+import type { AcpProviderLaunch, AcpProviderLaunchInput, ProviderUserContext } from './acp-launch'
+import {
+  hasHeader,
+  requireUser,
+  trimSlashes,
+  unsupported,
+  withoutVersion,
+} from './acp-launch-common'
+import { PRIVATE_DIR_TOKEN } from './private-run'
+
+/** The folder agy takes with `--gemini-dir`, in the run's own folder. */
+const GEMINI_FOLDER = 'gemini'
+
+/** The folder of agy's own in it, which holds its sign-in beside its sessions. */
+const CLI_FOLDER = 'antigravity-cli'
+
+/**
+ * Persistent session subdirectories under `antigravity-cli` that a model-API run links (via
+ * directory symlink on POSIX or directory junction on Windows) and pre-creates in the user's
+ * folder before starting, so a first pure-provider run never writes session data into the
+ * disposable mirror. Everything else there, the sign-in files and auth state above all, is the
+ * process's own, made fresh and removed with it.
+ */
+const SESSION_DIRS: readonly string[] = [
+  'conversations',
+  'brain',
+  'annotations',
+  'implicit',
+  'media_cas',
+]
+
+/**
+ * SQLite WAL summary index under `antigravity-cli`. Kept out of file-level symlinks and raw file
+ * copies to prevent WAL/SHM split-brain and Windows EPERM copy loss; snapshotted consistently on
+ * start and diff-merged back on exit.
+ */
+const SUMMARY_DB = `${CLI_FOLDER}/conversation_summaries.db`
+
+/** Sign-in files agy keeps beside its own folder, which no mirror of it carries. */
+const SIGN_IN_FILES: readonly string[] = [
+  'oauth_creds.json',
+  'google_accounts.json',
+  'jetski-standalone-oauth-token',
+  'antigravity-unified-session',
+]
+
+/** The folder agy keeps its own files in for the account the session runs for. */
+function geminiFolder(user: ProviderUserContext): string {
+  const paths = user.platform === 'win32' ? path.win32 : path.posix
+  return paths.join(user.configDir ?? user.home, '.gemini')
+}
+
+/**
+ * How the gateway is given the provider's key: a bearer key is agy's own, and any other scheme goes
+ * in a request header, with the provider's headers.
+ */
+function gatewayAuth(input: AcpProviderLaunchInput): {
+  key: string
+  headers: Record<string, string>
+} {
+  const headers: Record<string, string> = { ...input.headers }
+  if (input.token === null || input.authKind === 'none') return { key: '', headers }
+  // A Gemini endpoint takes its key as `x-goog-api-key`, which is not agy's bearer key.
+  if (input.protocol === 'gemini') {
+    if (!hasHeader(headers, 'x-goog-api-key')) headers['x-goog-api-key'] = input.token
+    return { key: '', headers }
+  }
+  if (input.authKind === 'x-api-key') {
+    if (!hasHeader(headers, 'x-api-key')) headers['x-api-key'] = input.token
+    return { key: '', headers }
+  }
+  return { key: input.token, headers }
+}
+
+export function antigravity(input: AcpProviderLaunchInput): AcpProviderLaunch {
+  let wire: 'genai' | 'openai'
+  let url: string
+  switch (input.protocol) {
+    case 'gemini':
+      wire = 'genai'
+      // agy adds `/v1beta` to the address itself.
+      url = splitGeminiEndpoint(input.baseUrl).base
+      break
+    case 'chat':
+      wire = 'openai'
+      // And `/v1/chat/completions`.
+      url = withoutVersion(input.baseUrl)
+      break
+    default:
+      return unsupported(input)
+  }
+  if (!agyTakesGateway(url)) {
+    throw new Error('Antigravity takes a model API only over https, or over http on this computer')
+  }
+  // The models are one comma-separated list, so an id with a comma in it cannot be named.
+  if (input.model.includes(',')) throw new Error('Antigravity cannot use a model id with a comma')
+  const user = requireUser(input)
+  // The model the session starts on comes first, and is the one its side requests use.
+  const models = [input.model, ...input.modelIds].filter(
+    (id, index, all) => !id.includes(',') && all.indexOf(id) === index,
+  )
+  const { key, headers } = gatewayAuth(input)
+  return {
+    env: {
+      AGY_LLM_GATEWAY_URL: trimSlashes(url),
+      AGY_LLM_GATEWAY_WIRE_PROTOCOL: wire,
+      AGY_LLM_GATEWAY_MODELS: models.join(','),
+      AGY_LLM_GATEWAY_API_KEY: key,
+      AGY_LLM_GATEWAY_HEADERS: JSON.stringify(headers),
+      AGY_LLM_GATEWAY_TIER_PRO: input.model,
+      AGY_LLM_GATEWAY_TIER_FLASH: input.model,
+      AGY_LLM_GATEWAY_TIER_FLASH_LITE: input.model,
+      // An empty value is the same as none, which keeps the user's own gateway settings, a proxy
+      // or certificates for one, from reaching this endpoint.
+      AGY_LLM_GATEWAY_EXTRA_MODELS: '',
+      AGY_LLM_GATEWAY_PROXY_URL: '',
+      AGY_LLM_GATEWAY_CA_CERT: '',
+      AGY_LLM_GATEWAY_CLIENT_CERT: '',
+      AGY_LLM_GATEWAY_CLIENT_KEY: '',
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+    },
+    args: ['--gemini-dir', path.posix.join(PRIVATE_DIR_TOKEN, GEMINI_FOLDER)],
+    mirrors: [
+      {
+        source: geminiFolder(user),
+        at: GEMINI_FOLDER,
+        overlay: {},
+        keepOut: SIGN_IN_FILES,
+        onlyIn: { [CLI_FOLDER]: SESSION_DIRS },
+        ensureDirs: SESSION_DIRS.map((dir) => `${CLI_FOLDER}/${dir}`),
+        sqliteFiles: [SUMMARY_DB],
+      },
+    ],
+    acpModel: input.model,
+  }
+}

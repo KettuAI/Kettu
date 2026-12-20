@@ -25,15 +25,19 @@ import {
 } from '@shared/remote/discovery'
 import {
   isHostRelayRoute,
+  isWslStartupMode,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
+  parseWslDistroName,
   type HostPairStart,
   type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
+  type WslManageAction,
+  type WslManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import {
@@ -74,7 +78,7 @@ import {
   normalizeExtensionVersion,
   type BrowserExtensionDownloadTarget,
 } from '@shared/browser-extension-updates'
-import { isAgentId } from '@shared/agents'
+import { isAgentId, isRetiredHarness } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import {
   isNotificationSoundPreset,
@@ -121,7 +125,9 @@ import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
 import type { SignIns } from './browser/signins/service'
 import { offerUrl, signInChoice, signInRequest, signInSite } from './browser/signins/validate'
+import { flushAppIconSync, getMacBundleIconStatus } from './app-icon'
 import { defaultBrowser } from './default-browser'
+import { readMacDockIconStatus } from './mac-dock-status'
 import { debugStatus, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
@@ -144,7 +150,7 @@ import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
-import { openLocalFile } from './open-file'
+import { openLocalFile, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -158,6 +164,7 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import { listWslDistros } from './wsl-distros'
 import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
@@ -423,7 +430,8 @@ function on<C extends keyof IpcSendContract>(
 }
 
 function harnessId(value: unknown): HarnessId {
-  if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
+  if (!isHarnessId(value) || isRetiredHarness(value))
+    throw new Error(`Unknown harness "${String(value)}"`)
   return value
 }
 
@@ -958,6 +966,11 @@ export function registerIpcHandlers({
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
+  handle('app:dock-icon-status', 0, () => readMacDockIconStatus())
+  handle('app:bundle-icon-status', 0, async () => {
+    await flushAppIconSync()
+    return getMacBundleIconStatus()
+  })
   handle('app:capture-rect', 1, async ({ window, event }, value) => {
     const rect = pageRect(value)
     if (!window) return null
@@ -1316,11 +1329,14 @@ export function registerIpcHandlers({
   })
 
   // Revealing selects the item in the file manager and never runs it, unlike shell.openPath.
-  handle('shell:show-item', 1, (_, target) => {
+  handle('shell:show-item', 2, (_, target, withinRoot) => {
+    if (withinRoot !== undefined) return showLocalItem(target, { withinRoot })
     shell.showItemInFolder(absolutePath(target))
   })
   // Opens an existing local regular file in its default app after validating it is not a folder or executable.
-  handle('shell:open-file', 1, (_, target) => openLocalFile(target))
+  handle('shell:open-file', 2, (_, target, withinRoot) =>
+    openLocalFile(target, withinRoot !== undefined ? { withinRoot } : undefined),
+  )
 
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
   handle('editors:list', 0, () => editors.list())
@@ -1980,6 +1996,37 @@ export function registerIpcHandlers({
   handle('hosts:uninstall', 2, (_, id, data) => {
     if (typeof data !== 'boolean') throw new Error('"hosts:uninstall" takes whether to delete data')
     return manageSsh(id, { kind: 'uninstall', data })
+  })
+  handle('hosts:wsl-distros', 0, () => listWslDistros({ known: remoteHost.hosts ?? [] }))
+  handle(
+    'hosts:add-wsl',
+    2,
+    async ({ event }, distroValue, startupValue): Promise<HostPairStart> => {
+      const distro = parseWslDistroName(distroValue)
+      if (!distro) return { kind: 'invalid' }
+      const startup = isWslStartupMode(startupValue) ? startupValue : 'on_launch'
+      const model = await computerModel()
+      return pairFor(event.sender, (listener) =>
+        remoteHost.addWslHost(distro, startup, model, listener),
+      )
+    },
+  )
+  const manageWsl = (id: unknown, action: WslManageAction): Promise<WslManageResult> =>
+    remoteHost.manageWslHost(hostIdArg(id), action)
+  handle('hosts:update-wsl', 1, (_, id) => manageWsl(id, { kind: 'update' }))
+  handle('hosts:wake-wsl', 1, (_, id) => manageWsl(id, { kind: 'wake' }))
+  handle('hosts:disconnect-wsl', 1, (_, id) => manageWsl(id, { kind: 'disconnect' }))
+  handle('hosts:set-wsl-startup', 2, (_, id, startup) => {
+    if (!isWslStartupMode(startup)) {
+      throw new Error('"hosts:set-wsl-startup" takes a WSL startup mode')
+    }
+    return manageWsl(id, { kind: 'startup', startup })
+  })
+  handle('hosts:uninstall-wsl', 2, (_, id, data) => {
+    if (typeof data !== 'boolean') {
+      throw new Error('"hosts:uninstall-wsl" takes whether to delete data')
+    }
+    return manageWsl(id, { kind: 'uninstall', data })
   })
 
   handle('browser:show', 3, (_, id, agent, readOnly) => {

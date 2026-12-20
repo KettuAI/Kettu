@@ -6,9 +6,16 @@ import path from 'node:path'
 import type { KettuCommand } from '@shared/agent-host'
 import type { MarketCommandItem } from '@shared/marketplace'
 import { PLUGIN_ITEM_NAME, type PluginResource } from '@shared/plugins'
-import { commandQualifier, type CommandOrigin, type CommandRun } from '@shared/thread'
+import {
+  commandQualifier,
+  parseCommandInvocation,
+  qualifiedCommandName,
+  type CommandOrigin,
+  type CommandRun,
+  type ParsedCommandInvocation,
+} from '@shared/thread'
 import { HostError } from '../errors'
-import { listOf, t } from '../i18n'
+import { eitherOf, listOf, t } from '../i18n'
 import type { LogFn } from '../storage'
 import {
   COMMAND_FILE_BYTES,
@@ -98,7 +105,11 @@ export class CommandsService {
   private async pluginEntries(): Promise<Entry[]> {
     const out: Entry[] = []
     const resources = [...(await this.deps.plugins())].sort(
-      (a, b) => a.pluginName.localeCompare(b.pluginName) || a.name.localeCompare(b.name),
+      (a, b) =>
+        a.pluginName.localeCompare(b.pluginName) ||
+        a.name.localeCompare(b.name) ||
+        a.plugin.localeCompare(b.plugin) ||
+        a.pluginId.localeCompare(b.pluginId),
     )
     for (const resource of resources) {
       const text = await this.readFile(resource.file)
@@ -165,20 +176,18 @@ export class CommandsService {
   /**
    * The message a text that starts with one of Kettu's commands expands to; null when it starts
    * with none, or with a name the agent has itself (`agentOwn`), which it takes as typed. Throws
-   * when the command cannot go: an argument it needs has no value, or a skill or MCP server it
-   * names is not installed or is turned off.
+   * when the command cannot go: more than one plugin provides it without disambiguation, an
+   * argument it needs has no value, or a skill or MCP server it names is not installed or is
+   * turned off.
    */
   async expand(text: string, agentOwn: ReadonlySet<string>): Promise<CommandExpansion | null> {
     const typed = /^\/(\S+)(?=\s|$)/.exec(text)
     if (!typed || agentOwn.has(typed[1]!)) return null
-    const colon = typed[1]!.indexOf(':')
-    const qualifier = colon > 0 ? typed[1]!.slice(0, colon) : null
-    const name = colon > 0 ? typed[1]!.slice(colon + 1) : typed[1]!
-    const found = (await this.entries()).find(
-      (entry) =>
-        entry.name === name && (qualifier === null || commandQualifier(entry.origin) === qualifier),
-    )
-    if (!found) return null
+    const parsed = parseCommandInvocation(typed[1]!)
+    const all = await this.entries()
+    const matches = all.filter((entry) => matchesInvocation(entry, parsed))
+    if (matches.length === 0) return null
+    const found = resolveUniqueEntry(matches, parsed, typed[1]!, all, agentOwn)
     const { definition } = found
     const filled = fillCommand(definition, text.slice(typed[0].length))
     if (!filled.ok) {
@@ -195,13 +204,57 @@ export class CommandsService {
         t('commands.notSent', { command: typed[1]!, items: listOf(unmet) }),
       )
     }
-    return { run: { name, origin: found.origin, sent: filled.text }, needs }
+    return { run: { name: found.name, origin: found.origin, sent: filled.text }, needs }
   }
 
   /** What a command needs that the Marketplace does not keep or has turned off, one line each. */
   private unmet(needs: CommandNeeds): string[] {
     return unmetNeeds(this.deps.kept(), needs)
   }
+}
+
+function matchesInvocation(entry: Entry, parsed: ParsedCommandInvocation): boolean {
+  if (entry.name !== parsed.name) return false
+  if (parsed.qualifier === null) return true
+  if (commandQualifier(entry.origin) !== parsed.qualifier) return false
+  if (parsed.pluginId !== null) {
+    return entry.origin.kind === 'plugin' && entry.origin.id === parsed.pluginId
+  }
+  return true
+}
+
+function resolveUniqueEntry(
+  matches: readonly Entry[],
+  parsed: ParsedCommandInvocation,
+  typedCommand: string,
+  all: readonly Entry[],
+  agentOwn: ReadonlySet<string>,
+): Entry {
+  if (matches.length === 1) return matches[0]!
+  // User's own folder command has no plugin id and always owns bare `/name` and `/user:name`.
+  if (parsed.pluginId === null && (parsed.qualifier === null || parsed.qualifier === 'user')) {
+    const userEntry = matches.find((entry) => entry.origin.kind === 'user')
+    if (userEntry) return userEntry
+  }
+  const qualifiedCounts = new Map<string, number>()
+  for (const entry of all) {
+    const qualified = qualifiedCommandName(entry.name, entry.origin)
+    qualifiedCounts.set(qualified, (qualifiedCounts.get(qualified) ?? 0) + 1)
+  }
+  const options = matches.map((entry) => {
+    const qualified = qualifiedCommandName(entry.name, entry.origin)
+    const disambiguate =
+      entry.origin.kind === 'plugin' &&
+      ((qualifiedCounts.get(qualified) ?? 0) > 1 || agentOwn.has(qualified))
+    const invocation = `/${qualifiedCommandName(entry.name, entry.origin, disambiguate)}`
+    return entry.origin.kind === 'plugin' && entry.origin.title
+      ? `${invocation} (${entry.origin.title})`
+      : invocation
+  })
+  throw new HostError(
+    'invalid_params',
+    t('commands.ambiguous', { command: typedCommand, options: eitherOf(options) }),
+  )
 }
 
 /** What `needs` names that the Marketplace does not keep or has turned off, one line each. */

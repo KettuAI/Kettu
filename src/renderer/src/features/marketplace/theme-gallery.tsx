@@ -1,0 +1,482 @@
+// Appearance > Themes gallery: three-wide cards with 150px mini-window previews (light and dark
+// halves split on a diagonal when both modes exist), publisher-zero meta, mode filter chips, and
+// the dashed "Make your own" card at the end.
+
+import { useMemo, useState, type KeyboardEvent } from 'react'
+import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { communityName, type CommunityItem } from '@shared/market-community'
+import { resolveEffectiveTheme } from '@shared/theme-tweaks'
+import {
+  BUILTIN_THEME_ID,
+  themeVariant,
+  type Theme,
+  type ThemeColors,
+  type ThemeMode,
+} from '@shared/themes'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/affect/button'
+import { Skeleton } from '@renderer/components/ui/skeleton'
+import {
+  BUILTIN_COLORS,
+  previewColors,
+  themeColors,
+} from '@renderer/features/settings/theme-colors'
+import { useHostScope } from '@renderer/stores/host-scope'
+import { useThemesStore } from '@renderer/stores/themes'
+import { openMarketplace } from '@renderer/stores/view'
+import {
+  buildThemesGalleryModel,
+  formatPublisherLabel,
+  type CatalogSort,
+  type DiscoverSources,
+  type ThemeModeFilter,
+} from './discover-model'
+import { GetPill } from './discover-views'
+import { useInstallsLabel } from './hooks'
+import { PublisherField } from './market-card'
+import { itemKey } from './model'
+import { askAgent } from './published-model'
+import { SummaryContrastBadge } from './theme-cards'
+import { useMarketplaceThemeAction } from './theme-hooks'
+
+interface MiniPalette {
+  side: string
+  main: string
+  ink: string
+  bubble: string
+  code: string
+  accent: string
+}
+
+function resolveMiniPalette(
+  mode: ThemeMode,
+  colors?: ThemeColors,
+  fullTheme?: Theme | null,
+): MiniPalette {
+  if (fullTheme !== undefined) {
+    const resolved = themeColors(fullTheme, mode)
+    return {
+      side: resolved['bg-sidebar'],
+      main: resolved['bg-app'],
+      ink: resolved['text-primary'],
+      bubble: resolved['bg-subtle'],
+      code: resolved['bg-code-block'],
+      accent: resolved.send || resolved['control-on'],
+    }
+  }
+  const preview = previewColors(colors, mode)
+  return {
+    side: preview['bg-sidebar'],
+    main: preview['bg-app'],
+    ink: colors?.['text-primary'] ?? BUILTIN_COLORS[mode]['text-primary'],
+    bubble: preview['bg-subtle'],
+    code: colors?.['bg-code-block'] ?? preview['bg-selected'] ?? preview['bg-subtle'],
+    accent:
+      colors?.send ??
+      colors?.['control-on'] ??
+      preview['primary-from'] ??
+      BUILTIN_COLORS[mode].send,
+  }
+}
+
+function MiniWindowHalf({ palette }: { palette: MiniPalette }) {
+  return (
+    <>
+      <div className="mk4-tc__sd" style={{ background: palette.side }}>
+        <b className="mk4-tc__sd-on" style={{ background: palette.ink }} />
+        <b className="mk4-tc__sd-a" style={{ background: palette.ink }} />
+        <b className="mk4-tc__sd-b" style={{ background: palette.ink }} />
+        <b className="mk4-tc__sd-c" style={{ background: palette.ink }} />
+      </div>
+      <div className="mk4-tc__mn" style={{ background: palette.main }}>
+        <span className="mk4-tc__bb" style={{ background: palette.bubble }} />
+        <span className="mk4-tc__ln" style={{ background: palette.ink }} />
+        <span className="mk4-tc__ln mk4-tc__ln--sub" style={{ background: palette.ink }} />
+        <span className="mk4-tc__cd" style={{ background: palette.code }}>
+          <i className="mk4-tc__cd-accent" style={{ background: palette.accent }} />
+          <i className="mk4-tc__cd-dim" style={{ background: palette.ink }} />
+        </span>
+        <span
+          className="mk4-tc__cp"
+          style={{
+            background: palette.main,
+            boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${palette.ink} 12%, transparent)`,
+          }}
+        >
+          <i style={{ background: palette.accent }} />
+        </span>
+      </div>
+    </>
+  )
+}
+
+/** 150px mini-window preview drawn in the theme's colors, split diagonally when it has both modes. */
+export function ThemeGalleryPreview({
+  modes,
+  lightColors,
+  darkColors,
+  fullTheme,
+}: {
+  modes: readonly ('light' | 'dark')[]
+  lightColors?: ThemeColors
+  darkColors?: ThemeColors
+  /** Pass `null` for built-in Kettu or a full `Theme` when installed. */
+  fullTheme?: Theme | null
+}) {
+  const hasLight = modes.includes('light')
+  const hasDark = modes.includes('dark')
+  const hasBoth = hasLight && hasDark
+
+  const primaryMode: ThemeMode = hasLight ? 'light' : 'dark'
+  const primaryPalette = useMemo(
+    () =>
+      resolveMiniPalette(
+        primaryMode,
+        primaryMode === 'light' ? lightColors : darkColors,
+        fullTheme !== undefined ? fullTheme : undefined,
+      ),
+    [primaryMode, lightColors, darkColors, fullTheme],
+  )
+  const darkPalette = useMemo(
+    () =>
+      hasBoth
+        ? resolveMiniPalette('dark', darkColors, fullTheme !== undefined ? fullTheme : undefined)
+        : null,
+    [hasBoth, darkColors, fullTheme],
+  )
+
+  return (
+    <div className="mk4-tc__pv" aria-hidden="true">
+      <MiniWindowHalf palette={primaryPalette} />
+      {darkPalette && (
+        <div className="mk4-tc__half">
+          <MiniWindowHalf palette={darkPalette} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function cardKeyDown(open: () => void) {
+  return (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      open()
+    }
+  }
+}
+
+function BuiltinThemeGalleryCard() {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const themesState = useThemesStore((s) => s.state)
+  const active =
+    scope.hostId === null && themesState.chosen === BUILTIN_THEME_ID && !themesState.failed
+  const effectiveTheme = resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)
+  const open = () =>
+    openMarketplace({
+      item: itemKey({ kind: 'theme', id: BUILTIN_THEME_ID }),
+      tab: 'themes',
+    })
+
+  return (
+    <article
+      className="mk4-tc"
+      data-inuse={active ? '' : undefined}
+      role="link"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={cardKeyDown(open)}
+    >
+      <ThemeGalleryPreview modes={['light', 'dark']} fullTheme={effectiveTheme} />
+      <div className="mk4-tc__b">
+        <div className="mk4-tc__id">
+          <div className="mk4-tc__n">Kettu</div>
+          <div className="mk4-tc__m">
+            <PublisherField name="Kettu" verified size={12} />
+            <span> · {t('themes.gallery.builtInFact')}</span>
+          </div>
+        </div>
+        <div
+          className="mk4-tc__act"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {active ? (
+            <span className="mk4-inuse">
+              <Icon icon={Tick02Icon} size={14} />
+              <span>{t('themes.inUse')}</span>
+            </span>
+          ) : (
+            <GetPill
+              state="done"
+              label={t('listing.installed')}
+              ariaLabel={t('mcp.openNamed', { name: 'Kettu' })}
+              onClick={open}
+            />
+          )}
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function MarketplaceThemeGalleryCard({
+  item,
+  modes,
+}: {
+  item: CommunityItem
+  modes: readonly ('light' | 'dark')[]
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const name = communityName(item, i18n.language)
+  const publisher = formatPublisherLabel(item.handle, item.official)
+  const installsLabel = useInstallsLabel()
+  const action = useMarketplaceThemeAction(item.id, name)
+  const open = () =>
+    openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab: 'themes' })
+
+  const summary = item.theme
+  const installedTheme = action.installed?.theme
+  const lightColors =
+    summary?.preview.light ??
+    (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
+  const darkColors =
+    summary?.preview.dark ??
+    (installedTheme ? themeVariant(installedTheme, 'dark')?.colors : undefined)
+
+  const hasLight = modes.includes('light')
+  const hasDark = modes.includes('dark')
+  const fact =
+    hasLight && !hasDark
+      ? t('themes.gallery.lightOnly')
+      : !hasLight && hasDark
+        ? t('themes.gallery.darkOnly')
+        : item.installs !== null && item.installs > 0
+          ? installsLabel(item.installs)
+          : t('themes.gallery.lightAndDarkFact')
+
+  return (
+    <>
+      <article
+        className="mk4-tc"
+        data-inuse={action.inUse ? '' : undefined}
+        role="link"
+        tabIndex={0}
+        onClick={open}
+        onKeyDown={cardKeyDown(open)}
+      >
+        <ThemeGalleryPreview
+          modes={modes}
+          lightColors={lightColors}
+          darkColors={darkColors}
+          fullTheme={installedTheme}
+        />
+        <div className="mk4-tc__b">
+          <div className="mk4-tc__id">
+            <div className="mk4-tc__n">
+              <span>{name}</span>
+              <SummaryContrastBadge contrast={summary?.contrast} />
+            </div>
+            <div className="mk4-tc__m">
+              <PublisherField name={publisher} verified={item.official} size={12} />
+              <span> · {fact}</span>
+            </div>
+          </div>
+          <div
+            className="mk4-tc__act"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {action.inUse ? (
+              <span className="mk4-inuse">
+                <Icon icon={Tick02Icon} size={14} />
+                <span>{t('themes.inUse')}</span>
+              </span>
+            ) : action.updateVersion ? (
+              <GetPill
+                state={action.busy === 'update' ? 'busy' : 'update'}
+                label={action.busy === 'update' ? t('row.updating') : t('themes.update')}
+                ariaLabel={t('row.action', { action: t('themes.update'), name })}
+                onClick={() => void action.install({ update: true })}
+              />
+            ) : action.installed ? (
+              <GetPill
+                state="done"
+                label={t('listing.installed')}
+                ariaLabel={t('mcp.openNamed', { name })}
+                onClick={open}
+              />
+            ) : (
+              <GetPill
+                state={action.busy === 'install' ? 'busy' : 'install'}
+                label={action.busy === 'install' ? t('row.installing') : t('row.install')}
+                ariaLabel={t('row.action', { action: t('row.install'), name })}
+                onClick={() => void action.install({ use: false })}
+              />
+            )}
+          </div>
+        </div>
+      </article>
+      {action.conflictDialog}
+    </>
+  )
+}
+
+function MakeYourOwnThemeCard() {
+  const { t } = useTranslation('marketplace')
+  const startMakeTheme = () => askAgent(t('themes.gallery.makePrompt'), null)
+
+  return (
+    <article className="mk4-tc" data-make="">
+      <div className="mk4-tc__pv">
+        <span className="mk4-tc__mk">
+          <Icon icon={AiMagicIcon} size={22} />
+          <b>{t('themes.gallery.makeTitle')}</b>
+          <span>{t('themes.gallery.makeDesc')}</span>
+        </span>
+      </div>
+      <div className="mk4-tc__b">
+        <div className="mk4-tc__id">
+          <div className="mk4-tc__n">{t('themes.gallery.newTheme')}</div>
+          <div className="mk4-tc__m">{t('themes.gallery.startsPrivate')}</div>
+        </div>
+        <div className="mk4-tc__act">
+          <Button size="sm" variant="secondary" onClick={startMakeTheme}>
+            {t('themes.gallery.makeAction')}
+          </Button>
+        </div>
+      </div>
+    </article>
+  )
+}
+
+const THEMES_GALLERY_INITIAL = 8
+const THEMES_GALLERY_STEP = 24
+
+const MODE_CHIPS: readonly { id: ThemeModeFilter; labelKey: string }[] = [
+  { id: 'all', labelKey: 'page.tabs.all' },
+  { id: 'both', labelKey: 'themes.gallery.filterBoth' },
+  { id: 'light', labelKey: 'themes.gallery.filterLight' },
+  { id: 'dark', labelKey: 'themes.gallery.filterDark' },
+]
+
+/** Three-wide Themes gallery with Light and dark / Light / Dark filter chips and Make your own. */
+export function ThemesGalleryView({
+  src,
+  sort,
+  mode,
+  onModeChange,
+  showHeading = false,
+}: {
+  src: DiscoverSources
+  sort: CatalogSort
+  mode: ThemeModeFilter
+  onModeChange: (next: ThemeModeFilter) => void
+  showHeading?: boolean
+}) {
+  const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { useMarketplaceStore } = scope
+  const [visible, setVisible] = useState<{ key: string; count: number }>({
+    key: `${mode}|${sort}`,
+    count: THEMES_GALLERY_INITIAL,
+  })
+
+  const model = useMemo(
+    () =>
+      buildThemesGalleryModel(
+        src,
+        { mode, sort, includeBuiltIn: scope.hostId === null },
+        i18n.language,
+      ),
+    [src, mode, sort, scope.hostId, i18n.language],
+  )
+
+  const scopeKey = `${mode}|${sort}`
+  const visibleCount = visible.key === scopeKey ? visible.count : THEMES_GALLERY_INITIAL
+  const shown = model.entries.slice(0, visibleCount)
+  const remaining = Math.max(0, model.entries.length - shown.length)
+  // Hide mode chips when every theme supports both light and dark (Light and dark just repeats All).
+  const showModeChips = mode !== 'all' || model.modeCounts.light > 0 || model.modeCounts.dark > 0
+
+  return (
+    <section className="mx-dsec" style={{ marginTop: showHeading ? 24 : 18 }}>
+      {showHeading && (
+        <div className="mx-sechead">
+          <h2>{t('appearance.subThemes')}</h2>
+          {!model.pending && <span className="mx-sechead__n">{model.modeCounts.all}</span>}
+        </div>
+      )}
+      {showModeChips && (
+        <div
+          className="mx-filters"
+          style={{ marginTop: showHeading ? 10 : 0 }}
+          role="group"
+          aria-label={t('themes.gallery.modeFilterLabel')}
+        >
+          {MODE_CHIPS.map((chip) => {
+            const count = model.modeCounts[chip.id]
+            if (chip.id !== 'all' && count === 0 && mode !== chip.id) return null
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                className="mx-fchip"
+                aria-pressed={mode === chip.id}
+                onClick={() => onModeChange(chip.id)}
+              >
+                <span>{t(chip.labelKey as 'page.tabs.all')}</span>
+                <small>{count}</small>
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      <div className="mk4-themes">
+        {shown.map((entry) =>
+          entry.kind === 'builtin' ? (
+            <BuiltinThemeGalleryCard key={entry.key} />
+          ) : (
+            <MarketplaceThemeGalleryCard key={entry.key} item={entry.item} modes={entry.modes} />
+          ),
+        )}
+        {model.pending &&
+          Array.from({ length: 3 }, (_, idx) => (
+            <div key={`skel-${idx}`} className="mk4-tc mk4-tc--skeleton" aria-hidden="true">
+              <Skeleton className="mk4-tc__pv" />
+              <div className="mk4-tc__b">
+                <div className="mk4-tc__id">
+                  <Skeleton className="k-mkt-skeleton__name" />
+                  <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+                </div>
+              </div>
+            </div>
+          ))}
+        <MakeYourOwnThemeCard />
+      </div>
+
+      {(remaining > 0 || model.hasMorePages) && (
+        <div className="mx-loadmore">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              if (remaining > 0) {
+                setVisible({ key: scopeKey, count: visibleCount + THEMES_GALLERY_STEP })
+              }
+              if (remaining <= THEMES_GALLERY_STEP && model.hasMorePages) {
+                void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+              }
+            }}
+          >
+            {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+          </Button>
+        </div>
+      )}
+    </section>
+  )
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactBrief } from '@shared/host-control'
 import { Sharing } from './index'
+import { samePublishedPage, SharingStore, type PublishedPage } from './store'
 
 const ARTIFACT = `art_${'A'.repeat(26)}`
 const PAGE = 'abcdefghijklmnopqrst'
@@ -1683,5 +1684,707 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
         .published.map((p) => p.id)
         .sort(),
     ).toEqual([ARTIFACT, ARTIFACT_2].sort())
+  })
+})
+
+describe('Stale published-page response guards (#7480)', () => {
+  const PAGE_A = 'aaaaaaaaaa'
+  const PAGE_A_URL = `https://${PAGE_A}.pages.example/`
+  const PAGE_B = 'bbbbbbbbbb'
+  const PAGE_B_URL = `https://${PAGE_B}.pages.example/`
+  const ACCOUNT_B = { id: '7a1122bb-9c00-4d11-9e22-00c04fc964aa', email: 'bob@example.com' }
+  const CF_ACCOUNT = '0123456789abcdef0123456789abcdef'
+  const CF_WORKER = 'ob-cccccccccccccccc'
+  const CF_WORKER_URL = `https://${CF_WORKER}.demo.workers.dev/`
+
+  interface RecordedCall {
+    method: string
+    url: string
+    body: string | null
+  }
+
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void
+    const promise = new Promise<void>((res) => {
+      resolve = res
+    })
+    return { promise, resolve }
+  }
+
+  async function createFixture(options: {
+    store?: SharingStore
+    account?: () => { id: string; email: string } | null
+    briefs?: () => Promise<ArtifactBrief[] | null> | ArtifactBrief[]
+    handler: (call: RecordedCall) => Promise<Answer> | Answer
+    changed?: (status: ReturnType<Sharing['status']>) => void
+    now?: () => number
+  }) {
+    const contentDir = join(dir, 'stale-guard-content')
+    await mkdir(contentDir, { recursive: true })
+    const file = join(contentDir, 'index.html')
+    await writeFile(file, '<h1>Guard</h1>')
+    const calls: RecordedCall[] = []
+    const cipher = { encrypt: async (text: string) => text, decrypt: async (text: string) => text }
+    const store = options.store ?? (await SharingStore.load(dir, cipher))
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir,
+      store,
+      host: {
+        content: async (_id, version) => ({
+          kind: 'found',
+          version: version ?? 1,
+          title: 'Guard',
+          key: 'k',
+          strict: false,
+          files: [{ path: 'index.html', file, size: 14 }],
+          ownerAccountId: (options.account ? options.account() : ACCOUNT)?.id ?? null,
+        }),
+        artifacts: async () => (options.briefs ? await options.briefs() : [created()]),
+      },
+      kettu: {
+        base: 'https://account.example',
+        account: options.account ?? (() => ACCOUNT),
+        withToken: (call) => call('token'),
+      },
+      cipher,
+      encryptionAvailable: async () => true,
+      plainText: () => false,
+      fetch: async (url, init) => {
+        const call: RecordedCall = {
+          method: init.method ?? 'GET',
+          url,
+          body: typeof init.body === 'string' ? init.body : null,
+        }
+        calls.push(call)
+        const answer = await options.handler(call)
+        return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
+          status: answer.status ?? 200,
+        })
+      },
+      changed: options.changed,
+      now: options.now ?? (() => clock),
+    })
+    return { sharing, store, calls }
+  }
+
+  async function readPublishedDisk(): Promise<PublishedPage[]> {
+    const raw = JSON.parse(await readFile(join(dir, 'published-artifacts.json'), 'utf8')) as {
+      published: PublishedPage[]
+    }
+    return raw.published
+  }
+
+  it('guards SharingStore.forget and updatePage by full target, account, and ref identity', async () => {
+    const cipher = { encrypt: async (text: string) => text, decrypt: async (text: string) => text }
+    const store = await SharingStore.load(dir, cipher)
+    const pageA: PublishedPage = {
+      id: ARTIFACT,
+      target: 'kettu',
+      ref: PAGE_A,
+      url: PAGE_A_URL,
+      version: 1,
+      publishedAt: START,
+      accountId: ACCOUNT.id,
+      accountEmail: ACCOUNT.email,
+      access: 'private',
+      code: null,
+    }
+    const pageB: PublishedPage = {
+      ...pageA,
+      ref: PAGE_B,
+      url: PAGE_B_URL,
+      version: 2,
+      publishedAt: START + 1_000,
+    }
+
+    store.put(pageA)
+    store.put(pageB)
+
+    // Mismatched ref, target, or accountId must never forget or update Page B.
+    expect(samePublishedPage(pageA, pageB)).toBe(false)
+    expect(store.forget(pageA)).toBe(false)
+    expect(store.forget({ ...pageB, target: 'cloudflare' })).toBe(false)
+    expect(store.forget({ ...pageB, accountId: ACCOUNT_B.id })).toBe(false)
+    expect(store.updatePage(pageA, (cur) => ({ ...cur, version: 99 }))).toBe(false)
+    expect(
+      store.updatePage({ ...pageB, target: 'cloudflare' }, (cur) => ({ ...cur, version: 99 })),
+    ).toBe(false)
+    expect(
+      store.updatePage({ ...pageB, accountId: ACCOUNT_B.id }, (cur) => ({ ...cur, version: 99 })),
+    ).toBe(false)
+    expect(store.page(ARTIFACT)).toEqual(pageB)
+
+    // Exact identity match updates and forgets cleanly.
+    expect(store.updatePage(pageB, (cur) => ({ ...cur, version: 3 }))).toBe(true)
+    expect(store.page(ARTIFACT)?.version).toBe(3)
+    expect(store.forget(pageB)).toBe(true)
+    expect(store.page(ARTIFACT)).toBeUndefined()
+
+    await store.flush()
+    expect(await readPublishedDisk()).toEqual([])
+  })
+
+  it('keeps Page B intact on disk and in memory across POST A -> in-flight PUT A -> DELETE A -> POST B -> PUT A 404', async () => {
+    const putEntered = deferred()
+    const putRelease = deferred()
+    const remote = new Map<
+      string,
+      { id: string; url: string; bytes: number; access: 'private'; code: null }
+    >()
+    let postSeq = 0
+    const caller1Changes: ReturnType<Sharing['status']>[] = []
+
+    const handler = async (call: RecordedCall): Promise<Answer> => {
+      if (call.method === 'POST' && call.url.includes('/api/v1/shares?access=')) {
+        const ref = ++postSeq === 1 ? PAGE_A : PAGE_B
+        const url = ref === PAGE_A ? PAGE_A_URL : PAGE_B_URL
+        remote.set(ref, { id: ref, url, bytes: 1, access: 'private', code: null })
+        return { status: 201, body: { id: ref, url, access: 'private', code: null } }
+      }
+      if (call.method === 'PUT' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+        putEntered.resolve()
+        await putRelease.promise
+        if (!remote.has(PAGE_A)) {
+          return { status: 404, body: { error: 'not_found', message: 'Page not found' } }
+        }
+        return { status: 200, body: {} }
+      }
+      if (call.method === 'DELETE' && call.url.includes('/api/v1/shares/')) {
+        const ref = call.url.slice(call.url.lastIndexOf('/') + 1)
+        remote.delete(ref)
+        return { status: 204 }
+      }
+      if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+        return listing([...remote.values()])
+      }
+      return { status: 500 }
+    }
+
+    const caller1 = await createFixture({
+      handler,
+      changed: (status) => caller1Changes.push(status),
+    })
+    const caller2 = await createFixture({ store: caller1.store, handler })
+
+    // 1. POST A (v1)
+    const pubA = await caller1.sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+    expect('status' in pubA).toBe(true)
+    expect(caller1.store.page(ARTIFACT)?.ref).toBe(PAGE_A)
+
+    // 2. Start PUT A (v2) and hold it in flight.
+    const staleUpdatePromise = caller1.sharing.update(ARTIFACT, 2)
+    await putEntered.promise
+    caller1Changes.length = 0
+
+    // 3. DELETE A and POST B (v2), flushing Page B to disk before stale PUT A settles.
+    clock = START + 2_000
+    const unpubA = await caller2.sharing.unpublish(ARTIFACT)
+    expect('status' in unpubA).toBe(true)
+    expect(remote.has(PAGE_A)).toBe(false)
+
+    const pubB = await caller2.sharing.publish(ARTIFACT, 2, 'kettu', 'private')
+    expect('status' in pubB).toBe(true)
+    await caller2.sharing.flush()
+    expect((await readPublishedDisk()).map((p) => p.ref)).toEqual([PAGE_B])
+
+    // 4. Stale PUT A resolves with 404 not_found — must NOT forget Page B!
+    putRelease.resolve()
+    const staleResult = await staleUpdatePromise
+    expect(staleResult).toMatchObject({ failed: 'not_found' })
+    expect(caller1Changes).toEqual([])
+
+    await caller1.sharing.flush()
+    expect(caller1.store.page(ARTIFACT)).toMatchObject({
+      id: ARTIFACT,
+      target: 'kettu',
+      accountId: ACCOUNT.id,
+      ref: PAGE_B,
+      url: PAGE_B_URL,
+      version: 2,
+      access: 'private',
+    })
+    expect(caller2.sharing.status().published).toHaveLength(1)
+    expect(caller2.sharing.status().published[0]).toMatchObject({
+      id: ARTIFACT,
+      url: PAGE_B_URL,
+      version: 2,
+    })
+    expect((await readPublishedDisk()).map((p) => p.ref)).toEqual([PAGE_B])
+
+    // 5. Refresh, reload from disk, reconcile, and subsequent unpublish must all still see and delete Page B.
+    await caller2.sharing.refresh()
+    expect(caller2.sharing.status().published.map((p) => p.url)).toEqual([PAGE_B_URL])
+
+    const reloaded = await createFixture({ handler })
+    await reloaded.sharing.reconcile()
+    await reloaded.sharing.flush()
+    expect(reloaded.sharing.status().published.map((p) => p.url)).toEqual([PAGE_B_URL])
+    expect([...remote.keys()]).toEqual([PAGE_B])
+
+    const unpubB = await reloaded.sharing.unpublish(ARTIFACT)
+    expect('status' in unpubB).toBe(true)
+    expect([...remote.keys()]).toEqual([])
+    await reloaded.sharing.flush()
+    expect(await readPublishedDisk()).toEqual([])
+  })
+
+  it('does not clobber Page B metadata when a stale PUT A resolves with 200 after DELETE A -> POST B', async () => {
+    const putEntered = deferred()
+    const putRelease = deferred()
+    let postSeq = 0
+
+    const handler = async (call: RecordedCall): Promise<Answer> => {
+      if (call.method === 'POST' && call.url.includes('/api/v1/shares?access=')) {
+        const isFirst = ++postSeq === 1
+        const ref = isFirst ? PAGE_A : PAGE_B
+        const url = isFirst ? PAGE_A_URL : PAGE_B_URL
+        const access = isFirst ? 'private' : 'public'
+        return { status: 201, body: { id: ref, url, access, code: null } }
+      }
+      if (call.method === 'PUT' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+        putEntered.resolve()
+        await putRelease.promise
+        return { status: 200, body: {} }
+      }
+      if (call.method === 'DELETE' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+        return { status: 204 }
+      }
+      if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+        return listing(
+          postSeq >= 2
+            ? [{ id: PAGE_B, url: PAGE_B_URL, bytes: 2, access: 'public', code: null }]
+            : [{ id: PAGE_A, url: PAGE_A_URL, bytes: 1, access: 'private', code: null }],
+        )
+      }
+      return { status: 500 }
+    }
+
+    const caller1 = await createFixture({ handler })
+    const caller2 = await createFixture({ store: caller1.store, handler })
+
+    await caller1.sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+
+    clock = START + 1_000
+    const staleUpdatePromise = caller1.sharing.update(ARTIFACT, 2)
+    await putEntered.promise
+
+    // Replace Page A with Page B at v3, public, publishedAt = START + 5_000.
+    clock = START + 5_000
+    await caller2.sharing.unpublish(ARTIFACT)
+    await caller2.sharing.publish(ARTIFACT, 3, 'kettu', 'public')
+    await caller2.sharing.flush()
+    const caller1CallsBeforeRelease = caller1.calls.length
+
+    // Stale PUT A resolves 200 at START + 9_000 — must NOT overwrite Page B's version, publishedAt, or trigger listKettu.
+    clock = START + 9_000
+    putRelease.resolve()
+    const staleResult = await staleUpdatePromise
+    expect('status' in staleResult).toBe(true)
+    expect(caller1.calls.length).toBe(caller1CallsBeforeRelease)
+
+    await caller1.sharing.flush()
+    expect(caller1.store.page(ARTIFACT)).toMatchObject({
+      id: ARTIFACT,
+      target: 'kettu',
+      accountId: ACCOUNT.id,
+      ref: PAGE_B,
+      url: PAGE_B_URL,
+      version: 3,
+      publishedAt: START + 5_000,
+      access: 'public',
+    })
+    const disk = await readPublishedDisk()
+    expect(disk).toHaveLength(1)
+    expect(disk[0]).toMatchObject({
+      ref: PAGE_B,
+      version: 3,
+      publishedAt: START + 5_000,
+      access: 'public',
+    })
+  })
+
+  it('forgets Page A normally on legitimate PUT A 404 when Page A is still the current record', async () => {
+    const changes: ReturnType<Sharing['status']>[] = []
+    const { sharing, store } = await createFixture({
+      changed: (status) => changes.push(status),
+      handler: async (call) => {
+        if (call.method === 'POST' && call.url.includes('/api/v1/shares?access=')) {
+          return {
+            status: 201,
+            body: { id: PAGE_A, url: PAGE_A_URL, access: 'private', code: null },
+          }
+        }
+        if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+          return listing([{ id: PAGE_A, url: PAGE_A_URL, bytes: 1, access: 'private', code: null }])
+        }
+        if (call.method === 'PUT' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+          return { status: 404, body: { error: 'not_found', message: 'Deleted remotely' } }
+        }
+        return { status: 500 }
+      },
+    })
+
+    await sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+    await sharing.flush()
+    expect((await readPublishedDisk()).map((p) => p.ref)).toEqual([PAGE_A])
+    changes.length = 0
+
+    const updated = await sharing.update(ARTIFACT, 2)
+    expect(updated).toEqual({ failed: 'not_found', message: 'Deleted remotely' })
+    expect(store.page(ARTIFACT)).toBeUndefined()
+    expect(sharing.status().published).toEqual([])
+    expect(changes).toHaveLength(1)
+    expect(changes[0]?.published).toEqual([])
+
+    await sharing.flush()
+    expect(await readPublishedDisk()).toEqual([])
+    expect(await sharing.openLink(ARTIFACT)).toMatchObject({ failed: 'not_found' })
+  })
+
+  it('refuses stale PUT 404/200 and stale setAccess when target or accountId changed even with the same ref', async () => {
+    const put404Entered = deferred()
+    const put404Release = deferred()
+    const put200Entered = deferred()
+    const put200Release = deferred()
+    const patchEntered = deferred()
+    const patchRelease = deferred()
+    let putSeq = 0
+
+    const handler = async (call: RecordedCall): Promise<Answer> => {
+      if (call.method === 'PUT' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+        if (++putSeq === 1) {
+          put404Entered.resolve()
+          await put404Release.promise
+          return { status: 404, body: { error: 'not_found', message: 'Gone' } }
+        }
+        put200Entered.resolve()
+        await put200Release.promise
+        return { status: 200, body: {} }
+      }
+      if (call.method === 'PATCH' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+        patchEntered.resolve()
+        await patchRelease.promise
+        return { body: { access: 'code', code: '1234', codeLocked: true } }
+      }
+      return { status: 500 }
+    }
+
+    const fx = await createFixture({ handler })
+    const original: PublishedPage = {
+      id: ARTIFACT,
+      target: 'kettu',
+      ref: PAGE_A,
+      url: PAGE_A_URL,
+      version: 1,
+      publishedAt: START,
+      accountId: ACCOUNT.id,
+      accountEmail: ACCOUNT.email,
+      access: 'private',
+      code: null,
+    }
+    const replacementSameRefOtherAccount: PublishedPage = {
+      ...original,
+      accountId: ACCOUNT_B.id,
+      accountEmail: ACCOUNT_B.email,
+      version: 5,
+      publishedAt: START + 3_000,
+      access: 'public',
+      code: null,
+    }
+
+    // 1. Stale PUT 404 must not forget a replacement record that has the same ref under a different accountId.
+    fx.store.put(original)
+    const stale404 = fx.sharing.update(ARTIFACT, 2)
+    await put404Entered.promise
+    fx.store.put(replacementSameRefOtherAccount)
+    put404Release.resolve()
+    expect(await stale404).toMatchObject({ failed: 'not_found' })
+    expect(fx.store.page(ARTIFACT)).toEqual(replacementSameRefOtherAccount)
+
+    // 2. Stale PUT 200 must not overwrite a replacement record that moved to Cloudflare.
+    const cfReplacement: PublishedPage = {
+      id: ARTIFACT,
+      target: 'cloudflare',
+      ref: CF_WORKER,
+      url: CF_WORKER_URL,
+      version: 4,
+      publishedAt: START + 4_000,
+      accountId: CF_ACCOUNT,
+      accountEmail: null,
+      access: 'public',
+      code: null,
+    }
+    fx.store.put(original)
+    const stale200 = fx.sharing.update(ARTIFACT, 2)
+    await put200Entered.promise
+    fx.store.put(cfReplacement)
+    put200Release.resolve()
+    expect('status' in (await stale200)).toBe(true)
+    expect(fx.store.page(ARTIFACT)).toEqual(cfReplacement)
+
+    // 3. Stale PATCH (setAccess) must not overwrite replacement access/code or mark replacement codeLocked.
+    fx.store.put(original)
+    const stalePatch = fx.sharing.setAccess(ARTIFACT, 'code')
+    await patchEntered.promise
+    fx.store.put(replacementSameRefOtherAccount)
+    patchRelease.resolve()
+    await stalePatch
+    expect(fx.store.page(ARTIFACT)).toEqual(replacementSameRefOtherAccount)
+
+    // Switch to ACCOUNT_B and confirm the stale PATCH did not set codeLocked on ACCOUNT_B's page.
+    const viewB = await createFixture({
+      store: fx.store,
+      account: () => ACCOUNT_B,
+      handler,
+    })
+    expect(viewB.sharing.status().published[0]).toMatchObject({
+      id: ARTIFACT,
+      access: 'public',
+      codeLocked: false,
+    })
+  })
+
+  it('serializes single-instance in-flight PUT A with unpublish + republish so Page B survives both 404 and 200', async () => {
+    for (const putStatus of [404, 200] as const) {
+      const subDir = await mkdtemp(join(tmpdir(), `kettu-sharing-seq-${putStatus}-`))
+      const savedDir = dir
+      dir = subDir
+      try {
+        const putEntered = deferred()
+        const putRelease = deferred()
+        let postSeq = 0
+        const remote = new Map<
+          string,
+          { id: string; url: string; bytes: number; access: 'private'; code: null }
+        >()
+
+        const { sharing, store } = await createFixture({
+          handler: async (call) => {
+            if (call.method === 'POST' && call.url.includes('/api/v1/shares?access=')) {
+              const ref = ++postSeq === 1 ? PAGE_A : PAGE_B
+              const url = ref === PAGE_A ? PAGE_A_URL : PAGE_B_URL
+              remote.set(ref, { id: ref, url, bytes: 1, access: 'private', code: null })
+              return { status: 201, body: { id: ref, url, access: 'private', code: null } }
+            }
+            if (call.method === 'PUT' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+              putEntered.resolve()
+              await putRelease.promise
+              return putStatus === 404
+                ? { status: 404, body: { error: 'not_found', message: 'Gone' } }
+                : { status: 200, body: {} }
+            }
+            if (call.method === 'DELETE' && call.url.endsWith(`/api/v1/shares/${PAGE_A}`)) {
+              remote.delete(PAGE_A)
+              return { status: 204 }
+            }
+            if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+              return listing([...remote.values()])
+            }
+            return { status: 500 }
+          },
+        })
+
+        await sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+        const updateP = sharing.update(ARTIFACT, 2)
+        await putEntered.promise
+
+        const unpubP = sharing.unpublish(ARTIFACT)
+        const repubP = sharing.publish(ARTIFACT, 2, 'kettu', 'private')
+
+        putRelease.resolve()
+        const [updateRes, unpubRes, repubRes] = await Promise.all([updateP, unpubP, repubP])
+        expect(putStatus === 404 ? 'failed' in updateRes : 'status' in updateRes).toBe(true)
+        expect('status' in unpubRes).toBe(true)
+        expect('status' in repubRes).toBe(true)
+
+        await sharing.flush()
+        expect(store.page(ARTIFACT)).toMatchObject({ ref: PAGE_B, version: 2 })
+        expect((await readPublishedDisk()).map((p) => p.ref)).toEqual([PAGE_B])
+      } finally {
+        dir = savedDir
+        await rm(subDir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('prevents an older overlapping refresh from reverting newer metadata/storage and prevents stale reconcile from unpublishing a newly published page', async () => {
+    // 1. Overlapping refresh(): first list returns stale access='private' & used=1 after second list applied access='public' & used=5.
+    const list1Entered = deferred()
+    const list1Release = deferred()
+    let listCount = 0
+
+    const fx = await createFixture({
+      handler: async (call) => {
+        if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+          const n = ++listCount
+          if (n === 1) {
+            list1Entered.resolve()
+            await list1Release.promise
+            return {
+              body: {
+                pages: [{ id: PAGE_A, url: PAGE_A_URL, bytes: 1, access: 'private', code: null }],
+                usage: { bytes: 1, limit: 10 },
+              },
+            }
+          }
+          return {
+            body: {
+              pages: [{ id: PAGE_A, url: PAGE_A_URL, bytes: 5, access: 'public', code: null }],
+              usage: { bytes: 5, limit: 10 },
+            },
+          }
+        }
+        return { status: 500 }
+      },
+    })
+    fx.store.put({
+      id: ARTIFACT,
+      target: 'kettu',
+      ref: PAGE_A,
+      url: PAGE_A_URL,
+      version: 1,
+      publishedAt: START - 5_000,
+      accountId: ACCOUNT.id,
+      accountEmail: ACCOUNT.email,
+      access: 'private',
+      code: null,
+    })
+
+    const staleRefresh = fx.sharing.refresh()
+    await list1Entered.promise
+
+    await fx.sharing.refresh()
+    expect(fx.sharing.status().published[0]?.access).toBe('public')
+    expect(fx.sharing.status().kettu.storage).toEqual({ used: 5, limit: 10 })
+
+    list1Release.resolve()
+    await staleRefresh
+    expect(fx.sharing.status().published[0]?.access).toBe('public')
+    expect(fx.sharing.status().kettu.storage).toEqual({ used: 5, limit: 10 })
+
+    // 2. Stale reconcile whose host.artifacts() predates a newly published artifact must not unpublish it,
+    //    and an eventually-consistent post-publish listKettu after a 1ms clock tick must not forget it.
+    const artifactsEntered = deferred()
+    const artifactsRelease = deferred()
+    let deleteCalls = 0
+    let reconcileGetCount = 0
+    let tickingClock = START
+    const reconcileFx = await createFixture({
+      now: () => ++tickingClock,
+      briefs: async () => {
+        artifactsEntered.resolve()
+        await artifactsRelease.promise
+        // Snapshot from before ARTIFACT existed.
+        return []
+      },
+      handler: async (call) => {
+        if (call.method === 'POST' && call.url.includes('/api/v1/shares?access=')) {
+          return {
+            status: 201,
+            body: { id: PAGE_B, url: PAGE_B_URL, access: 'private', code: null },
+          }
+        }
+        if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+          // First GET (post-publish changedAt) simulates eventual consistency omitting PAGE_B even
+          // when started > publishedAt; subsequent reconcile GET observes PAGE_B on the server.
+          return ++reconcileGetCount === 1
+            ? listing([])
+            : listing([{ id: PAGE_B, url: PAGE_B_URL, bytes: 1, access: 'private', code: null }])
+        }
+        if (call.method === 'DELETE') {
+          deleteCalls++
+          return { status: 204 }
+        }
+        return { status: 500 }
+      },
+    })
+
+    const reconcilePromise = reconcileFx.sharing.reconcile()
+    await artifactsEntered.promise
+
+    const pub = await reconcileFx.sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+    expect('status' in pub).toBe(true)
+    expect(reconcileFx.store.page(ARTIFACT)?.ref).toBe(PAGE_B)
+
+    artifactsRelease.resolve()
+    await reconcilePromise
+    expect(deleteCalls).toBe(0)
+    expect(reconcileFx.store.page(ARTIFACT)?.ref).toBe(PAGE_B)
+  })
+
+  it('refuses stale Cloudflare reconcile existing() and stale Cloudflare PUT 404 after replacement', async () => {
+    const CF_WORKER_OLD = 'ob-aaaaaaaaaaaaaaaa'
+    const CF_WORKER_NEW = 'ob-bbbbbbbbbbbbbbbb'
+    const existingEntered = deferred()
+    const existingRelease = deferred()
+    const putEntered = deferred()
+    const putRelease = deferred()
+
+    const fx = await createFixture({
+      handler: async (call) => {
+        if (call.method === 'GET' && call.url.endsWith(`/accounts/${CF_ACCOUNT}/workers/scripts`)) {
+          existingEntered.resolve()
+          await existingRelease.promise
+          // Old worker is gone on Cloudflare, new worker wasn't queried in the stale reconcile snapshot.
+          return { body: { success: true, result: [] } }
+        }
+        if (call.method === 'POST' && call.url.endsWith('/assets-upload-session')) {
+          return { body: { success: true, result: { jwt: 'jwt', buckets: [] } } }
+        }
+        if (call.method === 'PUT' && call.url.endsWith(`/workers/scripts/${CF_WORKER_OLD}`)) {
+          putEntered.resolve()
+          await putRelease.promise
+          return {
+            status: 404,
+            body: { success: false, errors: [{ code: 10007, message: 'Script not found' }] },
+          }
+        }
+        if (call.method === 'GET' && call.url.endsWith('/api/v1/shares')) {
+          return listing([])
+        }
+        return { status: 500 }
+      },
+    })
+
+    await fx.store.connect(CF_ACCOUNT, 'demo', 'cf-token', false)
+    const oldCfPage: PublishedPage = {
+      id: ARTIFACT,
+      target: 'cloudflare',
+      ref: CF_WORKER_OLD,
+      url: `https://${CF_WORKER_OLD}.demo.workers.dev/`,
+      version: 1,
+      publishedAt: START,
+      accountId: CF_ACCOUNT,
+      accountEmail: null,
+      ownerAccountId: ACCOUNT.id,
+      access: 'public',
+      code: null,
+    }
+    const newCfPage: PublishedPage = {
+      ...oldCfPage,
+      ref: CF_WORKER_NEW,
+      url: `https://${CF_WORKER_NEW}.demo.workers.dev/`,
+      version: 2,
+      publishedAt: START + 2_000,
+    }
+
+    // 1. Stale Cloudflare reconcile existing() must not forget replacement worker.
+    fx.store.put(oldCfPage)
+    const recP = fx.sharing.reconcile()
+    await existingEntered.promise
+    fx.store.put(newCfPage)
+    existingRelease.resolve()
+    await recP
+    expect(fx.store.page(ARTIFACT)).toEqual(newCfPage)
+
+    // 2. Stale Cloudflare PUT 404 must not forget replacement worker.
+    fx.store.put(oldCfPage)
+    const stalePut = fx.sharing.update(ARTIFACT, 2)
+    await putEntered.promise
+    fx.store.put(newCfPage)
+    putRelease.resolve()
+    expect(await stalePut).toMatchObject({ failed: 'not_found' })
+    expect(fx.store.page(ARTIFACT)).toEqual(newCfPage)
   })
 })

@@ -1,10 +1,10 @@
 // Export usage: the renderer serializes CSV or JSON from the active filters, and main saves it
 // where the user chooses.
 
-import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, type BrowserWindow, dialog } from 'electron'
 import { safeName } from '@shared/file-name'
+import { writeExportFileAtomic } from './export-write'
 import { t } from './i18n'
 
 const MAX_NAME_CHARS = 1000
@@ -42,6 +42,6 @@ export async function exportUsageFile(
     ? await dialog.showSaveDialog(window, options)
     : await dialog.showSaveDialog(options)
   if (result.canceled || !result.filePath) return false
-  await writeFile(result.filePath, content, 'utf8')
+  await writeExportFileAtomic(result.filePath, content)
   return result.filePath
 }

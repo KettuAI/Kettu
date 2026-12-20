@@ -142,21 +142,71 @@ function codexCursorId(agentId: AgentId, fileName: string): string {
   return agentId === 'codex' ? fileName : `${agentId}:${fileName}`
 }
 
+function resolveExtraCodexRoots(
+  extraPaths: readonly string[] | undefined,
+  home: string,
+  platform: Platform,
+): { homes: string[]; directDirs: string[] } {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const homes: string[] = []
+  const directDirs: string[] = []
+  for (const raw of extraPaths ?? []) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const resolved = p.resolve(home, trimmed)
+    const base = p.basename(resolved)
+    if (base === 'sessions' || base === 'archived_sessions') {
+      directDirs.push(resolved)
+    } else {
+      homes.push(resolved)
+    }
+  }
+  return { homes, directDirs }
+}
+
 export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
   // A deferred rollout is read again only once it or the files it waits on change.
   const deferred = new Map<string, Deferred>()
   return {
     agentId,
-    locations: (env, home, platform = process.platform) => {
+    locations: (env, home, platform = process.platform, extraPaths) => {
       const p = platform === 'win32' ? path.win32 : path.posix
       const root = codexHome(env, home, platform)
-      return [p.join(root, 'sessions'), p.join(root, 'archived_sessions')]
+      const list = [p.join(root, 'sessions'), p.join(root, 'archived_sessions')]
+      const extra = resolveExtraCodexRoots(extraPaths, home, platform)
+      for (const h of extra.homes) {
+        list.push(p.join(h, 'sessions'), p.join(h, 'archived_sessions'))
+      }
+      for (const d of extra.directDirs) list.push(d)
+      return [...new Set(list)]
     },
     forAgent: (id) => createCodexReader(id),
     async scan(ctx) {
       const root = codexHome(ctx.env, ctx.home, ctx.platform)
-      const files = await listRollouts(root, ctx)
-      if (!files) return false
+      const extra = resolveExtraCodexRoots(ctx.extraPaths, ctx.home, ctx.platform)
+      const allFiles: Rollout[] = []
+      let foundAny = false
+      const primary = await listRollouts(root, ctx)
+      if (primary) {
+        foundAny = true
+        allFiles.push(...primary)
+      }
+      for (const h of extra.homes) {
+        const listed = await listRollouts(h, ctx)
+        if (listed) {
+          foundAny = true
+          allFiles.push(...listed)
+        }
+      }
+      for (const dir of extra.directDirs) {
+        const listed = await listRolloutsInDir(dir, ctx)
+        if (listed) {
+          foundAny = true
+          allFiles.push(...listed)
+        }
+      }
+      if (!foundAny) return false
+      const files = allFiles
       const index = indexRollouts(files)
       const listed = new Set(files.map((file) => file.path))
       for (const key of deferred.keys()) if (!listed.has(key)) deferred.delete(key)
@@ -235,6 +285,43 @@ export function codexHome(
 
 /** sessions/YYYY/MM/DD */
 const SESSION_LEVELS = 3
+
+/** Every rollout under one direct sessions folder; null when the folder does not exist. */
+async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout[] | null> {
+  const root = await rootEntries(dir)
+  if (!root) return null
+  const paths: string[] = []
+  await addEntries(root, SESSION_LEVELS, paths, ctx)
+  paths.sort()
+  const all = new Set(paths)
+  const kept = paths.filter((file) => !file.endsWith('.zst') || !all.has(file.slice(0, -4)))
+  const stats = await Promise.all(
+    kept.map((file) =>
+      stat(file, { bigint: true }).then(
+        (info) => info,
+        () => null,
+      ),
+    ),
+  )
+  const files: Rollout[] = []
+  kept.forEach((file, i) => {
+    const info = stats[i]
+    const name = rolloutName(path.basename(file))
+    const rolloutId = name && trailingId(name)
+    if (!info?.isFile() || !name || !rolloutId) return
+    files.push({
+      path: file,
+      name,
+      rolloutId,
+      leadingId: leadingId(name),
+      compressed: file.endsWith('.zst'),
+      size: Number(info.size),
+      mtimeNs: info.mtimeNs,
+      ino: info.ino,
+    })
+  })
+  return files
+}
 
 /** Every rollout under `sessions` and `archived_sessions`; null when neither folder exists. */
 async function listRollouts(root: string, ctx: ScanContext): Promise<Rollout[] | null> {

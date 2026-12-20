@@ -8,7 +8,7 @@ import {
   type UsageIndicator,
 } from '@shared/settings'
 import { harnessOf, isDefaultAgent, type AgentId } from '@shared/thread'
-import { RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Cancel01Icon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { useRefresh } from '@renderer/components/refresh'
@@ -99,11 +99,23 @@ function dateText(at: number): string {
 
 /** One agent's logs: what they cover, where they are, and Re-import. */
 const NO_LOCATIONS: string[] = []
+const NO_CUSTOM_PATHS: string[] = []
+const NO_DISABLED_AGENTS: AgentId[] = []
+const NO_CUSTOM_PATH_MAP: Partial<Record<AgentId, string[]>> = {}
 
 export function LogRow({ agentId }: { agentId: AgentId }) {
-  const { hostId, useAgentsStore, useUsageStore, request } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore, useUsageStore, request } = useHostScope()
   const { t } = useTranslation(['usage', 'common', 'settings'])
   const now = useNow()
+  const [apply, applyError] = useApply()
+  const disabledLogAgents = useSettingsStore(
+    (s) => s.settings.usage.disabledLogAgents ?? NO_DISABLED_AGENTS,
+  )
+  const allCustomPaths = useSettingsStore(
+    (s) => s.settings.usage.customLogPaths ?? NO_CUSTOM_PATH_MAP,
+  )
+  const customPaths = allCustomPaths[agentId] ?? NO_CUSTOM_PATHS
+  const enabled = !disabledLogAgents.includes(agentId)
   // Values only: the status is a new object at every step of a scan.
   const log = useUsageStore(
     useShallow((s) => {
@@ -115,6 +127,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
         syncedAt: found?.syncedAt ?? null,
         error: found?.error ?? null,
         sharedWith: found?.sharedWith ?? null,
+        disabled: found?.disabled ?? false,
       }
     }),
   )
@@ -134,13 +147,16 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
   )
   const scanning = useUsageStore((s) => s.status?.scanning != null)
   const [open, setOpen] = useState(false)
+  const [addingPath, setAddingPath] = useState(false)
+  const [draftPath, setDraftPath] = useState('')
   const [error, setError] = useState<string | null>(null)
   const name = liveName ?? agentName(agentId, hostId)
   const sharedWithName = log.sharedWith
     ? (liveSharedName ?? agentName(log.sharedWith, hostId))
     : null
   const facts: string[] = []
-  if (sharedWithName) facts.push(t('settings.sharedWith', { agent: sharedWithName }))
+  if (!enabled || log.disabled) facts.push(t('settings.logDisabled'))
+  else if (sharedWithName) facts.push(t('settings.sharedWith', { agent: sharedWithName }))
   else if (log.found === null) facts.push(scanning ? t('page.syncing') : t('settings.notRead'))
   else if (!log.found) facts.push(t('settings.notFound'))
   else if (log.first !== null) {
@@ -152,10 +168,34 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
       }),
     )
   } else facts.push(t('settings.coversNone'))
-  if (!sharedWithName && log.syncedAt !== null) {
+  if (enabled && !log.disabled && !sharedWithName && log.syncedAt !== null) {
     facts.push(t('settings.synced', { ago: mediumAgo(log.syncedAt, now) }))
   }
-  const shownError = error ?? log.error
+  const shownError = error ?? applyError ?? log.error
+
+  const toggleEnabled = (nextOn: boolean) => {
+    const next = nextOn
+      ? disabledLogAgents.filter((id) => id !== agentId)
+      : [...new Set([...disabledLogAgents, agentId])]
+    void apply({ usage: { disabledLogAgents: next } })
+  }
+
+  const updateCustomPaths = (nextPaths: string[]) => {
+    const nextMap: Partial<Record<AgentId, string[]>> = { ...allCustomPaths }
+    if (nextPaths.length > 0) nextMap[agentId] = nextPaths
+    else delete nextMap[agentId]
+    void apply({ usage: { customLogPaths: nextMap } })
+  }
+
+  const addDraftPath = () => {
+    const trimmed = draftPath.trim()
+    if (!trimmed) return
+    if (!customPaths.includes(trimmed)) {
+      updateCustomPaths([...customPaths, trimmed])
+    }
+    setDraftPath('')
+    setAddingPath(false)
+  }
 
   const reimport = async () => {
     setError(null)
@@ -193,14 +233,75 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
               </>
             )}
           </ItemLine>
+          {(customPaths.length > 0 || addingPath) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              {customPaths.map((customPath) => (
+                <span
+                  key={customPath}
+                  className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono text-muted-foreground"
+                  title={customPath}
+                >
+                  <span className="max-w-64 truncate">{customPath}</span>
+                  <button
+                    type="button"
+                    className="opacity-70 hover:opacity-100"
+                    aria-label={t('settings.customPaths.remove', { path: customPath })}
+                    onClick={() => updateCustomPaths(customPaths.filter((p) => p !== customPath))}
+                  >
+                    <Icon icon={Cancel01Icon} size={11} />
+                  </button>
+                </span>
+              ))}
+              {addingPath && (
+                <form
+                  className="inline-flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    addDraftPath()
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={draftPath}
+                    onChange={(e) => setDraftPath(e.target.value)}
+                    placeholder={t('settings.customPaths.placeholder')}
+                    className="h-6 w-56 rounded border border-border bg-background px-2 text-xs font-mono"
+                    autoFocus
+                  />
+                  <SetButton onClick={addDraftPath}>{t('settings.customPaths.save')}</SetButton>
+                  <SetButton
+                    onClick={() => {
+                      setDraftPath('')
+                      setAddingPath(false)
+                    }}
+                  >
+                    {t('common:actions.cancel')}
+                  </SetButton>
+                </form>
+              )}
+            </div>
+          )}
         </Thing>
-        <span className="ui-sg-control">
+        <span className="ui-sg-control flex items-center gap-2">
+          {!sharedWithName && enabled && !addingPath && (
+            <SetButton
+              icon={<Icon icon={Add01Icon} size={13} />}
+              onClick={() => setAddingPath(true)}
+            >
+              {t('settings.customPaths.add')}
+            </SetButton>
+          )}
           <SetButton
-            disabled={sharedWithName !== null || !log.found || scanning}
+            disabled={!enabled || sharedWithName !== null || !log.found || scanning}
             onClick={() => setOpen(true)}
           >
             {t('settings.reimport.button')}
           </SetButton>
+          <SettingSwitch
+            label={t('settings.logToggle', { agent: name })}
+            checked={enabled}
+            onChange={toggleEnabled}
+          />
         </span>
       </div>
       <AlertDialog open={open} onOpenChange={setOpen}>

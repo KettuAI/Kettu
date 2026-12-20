@@ -11,6 +11,7 @@ export class ExtensionCdpTarget implements CdpTarget {
   private title: string
   private cdpTargetId: string | null
   private attached = false
+  private attachedOnce = false
   private destroyed = false
   private readonly listeners = new Set<CdpMessageListener>()
 
@@ -43,6 +44,10 @@ export class ExtensionCdpTarget implements CdpTarget {
     return this.attached && !this.isDestroyed()
   }
 
+  hasBeenAttached(): boolean {
+    return this.attachedOnce
+  }
+
   async ensureAttached(): Promise<void> {
     if (this.isDestroyed()) throw new Error('Extension tab is no longer available')
     if (this.attached) return
@@ -50,6 +55,7 @@ export class ExtensionCdpTarget implements CdpTarget {
       tabId: this.tabId,
     })
     this.attached = true
+    this.attachedOnce = true
     const reported = normalizeReportedTargetId(res?.targetId)
     if (reported) this.cdpTargetId = reported
   }

@@ -13,7 +13,11 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import {
   CLEANABLE_STORAGE_CATEGORIES,
+  parseArchivedBotWorkRetentionDays,
   parseCleanableCategories,
+  type ArchivedBotWorkPruneOptions,
+  type ArchivedBotWorkPruneResult,
+  type ArchivedBotWorkPruneSummary,
   type CleanableStorageCategoryId,
   type StorageCategoryStats,
   type StorageCleanItemResult,
@@ -81,6 +85,10 @@ export interface StorageCleanupOptions {
   clearRuntimeCaches?: () => Promise<void>
   /** Coordinates online search.db rebuild through agent-host's thread workers. */
   rebuildSearchIndex?: () => Promise<void>
+  /** Coordinates safe retention pruning of expired archived `bot_work` sessions via agent-host. */
+  pruneArchivedBotWork?: (
+    options?: ArchivedBotWorkPruneOptions,
+  ) => Promise<ArchivedBotWorkPruneSummary>
   /** Offline-only fallback for standalone tests when no live thread worker holds search.db. */
   allowOfflineSearchDelete?: boolean
   now?: () => number
@@ -850,6 +858,43 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     }
   }
 
+  async function runPruneArchivedBotWork(
+    pruneOptions?: ArchivedBotWorkPruneOptions,
+  ): Promise<ArchivedBotWorkPruneResult> {
+    if (!options.pruneArchivedBotWork) {
+      throw new Error('Archived bot_work retention cleanup is not available on this host')
+    }
+    let validated: ArchivedBotWorkPruneOptions | undefined
+    if (pruneOptions !== undefined && pruneOptions.retentionDays !== undefined) {
+      const days = parseArchivedBotWorkRetentionDays(pruneOptions.retentionDays)
+      if (days === null) {
+        throw new Error('retentionDays must be an integer between 1 and 365')
+      }
+      validated = { retentionDays: days }
+    }
+    const beforeThreads = await scanThreads()
+    const summary = await options.pruneArchivedBotWork(validated)
+    const latestScan = await scan()
+    const afterThreadsBytes =
+      latestScan.categories.find((item) => item.id === 'threads')?.bytes ?? 0
+    const freedBytes = Math.max(0, beforeThreads.bytes - afterThreadsBytes)
+    options.log?.info('Completed archived bot_work retention cleanup', {
+      retentionDays: summary.retentionDays,
+      prunedSessions: summary.prunedSessionIds.length,
+      prunedThreads: summary.prunedThreadCount,
+      reclaimedPages: summary.reclaimedPages,
+      freedBytes,
+    })
+    return {
+      ...summary,
+      prunedAt: now(),
+      beforeThreadsBytes: beforeThreads.bytes,
+      afterThreadsBytes,
+      freedBytes,
+      scan: latestScan,
+    }
+  }
+
   return {
     scan,
     clean(categories) {
@@ -860,5 +905,17 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
       )
       return next
     },
+    ...(options.pruneArchivedBotWork
+      ? {
+          pruneArchivedBotWork(pruneOptions?: ArchivedBotWorkPruneOptions) {
+            const next = cleanQueue.then(() => runPruneArchivedBotWork(pruneOptions))
+            cleanQueue = next.then(
+              () => undefined,
+              () => undefined,
+            )
+            return next
+          },
+        }
+      : {}),
   }
 }

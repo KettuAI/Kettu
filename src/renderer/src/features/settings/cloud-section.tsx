@@ -10,6 +10,7 @@ import {
   PackageIcon,
   ServerStack02Icon,
   Share08Icon,
+  Store01Icon,
   UserIcon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons'
@@ -157,6 +158,42 @@ const OTHERS = [
   { id: 'siteIcons', icon: Globe02Icon },
   { id: 'agents', icon: AiBrain01Icon },
 ] as const
+
+/** Local-mode switch allowing anonymous read-only access to the public Kettu Marketplace catalog. */
+export function MarketplaceCatalogRow() {
+  const { t } = useTranslation('settings')
+  const on = useSettingsStore((s) => s.settings.cloud.marketplaceCatalog)
+  const [error, setError] = useState<string | null>(null)
+  const change = async (marketplaceCatalog: boolean): Promise<void> => {
+    setError(null)
+    try {
+      await useSettingsStore.getState().update({ cloud: { marketplaceCatalog } })
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+  return (
+    <div className="ui-sg-row">
+      <span className="flex min-w-0 flex-1 items-center gap-3">
+        <span aria-hidden className="k-catalog-mark">
+          <Icon icon={Store01Icon} size={17} />
+        </span>
+        <span className="ui-sg-label min-w-0 flex-1">
+          <b>{t('general.marketplaceCatalog.name')}</b>
+          <small>{t('general.marketplaceCatalog.description')}</small>
+          <ControlError error={error} wrap />
+        </span>
+      </span>
+      <span className="ui-sg-control">
+        <SettingSwitch
+          label={t('general.marketplaceCatalog.name')}
+          checked={on}
+          onChange={(next) => void change(next)}
+        />
+      </span>
+    </div>
+  )
+}
 
 /** What Kettu still reaches with its cloud on or off, and whose service each is. */
 export function OtherConnections({ text }: { text: ReactNode }) {

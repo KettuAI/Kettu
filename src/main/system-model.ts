@@ -4,7 +4,7 @@
 
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { win32 } from 'node:path'
 import type { Platform } from '@shared/platform'
 
 const TIMEOUT_MS = 5_000
@@ -12,9 +12,13 @@ const MAX_MODEL = 64
 
 function output(command: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
-    execFile(command, args, { timeout: TIMEOUT_MS, windowsHide: true }, (error, stdout) =>
-      resolve(error ? '' : String(stdout)),
-    )
+    try {
+      execFile(command, args, { timeout: TIMEOUT_MS, windowsHide: true }, (error, stdout) =>
+        resolve(error ? '' : String(stdout)),
+      )
+    } catch {
+      resolve('')
+    }
   })
 }
 
@@ -38,20 +42,19 @@ export function parseModel(platform: Platform, text: string): string {
   return [...kept.trim()].slice(0, MAX_MODEL).join('').trim()
 }
 
-async function readModel(): Promise<string> {
-  const platform = process.platform
-  if (platform === 'darwin') {
-    return parseModel(
-      platform,
-      await output('/usr/sbin/system_profiler', ['SPHardwareDataType', '-json']),
-    )
-  }
-  if (platform === 'win32') {
-    const reg = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe')
-    const key = 'HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS'
-    return parseModel(platform, await output(reg, ['query', key, '/v', 'SystemProductName']))
-  }
+export async function readModel(platform: Platform = process.platform): Promise<string> {
   try {
+    if (platform === 'darwin') {
+      return parseModel(
+        platform,
+        await output('/usr/sbin/system_profiler', ['SPHardwareDataType', '-json']),
+      )
+    }
+    if (platform === 'win32') {
+      const reg = win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+      const key = 'HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS'
+      return parseModel(platform, await output(reg, ['query', key, '/v', 'SystemProductName']))
+    }
     return parseModel(platform, await readFile('/sys/class/dmi/id/product_name', 'utf8'))
   } catch {
     return ''
@@ -61,6 +64,20 @@ async function readModel(): Promise<string> {
 let forRun: Promise<string> | null = null
 
 export function computerModelForRun(): Promise<string> {
-  forRun ??= readModel()
+  forRun ??= readModel().catch(() => '')
   return forRun
+}
+
+export async function readComputerModel(
+  read: () => Promise<string> = computerModelForRun,
+  onModel?: (model: string) => void,
+): Promise<string> {
+  let model: string
+  try {
+    model = await read()
+  } catch {
+    return ''
+  }
+  onModel?.(model)
+  return model
 }

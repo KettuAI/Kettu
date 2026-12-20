@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   countRoutinesByOwnership,
+  effectiveRoutineReportPolicy,
   filterRoutinesByOwnership,
+  isRoutineReportPolicy,
   isRoutineRun,
   type RoutineRun,
 } from './routines'
@@ -61,5 +63,20 @@ describe('shared routines ownership helpers and validation', () => {
     expect(isRoutineRun(makeRun({ reason: 'plan_limit' }))).toBe(true)
     expect(isRoutineRun(makeRun({ reason: null }))).toBe(true)
     expect(isRoutineRun({ ...makeRun(), reason: 'unknown_reason' })).toBe(false)
+  })
+
+  it('validates and defaults routine reportPolicy (#7835)', () => {
+    expect(isRoutineReportPolicy('always')).toBe(true)
+    expect(isRoutineReportPolicy('on_error')).toBe(true)
+    expect(isRoutineReportPolicy('never')).toBe(true)
+    expect(isRoutineReportPolicy('silent')).toBe(false)
+    expect(isRoutineReportPolicy(null)).toBe(false)
+    expect(isRoutineReportPolicy(undefined)).toBe(false)
+    expect(isRoutineReportPolicy(123)).toBe(false)
+
+    expect(effectiveRoutineReportPolicy(undefined)).toBe('always')
+    expect(effectiveRoutineReportPolicy('always')).toBe('always')
+    expect(effectiveRoutineReportPolicy('on_error')).toBe('on_error')
+    expect(effectiveRoutineReportPolicy('never')).toBe('never')
   })
 })

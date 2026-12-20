@@ -15,6 +15,8 @@ export interface IndexerOptions {
   retryMs?: number
   /** The rest between two slices of a build. */
   sliceRestMs?: number
+  /** Initial session IDs excluded from indexing (e.g. archived `bot_work` sessions). */
+  excludedSessionIds?: readonly string[]
   /** Called whenever a reconcile has nothing left to do; for tests. */
   onIdle?: () => void
 }
@@ -24,6 +26,8 @@ export interface IndexerOptions {
 const WINDOW = 100
 // A build of fewer sessions than this is not announced: it is a few sessions that fell behind.
 const ANNOUNCE_FROM = 5
+// Maximum incremental_vacuum slices per reconcile pass so large prunes shrink the file in steps.
+const MAX_RECLAIM_SLICES = 50
 
 interface DeferredSession {
   /**
@@ -42,8 +46,10 @@ export class Indexer {
   private cancelCurrent = false
   private rebuilding: Promise<void> | null = null
   private again = false
+  private started = false
   private stopped = false
   private readonly deferred = new Map<string, DeferredSession>()
+  private readonly excluded: Set<string>
 
   constructor(
     private readonly db: ThreadDb,
@@ -51,20 +57,91 @@ export class Indexer {
     private readonly file: string,
     private readonly log: IndexLog,
     private readonly options: IndexerOptions = {},
-  ) {}
+  ) {
+    this.excluded = new Set(options.excludedSessionIds ?? [])
+  }
 
   /** The index, for reads while this worker is the one answering. */
   current(): SearchIndex {
     return this.index
   }
 
+  /** Whether `sessionId` is currently excluded from the search index. */
+  isExcluded(sessionId: string): boolean {
+    return this.excluded.has(sessionId)
+  }
+
   start(): void {
+    if (this.stopped) return
+    this.started = true
     this.guard(() => {
       // A search before the first reconcile has to know the index is still to be built.
       const stale = this.stale()
       if (stale.length >= ANNOUNCE_FROM) this.index.setBuild({ done: 0, total: stale.length })
     })
     this.schedule(this.options.startDelayMs ?? 3_000)
+  }
+
+  /**
+   * Replaces the excluded session set, immediately dropping any newly excluded sessions that are
+   * currently indexed and scheduling reconciliation for any previously excluded sessions that were
+   * re-included. When `startIfPending` is true, also starts a deferred indexer.
+   */
+  setExcluded(sessionIds: readonly string[], startIfPending = false): void {
+    if (this.stopped) return
+    const next = new Set(sessionIds)
+    let reIncluded = false
+    for (const id of this.excluded) {
+      if (!next.has(id)) {
+        reIncluded = true
+        break
+      }
+    }
+    this.excluded.clear()
+    for (const id of next) {
+      this.excluded.add(id)
+      this.deferred.delete(id)
+    }
+    let removedAny = false
+    this.guard(() => {
+      if (next.size === 0) return
+      const marks = this.index.marks()
+      const toRemove: string[] = []
+      for (const id of next) {
+        if (marks.has(id)) toRemove.push(id)
+      }
+      if (toRemove.length > 0) {
+        this.index.remove(toRemove)
+        removedAny = true
+      }
+    })
+    if (startIfPending && !this.started) {
+      this.start()
+      return
+    }
+    if (this.started && (reIncluded || removedAny)) {
+      this.schedule(0)
+    }
+  }
+
+  /** Excludes sessions from the index and removes any indexed rows they already hold. */
+  exclude(sessionIds: readonly string[]): void {
+    if (this.stopped || sessionIds.length === 0) return
+    for (const id of sessionIds) {
+      this.excluded.add(id)
+      this.deferred.delete(id)
+    }
+    this.guard(() => this.index.remove(sessionIds))
+  }
+
+  /** Re-includes previously excluded sessions and schedules background re-indexing. */
+  include(sessionIds: readonly string[]): void {
+    if (this.stopped || sessionIds.length === 0) return
+    let changed = false
+    for (const id of sessionIds) {
+      if (this.excluded.delete(id)) changed = true
+    }
+    if (changed && this.started) this.schedule(0)
   }
 
   stop(): void {
@@ -83,6 +160,10 @@ export class Indexer {
   /** Applies a write that was committed; `before` is `markBefore` from just ahead of it. */
   written(sessionId: string, change: ThreadWrite, before: number | null): void {
     this.guard(() => {
+      if (this.excluded.has(sessionId)) {
+        this.deferred.delete(sessionId)
+        return
+      }
       const to = this.db.threadState(sessionId)?.updatedAt
       if (to === undefined) return
       const changes = messageChanges(change.entries)
@@ -149,22 +230,33 @@ export class Indexer {
 
   /** Drops sessions whose threads were removed. */
   removed(sessionIds: readonly string[]): void {
-    for (const sessionId of sessionIds) this.deferred.delete(sessionId)
+    for (const sessionId of sessionIds) {
+      this.deferred.delete(sessionId)
+      this.excluded.delete(sessionId)
+    }
     this.guard(() => this.index.remove(sessionIds))
   }
 
   /** The thread database was replaced, so what the index holds may be of threads that are gone. */
   recovered(): void {
     this.deferred.clear()
-    this.schedule(0)
+    if (this.started) this.schedule(0)
   }
 
   /**
    * Online lossless rebuild of the derived search index: pauses any in-flight reconcile, deletes
    * the current and obsolete index files, opens a fresh incremental-vacuum index, re-indexes all
-   * threads from the read-only thread database in slices, and checkpoints the WAL.
+   * eligible threads from the read-only thread database in slices, and checkpoints the WAL.
    */
-  rebuild(): Promise<void> {
+  rebuild(excludedSessionIds?: readonly string[]): Promise<void> {
+    if (excludedSessionIds !== undefined) {
+      this.excluded.clear()
+      for (const id of excludedSessionIds) {
+        this.excluded.add(id)
+        this.deferred.delete(id)
+      }
+      if (this.rebuilding) this.again = true
+    }
     if (this.rebuilding) return this.rebuilding
     this.rebuilding = this.runRebuild().finally(() => {
       this.rebuilding = null
@@ -270,6 +362,7 @@ export class Indexer {
     const stale = this.stale()
     if (stale.length === 0) {
       if (this.index.build()) this.index.setBuild(null)
+      await this.reclaimFreelistSlices()
       return
     }
     const announce = stale.length >= ANNOUNCE_FROM
@@ -286,19 +379,38 @@ export class Indexer {
       await this.rest()
     }
     if (announce && !this.cancelCurrent) this.index.setBuild(null)
-    // Run a bounded incremental vacuum after rebuilding or overwriting stale session rows.
-    if (!this.stopped && !this.cancelCurrent) this.index.reclaim()
+    // Run bounded incremental vacuum slices after rebuilding or dropping excluded session rows.
+    await this.reclaimFreelistSlices()
   }
 
-  /** The sessions whose index is behind their thread, newest first; drops those that are gone. */
+  /** Reclaims freed SQLite pages in bounded slices so dropping excluded sessions shrinks disk size. */
+  private async reclaimFreelistSlices(): Promise<void> {
+    let reclaimedAny = false
+    for (let slice = 0; slice < MAX_RECLAIM_SLICES; slice++) {
+      if (this.stopped || this.cancelCurrent) return
+      const before = this.index.pragmas().freelistCount
+      if (before <= 0) break
+      this.index.reclaim()
+      reclaimedAny = true
+      const after = this.index.pragmas().freelistCount
+      if (after <= 0 || after >= before) break
+      await this.rest()
+    }
+    if (reclaimedAny && !this.stopped && !this.cancelCurrent) {
+      this.index.checkpointPassive()
+    }
+  }
+
+  /** The sessions whose index is behind their thread, newest first; drops gone and excluded ones. */
   private stale(): string[] {
     const threads = this.db.threadMarks()
     const known = this.index.marks()
-    const gone = [...known.keys()].filter((id) => !threads.has(id))
+    const gone = [...known.keys()].filter((id) => !threads.has(id) || this.excluded.has(id))
     for (const id of gone) this.deferred.delete(id)
     this.index.remove(gone)
     return [...threads]
       .filter(([id, mark]) => {
+        if (this.excluded.has(id)) return false
         const indexed = known.get(id)
         if (indexed === mark) return false
         const deferred = this.deferred.get(id)
@@ -316,6 +428,11 @@ export class Indexer {
 
   /** Reads a session in again, a range of positions at a time. */
   private *read(sessionId: string): Generator<void> {
+    if (this.excluded.has(sessionId)) {
+      this.deferred.delete(sessionId)
+      this.index.remove([sessionId])
+      return
+    }
     const state = this.db.threadState(sessionId)
     if (!state) {
       this.deferred.delete(sessionId)
@@ -324,8 +441,18 @@ export class Indexer {
     }
     this.index.clear(sessionId)
     for (let from = 0; from < state.nextPos; from += WINDOW) {
+      if (this.excluded.has(sessionId)) {
+        this.deferred.delete(sessionId)
+        this.index.remove([sessionId])
+        return
+      }
       this.index.add(sessionId, this.db.messagesIn(sessionId, from, from + WINDOW))
       if (from + WINDOW < state.nextPos) yield
+    }
+    if (this.excluded.has(sessionId)) {
+      this.deferred.delete(sessionId)
+      this.index.remove([sessionId])
+      return
     }
     // Read after the last range: what was written meanwhile was applied as it came.
     const mark = this.db.threadState(sessionId)?.updatedAt

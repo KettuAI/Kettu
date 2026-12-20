@@ -18,7 +18,7 @@ import {
   LinkSquare02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ChangedFile, GitStatus } from '@shared/git'
+import { changeEntryKey, type ChangedFile, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
@@ -48,7 +48,13 @@ import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
 import { projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, useFileDiff } from '../use-git-data'
-import { committable, leftOutExcept, toggled, type TickState } from './commit-selection'
+import {
+  committable,
+  isFileLeftOut,
+  leftOutExcept,
+  toggled,
+  type TickState,
+} from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
 
 const NO_PATHS: readonly string[] = []
@@ -132,6 +138,15 @@ export function ChangesPage({
   }, [files])
 
   const leftOutSet = useMemo<ReadonlySet<string>>(() => new Set(leftOut), [leftOut])
+  const duplicatePaths = useMemo<ReadonlySet<string>>(() => {
+    const seen = new Set<string>()
+    const dupes = new Set<string>()
+    for (const file of files) {
+      if (seen.has(file.path)) dupes.add(file.path)
+      else seen.add(file.path)
+    }
+    return dupes
+  }, [files])
   const conflicted = useMemo(() => files.filter((file) => file.status === 'conflicted'), [files])
   const clean = useMemo(() => committable(files), [files])
   const { insertions, deletions } = useMemo(() => {
@@ -144,7 +159,7 @@ export function ChangesPage({
     return { insertions: ins, deletions: del }
   }, [clean])
   const ticked = useMemo(
-    () => clean.filter((file) => !leftOutSet.has(file.path)),
+    () => clean.filter((file) => !isFileLeftOut(file, leftOutSet)),
     [clean, leftOutSet],
   )
   const state: TickState =
@@ -240,21 +255,25 @@ export function ChangesPage({
             <span className="text-danger">{t('pane.changes.conflicts')}</span>
             <Count>{conflicted.length}</Count>
           </PartHead>
-          {conflicted.map((file) => (
-            <FileEntry
-              key={file.path}
-              status={status}
-              panelProjectPath={rowPanelProjectPath}
-              file={file}
-              ticked={false}
-              expanded={expandedPaths.has(file.path)}
-              shown={shownPath === file.path}
-              onTick={NO_OP_TICK}
-              onToggle={handleToggle}
-              blocked={blocked}
-              deferPaint
-            />
-          ))}
+          {conflicted.map((file) => {
+            const entryKey = changeEntryKey(file)
+            return (
+              <FileEntry
+                key={entryKey}
+                status={status}
+                panelProjectPath={rowPanelProjectPath}
+                file={file}
+                ticked={false}
+                expanded={expandedPaths.has(entryKey)}
+                shown={shownPath === file.path}
+                ambiguousPath={duplicatePaths.has(file.path)}
+                onTick={NO_OP_TICK}
+                onToggle={handleToggle}
+                blocked={blocked}
+                deferPaint
+              />
+            )
+          })}
         </>
       )}
       {clean.length > 0 && (
@@ -265,7 +284,7 @@ export function ChangesPage({
               indeterminate={state === 'some'}
               aria-label={t('pane.changes.tickAll')}
               onCheckedChange={() =>
-                setLeftOut(projectPath, state === 'all' ? clean.map((f) => f.path) : [])
+                setLeftOut(projectPath, state === 'all' ? clean.map(changeEntryKey) : [])
               }
             />
             <span className="font-medium text-primary">
@@ -303,12 +322,15 @@ export function ChangesPage({
                   variant="quiet"
                   size="xs"
                   disabled={ticked.length === 0 || blocked}
-                  onClick={() =>
+                  onClick={() => {
+                    const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
+                    const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
                     openGitDialog(projectPath, {
                       kind: 'discard',
-                      paths: ticked.map((f) => f.path),
+                      entries,
+                      ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
                     })
-                  }
+                  }}
                   className="text-danger hover:text-danger"
                 >
                   {t('pane.changes.discard')}
@@ -330,15 +352,17 @@ export function ChangesPage({
             >
               {(index) => {
                 const file = clean[index]!
+                const entryKey = changeEntryKey(file)
                 return (
-                  <div key={file.path} className="pb-0.5">
+                  <div key={entryKey} className="pb-0.5">
                     <FileEntry
                       status={status}
                       panelProjectPath={rowPanelProjectPath}
                       file={file}
-                      ticked={!leftOutSet.has(file.path)}
+                      ticked={!isFileLeftOut(file, leftOutSet)}
                       expanded={false}
                       shown={shownPath === file.path}
+                      ambiguousPath={duplicatePaths.has(file.path)}
                       onTick={handleTick}
                       onToggle={handleToggle}
                       blocked={blocked}
@@ -353,38 +377,46 @@ export function ChangesPage({
               onScroll={handlePlainScroll}
               className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain"
             >
-              {clean.map((file) => (
+              {clean.map((file) => {
+                const entryKey = changeEntryKey(file)
+                return (
+                  <FileEntry
+                    key={entryKey}
+                    status={status}
+                    panelProjectPath={rowPanelProjectPath}
+                    file={file}
+                    ticked={!isFileLeftOut(file, leftOutSet)}
+                    expanded={expandedPaths.has(entryKey)}
+                    shown={shownPath === file.path}
+                    ambiguousPath={duplicatePaths.has(file.path)}
+                    onTick={handleTick}
+                    onToggle={handleToggle}
+                    blocked={blocked}
+                    deferPaint
+                  />
+                )
+              })}
+            </div>
+          ) : (
+            clean.map((file) => {
+              const entryKey = changeEntryKey(file)
+              return (
                 <FileEntry
-                  key={file.path}
+                  key={entryKey}
                   status={status}
                   panelProjectPath={rowPanelProjectPath}
                   file={file}
-                  ticked={!leftOutSet.has(file.path)}
-                  expanded={expandedPaths.has(file.path)}
+                  ticked={!isFileLeftOut(file, leftOutSet)}
+                  expanded={expandedPaths.has(entryKey)}
                   shown={shownPath === file.path}
+                  ambiguousPath={duplicatePaths.has(file.path)}
                   onTick={handleTick}
                   onToggle={handleToggle}
                   blocked={blocked}
                   deferPaint
                 />
-              ))}
-            </div>
-          ) : (
-            clean.map((file) => (
-              <FileEntry
-                key={file.path}
-                status={status}
-                panelProjectPath={rowPanelProjectPath}
-                file={file}
-                ticked={!leftOutSet.has(file.path)}
-                expanded={expandedPaths.has(file.path)}
-                shown={shownPath === file.path}
-                onTick={handleTick}
-                onToggle={handleToggle}
-                blocked={blocked}
-                deferPaint
-              />
-            ))
+              )
+            })
           )}
         </>
       )}
@@ -413,6 +445,7 @@ const FileEntry = memo(function FileEntry({
   ticked,
   expanded,
   shown,
+  ambiguousPath,
   onTick,
   onToggle,
   blocked,
@@ -425,8 +458,10 @@ const FileEntry = memo(function FileEntry({
   expanded: boolean
   /** The panel's diff tab shows this file's change. */
   shown: boolean
-  onTick: (path: string, on: boolean) => void
-  onToggle: (path: string) => void
+  /** True when another change row shares `file.path` (e.g. staged deletion + untracked file). */
+  ambiguousPath: boolean
+  onTick: (key: string, on: boolean) => void
+  onToggle: (key: string) => void
   blocked: boolean
   /** Applies content-visibility containment to collapsed rows outside VirtualRows. */
   deferPaint?: boolean
@@ -458,10 +493,15 @@ const FileEntry = memo(function FileEntry({
   const openProjectFile = (): void => {
     if (inProject !== null) openFile(targetFolder, inProject, null, KEPT)
   }
+  const entryKey = changeEntryKey(file)
   const discardFile = (): void => {
-    openGitDialog(status.projectPath, { kind: 'discard', paths: [file.path] })
+    openGitDialog(status.projectPath, {
+      kind: 'discard',
+      entries: [{ path: file.path, status: file.status }],
+      ...(ambiguousPath ? {} : { paths: [file.path] }),
+    })
   }
-  const handleToggleSelf = (): void => onToggle(file.path)
+  const handleToggleSelf = (): void => onToggle(entryKey)
   const armActions = (): void => {
     if (!actionsMounted) setActionsMounted(true)
   }
@@ -501,7 +541,7 @@ const FileEntry = memo(function FileEntry({
           checked={ticked}
           disabled={conflicted}
           aria-label={t('pane.changes.tick', { name })}
-          onCheckedChange={(on) => onTick(file.path, on)}
+          onCheckedChange={(on) => onTick(entryKey, on)}
         />
         <button
           type="button"

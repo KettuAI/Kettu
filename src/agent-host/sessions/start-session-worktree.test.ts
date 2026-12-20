@@ -27,6 +27,8 @@ afterEach(async () => {
 async function createWorktreeAndBotRoleHarness(options?: {
   worktreeCreate?: WorktreeManager['create']
   worktreeCreateDefault?: WorktreeManager['createDefault']
+  worktreeInspect?: WorktreeManager['inspect']
+  worktreeRemove?: WorktreeManager['remove']
   resolveLinkedWorktree?: WorktreeManager['resolveLinkedWorktree']
   botWorkContext?: (botId: string, sessionId: string) => Promise<string | null>
   roles?: Record<string, { ref: string; title: string; instructions: string }>
@@ -108,6 +110,8 @@ async function createWorktreeAndBotRoleHarness(options?: {
         }
       }),
     ...(options?.worktreeCreateDefault ? { createDefault: options.worktreeCreateDefault } : {}),
+    ...(options?.worktreeInspect ? { inspect: options.worktreeInspect } : {}),
+    ...(options?.worktreeRemove ? { remove: options.worktreeRemove } : {}),
     ...(options?.resolveLinkedWorktree
       ? { resolveLinkedWorktree: options.resolveLinkedWorktree }
       : {}),
@@ -200,8 +204,9 @@ describe('SessionManager.startFromTool same-project local worktree (#5899)', () 
     expect(h.worktreeCreateCalls).toHaveLength(1)
     expect(h.worktreeCreateCalls[0]).toMatchObject({
       projectPath: h.repoDir,
-      request: { base: 'HEAD', repositories: ['packages/core'] },
+      request: { repositories: ['packages/core'] },
     })
+    expect(h.worktreeCreateCalls[0]?.request.base).toBeUndefined()
 
     const childSummary = h.sessions.summary(childId)
     expect(childSummary.parentId).toBe(parent.id)
@@ -487,5 +492,210 @@ describe('Non-Git Bot work sessions suppress worktree delivery context (#6622)',
     expect(remote.worktree?.branch).toBe('kettu/git-2')
     expect(h.sessions.worktreeState(remote.id)).toBe('active')
     expect(h.newSessionCalls[1]?.options?.systemPromptAppend).toContain(remoteContext)
+  })
+})
+
+describe('Worktree baseBranch forwarding, base normalization, and resilient discard (#7492)', () => {
+  it('forwards explicit baseBranch from startFromTool, createBotWorkSession, and remote bot sessions.create while recording normalized baseBranch', async () => {
+    const createDefaultCalls: Array<Record<string, unknown>> = []
+    let seq = 0
+    const h = await createWorktreeAndBotRoleHarness({
+      worktreeCreateDefault: async (projectPath, request) => {
+        createDefaultCalls.push({ projectPath, ...request })
+        const idx = ++seq
+        const wtPath = path.join(projectPath, '..', `wt-base-${idx}`)
+        await mkdir(wtPath, { recursive: true })
+        return {
+          path: wtPath,
+          branch: `kettu/base-${idx}`,
+          base: request.base ?? 'origin/dev',
+          baseOid: 'c'.repeat(40),
+        }
+      },
+    })
+
+    const parent = await h.sessions.create(
+      { agentId: 'codex', projectPath: h.repoDir, title: 'Parent' },
+      'win-1',
+    )
+    await h.sessions.startFromTool(parent.id, {
+      prompt: 'Branch off release/v1',
+      options: {},
+      worktree: true,
+      baseBranch: 'release/v1',
+      report: false,
+    })
+    expect(h.worktreeCreateCalls[0]?.request.base).toBe('release/v1')
+
+    // Local Bot work session: omitted baseBranch returns normalized source base (`origin/dev` -> `dev`).
+    const localDefault = await h.sessions.createBotWorkSession({
+      projectPath: h.repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Fix on dev',
+      title: 'Fix on dev',
+      level: 'full',
+      worktree: true,
+      bot: { botId: 'bot-1', role: 'work', requestId: 'req-dev-1', sourceKind: 'main' },
+    })
+    expect(localDefault.baseBranch).toBe('dev')
+    expect(createDefaultCalls[0]?.base).toBeUndefined()
+    expect((await h.sessions.botWorkChange(localDefault.sessionId))?.base).toBe('dev')
+
+    // Local Bot work session: explicit baseBranch is forwarded and normalized.
+    const localExplicit = await h.sessions.createBotWorkSession({
+      projectPath: h.repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Fix on release',
+      title: 'Fix on release',
+      level: 'full',
+      worktree: true,
+      baseBranch: 'refs/heads/release/v2',
+      bot: { botId: 'bot-1', role: 'work', requestId: 'req-rel-1', sourceKind: 'main' },
+    })
+    expect(localExplicit.baseBranch).toBe('release/v2')
+    expect(createDefaultCalls[1]?.base).toBe('refs/heads/release/v2')
+    expect((await h.sessions.botWorkChange(localExplicit.sessionId))?.base).toBe('release/v2')
+
+    // Remote Bot sessions.create: sentinel `base: 'HEAD'` omits explicit base; explicit branch is forwarded.
+    await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        prompt: [{ type: 'text', text: 'Remote default' }],
+        title: 'Remote default',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: { base: 'HEAD' },
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: 'req-rem-default',
+          homeHostId: 'host-home',
+          sourceKind: 'main',
+        },
+      },
+      'remote-port',
+    )
+    expect(createDefaultCalls[2]?.base).toBeUndefined()
+
+    await h.sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        prompt: [{ type: 'text', text: 'Remote explicit' }],
+        title: 'Remote explicit',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: { base: 'dev' },
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: 'req-rem-dev',
+          homeHostId: 'host-home',
+          sourceKind: 'main',
+        },
+      },
+      'remote-port',
+    )
+    expect(createDefaultCalls[3]?.base).toBe('dev')
+  })
+
+  it('removeBotWorktree discard tolerates externally deleted worktree/branch, missing repo dir, and mid-remove races', async () => {
+    let inspectMode: 'gone' | 'enoent' | 'race' = 'gone'
+    let inspectCount = 0
+    let removeCount = 0
+    let seq = 0
+    const h = await createWorktreeAndBotRoleHarness({
+      worktreeCreateDefault: async (projectPath) => {
+        const idx = ++seq
+        const wtPath = path.join(projectPath, '..', `wt-discard-${idx}`)
+        await mkdir(wtPath, { recursive: true })
+        return {
+          path: wtPath,
+          branch: `kettu/discard-${idx}`,
+          base: 'dev',
+          baseOid: 'd'.repeat(40),
+        }
+      },
+      worktreeInspect: async () => {
+        inspectCount += 1
+        if (inspectMode === 'enoent') {
+          throw new HostError('git_error', 'git rev-parse: ENOENT no such file or directory')
+        }
+        if (inspectMode === 'race' && inspectCount === 1) {
+          return {
+            exists: true,
+            branchExists: true,
+            head: 'd'.repeat(40),
+            uncommitted: 0,
+            unpushed: 0,
+            merged: false,
+          }
+        }
+        return {
+          exists: false,
+          branchExists: false,
+          head: null,
+          uncommitted: 0,
+          unpushed: 0,
+          merged: false,
+        }
+      },
+      worktreeRemove: async () => {
+        removeCount += 1
+        throw new HostError('conflict', 'Worktree changed since inspected')
+      },
+    })
+
+    // 1. Already gone on disk and branch -> marks removed and returns 'gone'.
+    inspectMode = 'gone'
+    const goneSess = await h.sessions.createBotWorkSession({
+      projectPath: h.repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Task 1',
+      title: 'Task 1',
+      level: 'full',
+      worktree: true,
+      bot: { botId: 'bot-1', role: 'work', requestId: 'req-d1', sourceKind: 'main' },
+    })
+    expect(await h.sessions.removeBotWorktree(goneSess.sessionId, 'discarded')).toBe('gone')
+    expect(h.sessions.worktreeState(goneSess.sessionId)).toBe('removed')
+
+    // 2. Project directory renamed/moved (ENOENT during inspect) -> marks removed and returns 'gone'.
+    inspectMode = 'enoent'
+    const movedSess = await h.sessions.createBotWorkSession({
+      projectPath: h.repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Task 2',
+      title: 'Task 2',
+      level: 'full',
+      worktree: true,
+      bot: { botId: 'bot-1', role: 'work', requestId: 'req-d2', sourceKind: 'main' },
+    })
+    expect(await h.sessions.removeBotWorktree(movedSess.sessionId, 'discarded')).toBe('gone')
+    expect(h.sessions.worktreeState(movedSess.sessionId)).toBe('removed')
+
+    // 3. Worktree deleted externally between inspect and remove -> conflict triggers re-inspect -> 'gone'.
+    inspectMode = 'race'
+    inspectCount = 0
+    removeCount = 0
+    const raceSess = await h.sessions.createBotWorkSession({
+      projectPath: h.repoDir,
+      agentId: 'codex',
+      model: null,
+      prompt: 'Task 3',
+      title: 'Task 3',
+      level: 'full',
+      worktree: true,
+      bot: { botId: 'bot-1', role: 'work', requestId: 'req-d3', sourceKind: 'main' },
+    })
+    expect(await h.sessions.removeBotWorktree(raceSess.sessionId, 'discarded')).toBe('gone')
+    expect(removeCount).toBe(1)
+    expect(inspectCount).toBe(2)
+    expect(h.sessions.worktreeState(raceSess.sessionId)).toBe('removed')
   })
 })

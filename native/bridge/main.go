@@ -55,7 +55,7 @@ func run(args []string) int {
 	addr := net.JoinHostPort(listenHost, fmt.Sprintf("%d", *port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		if isAddrInUse(err) {
+		if isAddrInUse(err) || (*port != 0 && isBindPermissionDenied(err)) {
 			_ = writer.Send(bridgeOutMessage{
 				Type:  "port_in_use",
 				Port:  *port,
@@ -154,4 +154,13 @@ func isAddrInUse(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "address already in use") ||
 		strings.Contains(msg, "only one usage of each socket address")
+}
+
+func isBindPermissionDenied(err error) bool {
+	if errors.Is(err, syscall.EACCES) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "permission denied") ||
+		strings.Contains(msg, "access a socket in a way forbidden by its access permissions")
 }

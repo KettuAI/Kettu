@@ -11,7 +11,7 @@ import type { ClientRequestConstructorOptions, Session } from 'electron'
 import { parse } from 'tldts'
 import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { classifyHost, isPublicIpAddress, normalizeHostName } from '@shared/network-host'
-import { JsonFileWriter, readJsonFile } from '../json-file'
+import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
 import { createLogger, describeError } from '../log'
 import { readBody } from '../read-body'
 import { originOf } from './origins'
@@ -1071,9 +1071,9 @@ export class SiteIcons {
     await this.flush()
   }
 
-  async flush(): Promise<void> {
+  async flush(options?: JsonFileFlushOptions): Promise<void> {
     await this.ready
-    await this.writer.flush()
+    await this.writer.flush(options)
   }
 
   private async readFile(path: string): Promise<void> {

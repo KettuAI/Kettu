@@ -4,7 +4,6 @@
 // fetches only what it plays, and copy and save read the file from the host the same way.
 
 import { randomBytes } from 'node:crypto'
-import { open, rm } from 'node:fs/promises'
 import {
   mediaUrl,
   mediaUrlToken,
@@ -15,6 +14,7 @@ import {
 } from '@shared/media'
 import type { MediaReadParams } from '@shared/remote/streams'
 import { mediaToken } from '../agent-host/media'
+import { streamExportFileAtomic } from './export-write'
 import type { HostMediaFile, HostMediaGrants } from './host-sessions'
 import { t } from './i18n'
 
@@ -69,6 +69,7 @@ export class HostMedia implements HostMediaGrants {
       file.projectPath,
       file.path,
       file.sessionId,
+      file.grantSessionId ?? null,
       media.mimeType,
       media.size,
       media.mtimeMs ?? null,
@@ -84,6 +85,7 @@ export class HostMedia implements HostMediaGrants {
       projectPath: file.projectPath,
       path: file.path,
       sessionId: file.sessionId,
+      ...(file.grantSessionId ? { grantSessionId: file.grantSessionId } : {}),
       token,
       name: media.name,
       mimeType: media.mimeType,
@@ -180,26 +182,18 @@ export class HostMedia implements HostMediaGrants {
     return out
   }
 
-  /** Writes the file to `to`, part by part; nothing is left there when it fails. */
+  /** Writes the file to `to`, part by part; an existing target stays intact when it fails. */
   async saveTo(record: HostMediaRecord, to: string): Promise<void> {
-    const file = await open(to, 'w')
-    try {
-      let offset = 0
-      let size = record.size
-      do {
+    await streamExportFileAtomic(to, async (writeChunk) => {
+      for (let offset = 0; ;) {
         const part = await this.part(record, offset, PART_BYTES)
         if (part.kind !== 'granted') throw new Error(t('media.goneOnHost'))
-        size = part.media.size
         if (part.length === 0) break
-        await file.write(new Uint8Array(part.bytes))
+        await writeChunk(new Uint8Array(part.bytes))
         offset += part.length
-      } while (offset < size)
-      await file.close()
-    } catch (error) {
-      await file.close().catch(() => {})
-      await rm(to, { force: true })
-      throw error
-    }
+        if (offset >= part.media.size) break
+      }
+    })
   }
 
   /** The rest of a range after its first part, read one part at a time as the reader takes it. */
@@ -234,11 +228,12 @@ export class HostMedia implements HostMediaGrants {
   }
 
   private async part(record: HostMediaRecord, offset: number, length: number): Promise<Part> {
-    const { hostId, projectPath, path, sessionId } = record
+    const { hostId, projectPath, path, sessionId, grantSessionId } = record
     const read: MediaReadParams = {
       projectPath,
       path,
       ...(sessionId === null ? {} : { sessionId }),
+      ...(grantSessionId ? { grantSessionId } : {}),
       offset,
       length,
     }

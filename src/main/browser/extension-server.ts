@@ -44,6 +44,25 @@ export interface ExtensionOverlayConflict {
   conflictingHostId: string
 }
 
+export interface ExtensionTabControlPayload {
+  tabId: number
+  sessionId: string
+  sessionTitle: string | null
+  agentName: string | null
+  controlKind: 'agent' | 'you' | 'asks'
+  controlReason?: string | null
+}
+
+export interface ExtensionDebuggerDetachMeta {
+  rawReason?: string
+  targetId?: string
+  tabActive?: boolean
+  windowFocused?: boolean
+  activeTabId?: number | null
+  devtoolsAttached?: boolean
+  selfInitiated?: boolean
+}
+
 export interface ExtensionDesktopStatePayload {
   connected: boolean
   appVersion: string | null
@@ -55,6 +74,8 @@ export interface ExtensionDesktopStatePayload {
   activeTabId: number | null
   ownedTabIds: number[]
   sharedTabIds: number[]
+  /** Per-controlled-tab control states for this browser instance (ignored by older extensions). */
+  tabControls?: ExtensionTabControlPayload[]
   isolateTabs: boolean
   autoTakeOverOnInteract: boolean
   idleDetachMs: number | null
@@ -95,8 +116,14 @@ export interface ExtensionServerEvents {
     method: string,
     params: Record<string, unknown>,
   ): void
-  onDebuggerDetached?(conn: ExtensionConnection, tabId: number, reason: string): void
+  onDebuggerDetached?(
+    conn: ExtensionConnection,
+    tabId: number,
+    reason: string,
+    meta?: ExtensionDebuggerDetachMeta,
+  ): void
   onTabUpdated?(conn: ExtensionConnection, tab: ExtensionTabRecord): void
+  onTabActivated?(conn: ExtensionConnection, tabId: number, windowId: number): void
   onTabRemoved?(conn: ExtensionConnection, tabId: number): void
   onUserInteract?(conn: ExtensionConnection, tabId: number): void
   onUserAction?(
@@ -692,6 +719,7 @@ export class ExtensionServer {
             activeTabId: null,
             ownedTabIds: [],
             sharedTabIds: [],
+            tabControls: [],
             isolateTabs: true,
             autoTakeOverOnInteract: false,
             idleDetachMs: 60_000,
@@ -754,7 +782,23 @@ export class ExtensionServer {
         return
       case 'debuggerDetached':
         if (typeof rec.tabId === 'number' && typeof rec.reason === 'string') {
-          this.events.onDebuggerDetached?.(conn, rec.tabId, rec.reason)
+          const targetId = normalizeReportedTargetId(rec.targetId)
+          const meta: ExtensionDebuggerDetachMeta = {}
+          if (typeof rec.rawReason === 'string' && rec.rawReason.trim()) {
+            meta.rawReason = rec.rawReason.trim()
+          }
+          if (targetId) meta.targetId = targetId
+          if (typeof rec.tabActive === 'boolean') meta.tabActive = rec.tabActive
+          if (typeof rec.windowFocused === 'boolean') meta.windowFocused = rec.windowFocused
+          if (typeof rec.activeTabId === 'number' || rec.activeTabId === null) {
+            meta.activeTabId = rec.activeTabId
+          }
+          if (typeof rec.devtoolsAttached === 'boolean') {
+            meta.devtoolsAttached = rec.devtoolsAttached
+          }
+          if (typeof rec.selfInitiated === 'boolean') meta.selfInitiated = rec.selfInitiated
+          const hasMeta = Object.keys(meta).length > 0
+          this.events.onDebuggerDetached?.(conn, rec.tabId, rec.reason, hasMeta ? meta : undefined)
         }
         return
       case 'tabUpdated':
@@ -767,6 +811,11 @@ export class ExtensionServer {
           }
           if (!normalizedTargetId) delete tab.targetId
           this.events.onTabUpdated?.(conn, tab)
+        }
+        return
+      case 'tabActivated':
+        if (typeof rec.tabId === 'number' && typeof rec.windowId === 'number') {
+          this.events.onTabActivated?.(conn, rec.tabId, rec.windowId)
         }
         return
       case 'tabRemoved':

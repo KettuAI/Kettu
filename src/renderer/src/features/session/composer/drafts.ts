@@ -10,6 +10,11 @@ import {
   MAX_BROWSER_ANNOTATIONS,
   type BrowserElementAnnotation,
 } from '@shared/browser'
+import {
+  isModelMentionRef,
+  MODEL_MENTION_LIMIT,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
   isAttachedArtifact,
@@ -110,6 +115,7 @@ interface Draft {
   mentions: PluginMentionRef[]
   quotes: DraftQuote[]
   sessionMentions: SessionMentionRef[]
+  modelMentions: ModelMentionRef[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -125,6 +131,7 @@ const EMPTY: Draft = {
   mentions: [],
   quotes: [],
   sessionMentions: [],
+  modelMentions: [],
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
@@ -185,6 +192,16 @@ export function parseDraft(raw: string): Draft {
               })
               .slice(0, SESSION_MENTION_LIMIT * 2)
           : []
+        const seenModels = new Set<string>()
+        const modelMentions = Array.isArray(value.modelMentions)
+          ? value.modelMentions
+              .filter((item): item is ModelMentionRef => {
+                if (!isModelMentionRef(item) || seenModels.has(item.id)) return false
+                seenModels.add(item.id)
+                return true
+              })
+              .slice(0, MODEL_MENTION_LIMIT * 2)
+          : []
         const seenArtifacts = new Set<string>()
         const artifacts = Array.isArray(value.artifacts)
           ? value.artifacts.filter((item): item is AttachedArtifact => {
@@ -213,6 +230,7 @@ export function parseDraft(raw: string): Draft {
           mentions,
           quotes,
           sessionMentions,
+          modelMentions,
           artifacts,
           browserAnnotations,
           delegateTarget,
@@ -229,6 +247,7 @@ export function parseDraft(raw: string): Draft {
     mentions: [],
     quotes: [],
     sessionMentions: [],
+    modelMentions: [],
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
@@ -260,6 +279,14 @@ const store = createDebouncedDraftStore<Draft>({
         ...persisted,
         sessionMentions: persisted.sessionMentions.filter((item) =>
           persisted.text.includes(`[[session:${item.id}]]`),
+        ),
+      }
+    }
+    if (persisted.modelMentions.length > 0) {
+      persisted = {
+        ...persisted,
+        modelMentions: persisted.modelMentions.filter((item) =>
+          persisted.text.includes(`[[model:${item.id}]]`),
         ),
       }
     }
@@ -301,6 +328,10 @@ export function readDraftQuotes(sessionId: string): DraftQuote[] {
 
 export function readDraftSessionMentions(sessionId: string): SessionMentionRef[] {
   return read(sessionId).sessionMentions
+}
+
+export function readDraftModelMentions(sessionId: string): ModelMentionRef[] {
+  return read(sessionId).modelMentions
 }
 
 export function readDraftArtifacts(sessionId: string): AttachedArtifact[] {
@@ -364,6 +395,10 @@ export function writeDraftSessionMentions(
   write(sessionId, { ...read(sessionId), sessionMentions })
 }
 
+export function writeDraftModelMentions(sessionId: string, modelMentions: ModelMentionRef[]): void {
+  write(sessionId, { ...read(sessionId), modelMentions })
+}
+
 export function writeDraftArtifacts(sessionId: string, artifacts: AttachedArtifact[]): void {
   write(sessionId, { ...read(sessionId), artifacts })
 }
@@ -417,7 +452,7 @@ export function draftedIds(): ReadonlySet<string> {
 let listeningStorage = false
 
 function onStorageEvent(event: StorageEvent): void {
-  store.handleStorageChange(event.key, event.newValue)
+  store.handleStorageChange(event.key)
 }
 
 /** Subscribes to synchronous membership changes in `draftedIds()`, including cross-window storage updates. */

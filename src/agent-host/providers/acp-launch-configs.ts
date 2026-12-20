@@ -4,11 +4,11 @@
 // harness expands, wherever the harness reads one; a file the run writes holds the key only when
 // the harness has no other way to take it.
 
-import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { splitGeminiEndpoint } from '@shared/providers'
 import type { AcpProviderLaunch, AcpProviderLaunchInput, ProviderUserContext } from './acp-launch'
 import {
+  appendUrlPath,
   hasHeader,
   keyOf,
   KEYLESS,
@@ -16,7 +16,9 @@ import {
   KEY_VARIABLE,
   loopbackBypass,
   requireUser,
+  secretVariable,
   startingEffort,
+  tomlValue,
   trimSlashes,
   unsupported,
   withVersion,
@@ -44,17 +46,17 @@ function junie(input: AcpProviderLaunchInput): AcpProviderLaunch {
   switch (input.protocol) {
     case 'chat':
       apiType = 'OpenAICompletion'
-      baseUrl = `${trimSlashes(input.baseUrl)}/chat/completions`
+      baseUrl = appendUrlPath(input.baseUrl, 'chat/completions')
       scheme = input.authKind === 'x-api-key' ? 'x-api-key' : 'bearer'
       break
     case 'responses':
       apiType = 'OpenAIResponses'
-      baseUrl = `${trimSlashes(input.baseUrl)}/responses`
+      baseUrl = appendUrlPath(input.baseUrl, 'responses')
       scheme = input.authKind === 'x-api-key' ? 'x-api-key' : 'bearer'
       break
     case 'anthropic':
       apiType = 'Anthropic'
-      baseUrl = `${withVersion(input.baseUrl)}/messages`
+      baseUrl = appendUrlPath(withVersion(input.baseUrl), 'messages')
       scheme = input.authKind === 'x-api-key' ? 'x-api-key' : 'bearer'
       break
     case 'gemini': {
@@ -62,7 +64,7 @@ function junie(input: AcpProviderLaunchInput): AcpProviderLaunch {
       // The model is only in the address; the profile's own id is not put into it.
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
       const model = input.model.replace(/^models\//, '')
-      baseUrl = `${base}/${version}/models/${model}:generateContent`
+      baseUrl = appendUrlPath(base, `${version}/models/${model}:generateContent`)
       scheme = 'x-goog-api-key'
       break
     }
@@ -178,11 +180,6 @@ function mistralVibe(input: AcpProviderLaunchInput): AcpProviderLaunch {
 // resolved key and the counters and logs it keeps kept out of the user's.
 
 const CODEBUDDY_HOME_FOLDER = 'home'
-
-/** A name no repository's own `models.json` can know, for the variable that carries the key. */
-function secretVariable(): string {
-  return `KETTU_KEY_${randomBytes(6).toString('hex').toUpperCase()}`
-}
 
 function codebuddy(input: AcpProviderLaunchInput): AcpProviderLaunch {
   const user = requireUser(input)
@@ -349,7 +346,7 @@ function vtcode(input: AcpProviderLaunchInput): AcpProviderLaunch {
   const env: Record<string, string> = {
     ANTHROPIC_BASE_URL: withVersion(input.baseUrl),
     ANTHROPIC_API_KEY: key,
-    GEMINI_BASE_URL: `${host}/${version}`,
+    GEMINI_BASE_URL: appendUrlPath(host, version),
     GEMINI_API_KEY: key,
     GOOGLE_API_KEY: key,
     Z_AI_API_KEY: key,
@@ -413,15 +410,6 @@ const TRAE_BLOCKS: Readonly<Record<AcpProviderLaunchInput['protocol'], string>> 
   gemini: 'gemini',
 }
 
-/** A TOML value, written on one line for a `-c` flag. */
-function tomlValue(value: string | number | readonly unknown[] | object): string {
-  if (typeof value === 'string') return JSON.stringify(value).replace(/\u007f/g, '\\u007f')
-  if (typeof value === 'number') return String(Math.trunc(value))
-  if (Array.isArray(value)) return `[${value.map(tomlValue).join(', ')}]`
-  const entries = Object.entries(value).map(([name, entry]) => `${name}=${tomlValue(entry)}`)
-  return `{${entries.join(', ')}}`
-}
-
 function trae(input: AcpProviderLaunchInput): AcpProviderLaunch {
   let baseUrl = trimSlashes(input.baseUrl)
   switch (input.protocol) {
@@ -432,7 +420,7 @@ function trae(input: AcpProviderLaunchInput): AcpProviderLaunch {
       // Its requests start at the version, and a model id with a slash reads as a resource name.
       const { base, version } = splitGeminiEndpoint(input.baseUrl)
       if (input.model.includes('/')) return unsupported(input)
-      baseUrl = `${base}/${version}`
+      baseUrl = appendUrlPath(base, version)
       break
     }
   }

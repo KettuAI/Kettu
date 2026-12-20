@@ -6,7 +6,7 @@ import path from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PUBLISH_LIMITS } from '@shared/market-publish'
+import { LISTING_LINE_CHARS, PUBLISH_LIMITS } from '@shared/market-publish'
 import { THEME_PACKAGE_MAX_BYTES, THEME_PACKAGE_MAX_FILES } from '@shared/themes'
 import { png } from '../plugins/icon-fixture'
 import {
@@ -412,7 +412,7 @@ steps:
         manifest: 'workflow.yaml',
         slug: 'release-notes',
         name: 'Release notes',
-        description: 'Draft the release notes from what merged, then let you review them.',
+        description: 'Draft the release notes from what merged, then…',
         about: '# Release notes\n\nUse it weekly.',
         version: null,
         adds: [
@@ -452,14 +452,14 @@ steps:
         path.join(root, 'bare'),
       )
       expect((await checkFolder(bare, APP)).problems).toEqual([
-        { path: 'workflow.yaml', message: 'It has no description.' },
+        { path: 'workflow.yaml', message: 'It has no description.', check: 'manifest' },
       ])
       const latin1 = await put(
         { 'workflow.yaml': Buffer.from(WORKFLOW.replace('notes', 'notés'), 'latin1') },
         path.join(root, 'latin1'),
       )
       expect((await checkFolder(latin1, APP)).problems).toEqual([
-        { path: 'workflow.yaml', message: 'It is not UTF-8 text.' },
+        { path: 'workflow.yaml', message: 'It is not UTF-8 text.', check: 'manifest' },
       ])
     })
 
@@ -580,6 +580,7 @@ steps:
       {
         path: 'declared-bomb.mcpb manifest.json',
         message: expect.stringMatching(/too large to be a manifest/i),
+        check: 'manifest',
       },
     ])
     expect(declaredSpy).not.toHaveBeenCalled()
@@ -598,6 +599,7 @@ steps:
       {
         path: 'forged-bomb.mcpb manifest.json',
         message: expect.stringMatching(/too large to be a manifest/i),
+        check: 'manifest',
       },
     ])
     expect(streamSpy.mock.calls.length).toBeGreaterThan(0)
@@ -608,7 +610,9 @@ steps:
     await put({ 'SKILL.md': SKILL, 'real.md': 'x' })
     await symlink(path.join(root, 'real.md'), path.join(root, 'link.md'))
     const linked = await checkFolder(root, APP)
-    expect(linked.problems).toEqual([{ path: 'link.md', message: expect.stringMatching(/link/) }])
+    expect(linked.problems).toEqual([
+      { path: 'link.md', message: expect.stringMatching(/link/), check: 'paths' },
+    ])
 
     const many = path.join(root, 'many')
     await put({ 'SKILL.md': SKILL }, many)
@@ -723,9 +727,25 @@ steps:
       {
         path: 'scripts/run.sh',
         message: 'Line 2 looks like a GitHub token. Remove it, and revoke it if it is real.',
+        check: 'secrets',
       },
     ])
     expect(JSON.stringify(check.problems)).not.toContain(token)
+  })
+
+  it('files each problem under the check of the version it belongs to', async () => {
+    const token = `ghp_${'aB3'.repeat(12)}`
+    await put({
+      'SKILL.md': '---\nname: changelog-writer\n---\n',
+      'scripts/run.sh': `export GH=${token}\n`,
+      'real.md': 'x',
+    })
+    await symlink(path.join(root, 'real.md'), path.join(root, 'link.md'))
+    const check = await checkFolder(root, APP)
+    expect(check.problems.map((p) => p.check).sort()).toEqual(['manifest', 'paths', 'secrets'])
+    const nothing = await checkFolder(path.join(root, 'missing'), APP)
+    expect(nothing.problems).toHaveLength(1)
+    expect(nothing.problems[0]!.check).toBeUndefined()
   })
 })
 
@@ -781,14 +801,47 @@ describe('findSecrets', () => {
 })
 
 describe('describe', () => {
-  it('keeps a short description and cuts a long one at a sentence, keeping the whole', () => {
+  const MOST = LISTING_LINE_CHARS
+
+  it('keeps a line that fits, as one line', () => {
     expect(describeText('One  line\nper change.')).toEqual({
       description: 'One line per change.',
       about: null,
     })
-    const long = `Writes the changelog from merged pull requests, one line each. ${'More detail. '.repeat(12)}`
+    const exact = 'x'.repeat(MOST)
+    expect(describeText(exact)).toEqual({ description: exact, about: null })
+  })
+
+  it('takes the first sentence when it fits, keeping the whole as the about text', () => {
+    const long = `Writes the changelog from merged pull requests. ${'More detail. '.repeat(12)}`
     const { description, about } = describeText(long)
-    expect(description).toBe('Writes the changelog from merged pull requests, one line each.')
+    expect(description).toBe('Writes the changelog from merged pull requests.')
     expect(about).toBe(long.trim())
+  })
+
+  it('cuts a long first sentence at a word, within the limit', () => {
+    const long = 'Writes the changelog from merged pull requests, one line each, newest first.'
+    const { description, about } = describeText(long)
+    expect(description).toBe('Writes the changelog from merged pull requests…')
+    expect(Array.from(description).length).toBeLessThanOrEqual(MOST)
+    expect(about).toBe(long)
+  })
+
+  it('cuts text without spaces by characters, and never inside an emoji', () => {
+    const zh =
+      '把合并过的拉取请求整理成更新日志，每条一行，最新的排在最前面，并按类型分组，再按日期排序，最后附上作者的名字，方便大家回头查看每一次的改动'
+    const cut = describeText(zh)
+    expect(Array.from(cut.description).length).toBeLessThanOrEqual(MOST)
+    expect(Array.from(cut.description).length).toBeGreaterThan(MOST - 15)
+    expect(cut.description.endsWith('…')).toBe(true)
+    expect(cut.about).toBe(zh)
+    const emoji = describeText('\u{1F600}'.repeat(MOST + 10))
+    expect(Array.from(emoji.description)).toHaveLength(MOST)
+    expect(emoji.description).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  })
+
+  it('ends at a Chinese full stop', () => {
+    const { description } = describeText(`整理更新日志。${'更多说明。'.repeat(20)}`)
+    expect(description).toBe('整理更新日志。')
   })
 })

@@ -25,11 +25,31 @@ export interface NeedItem {
   tone?: 'ok' | 'warn'
 }
 
-/** Back link label reflecting the space the user came from. */
+/** Back link label reflecting the rail page the user came from. */
 export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>): string {
-  if (tab === 'installed') return t('v2.spaces.installed')
-  if (tab === 'published') return t('redesign.account.you')
-  return t('v2.spaces.discover')
+  switch (tab) {
+    case 'plugins':
+      return t('page.tabs.plugins')
+    case 'skills':
+      return t('page.tabs.skills')
+    case 'mcp':
+      return t('sections.mcp')
+    case 'workflow':
+      return t('page.tabs.workflow')
+    case 'themes':
+      return t('page.tabs.themes')
+    case 'installed':
+      return t('v2.spaces.installed')
+    case 'updates':
+      return t('rail.updates')
+    case 'builtin':
+      return t('redesign.installed.builtIntoKettu')
+    case 'published':
+      return t('redesign.you.yourListings')
+    case 'all':
+    default:
+      return t('v2.spaces.discover')
+  }
 }
 
 function extractHostname(url: string, fallback: string): string {
@@ -41,12 +61,17 @@ export function mcpSignInFactText(
   spec: McpSpec,
   serviceTitle: string,
   t: TFunction<'marketplace'>,
+  several = false,
 ): string {
   switch (classifyMcpSignIn(spec)) {
     case 'device':
-      return t('itemPage.signIn.device', { name: serviceTitle })
+      return several
+        ? t('computers.fact.signInEach')
+        : t('itemPage.signIn.device', { name: serviceTitle })
     case 'browser':
-      return t('itemPage.signIn.browser', { name: serviceTitle })
+      return several
+        ? t('computers.fact.signInEach')
+        : t('itemPage.signIn.browser', { name: serviceTitle })
     case 'key-required':
       return t('itemPage.signIn.keyRequired')
     case 'key-optional':
@@ -63,6 +88,7 @@ export function mcpNeedsFromSpec(
   spec: McpSpec,
   title: string,
   t: TFunction<'marketplace'>,
+  several = false,
 ): NeedItem[] {
   const items: NeedItem[] = []
   const oauth = oauthFlow(spec)
@@ -72,20 +98,30 @@ export function mcpNeedsFromSpec(
     const host = spec.type === 'http' ? extractHostname(spec.url, title) : title
     items.push({
       icon: Login02Icon,
-      title: t('redesign.needs.signInTo', { name: title }),
-      detail: t('redesign.needs.signInBrowserDetail', { host }),
+      title: several
+        ? t('computers.needs.signInEach')
+        : t('redesign.needs.signInTo', { name: title }),
+      detail: several
+        ? t('computers.needs.signInEachBrowser', { host })
+        : t('redesign.needs.signInBrowserDetail', { host }),
     })
   } else if (oauth === 'device') {
     items.push({
       icon: Login02Icon,
-      title: t('redesign.needs.signInTo', { name: title }),
-      detail: t('redesign.needs.signInDeviceDetail', { name: title }),
+      title: several
+        ? t('computers.needs.signInEach')
+        : t('redesign.needs.signInTo', { name: title }),
+      detail: several
+        ? t('computers.needs.signInEachDevice', {
+            host: spec.type === 'http' ? extractHostname(spec.url, title) : title,
+          })
+        : t('redesign.needs.signInDeviceDetail', { name: title }),
     })
   } else if (hasInputs) {
     items.push({
       icon: Key01Icon,
       title: t('redesign.needs.asksForKeys'),
-      detail: t('redesign.needs.asksForKeysDetail'),
+      detail: several ? t('computers.needs.keysEach') : t('redesign.needs.asksForKeysDetail'),
     })
   } else {
     items.push({
@@ -108,7 +144,9 @@ export function mcpNeedsFromSpec(
           }
         : {
             icon: Globe02Icon,
-            title: t('redesign.needs.nothingRunsHere'),
+            title: several
+              ? t('computers.needs.nothingRunsOnComputers')
+              : t('redesign.needs.nothingRunsHere'),
             detail: t('redesign.needs.remoteDetail', { host }),
           },
     )

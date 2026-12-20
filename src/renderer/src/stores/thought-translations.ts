@@ -145,8 +145,9 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
       }),
     }))
 
-    const request = requester({ sessionId, entryId, text: sourceText, language })
+    const request: Promise<void> = requester({ sessionId, entryId, text: sourceText, language })
       .then((result) => {
+        if (inFlight.get(key) !== request) return
         const translated = result.translation.trim()
         if (translated === '') {
           set((state) => ({
@@ -181,6 +182,7 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
         }))
       })
       .catch((error: unknown) => {
+        if (inFlight.get(key) !== request) return
         set((state) => ({
           records: {
             ...state.records,
@@ -219,6 +221,9 @@ export const useThoughtTranslationsStore = create<ThoughtTranslationsState>((set
 
   clearSession(sessionId) {
     const prefix = `${sessionId}\0`
+    for (const key of inFlight.keys()) {
+      if (key.startsWith(prefix)) inFlight.delete(key)
+    }
     set((state) => {
       let changed = false
       const next: Record<string, ThoughtTranslationRecord> = {}

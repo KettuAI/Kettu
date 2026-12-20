@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
+  collectCandidateTreeIds,
   collectFinishedArchivableIds,
   DEFAULT_AUTO_ARCHIVE_SETTINGS,
   isFinishedArchivableSession,
+  shouldAutoArchiveFinishedBotWork,
+  type BotWorkAutoArchiveInput,
   type FinishedCandidateNode,
   type FinishedCandidateSummary,
 } from './session-auto-archive'
@@ -167,5 +170,196 @@ describe('session auto-archive policy (#4923)', () => {
         isActiveBotWork: (id) => id === 'done-bot',
       }),
     ).toEqual(['done-user', 'parent-with-done-child'])
+  })
+
+  it('skips sessions whose own tree or unarchived subagents have running work such as busy terminals (#7541)', () => {
+    const nodes: FinishedCandidateNode[] = [
+      { summary: summary({ id: 'idle-top' }), children: [] },
+      { summary: summary({ id: 'busy-top' }), children: [] },
+      {
+        summary: summary({ id: 'parent-busy-child' }),
+        children: [
+          {
+            summary: summary({ id: 'child-busy-terminal', parentId: 'parent-busy-child' }),
+            children: [],
+          },
+        ],
+      },
+      {
+        summary: summary({ id: 'parent-busy-subagent' }),
+        children: [],
+        subagents: [
+          {
+            id: 'sub-busy-terminal',
+            status: 'ready',
+            archivedAt: null,
+            permissionCount: 0,
+            stillRunning: null,
+          },
+        ],
+      },
+      {
+        summary: summary({ id: 'parent-archived-subagent' }),
+        children: [],
+        subagents: [
+          {
+            id: 'sub-archived',
+            status: 'ready',
+            archivedAt: 999,
+            permissionCount: 0,
+            stillRunning: null,
+          },
+        ],
+      },
+    ]
+
+    const busyIds = new Set([
+      'busy-top',
+      'child-busy-terminal',
+      'sub-busy-terminal',
+      'sub-archived',
+    ])
+    expect(collectCandidateTreeIds(nodes)).toEqual(
+      new Set([
+        'idle-top',
+        'busy-top',
+        'parent-busy-child',
+        'child-busy-terminal',
+        'parent-busy-subagent',
+        'sub-busy-terminal',
+        'parent-archived-subagent',
+        'sub-archived',
+      ]),
+    )
+    expect(
+      isFinishedArchivableSession(summary({ id: 'busy-top' }), {
+        hasRunningWork: (id) => busyIds.has(id),
+      }),
+    ).toBe(false)
+    expect(
+      collectFinishedArchivableIds(nodes, {
+        hasRunningWork: (id) => busyIds.has(id),
+      }),
+    ).toEqual(['idle-top', 'parent-archived-subagent'])
+  })
+
+  it('evaluates host-side auto-archive eligibility for finished Bot work sessions (#7038)', () => {
+    const base = (overrides: Partial<BotWorkAutoArchiveInput> = {}): BotWorkAutoArchiveInput => ({
+      enabled: true,
+      status: 'delivered',
+      sourceKind: 'main',
+      archivedAt: null,
+      sessionId: 'work-1',
+      hasWorktree: false,
+      worktreeCleaned: true,
+      reportPending: false,
+      lifecycleBusy: false,
+      hasOpenChildWork: false,
+      sessionBlocked: false,
+      ...overrides,
+    })
+
+    // Eligible: finished read-only / no-worktree work with setting enabled
+    expect(shouldAutoArchiveFinishedBotWork(base())).toBe(true)
+
+    // Blocked when setting is off, non-delivered, routine, already archived, superseded, or missing session
+    expect(shouldAutoArchiveFinishedBotWork(base({ enabled: false }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ status: 'running' }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ status: 'failed' }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ status: 'cancelled' }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ status: 'expired' }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ sourceKind: 'routine' }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ archivedAt: 1234 }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ supersededBy: 'req-2' }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ sessionId: null }))).toBe(false)
+
+    // Blocked while reporting, lifecycle transitions, child work, or session holds/activity remain
+    expect(shouldAutoArchiveFinishedBotWork(base({ reportPending: true }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ lifecycleBusy: true }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ hasOpenChildWork: true }))).toBe(false)
+    expect(shouldAutoArchiveFinishedBotWork(base({ sessionBlocked: true }))).toBe(false)
+
+    // Worktree without delivery: waits until unchanged worktree is removed
+    expect(
+      shouldAutoArchiveFinishedBotWork(base({ hasWorktree: true, worktreeCleaned: false })),
+    ).toBe(false)
+    expect(
+      shouldAutoArchiveFinishedBotWork(base({ hasWorktree: true, worktreeCleaned: true })),
+    ).toBe(true)
+
+    // Worktree with delivery: blocked while pending review, held, stuck, running step, or uncleaned
+    const deliveryBase = {
+      summary: 'Fix bug',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 1000,
+      rule: 'merge to dev',
+      steps: [{ kind: 'merge' as const, state: 'done' as const, into: 'dev' }],
+      base: 'dev',
+      added: 5,
+      removed: 2,
+      files: 1,
+      reportedAt: 1000,
+    }
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: { ...deliveryBase, rule: null, steps: [] },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: { ...deliveryBase, held: true, steps: [{ kind: 'merge', state: 'todo' }] },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: {
+            ...deliveryBase,
+            steps: [{ kind: 'ci', state: 'running' }],
+          },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: { ...deliveryBase },
+        }),
+      ),
+    ).toBe(false)
+
+    // Merged & cleaned, or discarded & cleaned, is eligible
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: { ...deliveryBase, cleanedAt: 2000 },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: { ...deliveryBase, choice: 'discard', steps: [], cleanedAt: 2000 },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      shouldAutoArchiveFinishedBotWork(
+        base({
+          hasWorktree: true,
+          delivery: { ...deliveryBase, choice: 'discard', steps: [] },
+        }),
+      ),
+    ).toBe(false)
   })
 })

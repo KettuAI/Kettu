@@ -81,3 +81,8 @@ export function setLocale(locale: Locale): boolean {
 export function listOf(items: readonly string[]): string {
   return new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(items)
 }
+
+/** Words as alternatives the user's language writes: `a, b or c`. */
+export function eitherOf(items: readonly string[]): string {
+  return new Intl.ListFormat(i18n.language, { type: 'disjunction' }).format(items)
+}

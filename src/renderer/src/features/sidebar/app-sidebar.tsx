@@ -39,7 +39,7 @@ import {
   encodeHostSidebarOrder,
   type ProjectSortMode,
 } from '@shared/project-sort'
-import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
+import { collectCandidateTreeIds, collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import {
   isGloballyPinned,
   isProjectPinned,
@@ -152,6 +152,7 @@ import {
 } from '@renderer/stores/sessions'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
+import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
@@ -1262,7 +1263,7 @@ const HostSection = memo(function HostSection({
   onCreateGroup: (hostId: string | null, assignProject?: Project) => void
   onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
 }) {
-  const { t } = useTranslation(['sidebar', 'bots'])
+  const { t } = useTranslation(['sidebar', 'bots', 'settings'])
   const away = isAway(useOtherHost(hostId)?.connection ?? null)
   const own = useMemo(
     () => projects.filter((project) => hostOfPath(project.path) === hostId),
@@ -1300,6 +1301,8 @@ const HostSection = memo(function HostSection({
       ? visibleBotsForHost({ byId: s.byId, homes: s.homes, hostId, remoteBotBackups, away }).length
       : 0,
   )
+  const otherHost = useOtherHost(hostId)
+  const wslHost = otherHost?.wsl ? otherHost : null
   const key = hostGroup(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const label = useHostLabel(hostId)
@@ -1370,6 +1373,20 @@ const HostSection = memo(function HostSection({
         {t('nav.expandAllGroups')}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
+      {wslHost && wslHost.connection.state !== 'stopped' && (
+        <DropdownMenuItem
+          onClick={() =>
+            void (wslHost.connection.state === 'offline'
+              ? window.kettu.hosts.wakeWsl(wslHost.id)
+              : window.kettu.hosts.disconnectWsl(wslHost.id))
+          }
+        >
+          <MenuGlyph icon={Settings02Icon} />
+          {wslHost.connection.state === 'offline'
+            ? t('settings:hosts.page.wsl.wake')
+            : t('settings:hosts.page.wsl.disconnect')}
+        </DropdownMenuItem>
+      )}
       {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
       <DropdownMenuItem
         onClick={() =>
@@ -1850,11 +1867,33 @@ const ProjectGroup = memo(function ProjectGroup({
       return ids
     }),
   )
+  const treeSessionIds = useMemo(() => collectCandidateTreeIds(tree), [tree])
+  const busyTerminalSessionIds = useTerminalsStore(
+    useSameList((s) => {
+      if (treeSessionIds.size === 0) return []
+      const ids: string[] = []
+      const seen = new Set<string>()
+      for (const terminal of Object.values(s.byId)) {
+        if (!isRunningTerminal(terminal)) continue
+        const sid = terminal.sessionId ?? terminal.owner?.sessionId ?? null
+        if (!sid || seen.has(sid) || !treeSessionIds.has(sid)) continue
+        seen.add(sid)
+        ids.push(sid)
+      }
+      return ids
+    }),
+  )
   const finishedIds = useMemo(() => {
-    if (activeBotWorkIds.length === 0) return collectFinishedArchivableIds(tree)
-    const activeSet = new Set(activeBotWorkIds)
-    return collectFinishedArchivableIds(tree, { isActiveBotWork: (id) => activeSet.has(id) })
-  }, [tree, activeBotWorkIds])
+    if (activeBotWorkIds.length === 0 && busyTerminalSessionIds.length === 0) {
+      return collectFinishedArchivableIds(tree)
+    }
+    const activeSet = activeBotWorkIds.length > 0 ? new Set(activeBotWorkIds) : null
+    const busySet = busyTerminalSessionIds.length > 0 ? new Set(busyTerminalSessionIds) : null
+    return collectFinishedArchivableIds(tree, {
+      ...(activeSet ? { isActiveBotWork: (id) => activeSet.has(id) } : {}),
+      ...(busySet ? { hasRunningWork: (id) => busySet.has(id) } : {}),
+    })
+  }, [tree, activeBotWorkIds, busyTerminalSessionIds])
 
   const handleArchiveFinished = useCallback(
     () => archiveFinishedSessions(finishedIds, t),

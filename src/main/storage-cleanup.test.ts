@@ -451,4 +451,67 @@ describe('storage-cleanup', () => {
     expect(existsSync(freshStage)).toBe(true)
     expect(readFileSync(newerPendingFile, 'utf8')).toBe('ready-to-install')
   })
+
+  it('prunes expired archived bot_work via retention hook while keeping threads category protected and rejecting invalid retentionDays', async () => {
+    const root = makeTempDir()
+    const userDataPath = path.join(root, 'userData')
+    const threadsFile = path.join(userDataPath, 'state', 'threads.db')
+    const beforeSize = writeSized(threadsFile, 'T'.repeat(8192))
+
+    const pruneSpy = vi.fn(async (opts?: { retentionDays?: number }) => {
+      // Simulate SQLite incremental vacuum shrinking threads.db on disk.
+      writeSized(threadsFile, 'T'.repeat(2048))
+      return {
+        retentionDays: opts?.retentionDays ?? 14,
+        prunedSessionIds: ['bw-1', 'bw-2'],
+        prunedThreadCount: 3,
+        reclaimedPages: 12,
+      }
+    })
+
+    const service = createStorageCleanupService({
+      userDataPath,
+      logsDir: () => null,
+      platform: 'darwin',
+      currentVersion: '0.1.85',
+      updaterCacheDir: null,
+      dmgFolder: null,
+      pruneArchivedBotWork: pruneSpy,
+      now: () => 1_750_000_000_000,
+    })
+
+    // threads category stays strictly protected and non-cleanable in scan() and clean().
+    const initialScan = await service.scan()
+    expect(initialScan.categories.find((c) => c.id === 'threads')).toMatchObject({
+      bytes: beforeSize,
+      protected: true,
+      cleanable: false,
+    })
+    await expect(service.clean(['threads'] as never)).rejects.toThrow(
+      /Invalid storage cleanup categories/,
+    )
+
+    // Invalid retentionDays overrides fail closed without invoking the host hook.
+    await expect(service.pruneArchivedBotWork!({ retentionDays: 0 })).rejects.toThrow(
+      /retentionDays/,
+    )
+    await expect(service.pruneArchivedBotWork!({ retentionDays: 400 })).rejects.toThrow(
+      /retentionDays/,
+    )
+    expect(pruneSpy).not.toHaveBeenCalled()
+
+    const result = await service.pruneArchivedBotWork!({ retentionDays: 30 })
+    expect(pruneSpy).toHaveBeenCalledWith({ retentionDays: 30 })
+    expect(result).toMatchObject({
+      prunedAt: 1_750_000_000_000,
+      retentionDays: 30,
+      prunedSessionIds: ['bw-1', 'bw-2'],
+      prunedThreadCount: 3,
+      reclaimedPages: 12,
+      beforeThreadsBytes: beforeSize,
+      afterThreadsBytes: 2048,
+      freedBytes: beforeSize - 2048,
+    })
+    expect(result.scan.protectedBytes).toBe(2048)
+  })
 })

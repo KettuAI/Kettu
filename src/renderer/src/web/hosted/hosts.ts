@@ -9,6 +9,7 @@ import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { Dial } from '@shared/remote/link'
 import { HOSTED_STORE, run } from '../storage'
+import { openIfLocked, sealIfLocked } from '../lock-session'
 import { relayUrl } from './config'
 
 export interface HostedHost {
@@ -53,15 +54,16 @@ function isHostedHost(value: unknown): value is HostedHost {
 }
 
 export async function loadHosts(accountId: string): Promise<AccountHosts> {
-  const value = (await run('readonly', (store) => store.get(recordOf(accountId)), HOSTED_STORE)) as
-    Partial<AccountHosts> | undefined
+  const raw = await run('readonly', (store) => store.get(recordOf(accountId)), HOSTED_STORE)
+  const value = (await openIfLocked(raw)) as Partial<AccountHosts> | undefined
   const hosts = Array.isArray(value?.hosts) ? value.hosts.filter(isHostedHost) : []
   const current = typeof value?.current === 'string' ? value.current : null
   return { hosts, current: hosts.some((h) => h.relay.id === current) ? current : null }
 }
 
 export async function saveHosts(accountId: string, hosts: AccountHosts): Promise<void> {
-  await run('readwrite', (store) => store.put(hosts, recordOf(accountId)), HOSTED_STORE)
+  const stored = await sealIfLocked(hosts)
+  await run('readwrite', (store) => store.put(stored, recordOf(accountId)), HOSTED_STORE)
 }
 
 /** The hosts with `host` added, or put in place of the one with its relay id; shown from now on. */
@@ -95,6 +97,27 @@ export interface DialRegions {
 /** The project's relays among those a host named, the main one included. */
 export function namedRelays(relay: HostRelay): string[] {
   return [...new Set([...relay.urls, relayUrl])].filter((url) => trustedRelay(url, relayUrl))
+}
+
+/**
+ * Wraps `regions` so endpoints explicitly confirmed to host the target (such as live `/v1/hosts`
+ * discovery results or a fresh pairing code) are dialed before speculative cold-start regions,
+ * while preserving relative ordering within each group and keeping all fallback endpoints.
+ */
+export function prioritizeRelays(regions: DialRegions, confirmed: readonly string[]): DialRegions {
+  if (confirmed.length === 0) return regions
+  const known = new Set(confirmed)
+  return {
+    endpoints: (hostId, named) => {
+      const all = regions.endpoints(hostId, named)
+      const primary = all.filter((endpoint) => known.has(endpoint.url))
+      if (primary.length === 0 || primary.length === all.length) return all
+      const fallback = all.filter((endpoint) => !known.has(endpoint.url))
+      return [...primary, ...fallback]
+    },
+    dialed: (url, outcome) => regions.dialed(url, outcome),
+    drained: (url, leave) => regions.drained(url, leave),
+  }
 }
 
 /**

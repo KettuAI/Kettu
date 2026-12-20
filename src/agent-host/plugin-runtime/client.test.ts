@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { mkdir, readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
@@ -7,6 +9,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PLUGIN_MESSAGE_LIMIT_CHARS,
   PluginRequestError,
   type AgentToPluginHost,
   type PluginHostToAgent,
@@ -14,7 +17,12 @@ import {
 import { PLUGIN_HOOK_EVENTS, PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
-import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
+import {
+  PLUGIN_SYNC_EVENTS,
+  PLUGIN_SYNC_LIMITS,
+  pluginSyncBackendId,
+  syncBackendTrigger,
+} from '@shared/plugin-sync'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
@@ -28,8 +36,14 @@ import { PluginHostClient } from './client'
 import { PluginFiles } from './files'
 import { PLUGIN_EVENTS, RANDOM_BYTES_MAX, createPluginApi, type PluginApiDeps } from './functions'
 import { InstalledScripts } from './installed'
-import type { HttpTransport } from './network'
+import {
+  FETCH_REQUEST_BYTES,
+  FETCH_RESPONSE_BYTES,
+  createCustomHttpTransport,
+  type HttpTransport,
+} from './network'
 import { PluginStorage } from './storage'
+import { PluginSyncBackendDispatcher } from './sync-backend'
 import { PluginWebSockets } from './ws'
 import { tempFolder } from '../testing/temp'
 
@@ -99,7 +113,10 @@ interface Setup {
 
 function setup(
   functions: Record<string, PluginApiCall> = {},
-  options?: { redact?: (pluginId: string, text: string) => string },
+  options?: {
+    redact?: (pluginId: string, text: string) => string
+    limits?: { callMs?: number; answerMs?: number; memoryBytes?: number }
+  },
 ): Setup {
   const scripts = new Map<string, string>()
   const wants: boolean[] = []
@@ -111,7 +128,7 @@ function setup(
       engine,
       readScript: async (path) => scripts.get(path)!,
       log: (pluginId, level, text) => logs.push(`${pluginId} ${level} ${text}`),
-      limits: { callMs: 100, answerMs: 1000 },
+      limits: { callMs: 100, answerMs: 1000, ...options?.limits },
     })
     const [agentEnd, hostEnd] = pair()
     agent = agentEnd
@@ -1064,5 +1081,167 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
 
     await client.enable('spin')
     expect(client.logs('spin').some((entry) => /re-enabled/i.test(entry.text))).toBe(true)
+  })
+
+  it('round-trips a 2 MiB ciphertext sync item via network.fetch for syncBackend plugins while keeping non-sync plugins capped (#7682)', async () => {
+    const stored = new Map<string, string>()
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        const url = req.url ?? '/'
+        if (req.method === 'PUT') {
+          stored.set(url, Buffer.concat(chunks).toString('utf8'))
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{"ok":true}')
+          return
+        }
+        if (url === '/over-default') {
+          res.writeHead(200, { 'content-type': 'text/plain' })
+          res.end('R'.repeat(FETCH_RESPONSE_BYTES + 1))
+          return
+        }
+        const body = stored.get(url)
+        if (body === undefined) {
+          res.writeHead(404)
+          res.end('missing')
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(body)
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+    const syncPluginId = 'p112233445566'
+    const regularPluginId = 'paabbccddeeff'
+    const { deps } = apiDeps()
+    const api = createPluginApi({
+      ...deps,
+      customOrigins: () => [origin],
+      customTransport: createCustomHttpTransport(),
+    })
+    const { client, add } = setup(api, {
+      limits: { callMs: 2_000, answerMs: 10_000, memoryBytes: 64 * 1024 * 1024 },
+    })
+
+    try {
+      add(
+        syncPluginId,
+        `
+          let nextRevision = 1
+          kettu.on('sync.putItem', async (req) => {
+            const revision = nextRevision++
+            const etag = '"rev-' + revision + '"'
+            const updatedAt = 1700000000000 + revision
+            const record = {
+              domain: req.domain,
+              itemId: req.itemId,
+              revision,
+              etag,
+              schemaVersion: req.schemaVersion,
+              sizeBytes: Math.floor((req.ciphertextBase64.length * 3) / 4),
+              deleted: false,
+              tombstoneExpiresAt: null,
+              deviceId: req.deviceId || null,
+              updatedAt,
+              ciphertextBase64: req.ciphertextBase64,
+            }
+            const res = await kettu.call(
+              'network.fetch',
+              '${origin}/vault/' + encodeURIComponent(req.domain + ':' + req.itemId),
+              { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(record) },
+            )
+            if (res.status !== 200) throw new Error('PUT failed: ' + res.status)
+            return { ok: true, revision, etag, sizeBytes: record.sizeBytes, updatedAt }
+          })
+          kettu.on('sync.getItem', async (req) => {
+            const res = await kettu.call(
+              'network.fetch',
+              '${origin}/vault/' + encodeURIComponent(req.domain + ':' + req.itemId),
+            )
+            if (res.status === 404) return null
+            if (res.status !== 200) throw new Error('GET failed: ' + res.status)
+            return JSON.parse(res.body)
+          })
+        `,
+        [syncBackendTrigger('webdav')],
+        ['network.custom'],
+      )
+      add(
+        regularPluginId,
+        `
+          exports.put = (size) =>
+            kettu.call('network.fetch', '${origin}/regular', {
+              method: 'PUT',
+              body: 'x'.repeat(size),
+            }).then(() => 'ok', (error) => error.message)
+          exports.get = (path) =>
+            kettu.call('network.fetch', '${origin}' + path)
+              .then(() => 'ok', (error) => error.message)
+        `,
+        ['command:run'],
+        ['network.custom'],
+      )
+
+      const dispatcher = new PluginSyncBackendDispatcher({
+        client,
+        syncBackendOf: (id) =>
+          id === syncPluginId ? { id: 'webdav', title: { en: 'WebDAV' } } : null,
+        log: () => {},
+      })
+      const backendId = pluginSyncBackendId(syncPluginId, 'webdav')
+      const maxCiphertext = Buffer.alloc(
+        Math.floor((PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes * 3) / 4),
+        0x5a,
+      ).toString('base64')
+      expect(maxCiphertext.length).toBe(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+
+      const putAnswer = await dispatcher.invoke({
+        backendId,
+        action: 'putItem',
+        payload: {
+          domain: 'skills',
+          itemId: 'multi-file-skill',
+          generation: 1,
+          expectedEtag: null,
+          schemaVersion: 1,
+          ciphertextBase64: maxCiphertext,
+          deviceId: 'dev-a',
+        },
+      })
+      expect(putAnswer).toMatchObject({ ok: true, result: { ok: true, revision: 1 } })
+
+      const getAnswer = await dispatcher.invoke({
+        backendId,
+        action: 'getItem',
+        payload: { domain: 'skills', itemId: 'multi-file-skill' },
+      })
+      expect(getAnswer).toMatchObject({
+        ok: true,
+        result: {
+          domain: 'skills',
+          itemId: 'multi-file-skill',
+          revision: 1,
+          ciphertextBase64: maxCiphertext,
+        },
+      })
+
+      // Non-sync plugins sharing the same host remain strictly capped at 256 KB / 1 MiB.
+      await client.activate(regularPluginId, 'command:run')
+      expect(await client.call(regularPluginId, 'put', [FETCH_REQUEST_BYTES + 1])).toContain(
+        'larger than 256 KB',
+      )
+      expect(await client.call(regularPluginId, 'put', [PLUGIN_MESSAGE_LIMIT_CHARS + 1])).toContain(
+        'The arguments are too large',
+      )
+      expect(await client.call(regularPluginId, 'get', ['/over-default'])).toContain(
+        'larger than 256 KB',
+      )
+    } finally {
+      client.stop()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

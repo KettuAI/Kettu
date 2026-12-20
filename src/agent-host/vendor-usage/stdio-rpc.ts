@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process'
-import { needsShell } from '../find-command'
+import { spawn, type ChildProcess } from 'node:child_process'
+import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
+import { vendorSpawnSpec, type VendorSpawnFn } from './common'
 
 /** 单次短连接 stderr 诊断缓存上限（字节），避免子进程刷屏占用内存。 */
 const MAX_STDERR_BYTES = 4 * 1024
@@ -68,6 +69,11 @@ export function isInvalidParamsError(error: StdioRpcErrorInfo): boolean {
   return INVALID_PARAMS_PATTERN.test(message)
 }
 
+export interface StdioRpcRuntime {
+  platform?: Platform
+  spawn?: VendorSpawnFn
+}
+
 /** 在同一个短生命周期 Content-Length JSON-RPC 子进程上顺序执行多条请求并收集 stderr 诊断。 */
 export async function requestBatchOverStdio(
   command: string,
@@ -75,22 +81,40 @@ export async function requestBatchOverStdio(
   env: NodeJS.ProcessEnv,
   calls: StdioRpcCall[],
   timeoutMs = 20_000,
+  runtime: StdioRpcRuntime = {},
 ): Promise<StdioRpcBatchResult> {
-  const child = spawn(command, args, {
-    env,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-    ...(needsShell(command, process.platform) ? { shell: true } : {}),
-  })
+  const { file, args: spawnArgs, shell } = vendorSpawnSpec(command, args, runtime.platform)
+  let child: ChildProcess
+  try {
+    child = (runtime.spawn ?? spawn)(file, spawnArgs, {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      ...(shell ? { shell: true } : {}),
+    })
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error))
+  }
+  const { stdin, stdout, stderr } = child
+  if (!stdin || !stdout || !stderr) {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill()
+      } catch {
+        // Process already exited or failed to start.
+      }
+    }
+    throw new StdioRpcError(t('usageRead.rpc.failed'))
+  }
   // 忽略子进程提前退出后向 stdin 写入产生的 EPIPE，统一由 exit/error 路径处理。
-  child.stdin.on('error', () => {})
+  stdin.on('error', () => {})
 
   let buffer = Buffer.alloc(0)
   let stderrChunks: Buffer[] = []
   let stderrBytes = 0
   const readStderr = (): string => Buffer.concat(stderrChunks).toString('utf8').trim()
 
-  child.stderr.on('data', (chunk: Buffer) => {
+  stderr.on('data', (chunk: Buffer) => {
     if (stderrBytes >= MAX_STDERR_BYTES) return
     const slice =
       stderrBytes + chunk.byteLength > MAX_STDERR_BYTES
@@ -126,8 +150,8 @@ export async function requestBatchOverStdio(
           params: params ?? {},
         }),
       )
-      child.stdin.write(`Content-Length: ${body.byteLength}\r\n\r\n`)
-      child.stdin.write(body)
+      stdin.write(`Content-Length: ${body.byteLength}\r\n\r\n`)
+      stdin.write(body)
     }
 
     const sendNext = (): void => {
@@ -198,7 +222,7 @@ export async function requestBatchOverStdio(
       }
     }
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    stdout.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk])
       try {
         parse()
@@ -230,8 +254,14 @@ export async function requestBatchOverStdio(
     return await batch
   } finally {
     if (timer) clearTimeout(timer)
-    child.stdin.end()
-    if (child.exitCode === null) child.kill()
+    stdin.end()
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill()
+      } catch {
+        // Process already exited or failed to start.
+      }
+    }
     stderrChunks = []
   }
 }
@@ -243,8 +273,9 @@ export async function requestOverStdio(
   env: NodeJS.ProcessEnv,
   calls: StdioRpcCall[],
   timeoutMs = 20_000,
+  runtime: StdioRpcRuntime = {},
 ): Promise<unknown> {
-  const { results } = await requestBatchOverStdio(command, args, env, calls, timeoutMs)
+  const { results } = await requestBatchOverStdio(command, args, env, calls, timeoutMs, runtime)
   const last = results[results.length - 1]
   if (!last) return undefined
   if (!last.ok) throw new StdioRpcError(last.error.message, { code: last.error.code })

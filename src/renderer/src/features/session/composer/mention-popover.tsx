@@ -5,6 +5,7 @@ import {
   BubbleChatIcon,
   Folder01Icon,
   GlobalIcon,
+  SparklesIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { DelegateTargetAgent } from '@shared/agent-host'
@@ -15,7 +16,9 @@ import {
   relativeMentionDir,
   type MentionBrowseFolder,
 } from '@shared/mention-menu'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import type { MatchedModelMentionCandidate } from '@shared/model-mentions'
+import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
@@ -200,6 +203,106 @@ export function MentionHeading({
           {hasFolder && <span>{t('mentions.keysFolder')}</span>}
         </span>
       )}
+    </div>
+  )
+}
+
+/** Single entry row in the empty `@` menu that opens Kettu's native AgentModelPicker in assignment mode. */
+export function AssignModelEntryItem({
+  id,
+  highlighted,
+  onHighlight,
+  onChoose,
+}: {
+  id: string
+  highlighted: boolean
+  onHighlight: () => void
+  onChoose: () => void
+}) {
+  const { t } = useTranslation('composer')
+  return (
+    <div
+      role="option"
+      id={id}
+      aria-selected={highlighted}
+      data-highlighted={highlighted ? '' : undefined}
+      data-mention-assign-model=""
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseMove={onHighlight}
+      onClick={onChoose}
+      className="flex min-h-8 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none"
+    >
+      <Glyph icon={SparklesIcon} className="size-3.75 shrink-0 text-control-on" />
+      <span className="min-w-0 flex-1 truncate">
+        <span className="font-medium text-primary">{t('mentions.assignModelEntry')}</span>
+        <span className="pl-2 text-hint text-tertiary">{t('mentions.assignModelEntryHint')}</span>
+      </span>
+      <Glyph icon={ArrowRight01Icon} className="size-3.5 shrink-0 text-tertiary" />
+    </div>
+  )
+}
+
+/** Deduplicated `agent × model` keyword match row shown when typing after `@`. */
+export function ModelCandidateMentionItem({
+  id,
+  candidate,
+  hostId,
+  highlighted,
+  onHighlight,
+  onChoose,
+  onOpenPicker,
+}: {
+  id: string
+  candidate: MatchedModelMentionCandidate
+  hostId: string | null
+  highlighted: boolean
+  onHighlight: () => void
+  onChoose: (candidate: MatchedModelMentionCandidate) => void
+  onOpenPicker: (candidate: MatchedModelMentionCandidate) => void
+}) {
+  const { t } = useTranslation('composer')
+  const dot = useAgentDot(candidate.agentId, hostId)
+  return (
+    <div
+      role="option"
+      id={id}
+      aria-selected={highlighted}
+      data-highlighted={highlighted ? '' : undefined}
+      data-mention-model-candidate={`${candidate.agentId}:${candidate.modelId}`}
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseMove={onHighlight}
+      onClick={() => onChoose(candidate)}
+      className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none"
+    >
+      <AgentDotWrap color={dot} size={16}>
+        <AgentMark agent={candidate.agentId} size={16} hostId={hostId} />
+      </AgentDotWrap>
+      <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate">
+        <span className="truncate font-medium text-primary">{candidate.modelName}</span>
+        <span className="shrink-0 truncate text-hint text-tertiary">{candidate.agentName}</span>
+        {candidate.providerName && (
+          <span className="max-w-28 shrink-0 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
+            {candidate.providerName}
+          </span>
+        )}
+      </span>
+      {candidate.defaultEffortLabel && (
+        <span className="shrink-0 text-caption text-tertiary">{candidate.defaultEffortLabel}</span>
+      )}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={t('mentions.openModelPicker')}
+        title={t('mentions.openModelPickerTooltip')}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation()
+          onOpenPicker(candidate)
+        }}
+        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-tertiary transition-colors hover:bg-hover hover:text-primary"
+      >
+        <Glyph icon={ArrowRight01Icon} className="size-3.25" />
+      </button>
     </div>
   )
 }

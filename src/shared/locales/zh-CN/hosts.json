@@ -7,7 +7,7 @@
     "noNotifications": "这台电脑不发送通知",
     "notPaired": "这台设备已取消配对",
     "uploadUnreadable": "没能读取上传的文件",
-    "mediaBusy": "一个连接同时最多读取 {{max}} 个媒体文件",
+    "mediaBusy": "当前正在读取的文件较多，请稍后重试",
     "fileUnreadable": "没能读取这个文件",
     "noFrame": "这个页面没有打开",
     "reopenArtifact": "请重新打开这个产物再使用。",

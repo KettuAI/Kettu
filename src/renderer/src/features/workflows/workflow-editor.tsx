@@ -20,6 +20,7 @@ import {
   FlowIcon,
   MoreHorizontalIcon,
   PlayIcon,
+  RefreshIcon,
   Settings02Icon,
   Shield01Icon,
   SidebarRightIcon,
@@ -28,17 +29,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useDefaultLayout } from 'react-resizable-panels'
-import {
-  DEFAULT_SEND_BACK_LIMIT,
-  type StepMode,
-  type WireWorkflowEntry,
-  type WorkflowProblem,
-} from '@shared/workflow'
+import { DEFAULT_SEND_BACK_LIMIT, type StepMode, type WireWorkflowEntry } from '@shared/workflow'
 import {
   addParallelSplit,
   addWorkflowStep,
   connectWorkflowSteps,
-  defaultWorkflowYaml,
   inspectWorkflowYaml,
   moveWorkflowStep,
   patchWorkflowMeta,
@@ -50,11 +45,26 @@ import {
   type WorkflowAstView,
 } from '@shared/workflow-ast'
 import {
-  isWorkflowDraftDirty,
+  beginWorkflowEditorSave,
+  createWorkflowEditorDraftState,
+  editWorkflowEditorDraft,
+  failWorkflowEditorSave,
+  hydrateWorkflowEditorDraft,
+  isWorkflowEditorDraftDirty,
+  isWorkflowEditorReady,
+  needsWorkflowEditorSave,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowEditorLoadState,
+  resolveWorkflowEditorRead,
+  resolveWorkflowEditorReadError,
+  resolveWorkflowEditorRunNow,
   resolveWorkflowRunNowTarget,
   resolveWorkflowValidationError,
+  settleWorkflowEditorSave,
+  type WorkflowEditorDraftState,
+  type WorkflowEditorReadRecord,
+  type WorkflowEditorSaveSnapshot,
 } from '@shared/workflow-editor'
 import { canShow } from '@renderer/app/history'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -66,6 +76,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@renderer/components/ui/empty'
 import {
   ResizableHandle,
   ResizablePanel,
@@ -141,28 +159,46 @@ export default function WorkflowEditorPage({
   // 宽屏在画布模式默认展开属性面板；切分屏/YAML 自动收起以消除 4 列挤压，用户可随时手动开关。
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
-  const [initialYaml] = useState<string>(() => defaultWorkflowYaml())
-  const [yamlText, setYamlText] = useState<string>(initialYaml)
-  const [baselineYaml, setBaselineYaml] = useState<string>(initialYaml)
-  const [fallbackView, setFallbackView] = useState<WorkflowAstView | null>(
-    () => inspectWorkflowYamlCached(initialYaml).view,
+  const [draft, setDraft] = useState<WorkflowEditorDraftState>(() =>
+    createWorkflowEditorDraftState(workflowId),
   )
-  const [serverProblems, setServerProblems] = useState<WorkflowProblem[]>([])
-  const [entry, setEntry] = useState<WireWorkflowEntry | null>(null)
-  const [selectedStepId, setSelectedStepId] = useState<string>('plan')
+  const yamlText = draft.yaml
+  const entry = draft.entry
+  const serverProblems = useMemo(() => [...draft.serverProblems], [draft.serverProblems])
+  const saving = draft.inFlightSaves.length > 0
+  const [fallbackView, setFallbackView] = useState<WorkflowAstView | null>(() =>
+    workflowId === null ? inspectWorkflowYamlCached(draft.yaml).view : null,
+  )
+  const [selectedStepId, setSelectedStepId] = useState<string>(() =>
+    workflowId === null ? 'plan' : '',
+  )
   const [history, setHistory] = useState<HistoryStack>({ past: [], future: [] })
 
-  const [saving, setSaving] = useState(false)
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
-  const [loadedKey, setLoadedKey] = useState<string | null>(null)
-  const loading = loadKey !== null && loadedKey !== loadKey
+  const [readRecord, setReadRecord] = useState<WorkflowEditorReadRecord | null>(null)
+  const [readAttempt, setReadAttempt] = useState(0)
+  const loadState = useMemo(
+    () => resolveWorkflowEditorLoadState(loadKey, readRecord),
+    [loadKey, readRecord],
+  )
+  const loading = loadState.kind === 'loading'
+  const loadError = loadState.kind === 'error' ? loadState : null
+  const editorReady = isWorkflowEditorReady(loadState)
 
-  const yamlRef = useRef(yamlText)
-  const baselineRef = useRef(baselineYaml)
+  const draftRef = useRef(draft)
   const historyRef = useRef(history)
-  const loadingRef = useRef(loading)
-  const savingRef = useRef(false)
+  const loadStateRef = useRef(loadState)
+  const activeSaveRef = useRef<{
+    promise: Promise<WireWorkflowEntry | null>
+    snapshot: WorkflowEditorSaveSnapshot
+    navigateOnIdChange: boolean
+  } | null>(null)
   const mountedRef = useRef(true)
+
+  const commitDraft = useCallback((next: WorkflowEditorDraftState) => {
+    draftRef.current = next
+    setDraft(next)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -172,14 +208,8 @@ export default function WorkflowEditorPage({
   }, [])
 
   useLayoutEffect(() => {
-    yamlRef.current = yamlText
-  }, [yamlText])
-  useLayoutEffect(() => {
-    baselineRef.current = baselineYaml
-  }, [baselineYaml])
-  useLayoutEffect(() => {
-    loadingRef.current = loading
-  }, [loading])
+    loadStateRef.current = loadState
+  }, [loadState])
   useEffect(() => {
     historyRef.current = history
   }, [history])
@@ -221,48 +251,64 @@ export default function WorkflowEditorPage({
 
   // 表单与顶栏始终读取即时 AST 视图，彻底解决中文 IME 与快打跳光标/吞字问题；
   // 仅将昂贵的 DAG 画布渲染数据用 useDeferredValue 延迟。
-  const inspection = useMemo(() => inspectWorkflowYamlCached(yamlText), [yamlText])
-  const activeView = inspection.view ?? fallbackView
+  const inspection = useMemo(
+    () => (editorReady ? inspectWorkflowYamlCached(yamlText) : { view: null, syntaxError: null }),
+    [editorReady, yamlText],
+  )
+  const activeView = editorReady ? (inspection.view ?? fallbackView) : null
   const steps = useMemo(() => activeView?.steps ?? [], [activeView])
   const deferredDagWorkflow = useDeferredValue(activeView?.workflow ?? null)
   const deferredDagSteps = useDeferredValue(steps)
 
+  const retryLoad = useCallback(() => {
+    if (!loadKey) return
+    loadStateRef.current = { kind: 'loading' }
+    setReadRecord(null)
+    setReadAttempt((attempt) => attempt + 1)
+  }, [loadKey])
+
   useEffect(() => {
     if (!workflowId || !loadKey) return
     let active = true
+    loadStateRef.current = { kind: 'loading' }
+    activeSaveRef.current = null
+    const markReadError = (reason: 'empty' | 'error', message: string | null) => {
+      const emptyHistory: HistoryStack = { past: [], future: [] }
+      historyRef.current = emptyHistory
+      loadStateRef.current = { kind: 'error', reason, message }
+      commitDraft(hydrateWorkflowEditorDraft(draftRef.current, { ok: false, reason, message }))
+      setFallbackView(null)
+      setSelectedStepId('')
+      setHistory(emptyHistory)
+      setReadRecord({ key: loadKey, status: 'error', reason, message })
+    }
     hostAt(hostId, 'workflows.read', { workflowId })
       .then((res) => {
         if (!active) return
-        setEntry(res.entry)
-        setServerProblems(res.entry.problems)
-        if (res.text) {
-          yamlRef.current = res.text
-          baselineRef.current = res.text
-          setYamlText(res.text)
-          setBaselineYaml(res.text)
-          const emptyHistory: HistoryStack = { past: [], future: [] }
-          historyRef.current = emptyHistory
-          setHistory(emptyHistory)
-          const parsed = inspectWorkflowYamlCached(res.text)
-          if (parsed.view) {
-            setFallbackView(parsed.view)
-            setSelectedStepId(parsed.view.steps[0]?.id ?? '')
-          }
-        } else {
-          baselineRef.current = yamlRef.current
-          setBaselineYaml(yamlRef.current)
+        const outcome = resolveWorkflowEditorRead(res)
+        if (!outcome.ok) {
+          markReadError(outcome.reason, outcome.message)
+          return
         }
+        commitDraft(hydrateWorkflowEditorDraft(draftRef.current, outcome))
+        const emptyHistory: HistoryStack = { past: [], future: [] }
+        historyRef.current = emptyHistory
+        setHistory(emptyHistory)
+        const parsed = inspectWorkflowYamlCached(outcome.text)
+        setFallbackView(parsed.view)
+        setSelectedStepId(parsed.view?.steps[0]?.id ?? '')
+        loadStateRef.current = { kind: 'ready' }
+        setReadRecord({ key: loadKey, status: 'ready' })
       })
       .catch((error: unknown) => {
-        if (active) toast(errorMessage(error), undefined, { tone: 'warning' })
-      })
-      .finally(() => {
-        if (active) setLoadedKey(loadKey)
+        if (!active) return
+        const outcome = resolveWorkflowEditorReadError(errorMessage(error))
+        markReadError(outcome.reason, outcome.message)
       })
     return () => {
       active = false
     }
-  }, [workflowId, hostId, loadKey])
+  }, [commitDraft, workflowId, hostId, loadKey, readAttempt])
 
   useEffect(() => {
     if (!editingTitle) return
@@ -305,7 +351,8 @@ export default function WorkflowEditorPage({
 
   const applyYaml = useCallback(
     (nextText: string, nextSelectedStepId?: string) => {
-      const prevText = yamlRef.current
+      if (!isWorkflowEditorReady(loadStateRef.current)) return
+      const prevText = draftRef.current.yaml
       if (nextText !== prevText) {
         const nextHistory: HistoryStack = {
           past: [...historyRef.current.past.slice(-99), prevText],
@@ -314,65 +361,58 @@ export default function WorkflowEditorPage({
         historyRef.current = nextHistory
         setHistory(nextHistory)
       }
-      yamlRef.current = nextText
-      setYamlText(nextText)
-      setServerProblems([])
+      commitDraft(editWorkflowEditorDraft(draftRef.current, loadStateRef.current, nextText))
       syncParsedSelection(nextText, nextSelectedStepId)
     },
-    [syncParsedSelection],
+    [commitDraft, syncParsedSelection],
   )
 
   // 纯函数状态迁移撤销/重做，彻底消除 updater 内嵌套 setState 导致的 StrictMode 双重弹出问题。
   const handleUndo = useCallback(() => {
+    if (!isWorkflowEditorReady(loadStateRef.current)) return
     const currentHistory = historyRef.current
     if (currentHistory.past.length === 0) return
     const previous = currentHistory.past[currentHistory.past.length - 1]!
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const nextHistory: HistoryStack = {
       past: currentHistory.past.slice(0, -1),
       future: [current, ...currentHistory.future.slice(0, 99)],
     }
     historyRef.current = nextHistory
     setHistory(nextHistory)
-    yamlRef.current = previous
-    setYamlText(previous)
-    setServerProblems([])
+    commitDraft(editWorkflowEditorDraft(draftRef.current, loadStateRef.current, previous))
     syncParsedSelection(previous)
-  }, [syncParsedSelection])
+  }, [commitDraft, syncParsedSelection])
 
   const handleRedo = useCallback(() => {
+    if (!isWorkflowEditorReady(loadStateRef.current)) return
     const currentHistory = historyRef.current
     if (currentHistory.future.length === 0) return
     const next = currentHistory.future[0]!
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const nextHistory: HistoryStack = {
       past: [...currentHistory.past.slice(-99), current],
       future: currentHistory.future.slice(1),
     }
     historyRef.current = nextHistory
     setHistory(nextHistory)
-    yamlRef.current = next
-    setYamlText(next)
-    setServerProblems([])
+    commitDraft(editWorkflowEditorDraft(draftRef.current, loadStateRef.current, next))
     syncParsedSelection(next)
-  }, [syncParsedSelection])
+  }, [commitDraft, syncParsedSelection])
 
-  const dirty = useMemo(
-    () => !loading && isWorkflowDraftDirty(yamlText, baselineYaml),
-    [loading, yamlText, baselineYaml],
-  )
+  const dirty = useMemo(() => isWorkflowEditorDraftDirty(draft, loadState), [draft, loadState])
   const isLiveDirty = useCallback(
-    () => !loadingRef.current && isWorkflowDraftDirty(yamlRef.current, baselineRef.current),
+    () => isWorkflowEditorDraftDirty(draftRef.current, loadStateRef.current),
     [],
   )
   const validationError = useMemo(
-    () => resolveWorkflowValidationError(inspection, serverProblems),
-    [inspection, serverProblems],
+    () => (editorReady ? resolveWorkflowValidationError(inspection, serverProblems) : null),
+    [editorReady, inspection, serverProblems],
   )
 
   const updateMeta = useCallback(
     (patch: WorkflowAstMetaPatch) => {
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = patchWorkflowMeta(current, patch)
       if (next !== current) applyYaml(next)
     },
@@ -399,54 +439,103 @@ export default function WorkflowEditorPage({
       asCopy = false,
       options?: { navigateOnIdChange?: boolean },
     ): Promise<WireWorkflowEntry | null> => {
-      if (savingRef.current) return null
-      const savedYaml = yamlRef.current
-      const liveInspection = inspectWorkflowYamlCached(savedYaml)
+      if (!isWorkflowEditorReady(loadStateRef.current)) return null
+      if (editingTitleRef.current) commitTitleEditRef.current()
+
+      while (activeSaveRef.current) {
+        if (asCopy) return null
+        const inFlight = activeSaveRef.current
+        if (options?.navigateOnIdChange === false) {
+          inFlight.navigateOnIdChange = false
+        }
+        if (
+          !inFlight.snapshot.asCopy &&
+          draftRef.current.canonicalYaml === inFlight.snapshot.canonicalYaml
+        ) {
+          return inFlight.promise
+        }
+        await inFlight.promise
+        if (!mountedRef.current || !isWorkflowEditorReady(loadStateRef.current)) return null
+        if (
+          !activeSaveRef.current &&
+          !needsWorkflowEditorSave(draftRef.current, loadStateRef.current)
+        ) {
+          return draftRef.current.entry
+        }
+      }
+
+      const liveInspection = inspectWorkflowYamlCached(draftRef.current.yaml)
       if (liveInspection.syntaxError) {
         toast(liveInspection.syntaxError, undefined, { tone: 'warning' })
         return null
       }
-      savingRef.current = true
-      setSaving(true)
-      try {
-        const targetId = isPlugin || asCopy ? undefined : (entry?.id ?? workflowId ?? undefined)
-        const res = await hostAt(hostId, 'workflows.save', {
-          ...(targetId ? { workflowId: targetId } : {}),
-          text: savedYaml,
-          approve: true,
-        })
-        if (!mountedRef.current) return null
-        setEntry(res.entry)
-        setServerProblems(res.problems)
-        await useWorkflowsStore.getState().load(hostId)
-        if (!mountedRef.current) return null
-        if (res.problems.length > 0) {
-          toast(res.problems[0]!.message, undefined, { tone: 'warning' })
-          return null
-        }
-        baselineRef.current = savedYaml
-        setBaselineYaml(savedYaml)
-        const stillDirty = isWorkflowDraftDirty(yamlRef.current, savedYaml)
-        toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
-        if (
-          (options?.navigateOnIdChange ?? true) &&
-          !stillDirty &&
-          (!targetId || targetId !== res.entry.id)
-        ) {
-          runWithoutUnsavedGuard(() => openWorkflowEditor(res.entry.id, hostId))
-        }
-        return res.entry
-      } catch (error) {
-        if (mountedRef.current) {
-          toast(errorMessage(error), undefined, { tone: 'warning' })
-        }
-        return null
-      } finally {
-        savingRef.current = false
-        if (mountedRef.current) setSaving(false)
+
+      const begun = beginWorkflowEditorSave(draftRef.current, {
+        loadState: loadStateRef.current,
+        workflowId,
+        asCopy,
+      })
+      if (!begun.allowed) return null
+
+      const { snapshot } = begun
+      commitDraft(begun.state)
+
+      let finished = false
+      const saveControl = {
+        snapshot,
+        navigateOnIdChange: options?.navigateOnIdChange ?? true,
       }
+      const runSave = async (): Promise<WireWorkflowEntry | null> => {
+        try {
+          const res = await hostAt(hostId, 'workflows.save', {
+            ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
+            text: snapshot.yaml,
+            approve: true,
+          })
+          if (!mountedRef.current) return null
+          await useWorkflowsStore.getState().load(hostId)
+          if (!mountedRef.current) return null
+          const settled = settleWorkflowEditorSave(draftRef.current, {
+            loadState: loadStateRef.current,
+            snapshot,
+            workflowId,
+            entry: res.entry,
+            problems: res.problems,
+            navigateOnIdChange: saveControl.navigateOnIdChange,
+          })
+          commitDraft(settled.state)
+          if (!settled.applied) return null
+          if (!settled.saved) {
+            toast(res.problems[0]!.message, undefined, { tone: 'warning' })
+            return null
+          }
+          toast(t('editor.savedToast', { name: res.entry.name }), undefined, { tone: 'success' })
+          if (settled.shouldNavigateToEntry) {
+            runWithoutUnsavedGuard(() => openWorkflowEditor(res.entry.id, hostId))
+          }
+          return res.entry
+        } catch (error) {
+          if (mountedRef.current) {
+            const failed = failWorkflowEditorSave(draftRef.current, snapshot)
+            commitDraft(failed.state)
+            toast(errorMessage(error), undefined, { tone: 'warning' })
+          }
+          return null
+        } finally {
+          finished = true
+          if (activeSaveRef.current?.snapshot.requestId === snapshot.requestId) {
+            activeSaveRef.current = null
+          }
+        }
+      }
+
+      const promise = runSave()
+      if (!finished) {
+        activeSaveRef.current = Object.assign(saveControl, { promise })
+      }
+      return promise
     },
-    [entry, hostId, isPlugin, t, workflowId],
+    [commitDraft, hostId, t, workflowId],
   )
 
   // 全局保存、撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生撤销栈）。
@@ -454,17 +543,19 @@ export default function WorkflowEditorPage({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (isShortcutRecordingActive() || dialogOpen()) return
-      if (event.key === 'Escape' && narrow && narrowInspectorOpen) {
+      if (event.key === 'Escape' && editorReady && narrow && narrowInspectorOpen) {
         event.preventDefault()
         setNarrowInspectorOpen(false)
         return
       }
       if (isMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
         event.preventDefault()
+        if (!isWorkflowEditorReady(loadStateRef.current)) return
         if (editingTitleRef.current) commitTitleEditRef.current()
         void saveAndApprove(false)
         return
       }
+      if (!isWorkflowEditorReady(loadStateRef.current)) return
       const target = event.target as HTMLElement | null
       if (
         target &&
@@ -488,7 +579,7 @@ export default function WorkflowEditorPage({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [narrow, narrowInspectorOpen, handleUndo, handleRedo, saveAndApprove])
+  }, [editorReady, narrow, narrowInspectorOpen, handleUndo, handleRedo, saveAndApprove])
 
   // 切换三视图时联动右侧属性面板：进入分屏或 YAML 自动收起，回到画布恢复展开。
   const handleViewModeChange = useCallback((next: EditorViewMode) => {
@@ -498,15 +589,17 @@ export default function WorkflowEditorPage({
 
   const isInspectorShown = narrow ? narrowInspectorOpen : inspectorOpen
   const toggleInspector = useCallback(() => {
+    if (!editorReady) return
     if (narrow) setNarrowInspectorOpen((v) => !v)
     else setInspectorOpen((v) => !v)
-  }, [narrow])
+  }, [editorReady, narrow])
 
   const openWorkflowSettings = useCallback(() => {
+    if (!editorReady) return
     setInspectorTab('workflow')
     if (narrow) setNarrowInspectorOpen(true)
     else setInspectorOpen(true)
-  }, [narrow])
+  }, [editorReady, narrow])
 
   const handleSelectStep = useCallback(
     (stepId: string) => {
@@ -529,7 +622,7 @@ export default function WorkflowEditorPage({
 
   const handleConnectSteps = useCallback(
     (sourceStepId: string, targetNodeId: string) => {
-      const result = connectWorkflowSteps(yamlRef.current, sourceStepId, targetNodeId)
+      const result = connectWorkflowSteps(draftRef.current.yaml, sourceStepId, targetNodeId)
       if (!result.changed) return
       applyYaml(result.yaml, sourceStepId)
       const toastKey =
@@ -549,7 +642,7 @@ export default function WorkflowEditorPage({
     (patch: Partial<WorkflowAstStep>) => {
       if (!selectedStep) return
       const targetId = selectedStep.id
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = patchWorkflowStep(current, targetId, patch)
       if (next !== current) {
         applyYaml(next, patch.id && patch.id !== targetId ? patch.id : targetId)
@@ -560,7 +653,7 @@ export default function WorkflowEditorPage({
 
   const moveStep = useCallback(
     (stepId: string, dir: -1 | 1) => {
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = moveWorkflowStep(current, stepId, dir)
       if (next !== current) applyYaml(next, stepId)
     },
@@ -573,7 +666,7 @@ export default function WorkflowEditorPage({
         toast(t('editor.minStepsToast'), undefined, { tone: 'warning' })
         return
       }
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const next = removeWorkflowStep(current, stepId)
       if (next !== current) applyYaml(next)
     },
@@ -582,7 +675,7 @@ export default function WorkflowEditorPage({
 
   const addStep = useCallback(
     (mode: StepMode) => {
-      const current = yamlRef.current
+      const current = draftRef.current.yaml
       const { yaml: next, stepId } = addWorkflowStep(current, {
         afterStepId: selectedStep?.id ?? null,
         mode,
@@ -596,7 +689,7 @@ export default function WorkflowEditorPage({
   )
 
   const handleUpgradeToV2 = useCallback(() => {
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const upgraded = upgradeWorkflowYamlToV2(current)
     if (upgraded !== current) {
       applyYaml(upgraded)
@@ -607,26 +700,34 @@ export default function WorkflowEditorPage({
   const handleAddParallelSplit = useCallback(() => {
     const anchor = selectedStep?.id ?? steps[0]?.id
     if (!anchor) return
-    const current = yamlRef.current
+    const current = draftRef.current.yaml
     const { yaml: next, stepId } = addParallelSplit(current, anchor)
     if (next !== current && stepId) applyYaml(next, stepId)
   }, [selectedStep, steps, applyYaml])
 
   const startTitleEdit = () => {
-    if (inspection.syntaxError) return
+    if (!editorReady || inspection.syntaxError) return
     setTitleDraft(activeView?.name ?? '')
     setEditingTitle(true)
   }
 
   const runNow = async () => {
-    let target = entry
-    if (dirty || !target || target.approval !== 'approved') {
-      target = await saveAndApprove(false, { navigateOnIdChange: false })
+    if (!isWorkflowEditorReady(loadStateRef.current)) return
+    if (editingTitleRef.current) commitTitleEditRef.current()
+    let action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
+    if (action.kind === 'blocked') return
+    if (action.kind === 'save-and-run') {
+      const saved = await saveAndApprove(false, { navigateOnIdChange: false })
+      if (!saved || !mountedRef.current) return
+      action = resolveWorkflowEditorRunNow(draftRef.current, loadStateRef.current)
+      if (action.kind !== 'run') return
     }
-    if (!target) return
-    const runTarget = resolveWorkflowRunNowTarget(projects, hostId)
+    const runTarget = resolveWorkflowRunNowTarget(useProjectsStore.getState().projects, hostId)
     if (runTarget.projectPath) {
-      chooseWorkflowSelection(runTarget.projectPath, { kind: 'library', workflowId: target.id })
+      chooseWorkflowSelection(runTarget.projectPath, {
+        kind: 'library',
+        workflowId: action.entry.id,
+      })
     }
     openNewSession(runTarget.projectPath, null, false, runTarget.hostId)
   }
@@ -634,6 +735,7 @@ export default function WorkflowEditorPage({
   // In-place AI workflow update: calls `workflows.plan` and applies the resulting YAML directly
   // into the editor history stack so users never get bounced to a plain chat session.
   const requestAiRewrite = async (instruction: string) => {
+    if (!isWorkflowEditorReady(loadState) || !isWorkflowEditorReady(loadStateRef.current)) return
     const text = instruction.trim()
     if (!text || aiPlanning) return
     const projectPath = resolveWorkflowAiPlanProjectPath(projects, hostId)
@@ -653,7 +755,7 @@ export default function WorkflowEditorPage({
       const res = await hostAt(hostId, 'workflows.plan', {
         planId,
         prompt: text,
-        currentYaml: yamlRef.current,
+        currentYaml: draftRef.current.yaml,
         language: i18n.language,
         ...(projectPath ? { projectPath } : {}),
         agentId: pickedAgent,
@@ -681,7 +783,8 @@ export default function WorkflowEditorPage({
   }
 
   const copyYaml = useCallback(() => {
-    void navigator.clipboard.writeText(yamlRef.current).then(() => {
+    if (!isWorkflowEditorReady(loadStateRef.current)) return
+    void navigator.clipboard.writeText(draftRef.current.yaml).then(() => {
       toast(t('editor.copiedYaml'), undefined, { tone: 'success' })
     })
   }, [t])
@@ -689,8 +792,10 @@ export default function WorkflowEditorPage({
   const sendBackLimit = activeView?.sendBackLimit ?? DEFAULT_SEND_BACK_LIMIT
   const localesCount = activeView?.localesCount ?? 0
   const hasComments = activeView?.hasComments ?? false
-  const workflowTitle = activeView?.name?.trim() || t('editor.newTitle')
-  const needsSave = dirty || entry?.approval !== 'approved'
+  const workflowTitle = editorReady
+    ? activeView?.name?.trim() || t('editor.newTitle')
+    : (workflowId ?? t('editor.newTitle'))
+  const needsSave = useMemo(() => needsWorkflowEditorSave(draft, loadState), [draft, loadState])
 
   const handleGuardSave = useCallback(async (): Promise<boolean> => {
     const saved = await saveAndApprove(false, { navigateOnIdChange: false })
@@ -707,7 +812,7 @@ export default function WorkflowEditorPage({
   })
 
   useBackLayer(true, () => goBack(canShow))
-  useBackLayer(narrow && narrowInspectorOpen, () => setNarrowInspectorOpen(false))
+  useBackLayer(editorReady && narrow && narrowInspectorOpen, () => setNarrowInspectorOpen(false))
 
   const originBadge = useMemo(() => {
     const parts: string[] = []
@@ -768,7 +873,7 @@ export default function WorkflowEditorPage({
             <Glyph icon={ArrowLeft02Icon} size={15} />
           </Button>
           <Glyph icon={FlowIcon} size={15} className="shrink-0 text-(--control-on)" />
-          {editingTitle ? (
+          {editorReady && editingTitle ? (
             <input
               ref={titleInputRef}
               type="text"
@@ -793,7 +898,7 @@ export default function WorkflowEditorPage({
               variant="ghost"
               size="sm"
               title={workflowTitle}
-              disabled={!!inspection.syntaxError}
+              disabled={!editorReady || !!inspection.syntaxError}
               onClick={startTitleEdit}
               className="-mx-0.5 h-7 min-w-14 max-w-full shrink px-1.5 font-sans text-label font-semibold text-primary"
             >
@@ -801,25 +906,26 @@ export default function WorkflowEditorPage({
               {dirty && <UnsavedDot />}
             </Button>
           )}
-          {totalErrors > 0 ? (
-            <button
-              type="button"
-              onClick={handleJumpFirstError}
-              title={allIssues[0]?.message}
-              className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[11px] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
-            >
-              <Glyph icon={Alert02Icon} size={11} />
-              <span>{t('editor.errorCount', { count: totalErrors })}</span>
-            </button>
-          ) : (
-            <span
-              title={t('editor.validLossless')}
-              className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.75 text-[11px] font-medium whitespace-nowrap text-success"
-            >
-              <Glyph icon={Tick02Icon} size={11} />
-              <span className="@max-[42rem]/top-bar:hidden">{t('editor.validShort')}</span>
-            </span>
-          )}
+          {editorReady &&
+            (totalErrors > 0 ? (
+              <button
+                type="button"
+                onClick={handleJumpFirstError}
+                title={allIssues[0]?.message}
+                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border border-(--danger-border) bg-(--danger-tint) px-2 text-[11px] font-medium whitespace-nowrap text-danger transition-opacity hover:opacity-85"
+              >
+                <Glyph icon={Alert02Icon} size={11} />
+                <span>{t('editor.errorCount', { count: totalErrors })}</span>
+              </button>
+            ) : (
+              <span
+                title={t('editor.validLossless')}
+                className="inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full bg-(--success-tint) px-1.75 text-[11px] font-medium whitespace-nowrap text-success"
+              >
+                <Glyph icon={Tick02Icon} size={11} />
+                <span className="@max-[42rem]/top-bar:hidden">{t('editor.validShort')}</span>
+              </span>
+            ))}
         </NoDrag>
 
         <NoDrag className="flex shrink-0 items-center gap-1.5">
@@ -827,6 +933,7 @@ export default function WorkflowEditorPage({
             aria-label={t('editor.modeVisual')}
             variant="tray"
             size="sm"
+            disabled={!editorReady}
             value={viewMode}
             onChange={handleViewModeChange}
             options={[
@@ -839,7 +946,7 @@ export default function WorkflowEditorPage({
           <Button
             size="sm"
             variant={needsSave ? 'default' : 'outline'}
-            disabled={saving || !!inspection.syntaxError}
+            disabled={saving || !editorReady || !!inspection.syntaxError}
             title={
               saving
                 ? t('editor.saving')
@@ -861,7 +968,7 @@ export default function WorkflowEditorPage({
 
           <Button
             size="sm"
-            disabled={saving || totalErrors > 0}
+            disabled={saving || !editorReady || totalErrors > 0}
             title={t('editor.runNow')}
             onClick={() => void runNow()}
           >
@@ -875,6 +982,7 @@ export default function WorkflowEditorPage({
                 <Button
                   variant="quiet"
                   size="icon-sm"
+                  disabled={!editorReady}
                   aria-label={t('editor.moreActions')}
                   title={t('editor.moreActions')}
                   className="shrink-0"
@@ -885,17 +993,17 @@ export default function WorkflowEditorPage({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem
-                disabled={saving || !!inspection.syntaxError}
+                disabled={saving || !editorReady || !!inspection.syntaxError}
                 onClick={() => void saveAndApprove(true)}
               >
                 <Glyph icon={Copy01Icon} size={14} />
                 <span>{t('editor.saveAsCopy')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={copyYaml}>
+              <DropdownMenuItem disabled={!editorReady} onClick={copyYaml}>
                 <Glyph icon={CodeIcon} size={14} />
                 <span>{t('editor.copyYaml')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={openWorkflowSettings}>
+              <DropdownMenuItem disabled={!editorReady} onClick={openWorkflowSettings}>
                 <Glyph icon={Settings02Icon} size={14} />
                 <span>{t('editor.openWorkflowSettings')}</span>
               </DropdownMenuItem>
@@ -914,11 +1022,12 @@ export default function WorkflowEditorPage({
           <Button
             variant="quiet"
             size="icon-sm"
+            disabled={!editorReady}
             aria-label={isInspectorShown ? t('editor.closeInspector') : t('editor.openInspector')}
             title={isInspectorShown ? t('editor.closeInspector') : t('editor.openInspector')}
-            aria-pressed={isInspectorShown}
+            aria-pressed={editorReady && isInspectorShown}
             onClick={toggleInspector}
-            className={cn('shrink-0', isInspectorShown && 'bg-hover text-primary')}
+            className={cn('shrink-0', editorReady && isInspectorShown && 'bg-hover text-primary')}
           >
             <Glyph icon={SidebarRightIcon} size={15} />
           </Button>
@@ -930,6 +1039,27 @@ export default function WorkflowEditorPage({
         <div className="flex flex-1 items-center justify-center text-meta text-tertiary">
           {t('editor.loading')}
         </div>
+      ) : loadError ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Glyph icon={Alert02Icon} size={20} className="text-danger" />
+            </EmptyMedia>
+            <EmptyTitle>{t('editor.loadFailedTitle')}</EmptyTitle>
+            <EmptyDescription>
+              {loadError.message ??
+                (loadError.reason === 'empty'
+                  ? t('editor.loadFailedEmpty')
+                  : t('editor.loadFailedDesc'))}
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button size="sm" variant="secondary" onClick={retryLoad}>
+              <Glyph icon={RefreshIcon} size={13} />
+              <span>{t('common:actions.retry')}</span>
+            </Button>
+          </EmptyContent>
+        </Empty>
       ) : viewMode === 'visual' ? (
         dagCanvas
       ) : viewMode === 'yaml' ? (
@@ -962,52 +1092,54 @@ export default function WorkflowEditorPage({
       )}
 
       {/* 底部单行紧凑 AI 原地改写条 */}
-      <div className="@container/ai-bar border-t border-(--border-subtle) bg-app px-3 py-2">
-        <div className="flex h-8 items-center gap-2 rounded-xl bg-subtle px-2.5 focus-within:bg-surface focus-within:ring-[1.5px] focus-within:ring-[color-mix(in_srgb,var(--agent-violet)_42%,transparent)]">
-          <Glyph icon={SparklesIcon} size={14} className="shrink-0 text-(--agent-violet)" />
-          <input
-            type="text"
-            value={aiPrompt}
-            disabled={aiPlanning}
-            placeholder={aiPlanning ? t('editor.aiUpdating') : t('editor.aiPlaceholder')}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter' && aiPrompt.trim() && !aiPlanning) {
-                e.preventDefault()
-                void requestAiRewrite(aiPrompt)
-              }
-            }}
-            className="min-w-0 flex-1 bg-transparent text-meta text-primary outline-none placeholder:text-tertiary disabled:opacity-60"
-          />
-          <div className="hidden shrink-0 items-center gap-1 @min-[34rem]/ai-bar:flex">
-            <button
-              type="button"
+      {editorReady && (
+        <div className="@container/ai-bar border-t border-(--border-subtle) bg-app px-3 py-2">
+          <div className="flex h-8 items-center gap-2 rounded-xl bg-subtle px-2.5 focus-within:bg-surface focus-within:ring-[1.5px] focus-within:ring-[color-mix(in_srgb,var(--agent-violet)_42%,transparent)]">
+            <Glyph icon={SparklesIcon} size={14} className="shrink-0 text-(--agent-violet)" />
+            <input
+              type="text"
+              value={aiPrompt}
               disabled={aiPlanning}
-              onClick={() => void requestAiRewrite(t('editor.aiPresetReview'))}
-              className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+              placeholder={aiPlanning ? t('editor.aiUpdating') : t('editor.aiPlaceholder')}
+              onChange={(e) => setAiPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter' && aiPrompt.trim() && !aiPlanning) {
+                  e.preventDefault()
+                  void requestAiRewrite(aiPrompt)
+                }
+              }}
+              className="min-w-0 flex-1 bg-transparent text-meta text-primary outline-none placeholder:text-tertiary disabled:opacity-60"
+            />
+            <div className="hidden shrink-0 items-center gap-1 @min-[34rem]/ai-bar:flex">
+              <button
+                type="button"
+                disabled={aiPlanning}
+                onClick={() => void requestAiRewrite(t('editor.aiPresetReview'))}
+                className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+              >
+                {t('editor.aiPresetReviewShort')}
+              </button>
+              <button
+                type="button"
+                disabled={aiPlanning}
+                onClick={() => void requestAiRewrite(t('editor.aiPresetCross'))}
+                className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
+              >
+                {t('editor.aiPresetCrossShort')}
+              </button>
+            </div>
+            <Button
+              size="xs"
+              disabled={!aiPrompt.trim() || aiPlanning}
+              onClick={() => void requestAiRewrite(aiPrompt)}
             >
-              {t('editor.aiPresetReviewShort')}
-            </button>
-            <button
-              type="button"
-              disabled={aiPlanning}
-              onClick={() => void requestAiRewrite(t('editor.aiPresetCross'))}
-              className="h-5.5 rounded-full bg-surface px-2 text-[11px] font-medium text-secondary shadow-(--thread-card-shadow) transition-colors hover:bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] hover:text-(--agent-violet) disabled:opacity-50"
-            >
-              {t('editor.aiPresetCrossShort')}
-            </button>
+              <Glyph icon={ArrowUp02Icon} size={11} />
+              <span>{aiPlanning ? t('editor.aiUpdating') : t('editor.aiSendShort')}</span>
+            </Button>
           </div>
-          <Button
-            size="xs"
-            disabled={!aiPrompt.trim() || aiPlanning}
-            onClick={() => void requestAiRewrite(aiPrompt)}
-          >
-            <Glyph icon={ArrowUp02Icon} size={11} />
-            <span>{aiPlanning ? t('editor.aiUpdating') : t('editor.aiSendShort')}</span>
-          </Button>
         </div>
-      </div>
+      )}
     </div>
   )
 
@@ -1034,7 +1166,7 @@ export default function WorkflowEditorPage({
       saving={saving}
       otherHosts={otherHosts}
       localHostLabel={localHostLabel}
-      disabled={!!inspection.syntaxError}
+      disabled={!editorReady || !!inspection.syntaxError}
       onPatchStep={updateSelectedStep}
       onPatchMeta={updateMeta}
       onUpgradeToV2={handleUpgradeToV2}
@@ -1051,14 +1183,14 @@ export default function WorkflowEditorPage({
     return (
       <div className="relative flex h-full min-h-0 flex-1">
         {leftSheet}
-        {narrowInspectorOpen && (
+        {editorReady && narrowInspectorOpen && (
           <div className="absolute inset-0 z-20 flex bg-(--bg-desk)">{rightSheet}</div>
         )}
       </div>
     )
   }
 
-  if (!inspectorOpen) return leftSheet
+  if (!editorReady || !inspectorOpen) return leftSheet
 
   return (
     <ResizablePanelGroup

@@ -234,13 +234,18 @@
       "keywords": "kettu cloud account sign in relay anywhere push notifications web app sharing publish reports local self-hosted offline",
       "signedIn": "Signed in as {{email}}.",
       "signedOut": "Not signed in.",
-      "off": "Off. Nothing goes to Kettu’s servers: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
+      "off": "Off. Nothing goes to Kettu’s servers but what you allow below: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
       "offTitle": "Turn off Kettu cloud?",
       "offBody": "Everything on this computer keeps working.",
       "offSignOut": "You’ll be signed out of {{email}} on this computer.",
       "offDevices": "Your devices reach this computer only over your own network: Wi-Fi, Tailscale or SSH.",
       "offSharing": "New artifacts stop publishing to Kettu. Pages you already published stay online until you unpublish them at kettu.sh.",
       "offConfirm": "Turn off"
+    },
+    "marketplaceCatalog": {
+      "name": "Marketplace catalog",
+      "description": "Browse and install what’s published on Kettu, with no account. Requests carry no account and no id for this computer. Turn it off and the Marketplace lists only GitHub and the MCP Registry.",
+      "keywords": "marketplace catalog local mode anonymous public read-only browse install workflows themes avatar packs"
     },
     "others": {
       "name": "Other connections",
@@ -265,7 +270,18 @@
         }
       }
     },
+    "webLock": {
+      "name": "Browser lock password",
+      "description": "Require a password to open Kettu in this browser after locking, inactivity, or closing the tab. Stored host records are encrypted locally and only affect this browser.",
+      "keywords": "lock screen password passcode pin privacy security away browser relay"
+    },
+    "webLockTimeout": {
+      "name": "Auto-lock after inactivity",
+      "description": "Automatically disconnect and lock this browser after no activity for the chosen duration.",
+      "keywords": "auto lock idle timeout inactivity security screen lock"
+    },
     "groups": {
+      "security": "Lock screen",
       "input": "Language and input",
       "sessions": "Sessions",
       "thread": "Thread",
@@ -331,8 +347,8 @@
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
-      "description": "Off by default. When a plan limit is reached, automatically hands off only to a ready account on the same harness with the same model ID and posts a notice in the thread.",
-      "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry"
+      "description": "Off by default. Before sending or when a plan limit is reached, automatically switches only to a ready account on the same harness with the same model ID if the current account is exhausted, disabled, or needs sign-in, and posts a notice in the thread.",
+      "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry disabled revoked"
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",
@@ -428,9 +444,19 @@
     },
     "appIcon": {
       "name": "App icon",
-      "description": "Shown in the Dock and inside Kettu.",
+      "description": "Shown in the Dock and inside Kettu. By default the signed .app bundle stays untouched; opt in below to sync Finder and Applications too.",
       "descriptionWindows": "Shown on the taskbar, window and inside Kettu.",
       "descriptionLinux": "Shown on the taskbar, window and inside Kettu.",
+      "syncBundleTitle": "Also sync to Finder and Applications",
+      "syncBundleDescription": "Writes custom icon metadata to Kettu.app so Finder, Applications, and Spotlight show the chosen icon. Breaks strict signature checks (codesign --strict) until reset, reapplies on launch after auto-updates, and resets when turned off or returned to default. System icon caches may take a moment to refresh.",
+      "syncBundleKeywords": "finder applications launchpad spotlight app bundle icon sync",
+      "bundleUnwritableTitle": "Could not write the app bundle icon — Dock only",
+      "bundleUnwritableHint": "Kettu.app is on a read-only volume (such as a mounted disk image) or is not writable by this user. Move Kettu to a writable Applications folder and try again.",
+      "bundleFailedTitle": "Could not update the app bundle icon — Dock only",
+      "bundleFailedHint": "macOS did not accept the app bundle icon update. Try toggling this option again or restarting Kettu.",
+      "legacyDockPinTitle": "Re-pin Kettu to the Dock to keep this icon after quitting",
+      "legacyDockPinHint": "Your current Dock pin was created by an older version before the icon plug-in was added. Right-click Kettu in the Dock, uncheck Options › Keep in Dock, then pin it again.",
+      "recheckDockPin": "Re-check",
       "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose",
       "groups": {
         "classic": "Classic",
@@ -1604,7 +1630,9 @@
       "approved-partners": "{{name}} only takes custom models from partners its vendor has approved, so it cannot use a model API.",
       "vendor-cloud": "{{name}} sends every request through its vendor's cloud and the account connected to it, so it cannot use a model API.",
       "vendor-gateway": "{{name}} sends every request to its vendor's own gateway, so it cannot use a model API.",
-      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here."
+      "vendor-account": "{{name}} keeps your own keys on its vendor account and runs them on the vendor's servers, so it cannot use a model API here.",
+      "stored-key-first": "{{name}} uses a {{vendor}} key stored on this computer ahead of any custom endpoint, so a model API cannot be guaranteed.",
+      "test-switch-only": "{{name}} reaches a custom endpoint only through a switch meant for testing, so it cannot use a model API."
     },
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
@@ -1968,7 +1996,21 @@
         "effectBoth_one": "Both the official source and {{count}} selected Model API will be enabled.",
         "effectBoth_other": "Both the official source and {{count}} selected Model APIs will be enabled."
       },
-      "submit": "Add agent"
+      "submit": "Add agent",
+      "retrySetup": "Retry setup",
+      "openCreated": "Open agent",
+      "removeCreated": "Remove agent",
+      "partialCreatedTitle": "“{{name}}” was created, but finishing setup failed",
+      "partialAddedTitle": "“{{name}}” was added, but finishing setup failed",
+      "partialCreatedHint": "Retry setup to finish only the remaining steps without creating a duplicate agent.",
+      "partialFailedProxy": "Couldn’t save proxy settings: {{error}}",
+      "partialFailedListed": "Timed out waiting for the host to list this agent: {{error}}",
+      "partialFailedProviders": "Couldn’t bind selected Model APIs: {{error}}",
+      "partialFailedOfficialDisabled": "Couldn’t turn off the official source: {{error}}",
+      "partialFailedNativeDisabled": "Couldn’t turn off CLI native models: {{error}}",
+      "partialFailedCodebuddySite": "Couldn’t set the Codebuddy site: {{error}}",
+      "partialFailedApiKey": "Couldn’t save the API key: {{error}}",
+      "removeCreatedFailed": "Couldn’t remove “{{name}}”: {{error}}"
     },
     "key": {
       "row": "API key",
@@ -2831,7 +2873,8 @@
     },
     "away": {
       "reconnect": "Reconnect",
-      "switchAccount": "Switch account"
+      "switchAccount": "Switch account",
+      "wakeWsl": "Wake & connect"
     },
     "self": {
       "badge": "Local",
@@ -2854,6 +2897,8 @@
       "lanAt": "Local network · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
+      "wsl": "WSL",
+      "wslAt": "WSL · {{distro}}",
       "relay": "Kettu relay",
       "relayAt": "Kettu relay · {{region}}",
       "officialRelay": "Quality Relay Pool",
@@ -2933,6 +2978,11 @@
         "unreachable": "Offline · cannot reach the Kettu relay",
         "wrong_account": "Offline · sign in with the host owner’s account",
         "signed_out": "Offline · sign in to reach it from anywhere"
+      },
+      "wsl": {
+        "idle": "Ready to wake",
+        "disconnected": "Disconnected",
+        "stopped_externally": "Stopped externally"
       }
     },
     "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote access</link>. “Add computer…” is for pairing links and SSH.",
@@ -2984,7 +3034,8 @@
       "tabs": {
         "label": "How to connect",
         "link": "Pairing link",
-        "ssh": "SSH"
+        "ssh": "SSH",
+        "wsl": "WSL"
       },
       "ssh": {
         "label": "SSH address",
@@ -3051,6 +3102,51 @@
           "add": "Add"
         }
       },
+      "wsl": {
+        "defaultBadge": "Default",
+        "note": "Connects directly via wsl.exe without sshd or port forwarding. Already-paired WSL hosts link in place without duplicating projects or sessions.",
+        "state": {
+          "running": "Running",
+          "stopped": "Stopped",
+          "installing": "Installing…"
+        },
+        "startup": {
+          "label": "Startup behavior"
+        },
+        "steps": {
+          "waking": "Waking WSL distribution…",
+          "connecting": "Checking WSL environment…",
+          "installing": "Install Kettu {{version}}",
+          "updating": "Update Kettu from {{from}} to {{to}}",
+          "adding": "Link this computer",
+          "opening": "Open encrypted channel"
+        },
+        "list": {
+          "label": "Local WSL distributions",
+          "refresh": "Refresh distributions",
+          "filter": "Filter distributions",
+          "clearFilter": "Clear filter",
+          "loading": "Reading local WSL distributions",
+          "empty": "No WSL distributions found. Install one in PowerShell with <code>wsl --install</code> and refresh.",
+          "noMatch": "No distribution matches “{{query}}”.",
+          "failed": "Could not list WSL distributions: {{detail}}",
+          "pick": "Add {{distro}}",
+          "added": "Added",
+          "openHost": "Open {{distro}} in Settings › Computers",
+          "waiting": "Waiting",
+          "addCount": "Add {{count}}",
+          "linkedExisting": "Linked to existing host “{{name}}” with all projects and sessions preserved."
+        },
+        "errors": {
+          "missing": "WSL is not installed on this computer. Install it in PowerShell with <code>wsl --install</code> and try again.",
+          "wsl1Inline": "Requires WSL 2. Upgrade in PowerShell with <code>wsl --set-version {{distro}} 2</code>.",
+          "uninitialized": "{{distro}} has not finished its first-time Linux user setup. Open it once in a terminal, create a user, and try again.",
+          "unsupported": "{{distro}} is not supported by the Kettu daemon (requires x64/arm64 Linux with glibc 2.28+, musl/Alpine is unsupported).",
+          "install": "Installing Kettu inside {{distro}} failed.",
+          "notRunning": "Kettu is installed in {{distro}}, but its daemon did not start. Run <code>kettu status</code> in WSL to inspect its log.",
+          "failed": "Could not add {{distro}}."
+        }
+      },
       "busy": "That computer is asking about another device. Try again in a moment.",
       "cooling_down": "That computer turned down several requests and takes none for 10 minutes.",
       "host_offline": "That computer is no longer on the relay, or no longer lets devices of the account find it."
@@ -3095,6 +3191,34 @@
       },
       "sshTarget": "SSH address",
       "sshNote": "Kettu reaches {{name}} with your own SSH config and agent, as ssh {{target}} does in a terminal.",
+      "wsl": {
+        "distro": "WSL distribution",
+        "modeSystemd": "systemd service",
+        "modeDirect": "managed directly by Kettu (no systemd)",
+        "wake": "Wake & connect",
+        "disconnect": "Disconnect",
+        "updating": "Updating to {{version}} in WSL…",
+        "otherHost": "The Kettu daemon inside {{distro}} has a different host key than {{name}}.",
+        "note": "Kettu connects to {{distro}} through a local wsl.exe encrypted bridge and keeps it alive while connected. Quitting Kettu or clicking Disconnect only releases Kettu’s own keepalive handle and never runs wsl --shutdown.",
+        "startup": {
+          "name": "Startup behavior",
+          "on_launch": "On launch",
+          "on_demand": "On demand",
+          "manual": "Manual",
+          "hint": {
+            "on_launch": "Automatically wakes and connects when Kettu starts, and stays alive after WSL terminals close.",
+            "on_demand": "Stays idle at launch to save memory; wakes and stays alive when you switch to it or click Wake.",
+            "manual": "Never wakes automatically; stays offline until you explicitly click Wake & connect."
+          }
+        },
+        "failed": {
+          "update": "Could not update Kettu inside {{distro}}.",
+          "wake": "Could not wake and connect {{distro}}.",
+          "disconnect": "Could not disconnect {{distro}}.",
+          "startup": "Could not save startup setting for {{distro}}.",
+          "uninstall": "Could not uninstall Kettu from {{distro}}."
+        }
+      },
       "self": "This computer on {{name}}",
       "name": "Name",
       "nameDescription": "{{name}} lists this computer under this name.",
@@ -4724,6 +4848,9 @@
       "keyFilePathLabel": "Local key file path",
       "optional": "Optional",
       "keepExistingPlaceholder": "Leave blank to keep existing secret",
+      "clearPassphraseAction": "Clear saved passphrase",
+      "keepPassphraseAction": "Keep saved passphrase",
+      "passphraseWillClearPlaceholder": "Saved passphrase will be removed on save",
       "localFileWarning": "Local key files remain readable on disk by processes running as your user. Import the key into Kettu for full isolation.",
       "plainTextNote": "OS keychain encryption is unavailable on this host; secrets are stored in a 0600 file in Kettu’s data folder.",
       "emptyTitle": "No shared credentials yet",
@@ -5287,10 +5414,15 @@
         "placeholder": "Paste a kettu://provider/import?... link",
         "action": "Import",
         "bannerTitle": "Prefilled from an external link",
+        "bannerTitlePartner": "Prefilled from partner preset",
+        "bannerTitlePreset": "Prefilled from built-in preset",
         "bannerDesc": "Verify the target host below before clicking Test or Add.",
         "bannerDescNoHost": "Verify the endpoint address below before clicking Test or Add.",
+        "bannerDescPartner": "Matched a signed Kettu partner preset. Endpoints are verified; click Test or Add to continue.",
+        "bannerDescPreset": "Matched a signed Kettu catalog preset. Endpoints are verified; click Test or Add to continue.",
         "bannerTargetHost": "Target host",
         "bannerKeyPrefilled": "API key prefilled (masked)",
+        "bannerCustomHeadersHint": "This link includes custom headers, expanded under Advanced below.",
         "bannerDuplicateHint": "A similar provider already exists. Saving creates a separate entry without overwriting it.",
         "bannerUnknownPresetFallback": "Preset “{{preset}}” is not in this catalog; using the custom address from the link instead.",
         "errorInvalid": "This import link is invalid. Check that the full link was copied.",

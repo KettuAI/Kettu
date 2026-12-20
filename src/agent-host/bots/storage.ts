@@ -15,6 +15,13 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import {
+  AVATAR_PACK_MAX_IMAGE_BYTES,
+  AVATAR_PACK_STATES,
+  type AvatarPackImageMime,
+  type AvatarPackState,
+} from '@shared/avatar-packs'
 import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
@@ -86,7 +93,7 @@ import { parseBotDelivery } from '@shared/bot-delivery'
 import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import { isPermissionScope } from '@shared/routines'
+import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -100,11 +107,18 @@ const AVATAR_EXT: Record<BotAvatarMimeType, string> = {
   'image/jpeg': 'jpg',
 }
 
-const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
+const PACK_AVATAR_EXT: Record<AvatarPackImageMime, string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/svg+xml': 'svg',
+}
+
+const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml'> = {
   '.webp': 'image/webp',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
 }
 
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
@@ -168,6 +182,15 @@ export interface StoredBot {
   legacyLimits?: true
 }
 
+/** Settled outcome of a nested child hand-off, kept until its parent finishes. */
+export interface BotChildHandoffOutcome {
+  id: string
+  botId: string
+  title: string
+  status: 'completed' | 'failed'
+  summary: string | null
+}
+
 /** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
 export type BotHandoffPhase = 'awaiting_main' | 'waiting_requests' | 'awaiting_summary'
 
@@ -176,11 +199,17 @@ export interface BotHandoffRecord {
   id: string
   botId: string
   sourceSessionId: string
+  /** Bot work request whose session handed this job off, when handed from a work session. */
+  sourceRequestId?: string
+  /** Parent main-chat hand-off whose turn handed this job off, when handed from main chat. */
+  parentHandoffId?: string
   entryId: string
   prompt: string
   phase: BotHandoffPhase
   /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
   requestIds: string[]
+  /** Settled nested child hand-offs spawned during this hand-off's main turns. */
+  childHandoffs?: BotChildHandoffOutcome[]
   /** Highest level work for this hand-off may run at: no wider than the session that handed it. */
   callerLevel?: BotGrantLevel
   /** The Bot that handed it; null when one of the user's own sessions did. */
@@ -455,10 +484,15 @@ interface HandoffsEnvelope {
   handoffs: BotHandoffRecord[]
   /** Absent from files written before hand-offs were kept once they ended. */
   history?: BotHandoffView[]
+  /** Settled nested child hand-offs keyed by parent work request ID until that request finishes. */
+  requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>
 }
 
 /** How many ended hand-offs are kept, the newest. */
 export const MAX_HANDOFF_HISTORY = 300
+
+/** Maximum length of a hand-off result summary carried in reports and nested outcomes. */
+export const BOT_HANDOFF_RESULT_CHARS = 20_000
 
 /** Bot 临时目录默认最大体积配额（256 MiB）。 */
 export const DEFAULT_TEMP_MAX_BYTES = 256 * 1024 * 1024
@@ -1305,10 +1339,19 @@ function parseRequest(raw: unknown): BotRequest | null {
   ) {
     return null
   }
-  const source =
-    typeof o.source === 'object' && o.source !== null
+  let source: BotRequest['source'] =
+    typeof o.source === 'object' && o.source !== null && !Array.isArray(o.source)
       ? (o.source as BotRequest['source'])
       : { kind: 'main' as const }
+  if (
+    'reportPolicy' in source &&
+    source.reportPolicy !== undefined &&
+    !isRoutineReportPolicy(source.reportPolicy)
+  ) {
+    const rest = { ...source }
+    delete rest.reportPolicy
+    source = rest
+  }
   const platform =
     o.targetPlatform === 'darwin' || o.targetPlatform === 'win32' || o.targetPlatform === 'linux'
       ? o.targetPlatform
@@ -1357,6 +1400,12 @@ function parseRequest(raw: unknown): BotRequest | null {
     o.repositories.length > 0 &&
     o.repositories.every((item) => typeof item === 'string' && item.trim() !== '')
       ? { repositories: o.repositories.map((item) => item.trim()) }
+      : {}),
+    ...(typeof o.baseBranch === 'string' && isValidBaseRef(o.baseBranch.trim())
+      ? { baseBranch: o.baseBranch.trim() }
+      : {}),
+    ...(typeof o.worktreeBase === 'string' && normalizeWorktreeBaseBranch(o.worktreeBase) !== null
+      ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
       : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
@@ -1473,6 +1522,44 @@ function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
+function parseChildHandoffOutcome(raw: unknown): BotChildHandoffOutcome | null {
+  if (!isRecord(raw)) return null
+  if (
+    typeof raw.id !== 'string' ||
+    raw.id.length === 0 ||
+    typeof raw.botId !== 'string' ||
+    !BOT_ID_RE.test(raw.botId) ||
+    typeof raw.title !== 'string' ||
+    (raw.status !== 'completed' && raw.status !== 'failed')
+  ) {
+    return null
+  }
+  const summary =
+    typeof raw.summary === 'string' && raw.summary.length > 0
+      ? raw.summary.slice(0, BOT_HANDOFF_RESULT_CHARS)
+      : null
+  return {
+    id: raw.id,
+    botId: raw.botId,
+    title: raw.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    status: raw.status,
+    summary,
+  }
+}
+
+function parseChildHandoffOutcomes(raw: unknown): BotChildHandoffOutcome[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: BotChildHandoffOutcome[] = []
+  for (const item of raw) {
+    const parsed = parseChildHandoffOutcome(item)
+    if (!parsed || seen.has(parsed.id)) continue
+    seen.add(parsed.id)
+    out.push(parsed)
+  }
+  return out
+}
+
 function parseHandoff(raw: unknown): BotHandoffRecord | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -1501,6 +1588,7 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
       }
     }
   }
+  const childHandoffs = parseChildHandoffOutcomes(o.childHandoffs)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =
@@ -1512,10 +1600,17 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     id: o.id,
     botId: o.botId,
     sourceSessionId: o.sourceSessionId,
+    ...(typeof o.sourceRequestId === 'string' && o.sourceRequestId.length > 0
+      ? { sourceRequestId: o.sourceRequestId }
+      : {}),
+    ...(typeof o.parentHandoffId === 'string' && o.parentHandoffId.length > 0
+      ? { parentHandoffId: o.parentHandoffId }
+      : {}),
     entryId: o.entryId,
     prompt,
     phase: o.phase,
     requestIds,
+    ...(childHandoffs.length > 0 ? { childHandoffs } : {}),
     // A hand-off saved before levels existed stays read-only rather than reaching the grant.
     callerLevel: isBotGrantLevel(o.callerLevel) ? o.callerLevel : 'read',
     fromBotId,
@@ -2336,7 +2431,46 @@ export class BotStorage {
     return fileName
   }
 
-  /** Reads a local custom avatar image as a data URL for renderer display. */
+  /**
+   * Copies 1–5 expression state assets from an installed avatar pack into the Bot folder so
+   * removing the pack later or migrating the Bot never breaks its avatar.
+   */
+  async savePackAvatarFiles(
+    botId: string,
+    files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>,
+  ): Promise<{ file: string; stateFiles: Partial<Record<AvatarPackState, string>> }> {
+    if (!files.idle || files.idle.bytes.byteLength === 0) {
+      throw new Error('Avatar pack character is missing an idle image')
+    }
+    const dir = this.botDir(botId)
+    await mkdir(dir, { recursive: true })
+    const written = new Set<string>()
+    const stateFiles: Partial<Record<AvatarPackState, string>> = {}
+    for (const st of AVATAR_PACK_STATES) {
+      const entry = files[st]
+      if (!entry) continue
+      if (entry.bytes.byteLength === 0 || entry.bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) {
+        throw new Error(
+          `Avatar state image ${st} exceeds the ${AVATAR_PACK_MAX_IMAGE_BYTES} byte limit`,
+        )
+      }
+      const ext = PACK_AVATAR_EXT[entry.mime]
+      if (!ext) throw new Error(`Unsupported avatar image format: ${entry.mime}`)
+      const fileName = `avatar-${st}.${ext}`
+      await writeFile(path.join(dir, fileName), entry.bytes)
+      written.add(fileName)
+      stateFiles[st] = fileName
+    }
+    const existing = await readdir(dir).catch(() => [])
+    for (const name of existing) {
+      if ((name.startsWith('avatar.') || name.startsWith('avatar-')) && !written.has(name)) {
+        await rm(path.join(dir, name), { force: true }).catch(() => {})
+      }
+    }
+    return { file: stateFiles.idle!, stateFiles }
+  }
+
+  /** Reads a local custom or copied pack avatar image as a data URL for renderer display. */
   async readAvatarDataUrl(botId: string, fileName: string): Promise<string | null> {
     if (!/^[a-z0-9._-]+$/i.test(fileName)) return null
     const ext = path.extname(fileName).toLowerCase()
@@ -2344,7 +2478,7 @@ export class BotStorage {
     if (!mime) return null
     try {
       const bytes = await readFile(path.join(this.botDir(botId), fileName))
-      if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES * 2) return null
+      if (bytes.byteLength === 0 || bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) return null
       return `data:${mime};base64,${bytes.toString('base64')}`
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -2402,9 +2536,10 @@ export class BotStorage {
   async loadHandoffLedger(): Promise<{
     handoffs: BotHandoffRecord[]
     history: BotHandoffView[]
+    requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
   }> {
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [] }
+    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
     try {
       const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
       const handoffs = Array.isArray(parsed.handoffs)
@@ -2419,10 +2554,18 @@ export class BotStorage {
             .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
             .slice(0, MAX_HANDOFF_HISTORY)
         : []
-      return { handoffs, history }
+      const requestChildHandoffs: Record<string, BotChildHandoffOutcome[]> = {}
+      if (isRecord(parsed.requestChildHandoffs)) {
+        for (const [reqId, rawOutcomes] of Object.entries(parsed.requestChildHandoffs)) {
+          if (!reqId) continue
+          const outcomes = parseChildHandoffOutcomes(rawOutcomes)
+          if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
+        }
+      }
+      return { handoffs, history, requestChildHandoffs }
     } catch (error) {
       this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return { handoffs: [], history: [] }
+      return { handoffs: [], history: [], requestChildHandoffs: {} }
     }
   }
 
@@ -2430,12 +2573,20 @@ export class BotStorage {
   async saveHandoffs(
     handoffs: readonly BotHandoffRecord[],
     history: readonly BotHandoffView[] = [],
+    requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const ended = [...history]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
       .slice(0, MAX_HANDOFF_HISTORY)
-    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered, history: ended }
+    const hasChildOutcomes =
+      requestChildHandoffs !== undefined && Object.keys(requestChildHandoffs).length > 0
+    const payload: HandoffsEnvelope = {
+      version: 1,
+      handoffs: ordered,
+      history: ended,
+      ...(hasChildOutcomes ? { requestChildHandoffs } : {}),
+    }
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload)}\n`)
   }
 

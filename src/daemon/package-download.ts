@@ -4,7 +4,6 @@
 // 206 Content-Range / 200 / 416 responses safely, and requires full-file SHA-256 verification
 // before atomically moving the package into an exclusive staging directory.
 
-import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { access, chmod, mkdtemp, rm, rmdir, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
@@ -55,6 +54,19 @@ export interface PackageDownloadProgress {
   source: string
 }
 
+export interface PackagePartHandle {
+  write(
+    buffer: Uint8Array,
+    offset?: number,
+    length?: number,
+    position?: number | null,
+  ): Promise<{ bytesWritten: number }>
+  truncate(len?: number): Promise<void>
+  sync(): Promise<void>
+  stat(): Promise<{ size: number }>
+  close(): Promise<void>
+}
+
 export interface DownloadPackageOptions {
   /** Target release version without a leading `v`. */
   version: string
@@ -90,6 +102,8 @@ export interface DownloadPackageOptions {
   onLog?: (message: string) => void
   /** Clock function for deterministic tests. */
   now?: () => number
+  /** Wraps the `.part` FileHandle opened for writing, for deterministic tests. */
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => PackagePartHandle
 }
 
 export interface DownloadedPackage {
@@ -161,6 +175,75 @@ function uniqueSources(sources: readonly string[]): string[] {
 
 function packageUrl(source: string, version: string, fileName: string): string {
   return `${source}/download/v${encodeURIComponent(version)}/${encodeURIComponent(fileName)}`
+}
+
+/**
+ * Writes every byte of `data` to `handle` starting at `startOffset`, looping across short
+ * `FileHandle.write()` calls and failing on zero-progress or out-of-range `bytesWritten`.
+ */
+export async function writeAll(
+  handle: Pick<PackagePartHandle, 'write'>,
+  data: Uint8Array,
+  startOffset: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  if (
+    !Number.isSafeInteger(startOffset) ||
+    startOffset < 0 ||
+    !Number.isSafeInteger(startOffset + data.byteLength)
+  ) {
+    throw new RangeError(`Invalid write start offset: ${startOffset}`)
+  }
+  let written = 0
+  while (written < data.byteLength) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Download aborted')
+    }
+    const remaining = data.byteLength - written
+    const slice = written === 0 ? data : data.subarray(written)
+    const result = await handle.write(slice, 0, remaining, startOffset + written)
+    const bytesWritten = result?.bytesWritten
+    if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > remaining) {
+      throw new CorruptPartError(
+        bytesWritten === 0
+          ? `Short write made no progress at offset ${startOffset + written} (${written} of ${data.byteLength} bytes written)`
+          : `Invalid bytesWritten (${bytesWritten}) at offset ${startOffset + written} (${remaining} bytes remaining)`,
+      )
+    }
+    written += bytesWritten
+  }
+  return written
+}
+
+async function openPartHandle(
+  partPath: string,
+  mode: 'append' | 'truncate',
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => PackagePartHandle,
+): Promise<PackagePartHandle> {
+  const rawHandle = await openResumePartForWrite(partPath, mode)
+  if (!wrapPartHandle) return rawHandle
+  try {
+    return wrapPartHandle(rawHandle, partPath)
+  } catch (error) {
+    await rawHandle.close().catch(() => {})
+    throw error
+  }
+}
+
+/** Flushes a `.part` handle to disk, reads its persisted byte length, and closes it. */
+async function finalizePartHandle(handle: PackagePartHandle): Promise<number> {
+  let closed = false
+  try {
+    await handle.sync()
+    const { size } = await handle.stat()
+    closed = true
+    await handle.close()
+    return size
+  } finally {
+    if (!closed) {
+      await handle.close().catch(() => {})
+    }
+  }
 }
 
 type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
@@ -327,6 +410,7 @@ interface SingleAttemptOptions {
   onProgress?: (progress: PackageDownloadProgress) => void
   onLog?: (message: string) => void
   now: () => number
+  wrapPartHandle?: (handle: FileHandle, partPath: string) => PackagePartHandle
 }
 
 async function downloadFromSingleSource(
@@ -352,6 +436,7 @@ async function downloadFromSingleSource(
     onProgress,
     onLog,
     now,
+    wrapPartHandle,
   } = options
 
   let forceFullRestart = false
@@ -384,7 +469,7 @@ async function downloadFromSingleSource(
     let stallTimer: ReturnType<typeof setTimeout> | null = null
     let slowTimer: ReturnType<typeof setTimeout> | null = null
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
-    let handle: FileHandle | null = null
+    let handle: PackagePartHandle | null = null
     let activeMeta: PartResumeMeta | null = existing.meta
     let wroteBytes = existing.offset
 
@@ -470,10 +555,10 @@ async function downloadFromSingleSource(
       }
 
       if (isAppend) {
-        handle = await openResumePartForWrite(partPath, 'append')
+        handle = await openPartHandle(partPath, 'append', wrapPartHandle)
         await handle.truncate(resumedFrom)
       } else {
-        handle = await openResumePartForWrite(partPath, 'truncate')
+        handle = await openPartHandle(partPath, 'truncate', wrapPartHandle)
       }
 
       activeMeta = {
@@ -492,7 +577,6 @@ async function downloadFromSingleSource(
       await writePartMeta(metaPath, activeMeta)
 
       reader = response.body.getReader()
-      const incrementalHash = resumedFrom === 0 ? createHash('sha256') : null
       let bytes = resumedFrom
       wroteBytes = resumedFrom
       let windowStart = now()
@@ -553,10 +637,20 @@ async function downloadFromSingleSource(
           )
         }
 
-        await handle.write(value, 0, value.byteLength, bytes)
-        bytes += value.byteLength
+        let chunkWritten: number
+        try {
+          chunkWritten = await writeAll(handle, value, bytes, attemptAbort.signal)
+        } catch (error) {
+          if (attemptAbort.signal.aborted || error instanceof CorruptPartError) {
+            throw error
+          }
+          throw new CorruptPartError(
+            `Could not write downloaded chunk for ${url}: ${errorMessage(error)}`,
+          )
+        }
+        bytes += chunkWritten
         wroteBytes = bytes
-        windowBytes += value.byteLength
+        windowBytes += chunkWritten
         armStallTimer()
 
         if (enforceSlowThreshold) {
@@ -574,7 +668,6 @@ async function downloadFromSingleSource(
           }
         }
 
-        incrementalHash?.update(value)
         onProgress?.({
           received: bytes,
           total,
@@ -584,17 +677,38 @@ async function downloadFromSingleSource(
       }
 
       clearTimers()
-      await handle.close()
-      handle = null
 
       if (bytes === 0) {
+        await handle.close().catch(() => {})
+        handle = null
         throw new CorruptPartError(`Could not download ${url}: empty package archive`)
       }
       if (total !== null && bytes > total) {
+        await handle.close().catch(() => {})
+        handle = null
         throw new CorruptPartError(
           `Corrupted download from ${url}: received ${bytes} bytes exceeding declared ${total}`,
         )
       }
+
+      const activeHandle = handle
+      handle = null
+      let diskBytes: number
+      try {
+        diskBytes = await finalizePartHandle(activeHandle)
+      } catch (error) {
+        if (attemptAbort.signal.aborted) throw attemptAbort.signal.reason
+        throw new CorruptPartError(
+          `Could not finalize downloaded file for ${url}: ${errorMessage(error)}`,
+        )
+      }
+
+      if (diskBytes !== bytes) {
+        throw new CorruptPartError(
+          `Persisted download size mismatch for ${url}: expected ${bytes} bytes on disk, found ${diskBytes}`,
+        )
+      }
+
       if (total !== null && bytes < total) {
         // Partial stream ended early: keep `.part` + metadata so retry or backup source can resume.
         await writePartMeta(metaPath, { ...activeMeta, updatedAt: now() }).catch(() => {})
@@ -603,9 +717,17 @@ async function downloadFromSingleSource(
         )
       }
 
-      const actualSha256 = incrementalHash
-        ? incrementalHash.digest('hex')
-        : await hashFile(partPath, 'sha256', 'hex')
+      // Always hash the persisted `.part` file on disk rather than in-memory stream chunks so
+      // short writes, silent truncations, or storage corruption cannot bypass SHA-256 verification.
+      let actualSha256: string
+      try {
+        actualSha256 = await hashFile(partPath, 'sha256', 'hex')
+      } catch (error) {
+        if (error instanceof UnsafeResumePathError) throw error
+        throw new CorruptPartError(
+          `Could not verify downloaded file for ${url}: ${errorMessage(error)}`,
+        )
+      }
       if (actualSha256 !== expectedSha256) {
         await removePartEntry(partPath, metaPath)
         if (resumedFrom > 0 && !forceFullRestart) {
@@ -776,6 +898,7 @@ export async function downloadVerifiedPackage(
           onProgress: options.onProgress,
           onLog: options.onLog,
           now,
+          wrapPartHandle: options.wrapPartHandle,
         })
 
         const stageDir = await mkdtemp(path.join(tmpRoot, STAGE_DIR_PREFIX))

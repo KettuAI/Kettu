@@ -25,12 +25,14 @@ import { PLUGIN_THEMES_VERSION, pluginOfTheme, type PluginThemeEntry } from '@sh
 import { PLUGIN_ID } from '@shared/plugins'
 import type { HostThemes } from '@shared/remote/host-admin'
 import {
+  collectThemeCssSvgFilterRefs,
   normalizePackageAssetPath,
   safeThemePackagePath,
   validateThemeCss,
   type ThemeAssetKind,
 } from '@shared/theme-css'
 import {
+  inspectSvgAsset,
   validateThemeAssetBytes,
   validateThemePackage,
   type ThemePackageFile,
@@ -941,9 +943,45 @@ function safeTweakAssetFileName(rawName: string): string {
   return `${cleanStem || 'asset'}-${suffix}${ext}`
 }
 
+async function loadSvgFilterIds(
+  cssText: string,
+  availableAssets: ReadonlyMap<string, ThemeAssetKind>,
+  readSvgBytes: (assetPath: string) => Promise<Uint8Array | null>,
+  options: { requireAllBaseAssets?: boolean } = {},
+): Promise<Map<string, ReadonlySet<string>> | undefined> {
+  let refs
+  try {
+    refs = collectThemeCssSvgFilterRefs(cssText)
+  } catch {
+    return undefined
+  }
+  if (refs.length === 0) return undefined
+  if (
+    options.requireAllBaseAssets === false &&
+    refs.some((ref) => !isThemeTweakAssetPath(ref.asset))
+  ) {
+    return undefined
+  }
+  const uniqueAssets = [...new Set(refs.map((ref) => ref.asset))]
+  const filterIds = new Map<string, ReadonlySet<string>>()
+  await Promise.all(
+    uniqueAssets.map(async (assetPath) => {
+      if (availableAssets.get(assetPath) !== 'svg') return
+      const bytes = await readSvgBytes(assetPath)
+      if (!bytes || bytes.byteLength > THEME_ASSET_MAX_BYTES.svg) return
+      const inspected = inspectSvgAsset(assetPath, bytes, { availableAssets })
+      if (inspected.ok && inspected.info.filterIds.size > 0) {
+        filterIds.set(assetPath, inspected.info.filterIds)
+      }
+    }),
+  )
+  return filterIds
+}
+
 async function readThemeTweakEntry(
   dir: string,
   baseTheme?: InstalledTheme | null,
+  baseRoot?: string | null,
 ): Promise<LoadedThemeTweak | null> {
   try {
     const info = await lstat(dir)
@@ -959,6 +997,7 @@ async function readThemeTweakEntry(
     css: null,
   }
   const assets = new Map<string, ThemeAssetKind>()
+  const tweakSvgBytes = new Map<string, Uint8Array>()
 
   const walk = async (currentDir: string, prefix: string, depth: number): Promise<boolean> => {
     if (depth > MAX_FOLDER_DEPTH) return false
@@ -1011,6 +1050,7 @@ async function readThemeTweakEntry(
         totalBytes += bytes.byteLength
         fileCount += 1
         assets.set(relative, checked.kind)
+        if (checked.kind === 'svg') tweakSvgBytes.set(relative, bytes)
         continue
       }
       return false
@@ -1037,12 +1077,31 @@ async function readThemeTweakEntry(
 
   const rawCss = textFiles.css
   const manifestSource = textFiles.tweakJson ?? `${JSON.stringify(emptyThemeTweak())}\n`
+  const svgFilterIds =
+    rawCss && rawCss.trim().length > 0
+      ? await loadSvgFilterIds(
+          rawCss,
+          availableAssets,
+          async (assetPath) => {
+            if (isThemeTweakAssetPath(assetPath)) return tweakSvgBytes.get(assetPath) ?? null
+            if (!baseRoot) return null
+            const resolved = await resolveSafeFileInRoot(baseRoot, assetPath)
+            if (!resolved) return null
+            return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+          },
+          { requireAllBaseAssets: baseTheme === null || Boolean(baseRoot) },
+        )
+      : undefined
   const validateOpts =
     baseTheme !== undefined
       ? { baseTheme: baseTheme?.theme ?? null, availableAssets }
       : { tweakAssets: assets }
 
-  const validatedWithCss = validateThemeTweak(manifestSource, { ...validateOpts, cssText: rawCss })
+  const validatedWithCss = validateThemeTweak(manifestSource, {
+    ...validateOpts,
+    cssText: rawCss,
+    ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
+  })
   if (validatedWithCss.ok) {
     const cleanCss = rawCss && rawCss.trim().length > 0 ? rawCss : null
     if (isEmptyThemeTweak(validatedWithCss.tweak) && cleanCss === null && assets.size === 0) {
@@ -1081,6 +1140,7 @@ async function readThemeTweakEntry(
 export async function readThemeTweaksFolder(
   tweaksDir: string,
   baseLookup?: (id: string) => InstalledTheme | null,
+  baseRootLookup?: (id: string) => string | null,
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
@@ -1104,9 +1164,10 @@ export async function readThemeTweaksFolder(
   }
 
   const results = await mapWithConcurrency(dirs, THEME_SCAN_PARALLEL, ({ id, fullPath }) => {
-    if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null)
+    if (id === BUILTIN_THEME_ID) return readThemeTweakEntry(fullPath, null, null)
     const base = baseLookup ? baseLookup(id) : undefined
-    return readThemeTweakEntry(fullPath, base ?? undefined)
+    const baseRoot = baseRootLookup ? baseRootLookup(id) : undefined
+    return readThemeTweakEntry(fullPath, base ?? undefined, baseRoot)
   })
   dirs.forEach(({ id }, i) => {
     const loaded = results[i]
@@ -1589,7 +1650,15 @@ export class ThemeStore {
         const kind = classifyAssetKind(asset)
         if (kind) assetsMap.set(asset, kind)
       }
-      const checked = validateThemeCss(cssText, assetsMap, { file: 'theme.css' })
+      const svgFilterIds = await loadSvgFilterIds(cssText, assetsMap, async (assetPath) => {
+        const resolved = await resolveSafeFileInRoot(root, assetPath)
+        if (!resolved) return null
+        return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+      })
+      const checked = validateThemeCss(cssText, assetsMap, {
+        file: 'theme.css',
+        ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
+      })
       return checked.ok ? cssText : null
     } catch {
       return null
@@ -1607,7 +1676,16 @@ export class ThemeStore {
       const data = await readCapped(cssPath, THEME_ASSET_MAX_BYTES.css)
       if (!data) return ''
       const cssText = UTF8.decode(data)
-      const checked = validateThemeCss(cssText, this.availableAssetsMap(id), { file: 'theme.css' })
+      const assetsMap = this.availableAssetsMap(id)
+      const svgFilterIds = await loadSvgFilterIds(cssText, assetsMap, async (assetPath) => {
+        const resolved = await this.resolvePackageAssetPath(id, assetPath)
+        if (!resolved) return null
+        return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+      })
+      const checked = validateThemeCss(cssText, assetsMap, {
+        file: 'theme.css',
+        ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
+      })
       return checked.ok ? cssText : ''
     } catch {
       return ''
@@ -1707,7 +1785,9 @@ export class ThemeStore {
       folder.installed.find((item) => item.id === id) ??
       plugin.installed.find((item) => item.id === id) ??
       null
-    const tweaks = await readThemeTweaksFolder(this.tweaksDir, baseLookup)
+    const baseRootLookup = (id: string): string | null =>
+      folder.packageRoots?.get(id) ?? plugin.packageRoots?.get(id) ?? null
+    const tweaks = await readThemeTweaksFolder(this.tweaksDir, baseLookup, baseRootLookup)
     this.folder = folder
     this.plugin = plugin
     this.tweaks = tweaks
@@ -2101,11 +2181,19 @@ export class ThemeStore {
           entry.input.cssText === undefined ? effectiveCss : (entry.input.cssText ?? null)
         const normalizedCss = nextCss && nextCss.trim().length > 0 ? nextCss : null
 
+        const svgFilterIds = normalizedCss
+          ? await loadSvgFilterIds(normalizedCss, availableAssets, async (assetPath) => {
+              const resolved = await this.resolvePackageAssetPath(id, assetPath)
+              if (!resolved) return null
+              return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+            })
+          : undefined
         const checked = validateThemeTweak(entry.input.tweak, {
           file: 'tweak.json',
           baseTheme: baseInstalled?.theme ?? null,
           availableAssets,
           cssText: normalizedCss,
+          ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
         })
         if (!checked.ok) {
           entry.resolve(checked)
@@ -2154,7 +2242,7 @@ export class ThemeStore {
         } else {
           await rm(cssFilePath, { force: true }).catch(() => {})
         }
-        const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+        const reloaded = await readThemeTweakEntry(dir, baseInstalled, this.packageRootOf(id))
         if (reloaded) this.tweaks.set(id, reloaded)
         else this.tweaks.delete(id)
       }
@@ -2223,7 +2311,7 @@ export class ThemeStore {
         )
       }
       const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
-      const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+      const reloaded = await readThemeTweakEntry(dir, baseInstalled, this.packageRootOf(id))
       if (reloaded) this.tweaks.set(id, reloaded)
       this.publish()
       return { status: 'added', asset: assetPath, state: this.state() }
@@ -2245,7 +2333,7 @@ export class ThemeStore {
         await rm(resolved, { force: true })
       }
       const baseInstalled = id === BUILTIN_THEME_ID ? null : (this.shown(id) ?? null)
-      const reloaded = await readThemeTweakEntry(dir, baseInstalled)
+      const reloaded = await readThemeTweakEntry(dir, baseInstalled, this.packageRootOf(id))
       if (
         reloaded &&
         (!isEmptyThemeTweak(reloaded.tweak) ||
@@ -2410,11 +2498,30 @@ export class ThemeStore {
     }
     const normalizedCss =
       typeof item.cssText === 'string' && item.cssText.trim().length > 0 ? item.cssText : null
+    const syncedAssetBytes = new Map<string, Buffer>(
+      checkedAssets.map((asset) => [asset.path, asset.data]),
+    )
+    const baseRoot = item.themeId === BUILTIN_THEME_ID ? null : this.packageRootOf(item.themeId)
+    const svgFilterIds = normalizedCss
+      ? await loadSvgFilterIds(
+          normalizedCss,
+          availableAssets ?? tweakAssetsMap,
+          async (assetPath) => {
+            if (isThemeTweakAssetPath(assetPath)) return syncedAssetBytes.get(assetPath) ?? null
+            if (!baseRoot) return null
+            const resolved = await resolveSafeFileInRoot(baseRoot, assetPath)
+            if (!resolved) return null
+            return readCapped(resolved, THEME_ASSET_MAX_BYTES.svg).catch(() => null)
+          },
+          { requireAllBaseAssets: enforceExactAssets },
+        )
+      : undefined
     const checked = validateThemeTweak(item.tweak, {
       file: 'tweak.json',
       baseTheme: baseInstalled?.theme ?? null,
       ...(availableAssets ? { availableAssets } : { tweakAssets: tweakAssetsMap }),
       cssText: normalizedCss,
+      ...(svgFilterIds !== undefined ? { svgFilterIds } : {}),
     })
     if (!checked.ok) return { applied: false, reason: checked.error.code }
 
@@ -2457,7 +2564,7 @@ export class ThemeStore {
         await rm(staging, { recursive: true, force: true }).catch(() => {})
         throw error
       }
-      const reloaded = await readThemeTweakEntry(targetDir, baseInstalled)
+      const reloaded = await readThemeTweakEntry(targetDir, baseInstalled, baseRoot)
       if (reloaded) this.tweaks.set(item.themeId, reloaded)
       else this.tweaks.delete(item.themeId)
     })

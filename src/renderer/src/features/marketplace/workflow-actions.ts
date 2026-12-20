@@ -115,6 +115,8 @@ export async function addCommunityWorkflow(
     approve?: boolean
     silentSuccess?: boolean
     silentError?: boolean
+    /** Told why an install failed, whether or not a toast says so. */
+    onError?: (message: string) => void
   } = {},
 ): Promise<Extract<BatchUpdateOutcome, 'updated' | 'failed' | 'skipped'>> {
   const busy = busyKey('community', listing.id)
@@ -193,6 +195,7 @@ export async function addCommunityWorkflow(
     }
     return 'updated'
   } catch (error) {
+    how.onError?.(errorMessage(error))
     if (!how.silentError) {
       const retryHow = how.silentSuccess ? { ...how, silentSuccess: false } : how
       toast(

@@ -38,9 +38,13 @@ import { importKeyPair } from '@shared/remote/noise'
 import { selectStunServers, type PeerSystem, type RtcFactory } from '@shared/remote/p2p'
 import {
   isHostRelayRoute,
+  isWslStartupMode,
   parseSshAddress,
   parseSshManageAction,
+  parseWslDistroName,
+  parseWslManageAction,
   type SshManageResult,
+  type WslManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import { PUSH_URL } from '@shared/remote/push'
@@ -1617,6 +1621,7 @@ export function startRemoteHost(
         }
       },
       pairing: (pairId, pairing) => send({ type: 'remote-host:host-pairing', pairId, pairing }),
+      onWslPid: (pid, alive) => send({ type: 'remote-host:wsl-pid', pid, alive }),
       reverse: {
         own: () => live?.ownHost() ?? null,
         grant: async (grant) => {
@@ -2732,6 +2737,22 @@ export function startRemoteHost(
         withClient((c) => c.addSsh(pairId, address, typeof model === 'string' ? model : ''))
         break
       }
+      case 'remote-host:add-wsl-host': {
+        const { pairId, model } = message
+        const distro = parseWslDistroName(message.distro)
+        const startup = isWslStartupMode(message.startup) ? message.startup : 'on_launch'
+        if (!Number.isSafeInteger(pairId)) break
+        if (!distro) {
+          send({
+            type: 'remote-host:host-pairing',
+            pairId,
+            pairing: { state: 'failed', reason: 'wsl_failed' },
+          })
+          break
+        }
+        withClient((c) => c.addWsl(pairId, distro, startup, typeof model === 'string' ? model : ''))
+        break
+      }
       case 'remote-host:discover': {
         const { requestId } = message
         if (!Number.isSafeInteger(requestId)) break
@@ -2821,6 +2842,24 @@ export function startRemoteHost(
         const started = withRunning(async () =>
           answer(
             client ? await client.manageSsh(id, action) : { ok: false, reason: 'unknown_host' },
+          ),
+        )
+        if (!started) answer({ ok: false, reason: 'unknown_host' })
+        break
+      }
+      case 'remote-host:manage-wsl': {
+        const { requestId, id } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const answer = (result: WslManageResult): void =>
+          send({ type: 'remote-host:wsl-managed', requestId, result })
+        const action = parseWslManageAction(message.action)
+        if (typeof id !== 'string' || !action) {
+          answer({ ok: false, reason: 'unknown_host' })
+          break
+        }
+        const started = withRunning(async () =>
+          answer(
+            client ? await client.manageWsl(id, action) : { ok: false, reason: 'unknown_host' },
           ),
         )
         if (!started) answer({ ok: false, reason: 'unknown_host' })

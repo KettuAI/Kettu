@@ -14,6 +14,7 @@ import {
   InformationCircleIcon,
   Key01Icon,
   Link01Icon,
+  SecurityCheckIcon,
   Shield01Icon,
   SquareLock02Icon,
   Tick02Icon,
@@ -77,6 +78,7 @@ import {
 } from '../settings-dialog'
 import {
   PARTNER_APPLY_URL,
+  activePresetEndpointHint,
   balanceSpecToDraft,
   catalogGroupOf,
   draftToBalanceSpec,
@@ -99,7 +101,7 @@ import {
 } from './helpers'
 import { BalanceSpecFields } from './balance-fields'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
+import { EndpointHintTooltip, ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
 export type AddProviderStart =
   | { kind: 'pick' }
@@ -122,7 +124,10 @@ type ScreenState =
   { kind: 'pick' } | { kind: 'preset'; preset: ProviderPreset } | { kind: 'custom' }
 
 interface ImportNoticeState {
+  verifiedPreset: boolean
+  isPartner: boolean
   hasKey: boolean
+  hasCustomHeaders: boolean
   alreadyAdded: boolean
   customName: string | null
   currency: string | null
@@ -405,7 +410,10 @@ export function AddProviderDialog({
       setAdvOpen(headerRows.length > 0)
       setModels(buildInitialModelsFromPreset(resolved.preset))
       setImportNotice({
+        verifiedPreset: true,
+        isPartner: resolved.preset.category === 'partner',
         hasKey: Boolean(resolved.apiKey),
+        hasCustomHeaders: headerRows.length > 0,
         alreadyAdded: addedPresetIds.has(resolved.preset.id),
         customName: resolved.name ?? null,
         currency: resolved.currency ?? null,
@@ -452,7 +460,10 @@ export function AddProviderDialog({
       })),
     )
     setImportNotice({
+      verifiedPreset: false,
+      isPartner: false,
       hasKey: Boolean(resolved.apiKey),
+      hasCustomHeaders: headerRows.length > 0,
       alreadyAdded: duplicateName,
       customName: null,
       currency: resolved.currency ?? null,
@@ -691,7 +702,7 @@ export function AddProviderDialog({
 
   const importTargetHosts = useMemo(
     () =>
-      importNotice
+      importNotice && !importNotice.verifiedPreset
         ? summarizeImportTargetHosts(
             effectiveEndpoints,
             screen.kind === 'custom' ? customAddress.trim() || undefined : undefined,
@@ -1205,12 +1216,27 @@ export function AddProviderDialog({
                       ? presetDisplayName(screen.preset)
                       : t('providers.catalog.customAddress')}
                   </b>
-                  <small className={screen.kind === 'preset' ? 'k-mono' : undefined}>
-                    {screen.kind === 'preset'
-                      ? hostOfEndpoints(effectiveEndpoints) ||
+                  {screen.kind === 'preset' ? (
+                    (() => {
+                      const hostText =
+                        hostOfEndpoints(effectiveEndpoints) ||
                         hostOfEndpoints(screen.preset.endpoints)
-                      : t('providers.catalog.customAddressHint')}
-                  </small>
+                      const endpointHint = activePresetEndpointHint(
+                        screen.preset,
+                        Object.keys(effectiveEndpoints).length > 0
+                          ? effectiveEndpoints
+                          : screen.preset.endpoints,
+                      )
+                      return (
+                        <small className="kmp-host-line">
+                          <span className="k-mono kmp-host-line__text">{hostText}</span>
+                          {endpointHint && <EndpointHintTooltip hint={endpointHint} />}
+                        </small>
+                      )
+                    })()
+                  ) : (
+                    <small>{t('providers.catalog.customAddressHint')}</small>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1222,13 +1248,27 @@ export function AddProviderDialog({
                 </button>
               </div>
 
-              {/* External deep-link verification banner */}
+              {/* External deep-link import status / verification banner */}
               {importNotice && (
-                <div className="kmp-m5-import" role="status">
-                  <Icon icon={Shield01Icon} size={15} />
+                <div
+                  className={
+                    importNotice.verifiedPreset ? 'kmp-m5-import is-verified' : 'kmp-m5-import'
+                  }
+                  role="status"
+                >
+                  <Icon
+                    icon={importNotice.verifiedPreset ? SecurityCheckIcon : Shield01Icon}
+                    size={15}
+                  />
                   <div className="kmp-m5-import__body">
                     <div className="kmp-m5-import__head">
-                      <b>{t('providers.add.importLink.bannerTitle')}</b>
+                      <b>
+                        {importNotice.verifiedPreset
+                          ? importNotice.isPartner
+                            ? t('providers.add.importLink.bannerTitlePartner')
+                            : t('providers.add.importLink.bannerTitlePreset')
+                          : t('providers.add.importLink.bannerTitle')}
+                      </b>
                       {importNotice.hasKey && (
                         <span className="kmp-m5-import__tag">
                           {t('providers.add.importLink.bannerKeyPrefilled')}
@@ -1236,15 +1276,24 @@ export function AddProviderDialog({
                       )}
                     </div>
                     <p>
-                      {importTargetHosts.length > 0
-                        ? t('providers.add.importLink.bannerDesc')
-                        : t('providers.add.importLink.bannerDescNoHost')}
+                      {importNotice.verifiedPreset
+                        ? importNotice.isPartner
+                          ? t('providers.add.importLink.bannerDescPartner')
+                          : t('providers.add.importLink.bannerDescPreset')
+                        : importTargetHosts.length > 0
+                          ? t('providers.add.importLink.bannerDesc')
+                          : t('providers.add.importLink.bannerDescNoHost')}
                     </p>
-                    {importTargetHosts.length > 0 && (
+                    {!importNotice.verifiedPreset && importTargetHosts.length > 0 && (
                       <div className="kmp-m5-import__hosts">
                         <span>{t('providers.add.importLink.bannerTargetHost')}</span>
                         <code className="k-mono">{importTargetHosts.join(', ')}</code>
                       </div>
+                    )}
+                    {importNotice.verifiedPreset && importNotice.hasCustomHeaders && (
+                      <p className="kmp-m5-import__meta">
+                        {t('providers.add.importLink.bannerCustomHeadersHint')}
+                      </p>
                     )}
                     {importNotice.unknownPresetFallback && (
                       <p className="kmp-m5-import__meta">

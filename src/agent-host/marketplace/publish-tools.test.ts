@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  LISTING_LINE_CHARS,
   PUBLISH_LIMITS,
   type MarketCall,
   type MarketMine,
@@ -346,5 +347,88 @@ describe('MarketTools (#4609)', () => {
       holdReason: 'scan_review',
       findings: [expect.objectContaining({ rule: 'download-and-run', path: 'SKILL.md', line: 6 })],
     })
+  })
+})
+
+describe('a first publish’s listing text', () => {
+  const MINE: MarketMine = {
+    publisher: { handle: 'ada', since: '2026-11-01' },
+    listings: [],
+    storage: { bytes: 0, limit: 10_000 },
+  }
+  const LONG =
+    'Writes the changelog from merged pull requests, one line each, newest first, grouped by type.'
+
+  async function skill(): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-text-'))
+    tempDirs.push(dir)
+    await writeFile(
+      path.join(dir, 'SKILL.md'),
+      `---\nname: sample-skill\ndescription: ${LONG}\n---\n\nRun checks.\n`,
+    )
+    return dir
+  }
+
+  const answer = { draftId: null, visibility: null, notes: null } as const
+  const published = (calls: MarketCall[]) => {
+    const call = calls.find((c) => c.kind === 'publish')
+    return call?.kind === 'publish' ? call.manifest : null
+  }
+
+  it('offers the one line within the limit and the whole text as the about text', async () => {
+    const dir = await skill()
+    const harness = createHarness({ mine: MINE })
+    const plan = await harness.tools.checkFolder(dir, null)
+    expect(plan.problems).toEqual([])
+    expect(Array.from(plan.ask!.item.description).length).toBeLessThanOrEqual(LISTING_LINE_CHARS)
+    expect(plan.about).toBe(LONG)
+  })
+
+  it('lists it as the files gave it when the publisher changed nothing', async () => {
+    const dir = await skill()
+    const harness = createHarness({ mine: MINE, publishResult: makeListing() })
+    const plan = await harness.tools.checkFolder(dir, null)
+    await harness.tools.publishFolder(dir, answer)
+    expect(published(harness.calls)).toMatchObject({
+      name: 'Sample skill',
+      description: plan.ask!.item.description,
+      about: LONG,
+    })
+  })
+
+  it('lists it with the text the publisher wrote, and leaves out an emptied about text', async () => {
+    const dir = await skill()
+    const harness = createHarness({ mine: MINE, publishResult: makeListing() })
+    await harness.tools.publishFolder(dir, {
+      ...answer,
+      listing: { name: 'Changelog writer', description: 'Writes your changelog.', about: '' },
+    })
+    const manifest = published(harness.calls)
+    expect(manifest).toMatchObject({
+      name: 'Changelog writer',
+      description: 'Writes your changelog.',
+    })
+    expect(manifest).not.toHaveProperty('about')
+  })
+
+  it('keeps a listing’s own text when a new version is published', async () => {
+    const dir = await skill()
+    const existing = makeListing({
+      slug: 'sample-skill',
+      name: 'Old name',
+      description: 'Old line.',
+    })
+    const harness = createHarness({
+      mine: { ...MINE, listings: [existing] },
+      publishResult: existing,
+    })
+    await harness.tools.publishFolder(dir, {
+      ...answer,
+      listing: { name: 'New name', description: 'New line.', about: 'New about.' },
+    })
+    const manifest = published(harness.calls)
+    expect(manifest).toMatchObject({ version: '1.0.1', name: 'Sample skill' })
+    expect(manifest?.description).not.toBe('New line.')
+    expect(manifest?.about).toBe(LONG)
   })
 })

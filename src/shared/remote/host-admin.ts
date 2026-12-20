@@ -3,6 +3,7 @@
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
+import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
 import { PortRequestError } from '../port-rpc'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
@@ -82,6 +83,8 @@ import type {
   ConfigSyncTakeoverBotResult,
 } from '../config-sync'
 import type {
+  ArchivedBotWorkPruneOptions,
+  ArchivedBotWorkPruneResult,
   CleanableStorageCategoryId,
   StorageCleanResult,
   StorageScanResult,
@@ -140,7 +143,7 @@ export const HOST_SETTING_KEYS = {
   computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
   notifications: ['botWork'],
-  usage: ['fromComputer'],
+  usage: ['fromComputer', 'disabledLogAgents', 'customLogPaths'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
@@ -149,7 +152,8 @@ export const HOST_SETTING_KEYS = {
  * change over the channel; only the host itself switches them.
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
-  cloud: ['enabled'],
+  cloud: ['enabled', 'marketplaceCatalog'],
+  cli: ['agents'],
   computerUse: ['allowRemoteAgentAutomation'],
   remote: [
     'enabled',
@@ -252,7 +256,7 @@ export interface HostSettingsPart {
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
   diagnostics?: SettingsFile['diagnostics']
-  usage: Pick<SettingsFile['usage'], 'fromComputer'>
+  usage: Pick<SettingsFile['usage'], 'fromComputer' | 'disabledLogAgents' | 'customLogPaths'>
   /**
    * `relay` holds the official Kettu relay boolean; `ownRelayEnabled` holds the independent own-relay
    * boolean (absent from older hosts, which encoded both in `relayChoice`). `relayRegions` holds
@@ -301,10 +305,12 @@ export interface HostSettingsPart {
     inbox?: SettingsFile['remote']['inbox']
   }
   /**
-   * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
-   * as on. Read-only for paired devices.
+   * Whether Kettu's cloud services and the Local-mode public Marketplace catalog switch are on for
+   * the host; absent from older hosts, which are treated as cloud on and catalog switch off.
+   * Read-only for paired devices.
    */
-  cloud?: Pick<SettingsFile['cloud'], 'enabled'>
+  cloud?: Pick<SettingsFile['cloud'], 'enabled'> &
+    Partial<Pick<SettingsFile['cloud'], 'marketplaceCatalog'>>
   /**
    * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
@@ -313,6 +319,8 @@ export interface HostSettingsPart {
   remoteDesktop?: SettingsFile['remoteDesktop']
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
   notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
+  /** Local CLI opt-in settings; read-only for paired devices, off by default. */
+  cli?: CliSettings
 }
 
 type Keys = 'all' | readonly string[]
@@ -344,7 +352,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     ...Object.entries(HOST_SETTING_KEYS),
     ...Object.entries(READ_ONLY_HOST_SETTING_KEYS),
   ] as [keyof SettingsFile, Keys][]) {
-    const value = file[section]
+    const rawValue = file[section]
+    const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
+    if (value === undefined) continue
     if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
@@ -490,7 +500,13 @@ function remoteOf(
 /** The host's cloud section as a client keeps it, from a host of any version. */
 function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['cloud'] {
   return typeof part?.enabled === 'boolean'
-    ? { enabled: part.enabled }
+    ? {
+        enabled: part.enabled,
+        marketplaceCatalog:
+          typeof part.marketplaceCatalog === 'boolean'
+            ? part.marketplaceCatalog
+            : DEFAULT_SETTINGS.cloud.marketplaceCatalog,
+      }
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
@@ -691,15 +707,25 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       const hostUsage = (value as HostSettingsPart['usage'] | undefined) ?? {
         fromComputer: DEFAULT_SETTINGS.usage.fromComputer,
       }
-      next.usage = {
+      const nextUsage: Record<string, unknown> = {
         ...own,
         fromComputer: hostUsage.fromComputer,
       }
+      if (hostUsage.disabledLogAgents && hostUsage.disabledLogAgents.length > 0) {
+        nextUsage.disabledLogAgents = [...hostUsage.disabledLogAgents]
+      }
+      if (hostUsage.customLogPaths && Object.keys(hostUsage.customLogPaths).length > 0) {
+        nextUsage.customLogPaths = structuredClone(hostUsage.customLogPaths)
+      }
+      next.usage = nextUsage
       continue
     }
     next[section] = { ...own, ...(value as object) }
   }
   next.cloud = cloudOf(part.cloud)
+  if (part.cli !== undefined) {
+    next.cli = resolveCliSettings(part.cli)
+  }
   return next as unknown as SettingsFile
 }
 
@@ -1268,6 +1294,10 @@ export interface HostAdminContract {
     params: { categories: CleanableStorageCategoryId[] }
     result: StorageCleanResult
   }
+  'storage.pruneArchivedBotWork': {
+    params: ArchivedBotWorkPruneOptions | undefined
+    result: ArchivedBotWorkPruneResult
+  }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -1388,6 +1418,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sync.handoff': true,
   'storage.scan': true,
   'storage.clean': true,
+  'storage.pruneArchivedBotWork': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {

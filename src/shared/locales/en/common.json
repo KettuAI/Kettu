@@ -146,6 +146,12 @@
     "keepBuiltin": "Keep built-in theme",
     "restoreTheme": "Restore theme"
   },
+  "deepLink": {
+    "sessionNotFound": "That session could not be found in Kettu.",
+    "projectNotFound": "That project is not registered in Kettu.",
+    "projectArchived": "That project is archived in Kettu.",
+    "projectAmbiguous": "Multiple registered projects match that name; use the project path instead."
+  },
   "unsaved": {
     "title": "Save changes to “{{name}}”?",
     "description": "Your changes are lost if you don't save them.",

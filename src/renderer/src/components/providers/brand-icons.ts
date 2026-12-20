@@ -309,6 +309,7 @@ const BRAND_ALIASES: Readonly<Record<string, string>> = {
   'black-forest-labs': 'flux',
   bytedance: 'ark',
   'bytedance-seed': 'ark',
+  'catgw-com': 'codecat',
   'claude-code': 'claudecode',
   'codecat-fun': 'codecat',
   cognitivecomputations: 'dolphin',

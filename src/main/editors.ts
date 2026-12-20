@@ -13,7 +13,7 @@ import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { findCommand, isExecutableFile, type Env } from '../agent-host/find-command'
 import { t } from './i18n'
-import { JsonFileWriter, readJsonFile } from './json-file'
+import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { createLogger } from './log'
 import { openLocalFile } from './open-file'
 
@@ -674,9 +674,9 @@ export class Editors {
   }
 
   /** 等待 `editors.json` 完成当前所有排队的落盘写入。 */
-  async flush(): Promise<void> {
+  async flush(options?: JsonFileFlushOptions): Promise<void> {
     await this.state
-    await this.writer.flush()
+    await this.writer.flush(options)
   }
 
   /** 返回本机已安装的已知应用以及仍然存在的用户自定义应用（去重）。 */

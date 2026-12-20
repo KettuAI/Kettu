@@ -8,6 +8,7 @@ import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { domainCovers } from '@shared/plugins'
+import { PLUGIN_SYNC_LIMITS } from '@shared/plugin-sync'
 import type { ProxySettings } from '@shared/settings'
 import type { Env } from '../find-command'
 import { setLocale } from '../i18n'
@@ -19,6 +20,8 @@ import { PluginFiles } from './files'
 import {
   FETCH_REQUEST_BYTES,
   FETCH_RESPONSE_BYTES,
+  FETCH_SYNC_REQUEST_BYTES,
+  FETCH_SYNC_RESPONSE_BYTES,
   createBinaryHttpsTransport,
   createCustomBinaryTransport,
   createCustomHttpTransport,
@@ -1371,5 +1374,186 @@ describe('network.fetch through a proxy', () => {
     expect(customAnswer).toMatchObject({ status: 200, body: 'private-test-service' })
     expect(proxy.tunnels).toEqual([`${host}:443`])
     expect(upstream.seen).toHaveLength(1)
+  })
+
+  it('expands network.fetch request and response caps for syncBackend plugins on HTTPS and network.custom while keeping 256 KB caps for non-sync plugins (#7682)', async () => {
+    const host = 'dav.example.com'
+    const stored = new Map<string, string>()
+    const envelope2MiB = JSON.stringify({
+      domain: 'skills',
+      itemId: 'large-skill',
+      generation: 1,
+      revision: 7,
+      etag: '"rev-7"',
+      schemaVersion: 1,
+      sizeBytes: 1_572_864,
+      deleted: false,
+      tombstoneExpiresAt: null,
+      deviceId: 'dev-1',
+      updatedAt: 1_700_000_000_000,
+      ciphertextBase64: 'A'.repeat(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes),
+    })
+    expect(Buffer.byteLength(envelope2MiB)).toBeGreaterThan(
+      PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes,
+    )
+    expect(Buffer.byteLength(envelope2MiB)).toBeLessThan(FETCH_SYNC_REQUEST_BYTES)
+
+    const handleVaultRequest = (
+      seen: { method: string; url: string; body: string },
+      res: import('node:http').ServerResponse,
+    ): void => {
+      if (seen.method === 'PUT') {
+        stored.set(seen.url, seen.body)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"ok":true}')
+        return
+      }
+      if (seen.url === '/over-sync-content-length') {
+        const body = 'X'.repeat(FETCH_SYNC_RESPONSE_BYTES + 1)
+        res.writeHead(200, {
+          'content-type': 'text/plain',
+          'content-length': String(Buffer.byteLength(body)),
+        })
+        res.end(body)
+        return
+      }
+      if (seen.url === '/over-sync-chunked') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        const chunk = 'Y'.repeat(512 * 1024)
+        for (let i = 0; i < 6; i++) res.write(chunk)
+        res.end()
+        return
+      }
+      if (seen.url === '/over-default') {
+        const body = 'Z'.repeat(FETCH_RESPONSE_BYTES + 1)
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end(body)
+        return
+      }
+      const body = stored.get(seen.url)
+      if (body === undefined) {
+        res.writeHead(404)
+        res.end('missing')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(body)
+    }
+
+    const httpsUpstream = await startHttpsUpstream(host, handleVaultRequest)
+    const proxy = await startConnectProxy({ forwardPort: httpsUpstream.port })
+    const customServer = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        handleVaultRequest(
+          {
+            method: req.method ?? '',
+            url: req.url ?? '',
+            body: Buffer.concat(chunks).toString('utf8'),
+          },
+          res,
+        )
+      })
+    })
+    servers.push(customServer)
+    await new Promise<void>((resolve) => customServer.listen(0, '127.0.0.1', resolve))
+    const customOrigin = `http://127.0.0.1:${(customServer.address() as AddressInfo).port}`
+
+    const httpsT = createHttpsTransport({
+      env: () => ({ HTTPS_PROXY: proxy.url }),
+      platform: 'linux',
+      ca: httpsUpstream.cert,
+    })
+    const customT = createCustomHttpTransport()
+    const fetchCall = networkFetch(httpsT, {
+      customOrigins: () => [customOrigin],
+      customTransport: customT,
+      isSyncBackend: (id) => id === 'p-sync',
+    })
+
+    const syncHttpsCtx = { pluginId: 'p-sync', permissions: [`network:${host}`] }
+    const regularHttpsCtx = {
+      pluginId: 'p-regular',
+      permissions: [`network:${host}`],
+      // Even if a caller passes syncBackend: true in context, isSyncBackend takes precedence.
+      syncBackend: true,
+    }
+    const syncCustomCtx = { pluginId: 'p-sync', permissions: ['network.custom'] }
+    const regularCustomCtx = { pluginId: 'p-regular', permissions: ['network.custom'] }
+
+    // 1. syncBackend uploads and downloads a >2 MiB ciphertext JSON envelope over public HTTPS.
+    expect(
+      await fetchCall.run(syncHttpsCtx, [
+        `https://${host}/items/large-skill`,
+        { method: 'PUT', body: envelope2MiB },
+      ]),
+    ).toMatchObject({ status: 200, body: '{"ok":true}' })
+    expect(await fetchCall.run(syncHttpsCtx, [`https://${host}/items/large-skill`])).toMatchObject({
+      status: 200,
+      body: envelope2MiB,
+    })
+
+    // 2. syncBackend uploads and downloads the same >2 MiB envelope over network.custom HTTP.
+    expect(
+      await fetchCall.run(syncCustomCtx, [
+        `${customOrigin}/items/custom-large-skill`,
+        { method: 'PUT', body: envelope2MiB },
+      ]),
+    ).toMatchObject({ status: 200, body: '{"ok":true}' })
+    expect(
+      await fetchCall.run(syncCustomCtx, [`${customOrigin}/items/custom-large-skill`]),
+    ).toMatchObject({ status: 200, body: envelope2MiB })
+
+    // 3. syncBackend still enforces the 2560 KB request and response caps (Content-Length + chunked).
+    const overSyncBody = 'W'.repeat(FETCH_SYNC_REQUEST_BYTES + 1)
+    await expect(
+      fetchCall.run(syncHttpsCtx, [
+        `https://${host}/too-big`,
+        { method: 'PUT', body: overSyncBody },
+      ]),
+    ).rejects.toThrow(/larger than 2560 KB/)
+    await expect(
+      fetchCall.run(syncHttpsCtx, [`https://${host}/over-sync-content-length`]),
+    ).rejects.toThrow(/larger than 2560 KB/)
+    await expect(
+      fetchCall.run(syncHttpsCtx, [`https://${host}/over-sync-chunked`]),
+    ).rejects.toThrow(/larger than 2560 KB/)
+    await expect(
+      fetchCall.run(syncCustomCtx, [`${customOrigin}/over-sync-content-length`]),
+    ).rejects.toThrow(/larger than 2560 KB/)
+    await expect(
+      fetchCall.run(syncCustomCtx, [`${customOrigin}/over-sync-chunked`]),
+    ).rejects.toThrow(/larger than 2560 KB/)
+
+    // 4. Non-sync plugins remain strictly capped at 256 KB on both HTTPS and network.custom.
+    const overDefaultBody = 'N'.repeat(FETCH_REQUEST_BYTES + 1)
+    await expect(
+      fetchCall.run(regularHttpsCtx, [
+        `https://${host}/items/regular`,
+        { method: 'PUT', body: overDefaultBody },
+      ]),
+    ).rejects.toThrow(/larger than 256 KB/)
+    await expect(fetchCall.run(regularHttpsCtx, [`https://${host}/over-default`])).rejects.toThrow(
+      /larger than 256 KB/,
+    )
+    await expect(
+      fetchCall.run(regularCustomCtx, [
+        `${customOrigin}/items/regular`,
+        { method: 'PUT', body: overDefaultBody },
+      ]),
+    ).rejects.toThrow(/larger than 256 KB/)
+    await expect(fetchCall.run(regularCustomCtx, [`${customOrigin}/over-default`])).rejects.toThrow(
+      /larger than 256 KB/,
+    )
+
+    // 5. Without an isSyncBackend callback, context.syncBackend enables expanded caps cleanly.
+    const contextOnlyCall = networkFetch(httpsT)
+    expect(
+      await contextOnlyCall.run(
+        { pluginId: 'p-ctx-sync', permissions: [`network:${host}`], syncBackend: true },
+        [`https://${host}/items/large-skill`],
+      ),
+    ).toMatchObject({ status: 200, body: envelope2MiB })
   })
 })

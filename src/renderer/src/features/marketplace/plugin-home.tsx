@@ -1060,7 +1060,11 @@ export function PluginHome({
   const { focus, flash } = useLanding(plugin, hostId)
   if (!plugin) {
     return (
-      <ListingFrame back={back} label={backLabel}>
+      <ListingFrame
+        back={back}
+        label={backLabel ?? backLabelForTab(tab, t)}
+        preserveLabel={Boolean(backLabel)}
+      >
         {plugins === null && !error ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
@@ -1071,18 +1075,12 @@ export function PluginHome({
   const description = cleanItemCopy(pluginDescription(contents, locale))
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
-  const pluginsCrumb = t('page.tabs.plugins')
-  const openPluginsCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'plugins',
-      ...(tab === 'installed' ? { subtab: 'plugins' as const } : {}),
-    })
   return (
     <ListingFrame
       back={back}
       label={backLabel ?? backLabelForTab(tab, t)}
-      crumb={pluginsCrumb}
-      onCrumb={openPluginsCrumb}
+      crumb={title}
+      preserveLabel={Boolean(backLabel)}
       rise
     >
       <header className="k-mkt-head">

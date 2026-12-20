@@ -7,6 +7,7 @@ import { ChartTip, TipRow } from './chart'
 import {
   busiestHours,
   hourValues,
+  matchesAgentFilter,
   metricKind,
   oneDay,
   quietestHour,
@@ -70,7 +71,7 @@ export function TimeOfDay({
   const hourSpan = (from: number) =>
     t('trend.hour', { from: hour.format(atHour(from)), to: hour.format(atHour((from + 1) % 24)) })
   const tokensUsed = useMemo(
-    () => clock.some((row) => agent === 'all' || row.agentId === agent),
+    () => clock.some((row) => matchesAgentFilter(row.agentId, agent)),
     [clock, agent],
   )
   // The band may run across midnight, as two pieces.

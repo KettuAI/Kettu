@@ -4,7 +4,7 @@
 
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -782,7 +782,11 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     failRestart = true
     await expect(host.update(DYNAMIC_ISLAND_PLUGIN_ID)).rejects.toThrow('simulated crash')
     failRestart = false
-    expect(host.get(DYNAMIC_ISLAND_PLUGIN_ID)?.installedVersion).toBe('1.1.0')
+    const afterFailedUpdate = host.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(afterFailedUpdate.installedVersion).toBe('1.1.0')
+    expect(afterFailedUpdate.installState).toBe('installed')
+    expect(afterFailedUpdate.installError).toBeNull()
+    expect(afterFailedUpdate.updateError).toContain('simulated crash')
 
     // 重启 Kettu 时即使本地存在更老的随包二进制（1.0.0），绝不降级覆盖已独立升级的 1.1.0
     const bundledOld = join(await makeTempDir(), 'kettu-island')
@@ -1467,6 +1471,10 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
     await expect(host.update(pluginId)).rejects.toThrow('v1.1.0 spawn failure')
 
     const afterRollback = host.get(pluginId)!
+    expect(afterRollback.installState).toBe('installed')
+    expect(afterRollback.installError).toBeNull()
+    expect(afterRollback.updateError).toContain('v1.1.0 spawn failure')
+    expect(afterRollback.installProgress).toBeNull()
     expect(afterRollback.installedVersion).toBe('1.0.0')
     expect(afterRollback.previousVersion).toBe('1.1.0')
     expect(afterRollback.runState).toEqual({ state: 'running' })
@@ -1481,6 +1489,1204 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
     }
     expect(persisted.plugins[pluginId]?.version).toBe('1.0.0')
     expect(persisted.plugins[pluginId]?.previousVersion).toBe('1.1.0')
+
+    await host.dispose()
+  })
+})
+
+describe('uninstall 取消与隔离在途 install/update (#7590)', () => {
+  it('卸载期间存在在途 install（忽略 signal 的慢下载与流式下载）时立即取消、不落盘且不自启动', async () => {
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho plugin-v1\n', 'utf8')
+    const pluginId = 'com.community.slow-install'
+    const entry: NativePluginManifestEntry = {
+      id: pluginId,
+      name: 'Slow Install Plugin',
+      version: '1.0.0',
+      publisher: '@community',
+      official: false,
+      runtimeTier: 3,
+      category: 'desktop',
+      platforms: ['darwin'],
+      binaryName: 'slow-plugin',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      urls: {
+        github: 'https://github.com/example/slow/releases/download/v1.0.0/slow-plugin',
+      },
+      minProtocolVersion: 1,
+      maxProtocolVersion: 1,
+    }
+
+    const fetchStarted = deferred<void>()
+    const fetchGate = deferred<NativePluginFetchResponse>()
+    let observedSignal: AbortSignal | undefined
+    let spawnCount = 0
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      initialCatalog: [entry],
+      fetcher: async (_url, init) => {
+        observedSignal = init?.signal
+        fetchStarted.resolve()
+        // Intentionally ignore init.signal to verify generation/signal isolation even with slow fetchers.
+        return fetchGate.promise
+      },
+      spawnProcess: () => {
+        spawnCount += 1
+        return new FakeManagedProcess()
+      },
+    })
+
+    await host.init()
+    const installTask = host.install(pluginId)
+    const installRejected = expect(installTask).rejects.toMatchObject({ name: 'AbortError' })
+    await fetchStarted.promise
+    expect(observedSignal).toBeDefined()
+    expect(observedSignal!.aborted).toBe(false)
+
+    const uninstalled = await host.uninstall(pluginId)
+    expect(observedSignal!.aborted).toBe(true)
+    expect(uninstalled.installState).toBe('not-installed')
+    expect(uninstalled.installError).toBeNull()
+    expect(uninstalled.installProgress).toBeNull()
+    expect(uninstalled.enabled).toBe(false)
+    expect(uninstalled.installedPath).toBeNull()
+
+    await installRejected
+
+    // Late fetch completion after uninstall must never resurrect files, registry state, or spawn process.
+    fetchGate.resolve(makeBinaryResponse(bytes))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const after = host.get(pluginId)!
+    expect(after.installState).toBe('not-installed')
+    expect(after.installError).toBeNull()
+    expect(after.installProgress).toBeNull()
+    expect(after.enabled).toBe(false)
+    expect(after.installedPath).toBeNull()
+    expect(after.runState).toEqual({ state: 'off' })
+    expect(existsSync(pluginRootDir(baseDir, pluginId))).toBe(false)
+    expect(await readdir(join(baseDir, '.tmp')).catch(() => [])).toEqual([])
+    expect(spawnCount).toBe(0)
+
+    const persisted = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+      plugins: Record<string, { installed: boolean; enabled: boolean; uninstalledByUser?: boolean }>
+    }
+    expect(persisted.plugins[pluginId]).toMatchObject({
+      installed: false,
+      enabled: false,
+      uninstalledByUser: true,
+    })
+
+    // Also verify mid-stream chunked download abort cleans up reader & .tmp without resurrection.
+    const firstChunkDelivered = deferred<void>()
+    let readerCancelled = false
+    const streamHostBaseDir = await makeTempDir()
+    const streamHost = new ClientNativePluginHost({
+      baseDir: streamHostBaseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      initialCatalog: [entry],
+      fetcher: async () => {
+        let pulls = 0
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => '',
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls += 1
+              if (pulls === 1) {
+                controller.enqueue(bytes.subarray(0, 6))
+                return
+              }
+              firstChunkDelivered.resolve()
+              return new Promise<void>(() => {})
+            },
+            cancel() {
+              readerCancelled = true
+            },
+          }),
+        }
+      },
+      spawnProcess: () => {
+        spawnCount += 1
+        return new FakeManagedProcess()
+      },
+    })
+
+    await streamHost.init()
+    const streamInstallTask = streamHost.install(pluginId)
+    const streamInstallRejected = expect(streamInstallTask).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    await firstChunkDelivered.promise
+    await streamHost.uninstall(pluginId)
+    await streamInstallRejected
+
+    expect(readerCancelled).toBe(true)
+    expect(streamHost.get(pluginId)?.installState).toBe('not-installed')
+    expect(streamHost.get(pluginId)?.installError).toBeNull()
+    expect(existsSync(pluginRootDir(streamHostBaseDir, pluginId))).toBe(false)
+    expect(await readdir(join(streamHostBaseDir, '.tmp')).catch(() => [])).toEqual([])
+    expect(spawnCount).toBe(0)
+
+    await host.dispose()
+    await streamHost.dispose()
+  })
+
+  it('在途 install 拉取远端清单期间卸载时，不降级安装本地随包也不置为 error', async () => {
+    const baseDir = await makeTempDir()
+    const bundledDir = await makeTempDir()
+    const bundledBin = join(bundledDir, 'kettu-island')
+    await writeFile(bundledBin, Buffer.from('#!/bin/sh\necho bundled\n', 'utf8'), { mode: 0o755 })
+
+    const manifestStarted = deferred<void>()
+    const manifestGate = deferred<NativePluginFetchResponse>()
+    const syncCalls: Array<{ installed: boolean; enabled: boolean; binaryPath: string | null }> = []
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      bundledSource: (id) => (id === DYNAMIC_ISLAND_PLUGIN_ID ? bundledBin : null),
+      fetcher: async () => {
+        manifestStarted.resolve()
+        return manifestGate.promise
+      },
+    })
+    host.registerDriver({
+      id: DYNAMIC_ISLAND_PLUGIN_ID,
+      getRunState: () => ({ state: 'off' }),
+      sync: (ctx) => {
+        syncCalls.push(ctx)
+      },
+      restart: () => {},
+      stop: () => {},
+    })
+
+    await host.init()
+    const installTask = host.install(DYNAMIC_ISLAND_PLUGIN_ID)
+    const installRejected = expect(installTask).rejects.toMatchObject({ name: 'AbortError' })
+    await manifestStarted.promise
+
+    await host.uninstall(DYNAMIC_ISLAND_PLUGIN_ID)
+    await installRejected
+
+    manifestGate.reject(new Error('late network error'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const rec = host.get(DYNAMIC_ISLAND_PLUGIN_ID)!
+    expect(rec.installState).toBe('not-installed')
+    expect(rec.installError).toBeNull()
+    expect(rec.installedPath).toBeNull()
+    expect(existsSync(pluginRootDir(baseDir, DYNAMIC_ISLAND_PLUGIN_ID))).toBe(false)
+    expect(syncCalls.some((call) => call.installed)).toBe(false)
+
+    await host.dispose()
+  })
+
+  it('卸载期间存在在途热更新 update（下载中、driver.stop 边界、driver.restart 边界）时彻底中止且不复活', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const rawPubKey = Buffer.from(
+      (publicKey.export({ format: 'jwk' }) as { x: string }).x,
+      'base64url',
+    ).toString('base64')
+
+    const v1Bytes = Buffer.from('#!/bin/sh\necho rd-1.0.0\n', 'utf8')
+    const v2Bytes = Buffer.from('#!/bin/sh\necho rd-1.1.0\n', 'utf8')
+
+    const makeChannel = (version: string, bytes: Buffer) => {
+      const baseEntry = createRemoteDesktopManifestEntry(version, 'darwin', 'arm64')
+      const binSig = cryptoSign(
+        null,
+        updateFileMessage(baseEntry.binaryName, bytes),
+        privateKey,
+      ).toString('base64')
+      const unsigned = {
+        schemaVersion: 2 as const,
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        releasedAt: '2026-12-19T00:00:00Z',
+        releases: [
+          {
+            ...baseEntry,
+            sizeBytes: bytes.byteLength,
+            sha256: sha256Hex(bytes),
+            signature: binSig,
+          },
+        ],
+      }
+      return {
+        ...unsigned,
+        signature: cryptoSign(null, channelManifestSigningBytes(unsigned), privateKey).toString(
+          'base64url',
+        ),
+      }
+    }
+
+    const v1Channel = makeChannel('1.0.0', v1Bytes)
+    const v2Channel = makeChannel('1.1.0', v2Bytes)
+
+    // Subcase A: uninstall while update() is downloading v1.1.0.
+    {
+      const baseDir = await makeTempDir()
+      let currentChannel = v1Channel
+      const v2FetchStarted = deferred<void>()
+      const v2FetchGate = deferred<NativePluginFetchResponse>()
+      let v2Signal: AbortSignal | undefined
+      const restartedPaths: string[] = []
+
+      const host = new ClientNativePluginHost({
+        baseDir,
+        appVersion: '0.1.85',
+        platform: 'darwin',
+        arch: 'arm64',
+        route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+        keys: [rawPubKey],
+        fetcher: async (url, init) => {
+          if (url.endsWith('/manifest.json')) {
+            const text = JSON.stringify(currentChannel)
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+              text: async () => text,
+              body: null,
+            }
+          }
+          if (url.includes('remote-desktop-v1.1.0')) {
+            v2Signal = init?.signal
+            v2FetchStarted.resolve()
+            return v2FetchGate.promise
+          }
+          return makeBinaryResponse(v1Bytes)
+        },
+      })
+      host.registerDriver({
+        id: REMOTE_DESKTOP_PLUGIN_ID,
+        getRunState: () => ({ state: 'running' }),
+        sync: () => {},
+        restart: ({ binaryPath }) => {
+          if (binaryPath) restartedPaths.push(binaryPath)
+        },
+        stop: () => {},
+      })
+
+      await host.init()
+      await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+      currentChannel = v2Channel
+      await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+
+      const updateTask = host.update(REMOTE_DESKTOP_PLUGIN_ID)
+      const updateRejected = expect(updateTask).rejects.toMatchObject({ name: 'AbortError' })
+      await v2FetchStarted.promise
+      await host.uninstall(REMOTE_DESKTOP_PLUGIN_ID)
+
+      expect(v2Signal?.aborted).toBe(true)
+      await updateRejected
+
+      v2FetchGate.resolve(makeBinaryResponse(v2Bytes))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installState).toBe('not-installed')
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installError).toBeNull()
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.updateError).toBeNull()
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installedVersion).toBeNull()
+      expect(existsSync(pluginRootDir(baseDir, REMOTE_DESKTOP_PLUGIN_ID))).toBe(false)
+      expect(restartedPaths).toEqual([])
+      const persisted = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+        plugins: Record<
+          string,
+          { installed: boolean; enabled: boolean; uninstalledByUser?: boolean }
+        >
+      }
+      expect(persisted.plugins[REMOTE_DESKTOP_PLUGIN_ID]).toMatchObject({
+        installed: false,
+        enabled: false,
+        uninstalledByUser: true,
+      })
+      await host.dispose()
+    }
+
+    // Subcase B: uninstall while runUpdate is paused at driver.stop() after binary already committed.
+    {
+      const baseDir = await makeTempDir()
+      let currentChannel = v1Channel
+      const stopEntered = deferred<void>()
+      const releaseUpdateStop = deferred<void>()
+      let stopCalls = 0
+      const restartedPaths: string[] = []
+
+      const host = new ClientNativePluginHost({
+        baseDir,
+        appVersion: '0.1.85',
+        platform: 'darwin',
+        arch: 'arm64',
+        route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+        keys: [rawPubKey],
+        fetcher: async (url) => {
+          if (url.endsWith('/manifest.json')) {
+            const text = JSON.stringify(currentChannel)
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+              text: async () => text,
+              body: null,
+            }
+          }
+          return makeBinaryResponse(url.includes('remote-desktop-v1.1.0') ? v2Bytes : v1Bytes)
+        },
+      })
+      host.registerDriver({
+        id: REMOTE_DESKTOP_PLUGIN_ID,
+        getRunState: () => ({ state: 'running' }),
+        sync: () => {},
+        restart: ({ binaryPath }) => {
+          if (binaryPath) restartedPaths.push(binaryPath)
+        },
+        stop: async () => {
+          stopCalls += 1
+          if (stopCalls === 1) {
+            stopEntered.resolve()
+            await releaseUpdateStop.promise
+          }
+        },
+      })
+
+      await host.init()
+      await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+      currentChannel = v2Channel
+      await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+
+      const updateTask = host.update(REMOTE_DESKTOP_PLUGIN_ID)
+      const updateRejected = expect(updateTask).rejects.toMatchObject({ name: 'AbortError' })
+      await stopEntered.promise
+
+      await host.uninstall(REMOTE_DESKTOP_PLUGIN_ID)
+      releaseUpdateStop.resolve()
+      await updateRejected
+
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installState).toBe('not-installed')
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installError).toBeNull()
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.updateError).toBeNull()
+      expect(existsSync(pluginRootDir(baseDir, REMOTE_DESKTOP_PLUGIN_ID))).toBe(false)
+      expect(restartedPaths).toEqual([])
+      const persisted = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+        plugins: Record<
+          string,
+          { installed: boolean; enabled: boolean; uninstalledByUser?: boolean }
+        >
+      }
+      expect(persisted.plugins[REMOTE_DESKTOP_PLUGIN_ID]).toMatchObject({
+        installed: false,
+        enabled: false,
+        uninstalledByUser: true,
+      })
+      await host.dispose()
+    }
+
+    // Subcase C: uninstall while runUpdate is inside driver.restart() which then fails -> must NOT rollback or mark error.
+    {
+      const baseDir = await makeTempDir()
+      let currentChannel = v1Channel
+      const restartEntered = deferred<void>()
+      const restartGate = deferred<void>()
+      let restartAttempts = 0
+
+      const host = new ClientNativePluginHost({
+        baseDir,
+        appVersion: '0.1.85',
+        platform: 'darwin',
+        arch: 'arm64',
+        route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+        keys: [rawPubKey],
+        fetcher: async (url) => {
+          if (url.endsWith('/manifest.json')) {
+            const text = JSON.stringify(currentChannel)
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+              text: async () => text,
+              body: null,
+            }
+          }
+          return makeBinaryResponse(url.includes('remote-desktop-v1.1.0') ? v2Bytes : v1Bytes)
+        },
+      })
+      host.registerDriver({
+        id: REMOTE_DESKTOP_PLUGIN_ID,
+        getRunState: () => ({ state: 'running' }),
+        sync: () => {},
+        restart: async () => {
+          restartAttempts += 1
+          restartEntered.resolve()
+          await restartGate.promise
+        },
+        stop: () => {},
+      })
+
+      await host.init()
+      await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+      currentChannel = v2Channel
+      await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+
+      const updateTask = host.update(REMOTE_DESKTOP_PLUGIN_ID)
+      const updateRejected = expect(updateTask).rejects.toMatchObject({ name: 'AbortError' })
+      await restartEntered.promise
+
+      await host.uninstall(REMOTE_DESKTOP_PLUGIN_ID)
+      restartGate.reject(new Error('ENOENT: binary removed during restart'))
+      await updateRejected
+
+      expect(restartAttempts).toBe(1)
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installState).toBe('not-installed')
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installError).toBeNull()
+      expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.updateError).toBeNull()
+      expect(existsSync(pluginRootDir(baseDir, REMOTE_DESKTOP_PLUGIN_ID))).toBe(false)
+      await host.dispose()
+    }
+  })
+
+  it('已排队的延迟更新在卸载触发 driver.stop 断开会话时不会被反向触发复活', async () => {
+    const baseDir = await makeTempDir()
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const rawPubKey = Buffer.from(
+      (publicKey.export({ format: 'jwk' }) as { x: string }).x,
+      'base64url',
+    ).toString('base64')
+
+    const v1Bytes = Buffer.from('#!/bin/sh\necho rd-v1\n', 'utf8')
+    const v2Bytes = Buffer.from('#!/bin/sh\necho rd-v2\n', 'utf8')
+    const bundledV1 = join(baseDir, 'bundled-rd-v1')
+    await writeFile(bundledV1, v1Bytes, { mode: 0o755 })
+
+    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
+    const binSig = cryptoSign(
+      null,
+      updateFileMessage(rdEntry.binaryName, v2Bytes),
+      privateKey,
+    ).toString('base64')
+    const unsigned = {
+      schemaVersion: 2 as const,
+      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      releasedAt: '2026-12-19T00:00:00Z',
+      releases: [
+        {
+          ...rdEntry,
+          version: '1.1.0',
+          sizeBytes: v2Bytes.byteLength,
+          sha256: sha256Hex(v2Bytes),
+          signature: binSig,
+        },
+      ],
+    }
+    const channelManifest = {
+      ...unsigned,
+      signature: cryptoSign(null, channelManifestSigningBytes(unsigned), privateKey).toString(
+        'base64url',
+      ),
+    }
+
+    let serveV2 = false
+    let v2BinaryRequested = false
+    let activeSessions = 1
+    const sessionListeners = new Set<(count: number) => void>()
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      bundledSource: (id) => (id === REMOTE_DESKTOP_PLUGIN_ID ? bundledV1 : null),
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) {
+          if (!serveV2) {
+            return {
+              ok: false,
+              status: 404,
+              arrayBuffer: async () => new ArrayBuffer(0),
+              text: async () => '',
+              body: null,
+            }
+          }
+          const text = JSON.stringify(channelManifest)
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+            text: async () => text,
+            body: null,
+          }
+        }
+        if (url.includes('remote-desktop-v1.1.0')) {
+          v2BinaryRequested = true
+          return makeBinaryResponse(v2Bytes)
+        }
+        return {
+          ok: false,
+          status: 404,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => '',
+          body: null,
+        }
+      },
+    })
+
+    host.registerDriver({
+      id: REMOTE_DESKTOP_PLUGIN_ID,
+      getRunState: () => ({ state: 'running' }),
+      sync: () => {},
+      restart: () => {},
+      stop: () => {
+        if (activeSessions > 0) {
+          activeSessions = 0
+          for (const listener of sessionListeners) listener(0)
+        }
+      },
+      getActiveSession: () => ({ count: activeSessions, label: activeSessions > 0 ? 'Mac' : null }),
+      onActiveSessionsChanged: (listener) => {
+        sessionListeners.add(listener)
+        return () => sessionListeners.delete(listener)
+      },
+    })
+
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+    serveV2 = true
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(host.deferUpdate(REMOTE_DESKTOP_PLUGIN_ID, true).updateDeferred).toBe(true)
+
+    await host.uninstall(REMOTE_DESKTOP_PLUGIN_ID)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(v2BinaryRequested).toBe(false)
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installState).toBe('not-installed')
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.updateDeferred).toBe(false)
+    expect(existsSync(pluginRootDir(baseDir, REMOTE_DESKTOP_PLUGIN_ID))).toBe(false)
+    await host.dispose()
+  })
+
+  it('ABA 竞态（install #1 -> uninstall #2 -> install #3）中过期 install #1 晚到结算不会破坏新安装，且并发卸载后重装有序衔接', async () => {
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho aba-plugin\n', 'utf8')
+    const pluginId = 'com.community.aba-plugin'
+    const entry: NativePluginManifestEntry = {
+      id: pluginId,
+      name: 'ABA Plugin',
+      version: '1.0.0',
+      publisher: '@community',
+      official: false,
+      runtimeTier: 3,
+      category: 'desktop',
+      platforms: ['darwin'],
+      binaryName: 'aba-plugin',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      urls: {
+        github: 'https://github.com/example/aba/releases/download/v1.0.0/aba-plugin',
+      },
+      minProtocolVersion: 1,
+      maxProtocolVersion: 1,
+    }
+
+    const firstFetchStarted = deferred<void>()
+    const firstFetchGate = deferred<NativePluginFetchResponse>()
+    let fetchAttempt = 0
+    const spawned: FakeManagedProcess[] = []
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      initialCatalog: [entry],
+      fetcher: async () => {
+        fetchAttempt += 1
+        if (fetchAttempt === 1) {
+          firstFetchStarted.resolve()
+          return firstFetchGate.promise
+        }
+        return makeBinaryResponse(bytes)
+      },
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+    })
+
+    await host.init()
+
+    // 1. Start install #1 (slow), uninstall #2, then immediately install #3.
+    const install1 = host.install(pluginId)
+    const install1Rejected = expect(install1).rejects.toMatchObject({ name: 'AbortError' })
+    await firstFetchStarted.promise
+    await host.uninstall(pluginId)
+    const installed3 = await host.install(pluginId)
+
+    expect(installed3.installState).toBe('installed')
+    expect(installed3.enabled).toBe(true)
+    expect(installed3.runState).toEqual({ state: 'running' })
+    expect(spawned).toHaveLength(1)
+
+    // Late resolution of install #1 must be cleanly isolated and leave install #3 untouched.
+    firstFetchGate.resolve(makeBinaryResponse(bytes))
+    await install1Rejected
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const current = host.get(pluginId)!
+    expect(current.installState).toBe('installed')
+    expect(current.enabled).toBe(true)
+    expect(current.runState).toEqual({ state: 'running' })
+    expect(current.installedPath).not.toBeNull()
+    expect(existsSync(current.installedPath!)).toBe(true)
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.killed).toBe(false)
+
+    // 2. Concurrent slow uninstall followed immediately by reinstall waits for uninstall before installing.
+    const events: string[] = []
+    const slowStopGate = deferred<void>()
+    const driverBaseDir = await makeTempDir()
+    const driverHost = new ClientNativePluginHost({
+      baseDir: driverBaseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      initialCatalog: [entry],
+      fetcher: async () => makeBinaryResponse(bytes),
+    })
+    driverHost.registerDriver({
+      id: pluginId,
+      getRunState: () => ({ state: 'running' }),
+      sync: ({ installed }) => {
+        events.push(`sync:${installed}`)
+      },
+      restart: () => {
+        events.push('restart')
+      },
+      stop: async () => {
+        events.push('stop:start')
+        await slowStopGate.promise
+        events.push('stop:end')
+      },
+      onUninstall: () => {
+        events.push('onUninstall')
+      },
+    })
+
+    await driverHost.init()
+    await driverHost.install(pluginId)
+    events.length = 0
+
+    const slowUninstall = driverHost.uninstall(pluginId)
+    const immediateReinstall = driverHost.install(pluginId)
+    slowStopGate.resolve()
+
+    await slowUninstall
+    const reinstalled = await immediateReinstall
+
+    expect(reinstalled.installState).toBe('installed')
+    expect(reinstalled.enabled).toBe(true)
+    expect(existsSync(reinstalled.installedPath!)).toBe(true)
+    expect(events).toEqual(['stop:start', 'stop:end', 'onUninstall', 'sync:false', 'sync:true'])
+
+    await host.dispose()
+    await driverHost.dispose()
+  })
+})
+
+describe('update failure and rollback keep installed state (#7589)', () => {
+  function createSignedRemoteDesktopChannelFixture() {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const rawPubKey = Buffer.from(
+      (publicKey.export({ format: 'jwk' }) as { x: string }).x,
+      'base64url',
+    ).toString('base64')
+
+    const makeChannel = (version: string, bytes: Buffer) => {
+      const baseEntry = createRemoteDesktopManifestEntry(version, 'darwin', 'arm64')
+      const binSig = cryptoSign(
+        null,
+        updateFileMessage(baseEntry.binaryName, bytes),
+        privateKey,
+      ).toString('base64')
+      const unsigned = {
+        schemaVersion: 2 as const,
+        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        releasedAt: '2026-12-19T00:00:00Z',
+        releases: [
+          {
+            ...baseEntry,
+            sizeBytes: bytes.byteLength,
+            sha256: sha256Hex(bytes),
+            signature: binSig,
+          },
+        ],
+      }
+      return {
+        ...unsigned,
+        signature: cryptoSign(null, channelManifestSigningBytes(unsigned), privateKey).toString(
+          'base64url',
+        ),
+      }
+    }
+
+    return { rawPubKey, makeChannel }
+  }
+
+  function makeJsonResponse(payload: unknown): NativePluginFetchResponse {
+    const text = JSON.stringify(payload)
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => String(Buffer.byteLength(text)) },
+      arrayBuffer: async () => Uint8Array.from(Buffer.from(text)).buffer,
+      text: async () => text,
+      body: null,
+    }
+  }
+
+  it('keeps installed state, records updateError, and preserves remote desktop availability and management actions after download or verification failure', async () => {
+    const baseDir = await makeTempDir()
+    const { rawPubKey, makeChannel } = createSignedRemoteDesktopChannelFixture()
+    const v100Bytes = Buffer.from('#!/bin/sh\necho rd-1.0.0\n', 'utf8')
+    const v110Bytes = Buffer.from('#!/bin/sh\necho rd-1.1.0\n', 'utf8')
+    const v120Bytes = Buffer.from('#!/bin/sh\necho rd-1.2.0\n', 'utf8')
+
+    let currentChannel = makeChannel('1.0.0', v100Bytes)
+    let v110Mode: 'ok' | 'network' | 'corrupt' = 'network'
+    let running = true
+    const syncCalls: Array<{ installed: boolean; enabled: boolean; binaryPath: string | null }> = []
+    let restartCount = 0
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) {
+          return makeJsonResponse(currentChannel)
+        }
+        if (url.includes('remote-desktop-v1.1.0')) {
+          if (v110Mode === 'network') {
+            throw new Error('ECONNRESET: update download timed out')
+          }
+          if (v110Mode === 'corrupt') {
+            return makeBinaryResponse(Buffer.from('corrupted-payload-bytes', 'utf8'))
+          }
+          return makeBinaryResponse(v110Bytes)
+        }
+        if (url.includes('remote-desktop-v1.2.0')) {
+          return makeBinaryResponse(v120Bytes)
+        }
+        return makeBinaryResponse(v100Bytes)
+      },
+    })
+
+    host.registerDriver({
+      id: REMOTE_DESKTOP_PLUGIN_ID,
+      getRunState: () => (running ? { state: 'running' } : { state: 'off' }),
+      sync: (ctx) => {
+        syncCalls.push(ctx)
+        running = ctx.installed && ctx.enabled
+      },
+      restart: ({ installed, enabled }) => {
+        restartCount += 1
+        running = installed && enabled
+      },
+      stop: () => {
+        running = false
+      },
+    })
+
+    // Mirrors main/index.ts RemoteDesktopHostServiceDeps.getInstalledBinary.
+    const getInstalledBinary = () => {
+      const record = host.get(REMOTE_DESKTOP_PLUGIN_ID)
+      const binaryPath = host.getInstalledBinaryPath(REMOTE_DESKTOP_PLUGIN_ID)
+      return {
+        installed: Boolean(record?.installState === 'installed' && binaryPath),
+        enabled: host.isEnabled(REMOTE_DESKTOP_PLUGIN_ID),
+        binaryPath,
+        version: record?.installedVersion ?? undefined,
+      }
+    }
+
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(getInstalledBinary()).toMatchObject({
+      installed: true,
+      enabled: true,
+      version: '1.0.0',
+    })
+
+    // 1. Download failure on v1.1.0 must keep installState='installed' and surface updateError.
+    currentChannel = makeChannel('1.1.0', v110Bytes)
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    await expect(host.update(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow('ECONNRESET')
+
+    const afterNetworkFail = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(afterNetworkFail.installState).toBe('installed')
+    expect(afterNetworkFail.installedVersion).toBe('1.0.0')
+    expect(afterNetworkFail.installedPath).not.toBeNull()
+    expect(existsSync(afterNetworkFail.installedPath!)).toBe(true)
+    expect(afterNetworkFail.enabled).toBe(true)
+    expect(afterNetworkFail.runState).toEqual({ state: 'running' })
+    expect(afterNetworkFail.updateAvailable).toBe(true)
+    expect(afterNetworkFail.installProgress).toBeNull()
+    expect(afterNetworkFail.installError).toBeNull()
+    expect(afterNetworkFail.updateError).toContain('ECONNRESET')
+    expect(getInstalledBinary()).toMatchObject({
+      installed: true,
+      enabled: true,
+      version: '1.0.0',
+    })
+
+    // 2. Verification failure (corrupt SHA-256) also keeps installState='installed'.
+    v110Mode = 'corrupt'
+    await expect(host.update(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow()
+
+    const afterCorruptFail = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(afterCorruptFail.installState).toBe('installed')
+    expect(afterCorruptFail.installedVersion).toBe('1.0.0')
+    expect(afterCorruptFail.installError).toBeNull()
+    expect(afterCorruptFail.updateError).toBeTruthy()
+    expect(afterCorruptFail.updateAvailable).toBe(true)
+    expect(getInstalledBinary().installed).toBe(true)
+
+    // 3. Installed management actions (disable/enable/restart) stay functional.
+    const disabled = await host.setEnabled(REMOTE_DESKTOP_PLUGIN_ID, false)
+    expect(disabled.installState).toBe('installed')
+    expect(disabled.enabled).toBe(false)
+    const reenabled = await host.setEnabled(REMOTE_DESKTOP_PLUGIN_ID, true)
+    expect(reenabled.installState).toBe('installed')
+    expect(reenabled.enabled).toBe(true)
+    const restarted = await host.restart(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(restarted.installState).toBe('installed')
+    expect(restarted.runState).toEqual({ state: 'running' })
+    expect(restartCount).toBe(1)
+    expect(syncCalls.at(-1)?.enabled).toBe(true)
+
+    // 4. Discovering a newer release (1.2.0) clears stale 1.1.0 updateError.
+    currentChannel = makeChannel('1.2.0', v120Bytes)
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.updateError).toBeNull()
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installState).toBe('installed')
+
+    // 5. Retrying update succeeds and keeps updateError cleared.
+    const updated = await host.update(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(updated.installState).toBe('installed')
+    expect(updated.installedVersion).toBe('1.2.0')
+    expect(updated.previousVersion).toBe('1.0.0')
+    expect(updated.updateAvailable).toBe(false)
+    expect(updated.updateError).toBeNull()
+    expect(updated.installError).toBeNull()
+    expect(getInstalledBinary()).toMatchObject({
+      installed: true,
+      enabled: true,
+      version: '1.2.0',
+    })
+
+    await host.dispose()
+  })
+
+  it('keeps installed state after new-version launch failure triggers automatic rollback and clears updateError on manual rollback or retry', async () => {
+    const baseDir = await makeTempDir()
+    const { rawPubKey, makeChannel } = createSignedRemoteDesktopChannelFixture()
+    const v100Bytes = Buffer.from('#!/bin/sh\necho rd-1.0.0\n', 'utf8')
+    const v110Bytes = Buffer.from('#!/bin/sh\necho rd-1.1.0\n', 'utf8')
+
+    let currentChannel = makeChannel('1.0.0', v100Bytes)
+    let failV110Launch = true
+    let running = true
+    const restartedVersions: string[] = []
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) return makeJsonResponse(currentChannel)
+        if (url.includes('remote-desktop-v1.2.0')) {
+          throw new Error('v1.2.0 download failed')
+        }
+        return makeBinaryResponse(url.includes('remote-desktop-v1.1.0') ? v110Bytes : v100Bytes)
+      },
+    })
+
+    host.registerDriver({
+      id: REMOTE_DESKTOP_PLUGIN_ID,
+      getRunState: () => (running ? { state: 'running' } : { state: 'off' }),
+      sync: ({ installed, enabled }) => {
+        running = installed && enabled
+      },
+      restart: ({ binaryPath }) => {
+        if (failV110Launch && binaryPath?.includes(join(REMOTE_DESKTOP_PLUGIN_ID, '1.1.0'))) {
+          running = false
+          throw new Error('v1.1.0 helper crashed on startup')
+        }
+        running = true
+        if (binaryPath) restartedVersions.push(binaryPath)
+      },
+      stop: () => {
+        running = false
+      },
+    })
+
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+
+    currentChannel = makeChannel('1.1.0', v110Bytes)
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    await expect(host.update(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow(
+      'v1.1.0 helper crashed on startup',
+    )
+
+    const afterRollback = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(afterRollback.installState).toBe('installed')
+    expect(afterRollback.installedVersion).toBe('1.0.0')
+    expect(afterRollback.previousVersion).toBe('1.1.0')
+    expect(afterRollback.enabled).toBe(true)
+    expect(afterRollback.runState).toEqual({ state: 'running' })
+    expect(afterRollback.updateAvailable).toBe(true)
+    expect(afterRollback.installProgress).toBeNull()
+    expect(afterRollback.installError).toBeNull()
+    expect(afterRollback.updateError).toBe('v1.1.0 helper crashed on startup')
+    expect(restartedVersions.at(-1)).toContain(join(REMOTE_DESKTOP_PLUGIN_ID, '1.0.0'))
+
+    // Remote Desktop getInstalledBinary check stays healthy after auto-rollback.
+    const binaryPath = host.getInstalledBinaryPath(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(Boolean(afterRollback.installState === 'installed' && binaryPath)).toBe(true)
+
+    // Retry succeeds once v1.1.0 starts cleanly and clears updateError.
+    failV110Launch = false
+    const retried = await host.update(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(retried.installState).toBe('installed')
+    expect(retried.installedVersion).toBe('1.1.0')
+    expect(retried.previousVersion).toBe('1.0.0')
+    expect(retried.updateError).toBeNull()
+    expect(retried.installError).toBeNull()
+
+    // Trigger a failed update on v1.2.0 and verify manual rollback clears updateError.
+    const v120Bytes = Buffer.from('#!/bin/sh\necho rd-1.2.0\n', 'utf8')
+    currentChannel = makeChannel('1.2.0', v120Bytes)
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    await expect(host.update(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow('v1.2.0 download failed')
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.installState).toBe('installed')
+    expect(host.get(REMOTE_DESKTOP_PLUGIN_ID)?.updateError).toContain('v1.2.0 download failed')
+
+    const rolled = await host.rollback(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(rolled.installState).toBe('installed')
+    expect(rolled.installedVersion).toBe('1.0.0')
+    expect(rolled.updateError).toBeNull()
+    expect(rolled.installError).toBeNull()
+
+    await host.dispose()
+  })
+
+  it('keeps installed state and records updateError when a deferred auto-update fails after sessions end', async () => {
+    const baseDir = await makeTempDir()
+    const { rawPubKey, makeChannel } = createSignedRemoteDesktopChannelFixture()
+    const v100Bytes = Buffer.from('#!/bin/sh\necho rd-1.0.0\n', 'utf8')
+    const v110Bytes = Buffer.from('#!/bin/sh\necho rd-1.1.0\n', 'utf8')
+
+    let currentChannel = makeChannel('1.0.0', v100Bytes)
+    let activeSessions = 1
+    const sessionListeners = new Set<(count: number) => void>()
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) return makeJsonResponse(currentChannel)
+        if (url.includes('remote-desktop-v1.1.0')) {
+          throw new Error('offline during deferred update')
+        }
+        return makeBinaryResponse(v100Bytes)
+      },
+    })
+
+    host.registerDriver({
+      id: REMOTE_DESKTOP_PLUGIN_ID,
+      getRunState: () => ({ state: 'running' }),
+      sync: () => {},
+      restart: () => {},
+      stop: () => {},
+      getActiveSession: () => ({
+        count: activeSessions,
+        label: activeSessions > 0 ? 'iPhone' : null,
+      }),
+      onActiveSessionsChanged: (listener) => {
+        sessionListeners.add(listener)
+        return () => sessionListeners.delete(listener)
+      },
+    })
+
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+    currentChannel = makeChannel('1.1.0', v110Bytes)
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    expect(host.deferUpdate(REMOTE_DESKTOP_PLUGIN_ID, true).updateDeferred).toBe(true)
+
+    activeSessions = 0
+    for (const listener of sessionListeners) listener(0)
+
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 5_000
+      const poll = () => {
+        const cur = host.get(REMOTE_DESKTOP_PLUGIN_ID)
+        if (cur?.updateError && cur.installState === 'installed') {
+          resolve()
+          return
+        }
+        if (Date.now() > deadline) {
+          reject(
+            new Error(
+              `Timed out waiting for deferred update failure; got state=${cur?.installState} error=${cur?.updateError}`,
+            ),
+          )
+          return
+        }
+        setTimeout(poll, 20)
+      }
+      poll()
+    })
+
+    const afterDeferredFail = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(afterDeferredFail.installState).toBe('installed')
+    expect(afterDeferredFail.installedVersion).toBe('1.0.0')
+    expect(afterDeferredFail.updateDeferred).toBe(false)
+    expect(afterDeferredFail.updateAvailable).toBe(true)
+    expect(afterDeferredFail.installProgress).toBeNull()
+    expect(afterDeferredFail.installError).toBeNull()
+    expect(afterDeferredFail.updateError).toContain('offline during deferred update')
+    expect(host.getInstalledBinaryPath(REMOTE_DESKTOP_PLUGIN_ID)).not.toBeNull()
+
+    await host.dispose()
+  })
+
+  it('distinguishes failed reinstall on installed plugin from fresh install failure, and isolates uninstall during auto-rollback', async () => {
+    const baseDir = await makeTempDir()
+    const { rawPubKey, makeChannel } = createSignedRemoteDesktopChannelFixture()
+    const v100Bytes = Buffer.from('#!/bin/sh\necho rd-1.0.0\n', 'utf8')
+    const v110Bytes = Buffer.from('#!/bin/sh\necho rd-1.1.0\n', 'utf8')
+
+    // 1. Fresh install failure on not-installed plugin still sets installState='error'.
+    const freshBaseDir = await makeTempDir()
+    const freshHost = new ClientNativePluginHost({
+      baseDir: freshBaseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      fetcher: async () => {
+        throw new Error('fresh install network down')
+      },
+    })
+    await freshHost.init()
+    await expect(freshHost.install(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow()
+    const freshRecord = freshHost.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(freshRecord.installState).toBe('error')
+    expect(freshRecord.installError).toBeTruthy()
+    expect(freshRecord.updateError).toBeNull()
+    await freshHost.dispose()
+
+    // 2. Failed reinstall (install() on already-installed plugin) keeps installState='installed'.
+    let currentChannel = makeChannel('1.0.0', v100Bytes)
+    let failDownload = false
+    const rollbackStopEntered = deferred<void>()
+    const releaseRollbackStop = deferred<void>()
+    let failV110Restart = false
+    let stopCount = 0
+
+    const host = new ClientNativePluginHost({
+      baseDir,
+      appVersion: '0.1.85',
+      platform: 'darwin',
+      arch: 'arm64',
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      keys: [rawPubKey],
+      fetcher: async (url) => {
+        if (url.endsWith('/manifest.json')) return makeJsonResponse(currentChannel)
+        if (failDownload) throw new Error('reinstall download failure')
+        return makeBinaryResponse(url.includes('remote-desktop-v1.1.0') ? v110Bytes : v100Bytes)
+      },
+    })
+    host.registerDriver({
+      id: REMOTE_DESKTOP_PLUGIN_ID,
+      getRunState: () => ({ state: 'running' }),
+      sync: () => {},
+      restart: ({ binaryPath }) => {
+        if (failV110Restart && binaryPath?.includes(join(REMOTE_DESKTOP_PLUGIN_ID, '1.1.0'))) {
+          throw new Error('v1.1.0 restart error')
+        }
+      },
+      stop: async () => {
+        stopCount += 1
+        // stop #1 is runUpdate stopping v1.0.0; stop #2 is rollback() stopping before restoring v1.0.0.
+        if (failV110Restart && stopCount === 2) {
+          rollbackStopEntered.resolve()
+          await releaseRollbackStop.promise
+        }
+      },
+    })
+
+    await host.init()
+    await host.install(REMOTE_DESKTOP_PLUGIN_ID)
+
+    failDownload = true
+    await expect(host.install(REMOTE_DESKTOP_PLUGIN_ID)).rejects.toThrow(
+      'reinstall download failure',
+    )
+    const afterReinstallFail = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(afterReinstallFail.installState).toBe('installed')
+    expect(afterReinstallFail.installError).toContain('reinstall download failure')
+    expect(afterReinstallFail.updateError).toBeNull()
+
+    // 3. Uninstall racing while runUpdate() is inside auto-rollback aborts cleanly without setting updateError (#7590 + #7589).
+    failDownload = false
+    currentChannel = makeChannel('1.1.0', v110Bytes)
+    await host.checkForUpdates(REMOTE_DESKTOP_PLUGIN_ID)
+    failV110Restart = true
+    stopCount = 0
+
+    const updateTask = host.update(REMOTE_DESKTOP_PLUGIN_ID)
+    const updateRejected = expect(updateTask).rejects.toMatchObject({ name: 'AbortError' })
+    await rollbackStopEntered.promise
+
+    const uninstalled = await host.uninstall(REMOTE_DESKTOP_PLUGIN_ID)
+    releaseRollbackStop.resolve()
+    await updateRejected
+
+    expect(uninstalled.installState).toBe('not-installed')
+    expect(uninstalled.installError).toBeNull()
+    expect(uninstalled.updateError).toBeNull()
+    const finalRec = host.get(REMOTE_DESKTOP_PLUGIN_ID)!
+    expect(finalRec.installState).toBe('not-installed')
+    expect(finalRec.installError).toBeNull()
+    expect(finalRec.updateError).toBeNull()
+    expect(existsSync(pluginRootDir(baseDir, REMOTE_DESKTOP_PLUGIN_ID))).toBe(false)
 
     await host.dispose()
   })

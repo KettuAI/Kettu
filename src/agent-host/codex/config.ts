@@ -372,15 +372,22 @@ export function effortFor(
  * session's settings: preserves `model` for prompt-cache prefix hits, lowers reasoning effort to
  * the model's lowest supported tier, forces the standard service tier, and enforces read-only mode.
  */
-export function suggestionSettings(settings: Settings, models: readonly Model[]): Settings {
+export function suggestionSettings(
+  settings: Settings,
+  models: readonly Model[],
+  customEffortLevels?: readonly string[],
+): Settings {
   const model = findModel(models, settings.model)
-  const supported = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+  const resolved = resolvedModelEfforts(model, customEffortLevels)
+  const supported = resolved?.levels ?? []
   const lowered = supported.length > 0 ? loweredEffort(supported, settings.effort) : null
   return {
     ...settings,
     mode: 'read-only',
     collaboration: 'default',
-    effort: lowered ?? settings.effort,
+    effort:
+      lowered ??
+      (customEffortLevels !== undefined && supported.length === 0 ? null : settings.effort),
     serviceTier: null,
   }
 }
@@ -397,6 +404,7 @@ export function sideQuestionSettings(
     effort?: string | null
     fast?: boolean | null
   },
+  customEffortLevels?: readonly string[],
 ): Settings {
   const wantedModel =
     typeof overrides.model === 'string' && overrides.model.trim() !== '' ? overrides.model : null
@@ -406,9 +414,9 @@ export function sideQuestionSettings(
     typeof overrides.effort === 'string' && overrides.effort.trim() !== '' ? overrides.effort : null
   const nextEffort =
     wantedEffort !== null
-      ? effortFor(targetModel, wantedEffort)
+      ? effortFor(targetModel, wantedEffort, customEffortLevels)
       : wantedModel !== null
-        ? effortFor(targetModel, settings.effort)
+        ? effortFor(targetModel, settings.effort, customEffortLevels)
         : settings.effort
   let nextServiceTier = settings.serviceTier
   if (overrides.fast === true) {

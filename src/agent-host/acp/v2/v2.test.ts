@@ -1850,6 +1850,435 @@ describe('ACP v2 connection end-to-end', () => {
       process.off('unhandledRejection', onUnhandled)
     }
   })
+
+  it('clears fullAccessSessions when leaving full access via config_option_update or partial setConfigOption (#7770)', async () => {
+    let clientCtx: {
+      notify: (method: string, params: unknown) => Promise<void>
+      request: (method: string, params: unknown) => Promise<unknown>
+    } | null = null
+    let omitModeOnSet = false
+    let nextSessionId = 0
+
+    const makeModeOption = (currentValue: string, configId = 'mode') => ({
+      configId,
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue,
+      options: [
+        { value: 'default', name: 'Default' },
+        { value: 'plan', name: 'Plan' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    })
+    const makeModelOption = (currentValue: string) => ({
+      configId: 'model',
+      name: 'Model',
+      category: 'model' as const,
+      type: 'select' as const,
+      currentValue,
+      options: [
+        { value: 'sonnet', name: 'Sonnet' },
+        { value: 'opus', name: 'Opus' },
+      ],
+    })
+
+    const app = v2Agent({ name: 'v2-full-access-leave' })
+      .onConnect((conn) => {
+        clientCtx = conn.client as unknown as typeof clientCtx
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'v2-full-access-leave', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => {
+        const id = `s-fa-${++nextSessionId}`
+        const modeId = nextSessionId === 2 ? 'approval_mode' : 'mode'
+        return {
+          sessionId: id,
+          configOptions: [makeModeOption('bypassPermissions', modeId), makeModelOption('sonnet')],
+        }
+      })
+      .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+        if (ctx.params.replayFrom) {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: [makeModeOption('bypassPermissions')],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'replay_complete' },
+          })
+        }
+        return { configOptions: [makeModelOption('sonnet')] }
+      })
+      .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+        if (omitModeOnSet) {
+          return { configOptions: [makeModelOption('opus')] }
+        }
+        if (ctx.params.configId === 'model') {
+          return { configOptions: [makeModelOption(String(ctx.params.value))] }
+        }
+        return {
+          configOptions: [
+            makeModeOption(String(ctx.params.value), ctx.params.configId),
+            makeModelOption('sonnet'),
+          ],
+        }
+      })
+
+    const requestPerm = (sessionId: string, toolCallId: string) =>
+      clientCtx!.request(v2Methods.client.session.requestPermission, {
+        sessionId,
+        title: `Run ${toolCallId}?`,
+        subject: {
+          type: 'command',
+          command: 'rm -rf tmp',
+          cwd: '/repo',
+          toolCallId,
+        },
+        options: [
+          { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      })
+
+    const { hooks } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('1.0.0')
+
+      // 1. Server-pushed config_option_update leaving Full access stops silent auto-approval.
+      const opened = await conn.newSession('/repo')
+      const state = makeTarget({
+        onPermission: async () => ({ optionId: 'deny' }),
+      })
+      state.target.apply({
+        patches: [{ op: 'session.update', changes: { config: opened.config } }],
+        effects: [],
+      })
+      conn.register(opened.sessionId, state.target)
+
+      expect(await requestPerm(opened.sessionId, 'tc-1')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(0)
+
+      // Partial config_option_update without mode preserves Full access.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: opened.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [makeModelOption('opus')],
+        },
+      })
+      await vi.waitFor(() => {
+        expect(state.thread().session.config.find((c) => c.id === 'model')?.value).toBe('opus')
+      })
+      expect(await requestPerm(opened.sessionId, 'tc-2')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(0)
+
+      // Server downgrades mode to plan via config_option_update -> must prompt user.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: opened.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [makeModeOption('plan'), makeModelOption('opus')],
+        },
+      })
+      await vi.waitFor(() => {
+        expect(state.thread().session.config.find((c) => c.id === 'mode')?.value).toBe('plan')
+      })
+      expect(await requestPerm(opened.sessionId, 'tc-3')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(state.permissions).toHaveLength(1)
+
+      // Server re-enables bypassPermissions via config_option_update -> auto-approves again.
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: opened.sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [makeModeOption('bypassPermissions'), makeModelOption('opus')],
+        },
+      })
+      await vi.waitFor(() => {
+        expect(state.thread().session.config.find((c) => c.id === 'mode')?.value).toBe(
+          'bypassPermissions',
+        )
+      })
+      expect(await requestPerm(opened.sessionId, 'tc-4')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(1)
+
+      // 2. Partial setConfigOption response omitting mode preserves Full access on non-mode edits,
+      //    but clears Full access immediately when switching the mode option away from Full access.
+      omitModeOnSet = true
+      await conn.setConfigOption(opened.sessionId, 'model', 'opus')
+      expect(await requestPerm(opened.sessionId, 'tc-5')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(state.permissions).toHaveLength(1)
+
+      // Even before caller updates thread.session.config, leaving mode must stop auto-approval.
+      await conn.setConfigOption(opened.sessionId, 'mode', 'default')
+      expect(await requestPerm(opened.sessionId, 'tc-6')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(state.permissions).toHaveLength(2)
+
+      // 3. Custom mode option id (category === 'mode') cleared via partial setConfigOption/setMode.
+      const custom = await conn.newSession('/repo')
+      const customState = makeTarget({
+        onPermission: async () => ({ optionId: 'deny' }),
+      })
+      customState.target.apply({
+        patches: [{ op: 'session.update', changes: { config: custom.config } }],
+        effects: [],
+      })
+      conn.register(custom.sessionId, customState.target)
+      expect(await requestPerm(custom.sessionId, 'tc-7')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+      expect(customState.permissions).toHaveLength(0)
+
+      await conn.setMode(custom.sessionId, 'plan')
+      expect(await requestPerm(custom.sessionId, 'tc-8')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(customState.permissions).toHaveLength(1)
+
+      // 4. Historical config_option_update during loadSession replay does not grant Full access
+      //    when loadSession itself did not open in Full access and response omits mode.
+      const replayState = makeTarget({
+        onPermission: async () => ({ optionId: 'deny' }),
+      })
+      replayState.setReplaying(true)
+      conn.register('s-fa-replay', replayState.target)
+      const loaded = await conn.loadSession('s-fa-replay', '/repo')
+      replayState.setReplaying(false)
+      replayState.target.apply({
+        patches: [{ op: 'session.update', changes: { config: loaded.config } }],
+        effects: [],
+      })
+      expect(await requestPerm('s-fa-replay', 'tc-9')).toEqual({
+        outcome: { outcome: 'selected', optionId: 'deny' },
+      })
+      expect(replayState.permissions).toHaveLength(1)
+    } finally {
+      conn.close()
+    }
+  })
+
+  it('suppresses state_update side effects during history replay while keeping post-replay live snapshots (#7770)', async () => {
+    let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+    let replayScenario: 'with-complete-idle' | 'without-complete' | 'with-complete-running' =
+      'with-complete-idle'
+
+    const app = v2Agent({ name: 'v2-replay-state' })
+      .onConnect((conn) => {
+        clientCtx = conn.client as unknown as typeof clientCtx
+      })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'v2-replay-state', version: '1.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-replay' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        void ctx.client
+          .notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          .then(() =>
+            ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+              },
+            }),
+          )
+        return { messageId: 'live-msg-1' }
+      })
+      .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+        const sid = ctx.params.sessionId
+        if (replayScenario === 'with-complete-idle') {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'running',
+              background: [{ type: 'terminal', terminalId: 'stale-term' }],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'agent_message',
+              messageId: 'hist-1',
+              content: [{ type: 'text', text: 'Replayed reply' }],
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'error',
+              error: { code: -32001, message: 'Historical failure' },
+            },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'requires_action' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'replay_complete' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'idle', background: [] },
+          })
+          return {}
+        }
+        if (replayScenario === 'without-complete') {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: { sessionUpdate: 'state_update', state: 'running' },
+          })
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'state_update',
+              state: 'idle',
+              stopReason: 'end_turn',
+            },
+          })
+          return {}
+        }
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: { sessionUpdate: 'state_update', state: 'running' },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'state_update',
+            state: 'idle',
+            stopReason: 'error',
+            error: { code: -32001, message: 'Old failure' },
+          },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: { sessionUpdate: 'replay_complete' },
+        })
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId: sid,
+          update: { sessionUpdate: 'state_update', state: 'running' },
+        })
+        return {}
+      })
+
+    const { hooks, logs } = makeHooks()
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    try {
+      await conn.initialize('1.0.0')
+
+      // 1. Historical state_updates before replay_complete emit no live agentTurn or stale tasks
+      //    and do not leave run.state dirty.
+      const s1 = makeTarget()
+      s1.setReplaying(true)
+      conn.register('s-replay-1', s1.target)
+      await conn.loadSession('s-replay-1', '/repo')
+      s1.setReplaying(false)
+
+      expect(s1.entries()).toMatchObject([{ kind: 'agent', markdown: 'Replayed reply' }])
+      expect(s1.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+      expect(
+        s1.effects.some(
+          (e) => e.kind === 'tasks' && e.tasks.some((task) => task.id === 'term:stale-term'),
+        ),
+      ).toBe(false)
+      expect(await conn.steer('s-replay-1', [{ type: 'text', text: 'ping' }])).toBe(
+        'promptRequired',
+      )
+
+      const promptRes = await conn.prompt('s-replay-1', [{ type: 'text', text: 'next' }])
+      expect(promptRes.stopReason).toBe('end_turn')
+      expect(s1.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+
+      // 2. Truncated replay without replay_complete still suppresses state_update during loadSession.
+      replayScenario = 'without-complete'
+      const s2 = makeTarget()
+      s2.setReplaying(true)
+      conn.register('s-replay-2', s2.target)
+      await conn.loadSession('s-replay-2', '/repo')
+      s2.setReplaying(false)
+      expect(s2.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+      expect(logs.some((entry) => entry.message.includes('ended without replay_complete'))).toBe(
+        true,
+      )
+
+      // 3. Post-replay_complete live running snapshot still activates the live agent turn.
+      replayScenario = 'with-complete-running'
+      const s3 = makeTarget()
+      s3.setReplaying(true)
+      conn.register('s-replay-3', s3.target)
+      await conn.loadSession('s-replay-3', '/repo')
+      s3.setReplaying(false)
+      expect(
+        s3.effects
+          .filter((e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn')
+          .map((e) => e.phase),
+      ).toEqual(['started'])
+
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: 's-replay-3',
+        update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+      })
+      await vi.waitFor(() => {
+        expect(
+          s3.effects
+            .filter(
+              (e): e is Extract<MapperEffect, { kind: 'agentTurn' }> => e.kind === 'agentTurn',
+            )
+            .map((e) => e.phase),
+        ).toEqual(['started', 'ended'])
+      })
+
+      // 4. Direct target.context().replaying also shields state_update outside loadSession.
+      const s4 = makeTarget()
+      s4.setReplaying(true)
+      conn.register('s-replay-4', s4.target)
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: 's-replay-4',
+        update: { sessionUpdate: 'state_update', state: 'running' },
+      })
+      await clientCtx!.notify(v2Methods.client.session.update, {
+        sessionId: 's-replay-4',
+        update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+      })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(s4.effects.filter((e) => e.kind === 'agentTurn')).toEqual([])
+      expect(await conn.steer('s-replay-4', [{ type: 'text', text: 'ping' }])).toBe(
+        'promptRequired',
+      )
+    } finally {
+      conn.close()
+    }
+  })
 })
 
 describe('DualAcpConnection protocol negotiation', () => {
@@ -2166,6 +2595,85 @@ describe('DualAcpConnection protocol negotiation', () => {
       }
       conn.close()
     }
+  })
+
+  it('suppresses poisoned model inline warnings and error notices over ACP v2 during active prompts (#7586)', async () => {
+    const poisonedText =
+      'failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found'
+    let promptCalls = 0
+    const app = v2Agent({ name: 'Antigravity ACP Server' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'Antigravity ACP Server', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-poison' }))
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        promptCalls += 1
+        const call = promptCalls
+        setTimeout(() => {
+          void (async () => {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's-v2-poison',
+              update: { sessionUpdate: 'state_update', state: 'running' },
+            })
+            if (call === 1) {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's-v2-poison',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  messageId: 'm-poison-1',
+                  content: { type: 'text', text: `\n\u26a0 ${poisonedText}\n` },
+                },
+              })
+            } else {
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: 's-v2-poison',
+                update: {
+                  sessionUpdate: 'notice',
+                  severity: 'error',
+                  title: 'Turn failed',
+                  description: poisonedText,
+                },
+              })
+            }
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: 's-v2-poison',
+              update: {
+                sessionUpdate: 'state_update',
+                state: 'idle',
+                stopReason: 'end_turn',
+              },
+            })
+          })()
+        }, 0)
+        return { messageId: `msg-${call}` }
+      })
+
+    const state = makeTarget()
+    const { hooks } = makeHooks({ agentId: 'antigravity', name: 'Google Antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    await conn.initialize('1.0.0')
+    const { sessionId } = await conn.newSession('/repo')
+    conn.register(sessionId, state.target)
+
+    await expect(conn.prompt(sessionId, [{ type: 'text', text: 'first' }])).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: poisonedText,
+      noticeId: null,
+    })
+    expect(state.entries()).toEqual([])
+    expect(conn.isAgySessionPoisoned(sessionId)).toBe(true)
+
+    await expect(conn.prompt(sessionId, [{ type: 'text', text: 'second' }])).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: `Turn failed: ${poisonedText}`,
+      noticeId: null,
+    })
+    expect(state.entries()).toEqual([])
+    conn.close()
   })
 
   it('clamps stale thinking effort on Antigravity v2 model switch and restores xhigh on Neon (#6452)', async () => {
@@ -2497,6 +3005,105 @@ describe('DualAcpConnection protocol negotiation', () => {
       expect(newSessionMetas[1]).toBeUndefined()
     } finally {
       conn.close()
+    }
+  })
+
+  it('preserves Antigravity and CodeBuddy router flags on transient readHelp timeout and updates live via _kettu/router_capabilities over ACP v2 (#7855)', async () => {
+    let agyClient: {
+      notify: (method: `_${string}`, params?: unknown) => Promise<void>
+    } | null = null
+    const forkMetas: Array<Record<string, unknown> | undefined> = []
+    const ignored: string[] = []
+    let forkSeq = 0
+
+    const agyApp = v2Agent({ name: 'agy-v2-pending' })
+      .onRequest(v2Methods.agent.initialize, (ctx) => {
+        agyClient = ctx.client
+        return {
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version: '1.6.1' },
+          capabilities: { session: { fork: {} } },
+          _meta: {
+            'sh.kettu/session-flag-pending': '--dangerously-skip-permissions',
+            'sh.kettu/session-args-pending': ['--app-data-dir'],
+          },
+        }
+      })
+      .onRequest(v2Methods.agent.session.fork, (ctx) => {
+        forkMetas.push(ctx.params._meta as Record<string, unknown> | undefined)
+        return { sessionId: `agy-v2-f-${++forkSeq}`, configOptions: [] }
+      })
+
+    const agyConn = AcpV2Connection.connect(inProcessTransport(agyApp), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      traffic: () => {},
+      account: () => {},
+      ignored: (_id, detail) => ignored.push(detail),
+      log: () => {},
+      agyAppDataDir: async (id) => (id === 'ide-v2' ? 'antigravity' : 'antigravity-cli'),
+    })
+    try {
+      await agyConn.initialize('0.1.85')
+      expect(agyConn.offersFullAccess?.()).toBe(true)
+
+      await agyConn.forkSession('ide-v2', '/repo', { fullAccess: true })
+      expect(forkMetas[0]).toEqual({
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+        'sh.kettu/session-flag': true,
+      })
+
+      await agyClient!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': null,
+        'sh.kettu/session-args': [],
+      })
+      await vi.waitFor(() => {
+        expect(agyConn.offersFullAccess?.()).toBe(false)
+      })
+      expect(ignored).toEqual([])
+
+      await agyConn.forkSession('ide-v2', '/repo', { fullAccess: true })
+      expect(forkMetas[1]).toBeUndefined()
+    } finally {
+      agyConn.close()
+    }
+
+    let cbClient: {
+      notify: (method: `_${string}`, params?: unknown) => Promise<void>
+    } | null = null
+    const cbApp = v2Agent({ name: 'codebuddy-v2-pending' }).onRequest(
+      v2Methods.agent.initialize,
+      (ctx) => {
+        cbClient = ctx.client
+        return {
+          protocolVersion: 2,
+          info: { name: 'CodeBuddy', version: '2.191.1' },
+          capabilities: { session: {} },
+          _meta: { 'sh.kettu/session-flag-pending': '--no-session-persistence' },
+        }
+      },
+    )
+    const cbConn = AcpV2Connection.connect(inProcessTransport(cbApp), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await cbConn.initialize('0.1.85')
+      expect(cbConn.unpromptedSessions).toBe(true)
+
+      await cbClient!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': null,
+        'sh.kettu/session-args': [],
+      })
+      await vi.waitFor(() => {
+        expect(cbConn.unpromptedSessions).toBe(false)
+      })
+    } finally {
+      cbConn.close()
     }
   })
 
@@ -2940,5 +3547,675 @@ describe('DualAcpConnection protocol negotiation', () => {
         conn.close()
       }
     }
+  })
+
+  it('enforces acpModel and GEMINI_MODEL across new, load, resume, fork, hidden tasks, and missing model options (#7540)', async () => {
+    const WANTED = 'kettu-1a2b3c/model-v1'
+    const GEMINI_WANTED = 'gemini-3.5-flash'
+    const v2ModelOption = (current: string, extra?: { value: string; name: string }) => ({
+      configId: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select' as const,
+      currentValue: current,
+      options: [
+        { value: 'auto', name: 'Auto' },
+        { value: WANTED, name: 'model-v1' },
+        ...(extra ? [extra] : []),
+      ],
+    })
+    const v2EffortOption = () => ({
+      configId: 'thought_level',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select' as const,
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+      ],
+    })
+
+    const connectV2 = (opts: {
+      agentId: 'qoder' | 'gemini'
+      initialConfig?: ReturnType<typeof v2ModelOption>[] | ReturnType<typeof v2EffortOption>[]
+      switchTo: (sessionId: string, value: string) => string | null
+    }) => {
+      const setCalls: { sessionId: string; configId: string; value: string }[] = []
+      const initial = opts.initialConfig ?? [
+        v2ModelOption('auto', { value: GEMINI_WANTED, name: 'Gemini 3.5 Flash' }),
+      ]
+      const app = v2Agent({ name: `provider-v2-${opts.agentId}` })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'Harness', version: '2.0.0' },
+          capabilities: { session: { resume: {}, fork: {} } },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'v2-new',
+          configOptions: initial,
+        }))
+        .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+          if (ctx.params.replayFrom) {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'replay_complete' as const },
+            })
+          }
+          return { configOptions: initial }
+        })
+        .onRequest(v2Methods.agent.session.fork, () => ({
+          sessionId: 'v2-fork',
+          configOptions: initial,
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+          const val = String(ctx.params.value)
+          setCalls.push({
+            sessionId: ctx.params.sessionId,
+            configId: ctx.params.configId,
+            value: val,
+          })
+          const next = opts.switchTo(ctx.params.sessionId, val)
+          if (next === null) throw new V2RequestError(-32602, 'Invalid or unavailable model')
+          return {
+            configOptions: [
+              v2ModelOption(next, { value: GEMINI_WANTED, name: 'Gemini 3.5 Flash' }),
+            ],
+          }
+        })
+      const { hooks, logs } = makeHooks({ agentId: opts.agentId, name: opts.agentId })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      return { conn, setCalls, logs }
+    }
+
+    // 1. Required acpModel switches cleanly on newSession, loadSession, resumeSession, forkSession, and hidden tasks.
+    {
+      const { conn, setCalls } = connectV2({
+        agentId: 'qoder',
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await conn.initialize('0.1.85')
+        const launch = { providerLaunch: { env: {}, acpModel: WANTED } }
+
+        const opened = await conn.newSession('/work', launch)
+        expect(opened.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const loaded = await conn.loadSession('v2-load', '/work', launch)
+        expect(loaded.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const resumed = await conn.resumeSession('v2-resume', '/work', launch)
+        expect(resumed.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const forked = await conn.forkSession('v2-new', '/work', launch)
+        expect(forked.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const hiddenTitle = await conn.newSession('/work', { ...launch, hidden: 'titles' })
+        expect(hiddenTitle.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        const hiddenFork = await conn.forkSession('v2-new', '/work', { ...launch, hidden: 'side' })
+        expect(hiddenFork.config.find((o) => o.id === 'model')?.value).toBe(WANTED)
+
+        expect(setCalls).toEqual([
+          { sessionId: 'v2-new', configId: 'model', value: WANTED },
+          { sessionId: 'v2-load', configId: 'model', value: WANTED },
+          { sessionId: 'v2-resume', configId: 'model', value: WANTED },
+          { sessionId: 'v2-fork', configId: 'model', value: WANTED },
+          { sessionId: 'v2-new', configId: 'model', value: WANTED },
+          { sessionId: 'v2-fork', configId: 'model', value: WANTED },
+        ])
+      } finally {
+        conn.close()
+      }
+    }
+
+    // 2. Fails closed when harness rejects the model or reports another model after setConfigOption.
+    {
+      const refusing = connectV2({ agentId: 'qoder', switchTo: () => null })
+      try {
+        await refusing.conn.initialize('0.1.85')
+        await expect(
+          refusing.conn.newSession('/work', { providerLaunch: { env: {}, acpModel: WANTED } }),
+        ).rejects.toThrow(/did not take the model kettu-1a2b3c\/model-v1/)
+        await expect(
+          refusing.conn.newSession('/work', {
+            hidden: 'titles',
+            providerLaunch: { env: {}, acpModel: WANTED },
+          }),
+        ).rejects.toThrow(/did not take the model/)
+      } finally {
+        refusing.conn.close()
+      }
+
+      const silentFallback = connectV2({ agentId: 'qoder', switchTo: () => 'auto' })
+      try {
+        await silentFallback.conn.initialize('0.1.85')
+        await expect(
+          silentFallback.conn.resumeSession('v2-s1', '/work', {
+            providerLaunch: { env: {}, acpModel: WANTED },
+          }),
+        ).rejects.toThrow(/did not take the model/)
+      } finally {
+        silentFallback.conn.close()
+      }
+    }
+
+    // 3. Fails closed when required acpModel is set but the harness returns no selectable model option.
+    {
+      const missingModel = connectV2({
+        agentId: 'qoder',
+        initialConfig: [v2EffortOption()],
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await missingModel.conn.initialize('0.1.85')
+        const launch = { providerLaunch: { env: {}, acpModel: WANTED } }
+        await expect(missingModel.conn.newSession('/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+        await expect(
+          missingModel.conn.newSession('/work', { ...launch, hidden: 'titles' }),
+        ).rejects.toThrow(/did not take the model/)
+        await expect(missingModel.conn.loadSession('v2-s1', '/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+        await expect(missingModel.conn.resumeSession('v2-s1', '/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+        await expect(missingModel.conn.forkSession('v2-s1', '/work', launch)).rejects.toThrow(
+          /did not take the model/,
+        )
+
+        // Hidden probes without providerLaunch still succeed with no model option.
+        const probe = await missingModel.conn.newSession('/work', { hidden: 'options' })
+        expect(probe.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      } finally {
+        missingModel.conn.close()
+      }
+    }
+
+    // 4. GEMINI_MODEL aligns Gemini CLI across open/load/resume/fork/hidden tasks, degrades softly on error/missing option, and does not apply to non-Gemini agents.
+    {
+      const gemini = connectV2({
+        agentId: 'gemini',
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await gemini.conn.initialize('0.1.85')
+        const launch = { providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } } }
+        expect((await gemini.conn.newSession('/work', launch)).config[0]?.value).toBe(GEMINI_WANTED)
+        expect((await gemini.conn.loadSession('g-load', '/work', launch)).config[0]?.value).toBe(
+          GEMINI_WANTED,
+        )
+        expect(
+          (await gemini.conn.resumeSession('g-resume', '/work', launch)).config[0]?.value,
+        ).toBe(GEMINI_WANTED)
+        expect((await gemini.conn.forkSession('v2-new', '/work', launch)).config[0]?.value).toBe(
+          GEMINI_WANTED,
+        )
+        expect(
+          (await gemini.conn.newSession('/work', { ...launch, hidden: 'titles' })).config[0]?.value,
+        ).toBe(GEMINI_WANTED)
+      } finally {
+        gemini.conn.close()
+      }
+
+      const geminiSoftError = connectV2({ agentId: 'gemini', switchTo: () => null })
+      try {
+        await geminiSoftError.conn.initialize('0.1.85')
+        const opened = await geminiSoftError.conn.newSession('/work', {
+          providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } },
+        })
+        expect(opened.config[0]?.value).toBe('auto')
+        expect(geminiSoftError.logs.some((entry) => entry.level === 'warn')).toBe(true)
+      } finally {
+        geminiSoftError.conn.close()
+      }
+
+      const geminiMissingModel = connectV2({
+        agentId: 'gemini',
+        initialConfig: [v2EffortOption()],
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await geminiMissingModel.conn.initialize('0.1.85')
+        const opened = await geminiMissingModel.conn.newSession('/work', {
+          providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } },
+        })
+        expect(opened.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+      } finally {
+        geminiMissingModel.conn.close()
+      }
+
+      const nonGemini = connectV2({ agentId: 'qoder', switchTo: (_id, value) => value })
+      try {
+        await nonGemini.conn.initialize('0.1.85')
+        const opened = await nonGemini.conn.newSession('/work', {
+          providerLaunch: { env: { GEMINI_MODEL: GEMINI_WANTED } },
+        })
+        expect(nonGemini.setCalls).toEqual([])
+        expect(opened.config[0]?.value).toBe('auto')
+      } finally {
+        nonGemini.conn.close()
+      }
+
+      // Already on wanted model: does not issue a redundant setConfigOption call.
+      const alreadyAligned = connectV2({
+        agentId: 'qoder',
+        initialConfig: [v2ModelOption(WANTED)],
+        switchTo: () => null,
+      })
+      try {
+        await alreadyAligned.conn.initialize('0.1.85')
+        const opened = await alreadyAligned.conn.newSession('/work', {
+          providerLaunch: { env: {}, acpModel: WANTED },
+        })
+        expect(alreadyAligned.setCalls).toEqual([])
+        expect(opened.config[0]?.value).toBe(WANTED)
+      } finally {
+        alreadyAligned.conn.close()
+      }
+
+      // 5. Driver-owned provider launches (such as Cline SDK) fail closed on ACP v2 too.
+      const clineBlocked = connectV2({
+        agentId: 'qoder',
+        switchTo: (_id, value) => value,
+      })
+      try {
+        await clineBlocked.conn.initialize('0.1.85')
+        const clineLaunch = {
+          providerLaunch: {
+            env: {},
+            clineProvider: {
+              providerId: 'openai-compatible' as const,
+              name: 'Custom',
+              baseUrl: 'https://api.example.com/v1',
+              apiKey: 'sk-test',
+              headers: {},
+              model: WANTED,
+              models: [{ id: WANTED, name: 'model-v1', reasoning: false, images: false }],
+            },
+          },
+        }
+        await expect(clineBlocked.conn.newSession('/work', clineLaunch)).rejects.toThrow()
+        await expect(clineBlocked.conn.loadSession('v2-s1', '/work', clineLaunch)).rejects.toThrow()
+        await expect(
+          clineBlocked.conn.resumeSession('v2-s1', '/work', clineLaunch),
+        ).rejects.toThrow()
+        await expect(clineBlocked.conn.forkSession('v2-s1', '/work', clineLaunch)).rejects.toThrow()
+      } finally {
+        clineBlocked.conn.close()
+      }
+    }
+  })
+
+  it('tags agy type=command skills via disk scan across setup backfill, updates, subagents, hidden probes, and hooks.env.HOME (#7865)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-v2-skills-'))
+    try {
+      const cwd = path.join(root, 'repo')
+      const home = path.join(root, 'home')
+      await mkdir(path.join(cwd, '.gemini', 'config', 'skills', 'agy-local'), { recursive: true })
+      await writeFile(
+        path.join(cwd, '.gemini', 'config', 'skills', 'agy-local', 'SKILL.md'),
+        '---\nname: agy-local\ndescription: Agy workspace config skill\n---\nBody',
+      )
+      await mkdir(path.join(cwd, '.agent', 'skills', 'agy-agent-dir'), { recursive: true })
+      await writeFile(
+        path.join(cwd, '.agent', 'skills', 'agy-agent-dir', 'SKILL.md'),
+        '---\nname: agy-agent-dir\ndescription: Agy workspace .agent skill\n---\nBody',
+      )
+      await mkdir(path.join(home, '.gemini', 'config', 'skills', 'agy-global'), { recursive: true })
+      await writeFile(
+        path.join(home, '.gemini', 'config', 'skills', 'agy-global', 'SKILL.md'),
+        '---\nname: agy-global\ndescription: Agy user config skill\n---\nBody',
+      )
+
+      let clientCtx: { notify: (method: string, params: unknown) => Promise<void> } | null = null
+      let newCount = 0
+      const app = v2Agent({ name: 'antigravity' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'antigravity', version: '2.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, (ctx) => {
+          clientCtx = ctx.client
+          return {
+            sessionId: `s-antigravity-${++newCount}`,
+            availableCommands: [
+              { name: 'agy-local', description: 'local', type: 'command' },
+              { name: 'agy-agent-dir', description: 'agent dir', type: 'command' },
+              { name: 'agy-global', description: 'global', type: 'command' },
+              { name: 'plan', description: 'builtin cmd', type: 'command' },
+            ],
+          }
+        })
+        .onRequest(v2Methods.agent.session.resume, (ctx) => {
+          clientCtx = ctx.client
+          if (ctx.params.sessionId === 's-empty-antigravity') return {}
+          return {
+            availableCommands: [
+              { name: 'agy-global', description: 'global', type: 'command' },
+              { name: 'compact', description: 'builtin cmd', type: 'command' },
+            ],
+          }
+        })
+        .onRequest(v2Methods.agent.session.fork, (ctx) => {
+          clientCtx = ctx.client
+          return {
+            sessionId: 's-antigravity-fork',
+            availableCommands: [
+              { name: 'agy-global', description: 'global', type: 'command' },
+              { name: 'plan', description: 'builtin cmd', type: 'command' },
+            ],
+          }
+        })
+
+      const { hooks } = makeHooks({ agentId: 'antigravity', env: { HOME: home } })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('2.0.0')
+        const { sessionId } = await conn.newSession(cwd)
+        const { target, context } = makeTarget()
+        conn.register(sessionId, target)
+
+        await vi.waitFor(() => {
+          const actual = Object.fromEntries(
+            context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          )
+          expect(actual).toEqual({
+            'agy-local': 'skill',
+            'agy-agent-dir': 'skill',
+            'agy-global': 'skill',
+            plan: undefined,
+          })
+        })
+
+        await clientCtx!.notify(v2Methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'agy-global', description: 'global', type: 'command' },
+              { name: 'compact', description: 'builtin cmd', type: 'command' },
+            ],
+          },
+        })
+        await vi.waitFor(() => {
+          const actual = Object.fromEntries(
+            context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          )
+          expect(actual).toEqual({ 'agy-global': 'skill', compact: undefined })
+        })
+
+        // Registered subagents inherit their parent session's cwd for skill tagging.
+        await clientCtx!.notify(v2Methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'subagent_update',
+            sessionId: 's-child',
+          },
+        })
+        const childTarget = makeTarget()
+        conn.register('s-child', childTarget.target)
+        await clientCtx!.notify(v2Methods.client.session.update, {
+          sessionId: 's-child',
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'agy-local', description: 'local', type: 'command' },
+              { name: 'plan', description: 'cmd', type: 'command' },
+            ],
+          },
+        })
+        await vi.waitFor(() => {
+          const actual = Object.fromEntries(
+            childTarget.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          )
+          expect(actual).toEqual({ 'agy-local': 'skill', plan: undefined })
+        })
+
+        // Hidden probe and fork sessions also tag discovered skills.
+        const hiddenProbe = await conn.newSession(cwd, { hidden: 'options' })
+        const hiddenTarget = makeTarget()
+        conn.register(hiddenProbe.sessionId, hiddenTarget.target)
+        expect(
+          Object.fromEntries(
+            hiddenTarget.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          ),
+        ).toEqual({
+          'agy-local': 'skill',
+          'agy-agent-dir': 'skill',
+          'agy-global': 'skill',
+          plan: undefined,
+        })
+
+        const forked = await conn.forkSession(sessionId, cwd)
+        const forkTarget = makeTarget()
+        conn.register(forked.sessionId, forkTarget.target)
+        expect(
+          Object.fromEntries(
+            forkTarget.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          ),
+        ).toEqual({ 'agy-global': 'skill', plan: undefined })
+
+        const emptyId = 's-empty-antigravity'
+        const emptyTarget = makeTarget()
+        await conn.resumeSession(emptyId, cwd)
+        conn.register(emptyId, emptyTarget.target)
+        expect(emptyTarget.context().thread.session.commands).toEqual([])
+      } finally {
+        conn.close()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('re-tags mid-resume v2 commands once when resumeSession hits an existing disk cache (#7865)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-v2-skills-cache-'))
+    try {
+      const cwd = path.join(root, 'repo')
+      const home = path.join(root, 'home')
+      await mkdir(path.join(cwd, '.gemini', 'config', 'skills', 'cached-skill'), {
+        recursive: true,
+      })
+      await writeFile(
+        path.join(cwd, '.gemini', 'config', 'skills', 'cached-skill', 'SKILL.md'),
+        '---\nname: cached-skill\ndescription: Cached agy skill\n---\nBody',
+      )
+
+      const app = v2Agent({ name: 'antigravity' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'antigravity', version: '2.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 's-warm',
+          availableCommands: [{ name: 'cached-skill', description: 'skill', type: 'command' }],
+        }))
+        .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+          await ctx.client.notify(v2Methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: [
+                { name: 'cached-skill', description: 'skill', type: 'command' },
+                { name: 'plan', description: 'cmd', type: 'command' },
+              ],
+            },
+          })
+          return {
+            availableCommands: [
+              { name: 'cached-skill', description: 'skill', type: 'command' },
+              { name: 'plan', description: 'cmd', type: 'command' },
+            ],
+          }
+        })
+
+      const { hooks } = makeHooks({ agentId: 'antigravity', env: { HOME: home } })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('2.0.0')
+        const warm = await conn.newSession(cwd)
+        const warmTarget = makeTarget()
+        conn.register(warm.sessionId, warmTarget.target)
+        await vi.waitFor(() => {
+          expect(warmTarget.context().thread.session.commands).toEqual([
+            { name: 'cached-skill', description: 'skill', kind: 'skill' },
+          ])
+        })
+
+        const secondTarget = makeTarget()
+        const appliedSnapshots: unknown[] = []
+        const wrappedTarget: SessionTarget = {
+          ...secondTarget.target,
+          apply: (output) => {
+            for (const patch of output.patches) {
+              if (patch.op === 'session.update' && patch.changes.commands) {
+                appliedSnapshots.push(patch.changes.commands)
+              }
+            }
+            secondTarget.target.apply(output)
+          },
+        }
+        conn.register('s-2', wrappedTarget)
+        await conn.resumeSession('s-2', cwd)
+        expect(appliedSnapshots).toEqual([
+          [
+            { name: 'cached-skill', description: 'skill' },
+            { name: 'plan', description: 'cmd' },
+          ],
+          [
+            { name: 'cached-skill', description: 'skill', kind: 'skill' },
+            { name: 'plan', description: 'cmd' },
+          ],
+        ])
+        expect(secondTarget.context().thread.session.commands).toEqual([
+          { name: 'cached-skill', description: 'skill', kind: 'skill' },
+          { name: 'plan', description: 'cmd' },
+        ])
+      } finally {
+        conn.close()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('strips leaked Antigravity <SYSTEM_MESSAGE> blocks in ACP v2 streaming, whole messages, and replay only for Antigravity (#7856)', async () => {
+    const leaked = [
+      'user',
+      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
+      '',
+      '<SYSTEM_MESSAGE>',
+      '[Message] timestamp=2026-12-07T13:37:52Z sender=s-v2/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task finished',
+      '</SYSTEM_MESSAGE>',
+    ].join('\n')
+    const fencedExample = ['```text', leaked, '```'].join('\n')
+
+    async function runWithAgent(agentId: 'antigravity' | 'gemini') {
+      let promptCalls = 0
+      const app = v2Agent({ name: 'ACP v2 Test Agent' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'ACP v2 Test Agent', version: '2.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 's-v2-sys' }))
+        .onRequest(v2Methods.agent.session.resume, async (ctx) => {
+          if (ctx.params.replayFrom) {
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: {
+                sessionUpdate: 'agent_message',
+                messageId: 'm-replay',
+                content: [{ type: 'text', text: `Replayed text.\n${leaked}` }],
+              },
+            })
+            await ctx.client.notify(v2Methods.client.session.update, {
+              sessionId: ctx.params.sessionId,
+              update: { sessionUpdate: 'replay_complete' },
+            })
+          }
+          return {}
+        })
+        .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+          promptCalls += 1
+          const call = promptCalls
+          setTimeout(() => {
+            void (async () => {
+              if (call === 1) {
+                const payload = `Done:\n${fencedExample}\n${leaked}`
+                for (let i = 0; i < payload.length; i += 9) {
+                  await ctx.client.notify(v2Methods.client.session.update, {
+                    sessionId: ctx.params.sessionId,
+                    update: {
+                      sessionUpdate: 'agent_message_chunk',
+                      messageId: 'm-1',
+                      content: { type: 'text', text: payload.slice(i, i + 9) },
+                    },
+                  })
+                }
+              } else {
+                await ctx.client.notify(v2Methods.client.session.update, {
+                  sessionId: ctx.params.sessionId,
+                  update: {
+                    sessionUpdate: 'agent_message',
+                    messageId: 'm-2',
+                    content: [{ type: 'text', text: `Whole message.\n${leaked}` }],
+                  },
+                })
+              }
+              await ctx.client.notify(v2Methods.client.session.update, {
+                sessionId: ctx.params.sessionId,
+                update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+              })
+            })()
+          }, 0)
+          return { messageId: `u-${call}` }
+        })
+
+      const state = makeTarget()
+      const { hooks } = makeHooks({ agentId })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('2.0.0')
+        const { sessionId } = await conn.newSession('/repo')
+        conn.register(sessionId, state.target)
+        await conn.prompt(sessionId, [{ type: 'text', text: 'turn 1' }])
+        await conn.prompt(sessionId, [{ type: 'text', text: 'turn 2' }])
+
+        const replayState = makeTarget()
+        const replayTarget: SessionTarget = {
+          ...replayState.target,
+          context: () => ({ ...replayState.target.context(), replaying: true }),
+        }
+        conn.register('s-v2-replay', replayTarget)
+        await conn.loadSession('s-v2-replay', '/repo')
+
+        const markdowns = (t: ReturnType<typeof makeTarget>) =>
+          t
+            .entries()
+            .filter((e): e is Extract<typeof e, { kind: 'agent' }> => e.kind === 'agent')
+            .map((e) => e.markdown)
+
+        return { live: markdowns(state), replay: markdowns(replayState) }
+      } finally {
+        conn.close()
+      }
+    }
+
+    const agyResult = await runWithAgent('antigravity')
+    expect(agyResult.live).toEqual([`Done:\n${fencedExample}`, 'Whole message.'])
+    expect(agyResult.replay).toEqual(['Replayed text.'])
+
+    const geminiResult = await runWithAgent('gemini')
+    expect(geminiResult.live).toEqual([
+      `Done:\n${fencedExample}\n${leaked}`,
+      `Whole message.\n${leaked}`,
+    ])
+    expect(geminiResult.replay).toEqual([`Replayed text.\n${leaked}`])
   })
 })

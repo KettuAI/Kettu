@@ -177,7 +177,9 @@ import {
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
+import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
+import { draftModelMentions } from './composer/model-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
@@ -1307,7 +1309,10 @@ function DraftComposer({
       }
       const preparedId = prepared?.summary?.id ?? null
       const rawText = editor.current?.text() ?? box.source.text
-      const withBrowser = formatBrowserAnnotationsPrompt(rawText, browserAnnotations)
+      const withModels = serializeModelMentionsPrompt(rawText, draftModelMentions(draftKey), {
+        includeMode: true,
+      })
+      const withBrowser = formatBrowserAnnotationsPrompt(withModels, browserAnnotations)
       const baseText = formatAttachedArtifactsPrompt(withBrowser, artifacts)
       const text = aiGenerateMode
         ? [
@@ -1882,6 +1887,7 @@ function DraftComposer({
               }
               label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
               size={COMPOSER_EDITOR_SIZE}
+              canAssignModel={!parent && !workflowMode}
               onKeyDown={stableKeyDown}
             />
           }

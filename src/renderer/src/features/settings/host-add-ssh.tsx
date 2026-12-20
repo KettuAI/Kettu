@@ -14,7 +14,13 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { SshAddFailure, SshConfigHost, SshConfigHosts, SshStep } from '@shared/remote/hosts'
+import type {
+  SshAddFailure,
+  SshConfigHost,
+  SshConfigHosts,
+  SshStep,
+  WslAddFailure,
+} from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -614,7 +620,11 @@ function SshFailure({
         components={{ code: <code className="k-code" /> }}
       />
     )
-  } else text = t(`hosts.add.${reason as Exclude<AddHostFailure, SshAddFailure | 'unavailable'>}`)
+  } else {
+    text = t(
+      `hosts.add.${reason as Exclude<AddHostFailure, SshAddFailure | WslAddFailure | 'unavailable'>}`,
+    )
+  }
   const output = detail && WITH_OUTPUT.has(reason) ? detail : null
   const pre = output && (
     <pre data-selectable="" aria-label={t('hosts.add.ssh.output')} className="kettu-sd__output">

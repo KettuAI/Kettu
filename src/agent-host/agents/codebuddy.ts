@@ -4,7 +4,6 @@ import { CONFIG_VARIABLES } from '@shared/settings'
 export const CODEBUDDY: AgentDefinition = {
   id: 'codebuddy',
   protocol: 'acp-providers',
-  limitsReason: 'harness-does-not-offer',
   reportsAccount: true,
   readsContext: true,
   name: 'Codebuddy Code',

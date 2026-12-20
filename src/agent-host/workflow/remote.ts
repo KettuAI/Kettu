@@ -90,25 +90,36 @@ function looksLikeAbsolutePath(value: string): boolean {
 }
 
 /**
- * 解析远端主机上的目标项目路径：
- * 1. 若步骤或 Pin 显式指定了 project：先精确匹配路径或项目名，否则若是绝对路径则直接透传。
- * 2. 若省略 project：优先按本机任务目录名匹配远端同名项目，未匹配则返回 null（远端默认工作目录）。
+ * Resolves the target project path on a remote host:
+ * 1. Explicit `projectSpec`: match an exact path or case-insensitive project name/basename, or
+ *    pass through an absolute path. Never fall back to `localProjectPath` or `null` when unmatched;
+ *    return a `project_unknown` block so the step pauses instead of running in the wrong repository.
+ * 2. Omitted `projectSpec`: match a remote project with the same basename as `localProjectPath`,
+ *    or return `null` to use the remote host's default working directory.
  */
 export function resolveRemoteProject(
   target: HostBridgeTarget,
   projectSpec: string | null,
   localProjectPath: string,
-): string | null {
-  if (projectSpec) {
-    const exactPath = target.projects.find((p) => p.path === projectSpec)
-    if (exactPath) return exactPath.path
-    const norm = projectSpec.trim().toLowerCase()
+): { projectPath: string | null } | { blocked: BlockedReason } {
+  const explicitProject = projectSpec?.trim() ?? ''
+  if (explicitProject) {
+    const exactPath = target.projects.find((p) => p.path === explicitProject)
+    if (exactPath) return { projectPath: exactPath.path }
+    const norm = explicitProject.toLowerCase()
     const byName = target.projects.find(
       (p) =>
         p.name.trim().toLowerCase() === norm || basenameOf(p.path).trim().toLowerCase() === norm,
     )
-    if (byName) return byName.path
-    if (looksLikeAbsolutePath(projectSpec)) return projectSpec
+    if (byName) return { projectPath: byName.path }
+    if (looksLikeAbsolutePath(explicitProject)) return { projectPath: explicitProject }
+    return {
+      blocked: {
+        kind: 'project_unknown',
+        host: target.name,
+        project: explicitProject,
+      },
+    }
   }
   const localBase = path.basename(localProjectPath).trim().toLowerCase()
   if (localBase) {
@@ -117,9 +128,9 @@ export function resolveRemoteProject(
         p.name.trim().toLowerCase() === localBase ||
         basenameOf(p.path).trim().toLowerCase() === localBase,
     )
-    if (matched) return matched.path
+    if (matched) return { projectPath: matched.path }
   }
-  return null
+  return { projectPath: null }
 }
 
 /**

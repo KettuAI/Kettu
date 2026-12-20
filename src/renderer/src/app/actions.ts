@@ -6,12 +6,14 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   failedAfterTurnEnd,
   retryableTurn,
   stripLegacyBotContext,
   type AgentId,
+  type QueuedPrompt,
   type SessionProviderView,
   type UserContent,
 } from '@shared/thread'
@@ -34,6 +36,7 @@ import {
 import {
   draftArtifactAttachments,
   formatAttachedArtifactsPrompt,
+  hydrateDraftArtifactAttachments,
   restoreDraftArtifactAttachments,
   setDraftArtifactAttachments,
   splitAttachedArtifactsPrompt,
@@ -42,6 +45,7 @@ import {
 import {
   draftBrowserAnnotations,
   formatBrowserAnnotationsPrompt,
+  hydrateDraftBrowserAnnotations,
   restoreDraftBrowserAnnotations,
   setDraftBrowserAnnotations,
   splitBrowserAnnotationsPrompt,
@@ -58,10 +62,16 @@ import {
   setDraftQuotes,
 } from '@renderer/features/session/composer/draft-quotes'
 import {
+  draftModelMentions,
+  restoreDraftModelMentions,
+  setDraftModelMentions,
+} from '@renderer/features/session/composer/model-mentions'
+import {
   draftMentions,
   restoreDraftMentions,
   setDraftMentions,
 } from '@renderer/features/session/composer/plugin-mentions'
+import { setDraftSessionMentions } from '@renderer/features/session/composer/session-mentions'
 import {
   attachmentContent,
   contentAttachments,
@@ -84,6 +94,7 @@ import {
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import {
   commitDraftBrowserTransfer,
   hasDraftBrowser,
@@ -111,6 +122,8 @@ import {
 import {
   activeProjects,
   findProjectForSession,
+  isFolderMissing,
+  projectFolders,
   projectOwnsPath,
   useProjectsStore,
 } from '@renderer/stores/projects'
@@ -125,6 +138,7 @@ import {
   isScratchFolder,
   listedSubSessions,
   sessionArchived,
+  sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
@@ -145,15 +159,20 @@ import {
 import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
 import {
   addPendingSession,
+  clonePendingWorktree,
   failPendingSession,
   paneOfPending,
   pendingForPane,
   removePendingSession,
   usePendingSession,
   type PendingSession,
+  type PendingSessionWorktree,
   type SubmittedNewSessionDraft,
 } from '@renderer/stores/pending-sessions'
 import { focusSession, forgetSession } from '@renderer/stores/threads'
+import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
+import { clearReplyCommentsSession } from '@renderer/stores/reply-comments'
+import { clearSideChatSession } from '@renderer/stores/side-chat'
 import {
   chooseNewSessionHost,
   clearFloatingBoardAutoHidden,
@@ -180,7 +199,12 @@ import {
   writeSlug,
 } from '@renderer/stores/worktree-choice'
 
-export { usePendingSession, type PendingSession, type SubmittedNewSessionDraft }
+export {
+  usePendingSession,
+  type PendingSession,
+  type PendingSessionWorktree,
+  type SubmittedNewSessionDraft,
+}
 
 /** Asks for a folder and adds it as a project; null when cancelled. */
 export async function addProjectFromDialog(): Promise<string | null> {
@@ -294,6 +318,33 @@ function newSessionStart(
 const promptText = (content: readonly UserContent[]): string =>
   content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n\n')
 
+/**
+ * Strips legacy bot context and trailing serialized artifact / browser annotation reference blocks
+ * back into plain user text plus structured chip metadata for composer restoration.
+ */
+function splitRestorablePrompt(
+  raw: string,
+  hostId: string | null = null,
+): {
+  text: string
+  artifacts: AttachedArtifact[]
+  browserAnnotations: BrowserElementAnnotation[]
+} {
+  const cleaned = stripLegacyBotContext(raw)
+  const parsedArtifacts = splitAttachedArtifactsPrompt(cleaned)
+  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : cleaned
+  const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
+  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const artifacts = (parsedArtifacts?.artifacts ?? []).map((artifact) =>
+    hostId && !artifact.hostId ? { ...artifact, hostId } : artifact,
+  )
+  return {
+    text,
+    artifacts,
+    browserAnnotations: parsedBrowser?.annotations ?? [],
+  }
+}
+
 /** Resolves the draft key for the currently shown or remembered New session target. */
 export function resolveCurrentNewSessionDraft(
   state: {
@@ -330,10 +381,10 @@ function draftIsPrompt(
 ): boolean {
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const withBrowser = formatBrowserAnnotationsPrompt(
-    readDraft(draft),
-    draftBrowserAnnotations(draft),
-  )
+  const withModels = serializeModelMentionsPrompt(readDraft(draft), draftModelMentions(draft), {
+    includeMode: true,
+  })
+  const withBrowser = formatBrowserAnnotationsPrompt(withModels, draftBrowserAnnotations(draft))
   const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
@@ -375,7 +426,7 @@ export async function createSession(
   options: OptionValues | null = null,
   preparedId: string | null = null,
   paneId: string = newSessionAt() ?? '',
-  worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
+  worktree: PendingSessionWorktree | null = null,
   role: string | null = null,
   targetHostId: string | null = null,
   submittedDraft: SubmittedNewSessionDraft | null = null,
@@ -383,6 +434,7 @@ export async function createSession(
 ): Promise<void> {
   const hostId =
     projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
+  const requestedWorktree = clonePendingWorktree(worktree)
   const draftKey =
     submittedDraft?.draft ??
     newSessionDraftId({
@@ -402,6 +454,7 @@ export async function createSession(
     prompt,
     options,
     ...(provider !== undefined ? { provider } : {}),
+    worktree: requestedWorktree,
     ...(role ? { role } : {}),
     ...(submittedDraft ? { submittedDraft } : {}),
     startedAt,
@@ -410,7 +463,7 @@ export async function createSession(
   // 记录本次发起时的临时选项与 worktree slug 快照，防止并发新建下一个会话后被误清。
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
-  const submittedSlug = worktree ? useWorktreeChoice.getState().slug : null
+  const submittedSlug = requestedWorktree ? useWorktreeChoice.getState().slug : null
   // Clear a one-off composer workspace override on submit so the next new session returns to its
   // default policy; restore it below if session creation fails.
   const submittedManualWhere =
@@ -420,7 +473,7 @@ export async function createSession(
   }
   // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
   const effectivePreparedId = provider !== undefined ? null : preparedId
-  if (!worktree && !role && effectivePreparedId) {
+  if (!requestedWorktree && !role && effectivePreparedId) {
     claimPreparedForCreate(hostId, agentId, effectivePreparedId)
   }
   useViewStore.setState((s) => ({
@@ -436,6 +489,7 @@ export async function createSession(
   let heldArtifacts: readonly AttachedArtifact[] = []
   let heldMentions: readonly PluginMentionRef[] = []
   let heldQuotes: readonly DraftQuote[] = []
+  let heldModelMentions: readonly ModelMentionRef[] = []
   let heldBrowserAnnotations: readonly BrowserElementAnnotation[] = []
   let heldDelegateTarget: DelegateTarget | null = null
   if (prompt !== null && draftIsPrompt(prompt, draftKey, expectedDraftText)) {
@@ -444,12 +498,14 @@ export async function createSession(
     heldArtifacts = draftArtifactAttachments(draftKey)
     heldMentions = draftMentions(draftKey)
     heldQuotes = draftQuotes(draftKey)
+    heldModelMentions = draftModelMentions(draftKey)
     heldBrowserAnnotations = draftBrowserAnnotations(draftKey)
     heldDelegateTarget = draftDelegateTarget(draftKey)
     setDraftAttachments(draftKey, [])
     setDraftArtifactAttachments(draftKey, [])
     setDraftMentions(draftKey, [])
     setDraftQuotes(draftKey, [])
+    setDraftModelMentions(draftKey, [])
     setDraftBrowserAnnotations(draftKey, [])
     setDraftDelegateTarget(draftKey, null)
     clearDraft(draftKey)
@@ -465,7 +521,7 @@ export async function createSession(
       ...(provider !== undefined ? { provider } : {}),
       ...(prompt !== null ? { prompt, ...(language ? { language } : {}) } : {}),
       ...(effectivePreparedId ? { preparedId: effectivePreparedId } : {}),
-      ...(worktree ? { worktree } : {}),
+      ...(requestedWorktree ? { worktree: requestedWorktree } : {}),
       ...(role ? { role } : {}),
     }
     const summary = await (projectPath === null && !parentId && hostId !== null
@@ -474,7 +530,11 @@ export async function createSession(
     // 仅清理仍属于本次启动请求的预热会话与临时草稿选项，避免误伤并发新建会话的配置。
     sessionStarted(hostId, agentId, summary.id, effectivePreparedId)
     if (role && useRoleChoice.getState().ref === role) roleStarted()
-    if (worktree && submittedSlug !== null && useWorktreeChoice.getState().slug === submittedSlug) {
+    if (
+      requestedWorktree &&
+      submittedSlug !== null &&
+      useWorktreeChoice.getState().slug === submittedSlug
+    ) {
       writeSlug(null)
     }
     if (picksSnapshot) {
@@ -491,6 +551,7 @@ export async function createSession(
         heldText,
         heldMentions,
         heldQuotes,
+        heldModelMentions,
         heldArtifacts,
         heldBrowserAnnotations,
       })
@@ -546,6 +607,7 @@ export async function createSession(
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.
     if (prompt !== null && held) {
       restoreDraftQuotes(draftKey, heldQuotes)
+      restoreDraftModelMentions(draftKey, heldModelMentions)
       putBackDraft(draftKey, heldText, held)
       restoreDraftMentions(draftKey, heldMentions)
       if (heldArtifacts.length > 0) {
@@ -555,18 +617,15 @@ export async function createSession(
       restoreDraftDelegateTarget(draftKey, heldDelegateTarget)
       flushDraft(draftKey)
     } else if (prompt !== null && draftIsEmpty(draftKey)) {
-      const raw = expectedDraftText
-      const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
-      const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
-      const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-      writeDraft(draftKey, parsedBrowser ? parsedBrowser.text : afterArtifacts)
-      if (parsedArtifacts && parsedArtifacts.artifacts.length > 0) {
-        restoreDraftArtifactAttachments(draftKey, parsedArtifacts.artifacts)
+      const parsed = splitRestorablePrompt(expectedDraftText, hostId)
+      writeDraft(draftKey, parsed.text)
+      if (parsed.artifacts.length > 0) {
+        restoreDraftArtifactAttachments(draftKey, parsed.artifacts)
       }
-      if (parsedBrowser && parsedBrowser.annotations.length > 0) {
-        restoreDraftBrowserAnnotations(draftKey, parsedBrowser.annotations)
+      if (parsed.browserAnnotations.length > 0) {
+        restoreDraftBrowserAnnotations(draftKey, parsed.browserAnnotations)
       }
-      restoreAttachments(draftKey, prompt)
+      restoreAttachments(draftKey, prompt, hostId)
       flushDraft(draftKey)
       emitAppEvent({ kind: 'draft-written', draft: draftKey })
     }
@@ -590,12 +649,20 @@ export async function createSession(
   }
 }
 
+function resolveSessionHost(sessionId: string): string | null {
+  const direct = sessionHost(sessionId)
+  if (direct !== null) return direct
+  const summary = useSessionsStore.getState().byId[sessionId]
+  return summary ? hostOfSession(summary) : null
+}
+
 /**
  * Edit from a message: the host sets the turns from it aside and gives the message back, which goes
  * into the composer above what it held, after a blank line, with the caret at the end. What it
  * held is kept with the edit for Put back.
  */
 export async function editFromMessage(sessionId: string, entryId: string): Promise<void> {
+  const hostId = resolveSessionHost(sessionId)
   const held = draftAttachments(sessionId).filter((item) => item.status === 'ready')
   const withBrowser = formatBrowserAnnotationsPrompt(
     readDraft(sessionId),
@@ -607,21 +674,18 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
     ...attachmentContent(held),
   ]
   const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
-  const rawMessage = stripLegacyBotContext(promptText(content))
-  const parsedArtifacts = splitAttachedArtifactsPrompt(rawMessage)
-  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawMessage
-  const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const message = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const parsed = splitRestorablePrompt(promptText(content), hostId)
+  const message = parsed.text
   const written = readDraft(sessionId)
   writeDraft(sessionId, !message ? written : written.trim() ? `${message}\n\n${written}` : message)
-  if (parsedArtifacts && parsedArtifacts.artifacts.length > 0) {
-    restoreDraftArtifactAttachments(sessionId, parsedArtifacts.artifacts)
+  if (parsed.artifacts.length > 0) {
+    restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
   }
-  if (parsedBrowser && parsedBrowser.annotations.length > 0) {
-    restoreDraftBrowserAnnotations(sessionId, parsedBrowser.annotations)
+  if (parsed.browserAnnotations.length > 0) {
+    restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
   }
   const items = draftAttachments(sessionId)
-  restoreAttachments(sessionId, content)
+  restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
   const added = draftAttachments(sessionId).slice(items.length)
   setDraftAttachments(sessionId, [...added, ...items])
@@ -629,18 +693,55 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
 }
 
+/**
+ * Unqueues a pending message and restores its text, attachments, attached artifact chips, and
+ * browser element annotation chips into the session composer. Returns how many attachments did not
+ * fit under the composer limit.
+ */
+export async function editQueuedMessage(
+  sessionId: string,
+  item: Pick<QueuedPrompt, 'id' | 'content'>,
+  hostId: string | null = resolveSessionHost(sessionId),
+): Promise<number> {
+  await host('sessions.unqueue', { sessionId, itemId: item.id })
+  const overflow = restoreAttachments(sessionId, item.content, hostId)
+  const parsed = splitRestorablePrompt(promptText(item.content), hostId)
+  if (parsed.artifacts.length > 0) {
+    hydrateDraftArtifactAttachments(sessionId)
+    restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
+  }
+  if (parsed.browserAnnotations.length > 0) {
+    hydrateDraftBrowserAnnotations(sessionId)
+    restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
+  }
+  const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
+  const links = item.content.flatMap((c) =>
+    c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
+  )
+  const text = [body, ...links].filter(Boolean).join(' ')
+  if (text) {
+    const written = readDraft(sessionId).replace(/\s+$/, '')
+    writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
+  }
+  flushDraft(sessionId)
+  emitAppEvent(
+    text
+      ? { kind: 'draft-written', draft: sessionId, focus: true }
+      : { kind: 'focus-composer', sessionId },
+  )
+  return overflow
+}
+
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */
 export async function putBackRewound(sessionId: string): Promise<void> {
+  const hostId = resolveSessionHost(sessionId)
   const { draft } = await host('sessions.putBack', { sessionId })
-  const raw = stripLegacyBotContext(promptText(draft))
-  const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
-  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
-  const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  writeDraft(sessionId, parsedBrowser ? parsedBrowser.text : afterArtifacts)
-  setDraftArtifactAttachments(sessionId, parsedArtifacts ? parsedArtifacts.artifacts : [])
-  setDraftBrowserAnnotations(sessionId, parsedBrowser ? parsedBrowser.annotations : [])
+  const parsed = splitRestorablePrompt(promptText(draft), hostId)
+  writeDraft(sessionId, parsed.text)
+  setDraftArtifactAttachments(sessionId, parsed.artifacts)
+  setDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
   setDraftQuotes(sessionId, [])
-  resetAttachments(sessionId, draft)
+  resetAttachments(sessionId, draft, hostId)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
@@ -743,33 +844,33 @@ export async function takeReturnedMessages(
   sessionId?: string | null,
   hostId: string | null = null,
 ): Promise<void> {
+  const requestHostId = hostId ?? (sessionId ? resolveSessionHost(sessionId) : null)
   let messages: ReturnedMessage[]
   try {
     // New session's (null) are the host's that sent them back.
-    messages = await (sessionId
+    messages = await (sessionId && hostId === null
       ? host('sessions.takeReturned', { sessionId })
       : hostAt(hostId, 'sessions.takeReturned', sessionId === undefined ? {} : { sessionId }))
   } catch (error) {
     console.warn(`Could not take the returned messages: ${errorMessage(error)}`)
     return
   }
-  for (const { sessionId, content } of messages) {
-    const draft = sessionId ?? currentNewSessionDraft()
-    const raw = stripLegacyBotContext(promptText(content))
-    const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
-    const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
-    const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-    const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  for (const { sessionId: messageSessionId, content } of messages) {
+    const draft = messageSessionId ?? currentNewSessionDraft()
+    const messageHostId =
+      requestHostId ?? (messageSessionId ? resolveSessionHost(messageSessionId) : null)
+    const parsed = splitRestorablePrompt(promptText(content), messageHostId)
+    const text = parsed.text
     const written = readDraft(draft)
     const next = draftIsEmpty(draft) || !written ? text : text ? `${written}\n\n${text}` : written
     writeDraft(draft, next)
-    if (parsedArtifacts && parsedArtifacts.artifacts.length > 0) {
-      restoreDraftArtifactAttachments(draft, parsedArtifacts.artifacts)
+    if (parsed.artifacts.length > 0) {
+      restoreDraftArtifactAttachments(draft, parsed.artifacts)
     }
-    if (parsedBrowser && parsedBrowser.annotations.length > 0) {
-      restoreDraftBrowserAnnotations(draft, parsedBrowser.annotations)
+    if (parsed.browserAnnotations.length > 0) {
+      restoreDraftBrowserAnnotations(draft, parsed.browserAnnotations)
     }
-    restoreAttachments(draft, content)
+    restoreAttachments(draft, content, messageHostId)
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
   }
@@ -785,7 +886,7 @@ export function startNewSession(
   prompt: UserContent[],
   options: OptionValues | null,
   preparedId: string | null = null,
-  worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
+  worktree: PendingSessionWorktree | null = null,
   role: string | null = null,
   hostId: string | null = null,
   paneId?: string | null,
@@ -881,7 +982,7 @@ export function retryPendingSession(id?: string): void {
       pending.options,
       null,
       pending.paneId ?? undefined,
-      null,
+      pending.worktree ?? null,
       pending.role ?? null,
       pending.hostId ?? null,
       pending.submittedDraft ?? null,
@@ -924,8 +1025,7 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
   }
   settle(true)
   for (const id of archived) {
-    forgetSession(id)
-    clearFloatingBoardAutoHidden(id)
+    cleanupArchivedSession(id)
   }
   const { main, layout } = useViewStore.getState()
   // In a split every pane of an archived session closes; in the only pane, New session takes it.
@@ -1008,8 +1108,7 @@ export async function archiveMany(
   }
   if (archivedSet.size > 0) {
     for (const id of archivedSet) {
-      forgetSession(id)
-      clearFloatingBoardAutoHidden(id)
+      cleanupArchivedSession(id)
     }
     if (activeSingleId !== null && archivedSet.has(activeSingleId)) {
       leaveSession(leaveSummary)
@@ -1026,21 +1125,105 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
 }
 
 /**
- * Archives every completed/failed non-running sub-session under `parentId`, excluding `excludeIds`,
- * and cleans up local renderer caches and split panes for the archived sessions.
+ * Archives every completed/failed non-running sub-session under `parentId`, excluding `excludeIds`
+ * and any sub-session whose subtree has running or unverified terminals, and cleans up local
+ * renderer caches and split panes for the archived sessions.
  */
 export async function archiveCompletedSubsessions(
   parentId: string,
-  options: { includeFailed?: boolean; excludeIds?: readonly string[] } = {},
+  options: {
+    includeFailed?: boolean
+    excludeIds?: readonly string[]
+    candidateIds?: readonly string[]
+  } = {},
 ): Promise<{
   archived: Array<{ id: string; title: string }>
   skipped: Array<{ id: string; title: string; reason: string }>
+  skippedForTerminals: number
 }> {
+  const probeIds = options.candidateIds?.length
+    ? [...new Set([parentId, ...options.candidateIds])]
+    : [parentId]
+  const terminalStake = await terminalsAtStake(probeIds)
+  const baseExcluded = new Set(options.excludeIds ?? [])
+  const terminalBlocked = new Set<string>()
+  for (const terminal of terminalStake.terminals) {
+    const sid = terminal.sessionId ?? terminal.owner?.sessionId ?? null
+    if (sid && sid !== parentId) terminalBlocked.add(sid)
+  }
+  for (const id of terminalStake.unverifiedSessionIds) {
+    if (id !== parentId) terminalBlocked.add(id)
+  }
+  const parentUnverified = terminalStake.unverifiedSessionIds.includes(parentId)
+  const { byId } = useSessionsStore.getState()
+  const knownCandidates = (
+    options.candidateIds ??
+    descendantIds(parentId).filter((id) => {
+      const s = byId[id]
+      return (
+        s !== undefined &&
+        s.archivedAt === null &&
+        s.origin !== 'subagent' &&
+        s.origin !== 'bot_main'
+      )
+    })
+  ).filter((id) => id !== parentId && !baseExcluded.has(id))
+
+  const skippedEntries = (ids: readonly string[], reason: string) =>
+    ids.map((id) => ({
+      id,
+      title: byId[id] ? sessionTitle(byId[id]) : id,
+      reason,
+    }))
+
+  // If the parent's own project terminal list failed, fail closed because unknown sub-sessions on
+  // the host could also have running terminals in that project.
+  if (parentUnverified) {
+    return {
+      archived: [],
+      skipped: skippedEntries(knownCandidates, 'terminal state unverified'),
+      skippedForTerminals: Math.max(knownCandidates.length, 1),
+    }
+  }
+
+  const mergedExcludeIds = [...new Set([...baseExcluded, ...terminalBlocked])]
+  // Fail closed if combined exclusions exceed the host validator cap (50) rather than truncating.
+  if (mergedExcludeIds.length > 50) {
+    const blocked = knownCandidates.filter((id) =>
+      treeIds(id).some((member) => terminalBlocked.has(member)),
+    )
+    return {
+      archived: [],
+      skipped: skippedEntries(
+        blocked.length > 0 ? blocked : knownCandidates,
+        'has running or unverified terminal',
+      ),
+      skippedForTerminals: Math.max(blocked.length, terminalBlocked.size, 1),
+    }
+  }
+
+  const blockedCandidates = knownCandidates.filter((id) =>
+    treeIds(id).some((member) => terminalBlocked.has(member)),
+  )
+  if (
+    options.candidateIds !== undefined &&
+    knownCandidates.length > 0 &&
+    blockedCandidates.length === knownCandidates.length
+  ) {
+    return {
+      archived: [],
+      skipped: skippedEntries(blockedCandidates, 'has running or unverified terminal'),
+      skippedForTerminals: blockedCandidates.length,
+    }
+  }
+
   const targetHost = sessionHost(parentId)
   const result = await hostAt(targetHost, 'sessions.archiveCompletedSubsessions', {
     sessionId: parentId,
     ...(options.includeFailed === undefined ? {} : { includeFailed: options.includeFailed }),
-    ...(options.excludeIds === undefined ? {} : { excludeIds: [...options.excludeIds] }),
+    ...(mergedExcludeIds.length === 0 && options.excludeIds === undefined
+      ? {}
+      : { excludeIds: mergedExcludeIds }),
   })
   if (result.archived.length > 0) {
     const archivedIds = new Set(
@@ -1051,13 +1234,21 @@ export async function archiveCompletedSubsessions(
     )
     for (const item of result.archived) archivedIds.add(item.id)
     for (const id of archivedIds) {
-      forgetSession(id)
-      clearFloatingBoardAutoHidden(id)
+      cleanupArchivedSession(id)
       closeSessionInSplit(id)
     }
     scheduleArchivedStatsRefresh(targetHost)
   }
-  return result
+  const skippedForTerminals =
+    terminalBlocked.size === 0
+      ? 0
+      : result.skipped.filter(
+          (item) =>
+            item.reason === 'excluded' &&
+            !baseExcluded.has(item.id) &&
+            treeIds(item.id).some((member) => terminalBlocked.has(member)),
+        ).length
+  return { ...result, skippedForTerminals }
 }
 
 /**
@@ -1073,8 +1264,7 @@ export async function archiveProject(path: string): Promise<void> {
     .map((summary) => summary.id)
   await useProjectsStore.getState().archive(path)
   for (const id of ownIds) {
-    forgetSession(id)
-    clearFloatingBoardAutoHidden(id)
+    cleanupArchivedSession(id)
   }
   const ownSet = new Set(ownIds)
   const remaining = activeProjects(useProjectsStore.getState().projects)
@@ -1149,6 +1339,37 @@ export async function regenerateSessionTitle(sessionId: string): Promise<string 
   }
 }
 
+/** Releases ephemeral renderer caches held for a session that left active view on archive. */
+function cleanupArchivedSession(sessionId: string): void {
+  forgetSession(sessionId)
+  clearSideChatSession(sessionId)
+  clearFileReviewsSession(sessionId)
+  clearReplyCommentsSession(sessionId)
+  clearFloatingBoardAutoHidden(sessionId)
+}
+
+/** Releases all renderer caches, drafts, attachments, and split panes for a deleted/removed session. */
+function cleanupDeletedSession(sessionId: string): void {
+  forgetSession(sessionId)
+  clearSideChatSession(sessionId)
+  clearFileReviewsSession(sessionId)
+  clearFloatingBoardAutoHidden(sessionId)
+  setDraftArtifactAttachments(sessionId, [])
+  setDraftBrowserAnnotations(sessionId, [])
+  setDraftQuotes(sessionId, [])
+  setDraftMentions(sessionId, [])
+  setDraftSessionMentions(sessionId, [])
+  setDraftDelegateTarget(sessionId, null)
+  clearDraft(sessionId)
+  // Clear reply comments after `clearDraft` so any still-mounted selector reading `storedComments`
+  // sees an empty draft and cannot repopulate the module-level `stored` cache.
+  clearReplyCommentsSession(sessionId)
+  clearSessionCancelRestore(sessionId)
+  dropAttachments(sessionId)
+  removeStashedPromptsForDeletedSession(sessionId)
+  closeSessionInSplit(sessionId)
+}
+
 /**
  * Deletes the session and its descendants. Its row leaves at once, and its view with it through
  * `followShownSession`; the host deletes it behind, and a failure brings it back.
@@ -1170,32 +1391,14 @@ export async function deleteSession(
   settle(true)
   scheduleArchivedStatsRefresh(targetHost)
   for (const id of removed) {
-    forgetSession(id)
-    clearFloatingBoardAutoHidden(id)
-    setDraftArtifactAttachments(id, [])
-    setDraftBrowserAnnotations(id, [])
-    setDraftQuotes(id, [])
-    clearDraft(id)
-    clearSessionCancelRestore(id)
-    dropAttachments(id)
-    removeStashedPromptsForDeletedSession(id)
-    closeSessionInSplit(id)
+    cleanupDeletedSession(id)
   }
 }
 
 /** A session the host removed: off the list, its replica dropped and its draft cleared. */
 export function sessionRemoved(sessionId: string): void {
   useSessionsStore.getState().remove(sessionId)
-  forgetSession(sessionId)
-  clearFloatingBoardAutoHidden(sessionId)
-  setDraftArtifactAttachments(sessionId, [])
-  setDraftBrowserAnnotations(sessionId, [])
-  setDraftQuotes(sessionId, [])
-  clearDraft(sessionId)
-  clearSessionCancelRestore(sessionId)
-  dropAttachments(sessionId)
-  removeStashedPromptsForDeletedSession(sessionId)
-  closeSessionInSplit(sessionId)
+  cleanupDeletedSession(sessionId)
 }
 
 /**
@@ -1372,18 +1575,45 @@ export interface TerminalsAtStake {
 export async function terminalsAtStake(sessionIds: readonly string[]): Promise<TerminalsAtStake> {
   const all = [...new Set(sessionIds.flatMap((id) => [id, ...descendantIds(id)]))]
   const { byId } = useSessionsStore.getState()
+  const projects = useProjectsStore.getState().projects
   const sessionsByPath = new Map<string, string[]>()
+  const unverified = new Set<string>()
   for (const id of all) {
-    const path = byId[id]?.projectPath
-    if (!path || !allowsTerminal(hostOfPath(path))) continue
-    const list = sessionsByPath.get(path)
-    if (list) list.push(id)
-    else sessionsByPath.set(path, [id])
+    const summary = byId[id]
+    if (!summary) {
+      if (allowsTerminal(sessionHost(id))) unverified.add(id)
+      continue
+    }
+    const candidatePaths = new Set<string>()
+    if (summary.projectPath) candidatePaths.add(summary.projectPath)
+    const folder = sessionFolder(summary)
+    if (folder) candidatePaths.add(folder)
+    if (summary.worktree?.path) candidatePaths.add(summary.worktree.path)
+    for (const repo of summary.worktree?.repositories ?? []) {
+      if (repo.path) candidatePaths.add(repo.path)
+    }
+    if (!summary.worktree) {
+      const owner = findProjectForSession(projects, summary)
+      if (owner) {
+        for (const extra of projectFolders(owner)) {
+          if (extra && !isFolderMissing(owner, extra)) candidatePaths.add(extra)
+        }
+      }
+    }
+    if (candidatePaths.size === 0) {
+      if (allowsTerminal(sessionHost(id))) unverified.add(id)
+      continue
+    }
+    for (const path of candidatePaths) {
+      if (!allowsTerminal(hostOfPath(path))) continue
+      const list = sessionsByPath.get(path)
+      if (list) list.push(id)
+      else sessionsByPath.set(path, [id])
+    }
   }
   // Starting this computer's terminal host only to list nothing would hold the archive back.
   const local = [...sessionsByPath.keys()].some((path) => hostOfPath(path) === null)
   const listLocal = local && (await window.kettu.terminals.running())
-  const unverified = new Set<string>()
   await Promise.all(
     [...sessionsByPath]
       .filter(([path]) => listLocal || hostOfPath(path) !== null)

@@ -8,7 +8,11 @@ import {
   type AcpProviderLaunchInput,
   type ProviderUserContext,
 } from './acp-launch'
+import { appendUrlPath, trimSlashes, withoutVersion, withVersion } from './acp-launch-common'
 import { PRIVATE_DIR_TOKEN } from './private-run'
+
+// A parsed settings file, read by path in the assertions below.
+type Tree = { [key: string]: Tree }
 
 const SECRET = 'sk-test-secret-1234567890'
 const REFERENCE = '${KETTU_PROVIDER_KEY}'
@@ -93,6 +97,63 @@ describe('goose', () => {
 
   it('gives a provider without a key a placeholder, since it wants one set', () => {
     expect(launch('goose', 'chat', { token: null }).env.OPENAI_API_KEY).toBe('local-no-key')
+  })
+
+  it('preserves query parameters on OpenAI paths instead of silently dropping them', () => {
+    const chat = launch('goose', 'chat', {
+      baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+      model: 'demo',
+      token: null,
+      authKind: 'none',
+    })
+    expect(chat.env.OPENAI_HOST).toBe('https://example.org')
+    expect(chat.env.OPENAI_BASE_PATH).toBe('proxy/v1/chat/completions?api-version=2025-01-01')
+    expect(new URL(chat.env.OPENAI_BASE_PATH, chat.env.OPENAI_HOST).toString()).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+
+    const trailingSlash = launch('goose', 'chat', {
+      baseUrl: 'https://example.org/proxy/v1/?api-version=2025-01-01&tier=fast',
+    })
+    expect(trailingSlash.env.OPENAI_BASE_PATH).toBe(
+      'proxy/v1/chat/completions?api-version=2025-01-01&tier=fast',
+    )
+
+    const responses = launch('goose', 'responses', {
+      baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+    })
+    expect(responses.env.OPENAI_BASE_PATH).toBe('proxy/v1/responses?api-version=2025-01-01')
+
+    const rootResponses = launch('goose', 'responses', {
+      baseUrl: 'https://example.org?api-version=2025-01-01',
+    })
+    expect(rootResponses.env.OPENAI_BASE_PATH).toBe('/responses?api-version=2025-01-01')
+    expect(
+      new URL(rootResponses.env.OPENAI_BASE_PATH, rootResponses.env.OPENAI_HOST).toString(),
+    ).toBe('https://example.org/responses?api-version=2025-01-01')
+  })
+
+  it('rejects query parameters that Goose cannot carry directly instead of dropping or mangling them', () => {
+    expect(() =>
+      launch('goose', 'anthropic', {
+        baseUrl: 'https://example.org/anthropic?api-version=2025-01-01',
+      }),
+    ).toThrow('query parameters')
+    expect(() =>
+      launch('goose', 'gemini', {
+        baseUrl: 'https://example.org/v1beta?api-version=2025-01-01',
+      }),
+    ).toThrow('query parameters')
+    expect(() =>
+      launch('goose', 'chat', {
+        baseUrl: 'https://example.org/proxy/v1?scope=a/',
+      }),
+    ).toThrow('query string')
+    expect(() =>
+      launch('goose', 'chat', {
+        baseUrl: 'https://example.org/proxy/v1?next=/responses',
+      }),
+    ).toThrow('query string')
   })
 })
 
@@ -276,6 +337,92 @@ describe('junie', () => {
     expect(profile(built).efforts).toEqual(['low', 'medium', 'high'])
     expect(profile(built).defaultEffort).toBe('medium')
     expect(profile(launch('junie', 'responses'))).not.toHaveProperty('efforts')
+  })
+
+  it('appends endpoint paths to URL.pathname while preserving query parameters across protocols', () => {
+    const chat = profile(
+      launch('junie', 'chat', {
+        baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+        model: 'demo',
+        token: null,
+        authKind: 'none',
+      }),
+    )
+    expect(chat.baseUrl).toBe(
+      'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+    )
+    const parsedChat = new URL(chat.baseUrl as string)
+    expect(parsedChat.pathname).toBe('/proxy/v1/chat/completions')
+    expect(parsedChat.search).toBe('?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'chat', {
+          baseUrl: 'https://example.org/proxy/v1/?api-version=2025-01-01&tier=fast',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/chat/completions?api-version=2025-01-01&tier=fast')
+
+    expect(
+      profile(
+        launch('junie', 'responses', {
+          baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/responses?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'anthropic', {
+          baseUrl: 'https://example.org/proxy?api-version=2025-01-01',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/messages?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'anthropic', {
+          baseUrl: 'https://example.org/proxy/v1?api-version=2025-01-01',
+        }),
+      ).baseUrl,
+    ).toBe('https://example.org/proxy/v1/messages?api-version=2025-01-01')
+
+    expect(
+      profile(
+        launch('junie', 'gemini', {
+          baseUrl: 'https://generativelanguage.example.com/v1beta?api-version=2025-01-01',
+          model: 'models/gemini-x',
+        }),
+      ).baseUrl,
+    ).toBe(
+      'https://generativelanguage.example.com/v1beta/models/gemini-x:generateContent?api-version=2025-01-01',
+    )
+  })
+})
+
+describe('acp-launch-common URL helpers', () => {
+  it('manipulates pathname without corrupting or dropping query parameters', () => {
+    expect(trimSlashes('https://example.org/proxy/v1/?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy/v1?api-version=2025-01-01',
+    )
+    expect(trimSlashes('https://example.org/proxy/v1?scope=a/')).toBe(
+      'https://example.org/proxy/v1?scope=a/',
+    )
+    expect(appendUrlPath('https://example.org?api-version=2025-01-01', 'chat/completions')).toBe(
+      'https://example.org/chat/completions?api-version=2025-01-01',
+    )
+    expect(withVersion('https://example.org/proxy?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy/v1?api-version=2025-01-01',
+    )
+    expect(withVersion('https://example.org/proxy/v1?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy/v1?api-version=2025-01-01',
+    )
+    expect(withoutVersion('https://example.org/proxy/v1?api-version=2025-01-01')).toBe(
+      'https://example.org/proxy?api-version=2025-01-01',
+    )
+    expect(withoutVersion('https://example.org/proxy?tag=/v1')).toBe(
+      'https://example.org/proxy?tag=/v1',
+    )
   })
 })
 
@@ -1237,6 +1384,541 @@ describe('trae', () => {
   })
 })
 
+describe('copilot', () => {
+  it('points the OpenAI provider at the endpoint, with the key as a bearer token', () => {
+    const built = launch('copilot', 'chat', { model: 'vendor/model-v1.5:free' })
+
+    expect(built.env).toMatchObject({
+      COPILOT_PROVIDER_TYPE: 'openai',
+      COPILOT_PROVIDER_WIRE_API: 'completions',
+      COPILOT_PROVIDER_BASE_URL: 'https://api.example.com/v1',
+      COPILOT_PROVIDER_API_KEY: SECRET,
+      COPILOT_MODEL: 'vendor/model-v1.5:free',
+      COPILOT_AUTO_UPDATE: 'false',
+    })
+    expect(launch('copilot', 'responses').env.COPILOT_PROVIDER_WIRE_API).toBe('responses')
+    expect(built.acpModel).toBe('vendor/model-v1.5:free')
+  })
+
+  it('gives Anthropic the base without its version, as a key or a bearer token by auth kind', () => {
+    const keyed = launch('copilot', 'anthropic', { authKind: 'x-api-key' })
+    expect(keyed.env.COPILOT_PROVIDER_BASE_URL).toBe('https://api.example.com')
+    expect(keyed.env.COPILOT_PROVIDER_API_KEY).toBe(SECRET)
+    expect(keyed.env.COPILOT_PROVIDER_BEARER_TOKEN).toBe('')
+
+    const bearer = launch('copilot', 'anthropic')
+    expect(bearer.env.COPILOT_PROVIDER_BEARER_TOKEN).toBe(SECRET)
+    expect(bearer.env.COPILOT_PROVIDER_API_KEY).toBeUndefined()
+  })
+
+  it('sends another scheme on the OpenAI protocols as a header of the provider, not its own key', () => {
+    const built = launch('copilot', 'chat', {
+      authKind: 'x-api-key',
+      headers: { 'X-Tenant': 'acme' },
+    })
+
+    expect(built.env.COPILOT_PROVIDER_API_KEY).toBeUndefined()
+    expect(built.env.COPILOT_PROVIDER_HEADERS).toBe(`X-Tenant: acme\nx-api-key: ${SECRET}`)
+  })
+
+  it('replaces whatever provider variables and GitHub tokens the user has exported', () => {
+    const { env } = launch('copilot', 'chat', { headers: {} })
+
+    for (const name of [
+      'COPILOT_PROVIDER_BEARER_TOKEN',
+      'COPILOT_PROVIDER_API_KEY_COMMAND',
+      'COPILOT_PROVIDERS_CONFIG',
+      'COPILOT_PROVIDER_WIRE_MODEL',
+      'COPILOT_PROVIDER_HEADERS',
+      'GH_TOKEN',
+      'GITHUB_TOKEN',
+      'COPILOT_GITHUB_TOKEN',
+    ]) {
+      expect(env[name]).toBe('')
+    }
+  })
+
+  it('runs on a mirror of its folder that has no sign-in and a copy of its settings', () => {
+    const built = launch('copilot', 'chat', { user: { ...USER, configDir: '/home/user/.copilot' } })
+
+    expect(built.env.COPILOT_HOME).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+    const [mirror] = built.mirrors!
+    expect(mirror).toMatchObject({
+      source: '/home/user/.copilot',
+      at: 'home',
+      keepOut: ['config.json', 'logs'],
+    })
+    const settings = mirror!.overlay['settings.json'] as (current: string | null) => string
+    expect(JSON.parse(settings('{"theme":"dark","effortLevel":"xhigh"}'))).toEqual({
+      theme: 'dark',
+    })
+    expect(JSON.parse(settings(null))).toEqual({})
+  })
+
+  it('takes no Gemini endpoint', () => {
+    expect(() => launch('copilot', 'gemini')).toThrow('cannot use')
+  })
+})
+
+describe('qwen', () => {
+  function system(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['settings.json'] as (
+      current: string | null,
+    ) => string
+    return JSON.parse(overlay(current)) as Tree
+  }
+
+  it('lays its provider over a copy of the user system settings, with folder trust over no folder', () => {
+    const built = launch('qwen', 'chat', { model: 'vendor/model-v1.5:free' })
+    const settings = system(
+      built,
+      '{"general":{"vimMode":true},"modelProviders":{"anthropic":[{"id":"user-claude"}]}}',
+    )
+
+    expect(built.mirrors![0]).toMatchObject({ source: '/etc/qwen-code', at: 'system' })
+    expect(built.env.QWEN_CODE_SYSTEM_SETTINGS_PATH).toBe(
+      `${PRIVATE_DIR_TOKEN}/system/settings.json`,
+    )
+    expect(built.env.QWEN_CODE_TRUSTED_FOLDERS_PATH).toBe(
+      `${PRIVATE_DIR_TOKEN}/trusted-folders.json`,
+    )
+    expect(built.files).toEqual({ 'trusted-folders.json': '{}\n' })
+    expect(settings).toMatchObject({
+      general: { vimMode: true, enableAutoUpdate: false },
+      security: { folderTrust: { enabled: true }, auth: { selectedType: 'openai' } },
+      model: { name: 'vendor/model-v1.5:free' },
+      privacy: { usageStatisticsEnabled: false },
+    })
+    // The models of the user's own are not offered.
+    expect(settings.modelProviders.openai).toHaveLength(1)
+    expect(settings.modelProviders.anthropic).toEqual([])
+    expect(settings.modelProviders.gemini).toEqual([])
+    expect(built.acpModel).toBe('vendor/model-v1.5:free(openai)')
+  })
+
+  it('reads the key from a variable whose name no folder can know, and never writes it', () => {
+    const first = launch('qwen', 'chat')
+    const second = launch('qwen', 'chat')
+    const variable = Object.keys(first.env).find((name) => name.startsWith('KETTU_KEY_'))!
+
+    expect(first.env[variable]).toBe(SECRET)
+    expect(Object.keys(second.env)).not.toContain(variable)
+    expect(system(first).modelProviders.openai[0].envKey).toBe(variable)
+    expect(JSON.stringify(system(first))).not.toContain(SECRET)
+  })
+
+  it.each([
+    ['responses', 'openai', 'openai-responses', 'https://api.example.com/v1'],
+    ['anthropic', 'anthropic', 'anthropic', 'https://api.example.com'],
+    ['gemini', 'gemini', 'gemini', 'https://api.example.com'],
+  ] as const)('names a %s model with the wire it speaks', (protocol, type, suffix, base) => {
+    const built = launch('qwen', protocol, {
+      baseUrl:
+        protocol === 'gemini' ? 'https://api.example.com/v1beta' : 'https://api.example.com/v1',
+    })
+    const entry = system(built).modelProviders[type][0]
+
+    expect(built.acpModel).toBe(`example-model(${suffix})`)
+    expect(entry.baseUrl).toBe(base)
+    expect(entry.wireApi).toBe(protocol === 'responses' ? 'responses' : undefined)
+  })
+
+  it('adds the key as a header the provider names, and turns thinking off without a level to ask for', () => {
+    const built = launch('qwen', 'anthropic', {
+      authKind: 'x-api-key',
+      headers: { 'X-Tenant': 'acme' },
+    })
+    const variable = Object.keys(built.env).find((name) => name.startsWith('KETTU_KEY_'))!
+    const entry = system(built).modelProviders.anthropic[0]
+
+    expect(entry.generationConfig.customHeaders).toEqual({
+      'X-Tenant': 'acme',
+      'x-api-key': `\${${variable}}`,
+    })
+    expect(entry.generationConfig.reasoning).toBe(false)
+  })
+
+  it('keeps the thinking budget of an Anthropic model below what it may write', () => {
+    const budget = (options: Parameters<typeof launch>[2]) =>
+      system(launch('qwen', 'anthropic', { efforts: ['low', 'high'], ...options })).modelProviders
+        .anthropic[0].generationConfig.reasoning
+
+    expect(budget({})).toEqual({ budget_tokens: 16000 })
+    expect(budget({ maxOutputTokens: 4096 })).toEqual({ budget_tokens: 2048 })
+    expect(budget({ maxOutputTokens: 1500 })).toBe(false)
+  })
+
+  it('asks for no more than the model writes, and bypasses a proxy for a local endpoint', () => {
+    const built = launch('qwen', 'chat', { maxOutputTokens: 4096, contextWindow: 64000 })
+    const config = system(built).modelProviders.openai[0].generationConfig
+
+    expect(config.samplingParams).toEqual({ max_tokens: 4096 })
+    expect(config.contextWindowSize).toBe(64000)
+    expect(system(launch('qwen', 'chat')).modelProviders.openai[0].generationConfig).toBeUndefined()
+    expect(launch('qwen', 'chat', { baseUrl: 'http://127.0.0.1:11434/v1' }).env.NO_PROXY).toContain(
+      '127.0.0.1',
+    )
+  })
+
+  it('uses the system settings file the user moved', () => {
+    const built = launch('qwen', 'chat', {
+      user: { ...USER, env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: '/opt/qwen/policy.json' } },
+    })
+
+    expect(built.mirrors![0]).toMatchObject({ source: '/opt/qwen' })
+    expect(Object.keys(built.mirrors![0]!.overlay)).toEqual(['policy.json'])
+  })
+
+  it('takes a Gemini endpoint only on the version the harness adds itself', () => {
+    expect(() => launch('qwen', 'gemini', { baseUrl: 'https://api.example.com/v1' })).toThrow(
+      'cannot use',
+    )
+  })
+})
+
+describe('stakpak', () => {
+  it('names one model and the provider its name selects, and keeps the key out of the file', () => {
+    const built = launch('stakpak', 'anthropic', { model: 'claude-vendor/model-v1.5:free' })
+    const config = parseToml(built.files!['config.toml']!) as Tree
+
+    expect(built.argsBefore).toEqual([
+      '--config',
+      `${PRIVATE_DIR_TOKEN}/config.toml`,
+      '--profile',
+      'kettu',
+    ])
+    expect(config.profiles.kettu).toMatchObject({
+      provider: 'local',
+      model: 'claude-vendor/model-v1.5:free',
+      providers: { anthropic: { type: 'anthropic', api_endpoint: 'https://api.example.com/v1' } },
+    })
+    expect(built.env.ANTHROPIC_API_KEY).toBe(SECRET)
+    expect(built.files!['config.toml']).not.toContain(SECRET)
+  })
+
+  it('reads an OpenAI chat endpoint from the section of the provider whose variable holds the key', () => {
+    const built = launch('stakpak', 'chat', { model: 'gpt-x' })
+    const config = parseToml(built.files!['config.toml']!) as Tree
+
+    expect(config.profiles.kettu.providers).toEqual({
+      openai: { type: 'openai', api_endpoint: 'https://api.example.com/v1' },
+    })
+    expect(built.env.OPENAI_API_KEY).toBe(SECRET)
+  })
+
+  it('clears what the user may have set, and its service, which a session of its own would reach', () => {
+    const { env } = launch('stakpak', 'anthropic', { model: 'claude-x' })
+
+    expect(env.STAKPAK_API_KEY).toBe('')
+    expect(env.STAKPAK_API_ENDPOINT).toBe('http://127.0.0.1:9')
+    expect(env.OPENAI_API_KEY).toBe('')
+    expect(env.GEMINI_API_KEY).toBe('')
+    expect(env.OPENROUTER_API_KEY).toBe('')
+    expect(env.NO_PROXY).toContain('127.0.0.1')
+  })
+
+  it('refuses a model its provider would not receive, as it sends it elsewhere', () => {
+    expect(() => launch('stakpak', 'anthropic', { model: 'deepseek-chat' })).toThrow('other than')
+    expect(() => launch('stakpak', 'chat', { model: 'claude-x' })).toThrow('other than')
+    expect(() => launch('stakpak', 'gemini', { model: 'gemini-2' })).toThrow('cannot use')
+  })
+})
+
+describe('grok', () => {
+  function config(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['config.toml'] as (current: string | null) => string
+    return overlay(current)
+  }
+  function table(built: ReturnType<typeof launch>) {
+    const parsed = parseToml(config(built)) as { model: Record<string, Record<string, unknown>> }
+    return Object.entries(parsed.model)[0]!
+  }
+
+  it('appends its model to a copy of the config, with the key read from a variable of its own', () => {
+    const built = launch('grok', 'chat', { model: 'vendor/model-v1.5:free' })
+    const [key, entry] = table(built)
+    const variable = entry.env_key as string
+
+    expect(entry).toMatchObject({
+      model: 'vendor/model-v1.5:free',
+      base_url: 'https://api.example.com/v1',
+      api_backend: 'chat_completions',
+    })
+    expect(built.env[variable]).toBe(SECRET)
+    expect(config(built)).not.toContain(SECRET)
+    expect(built.acpModel).toBe(key)
+    // The user's own file stays, and the new table follows it.
+    expect(config(built, '[mcp_servers.x]\ncommand = "x"\n')).toMatch(
+      /^\[mcp_servers\.x\]\ncommand = "x"\n\n\[model\./,
+    )
+  })
+
+  it('pins the models of the session and its title, which hold the first prompt', () => {
+    const built = launch('grok', 'chat')
+    const [key] = table(built)
+
+    expect(JSON.parse(built.env.GROK_CONFIG!)).toEqual({
+      models: { default: key, session_summary: key },
+    })
+    expect(built.env.GROK_HOME).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+  })
+
+  it('links what the user keeps and none of the sign-in or lock files', () => {
+    const [mirror] = launch('grok', 'chat').mirrors!
+
+    expect(mirror!.onlyIn!['']).toContain('sessions')
+    for (const left of ['auth.json', 'auth-xai-subscription-token.json', 'config.toml', 'logs']) {
+      expect(mirror!.onlyIn!['']).not.toContain(left)
+    }
+  })
+
+  it('names the backend of each protocol, with the version on an Anthropic base', () => {
+    expect(table(launch('grok', 'responses', {}))[1].api_backend).toBe('responses')
+    const messages = table(launch('grok', 'anthropic', { baseUrl: 'https://api.example.com' }))[1]
+    expect(messages).toMatchObject({
+      api_backend: 'messages',
+      base_url: 'https://api.example.com/v1',
+    })
+  })
+
+  it('names the API version of an Anthropic endpoint, unless the provider names it', () => {
+    const named = table(launch('grok', 'anthropic'))[1]
+    expect(named.extra_headers).toEqual({ 'anthropic-version': '2023-06-01' })
+
+    const own = table(
+      launch('grok', 'anthropic', { headers: { 'Anthropic-Version': '2024-01-01' } }),
+    )[1]
+    expect(own.extra_headers).toEqual({ 'Anthropic-Version': '2024-01-01' })
+    expect(table(launch('grok', 'chat'))[1].extra_headers).toBeUndefined()
+  })
+
+  it('takes the header a provider names from the variable as well, and its other headers as they are', () => {
+    const [, entry] = table(
+      launch('grok', 'responses', { authKind: 'x-api-key', headers: { 'X-Tenant': 'acme' } }),
+    )
+
+    expect(entry.env_http_headers).toEqual({ 'x-api-key': entry.env_key })
+    expect(entry.extra_headers).toEqual({ 'X-Tenant': 'acme' })
+  })
+
+  it('takes no Gemini endpoint', () => {
+    expect(() => launch('grok', 'gemini')).toThrow('cannot use')
+  })
+})
+
+describe('minimax', () => {
+  function config(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['config.yaml'] as (current: string | null) => string
+    return parseYaml(overlay(current)) as Tree
+  }
+
+  it('names the custom model as the default, with the key as a reference to its variable', () => {
+    const built = launch('minimax', 'chat', { model: 'vendor/model-v1.5:free' })
+    const settings = config(built)
+    const [id] = Object.keys(settings.custom_provider)
+
+    expect(settings.defaultModel).toBe(`custom_provider:${id}/vendor/model-v1.5:free`)
+    expect(built.acpModel).toBe(settings.defaultModel)
+    expect(settings.custom_provider[id]).toMatchObject({
+      enabled: true,
+      api: 'openai-completions',
+      options: { apiKey: REFERENCE, baseURL: 'https://api.example.com/v1' },
+    })
+    expect(built.env).toMatchObject({ KETTU_PROVIDER_KEY: SECRET, MCODE_OFFLINE: '1' })
+    expect(JSON.stringify(settings)).not.toContain(SECRET)
+  })
+
+  it('keeps the settings of the user, and leaves out their providers and the key of their account', () => {
+    const settings = config(
+      launch('minimax', 'chat'),
+      'theme: dark\nminimax_api:\n  apiKey: sk-account\ncustom_provider:\n  own:\n    options:\n      apiKey: sk-own\n',
+    )
+
+    expect(settings.theme).toBe('dark')
+    expect(settings.minimax_api).toBeUndefined()
+    expect(Object.keys(settings.custom_provider)).toHaveLength(1)
+    expect(JSON.stringify(settings)).not.toContain('sk-')
+  })
+
+  it.each([
+    ['responses', 'openai-responses'],
+    ['anthropic', 'anthropic-messages'],
+    ['gemini', 'google-generative-ai'],
+  ] as const)('speaks %s as %s', (protocol, api) => {
+    const settings = config(launch('minimax', protocol))
+
+    expect(Object.values(settings.custom_provider)[0].api).toBe(api)
+  })
+
+  it('links only the sessions and their index in a folder of its own, never the sign-in', () => {
+    const [mirror] = launch('minimax', 'chat').mirrors!
+
+    expect(mirror!.onlyIn).toEqual({ '': ['plugins', 'v2'], v2: ['sessions', 'sqlite'] })
+    expect(launch('minimax', 'chat').env.MINIMAX_DATA_DIR).toBe(`${PRIVATE_DIR_TOKEN}/data`)
+  })
+
+  it('writes the headers of the provider into the file, which they cannot be taken from the variable in', () => {
+    const settings = config(launch('minimax', 'chat', { headers: { 'X-Tenant': 'acme' } }))
+
+    expect(Object.values(settings.custom_provider)[0].options.headers).toEqual({
+      'X-Tenant': 'acme',
+    })
+  })
+})
+
+describe('kimi', () => {
+  function config(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['config.toml'] as (current: string | null) => string
+    return parseToml(overlay(current)) as Tree
+  }
+
+  it('names a provider and a model in a copy of the config that carries the key as a variable', () => {
+    const built = launch('kimi', 'chat', { model: 'vendor/model-v1.5:free', contextWindow: 64000 })
+    const settings = config(built)
+
+    expect(settings).toMatchObject({
+      default_model: 'kettu-model',
+      telemetry: false,
+      providers: {
+        kettu: {
+          type: 'openai',
+          base_url: 'https://api.example.com/v1',
+          api_key_env: 'KETTU_PROVIDER_KEY',
+        },
+      },
+      models: {
+        'kettu-model': {
+          provider: 'kettu',
+          model: 'vendor/model-v1.5:free',
+          max_context_size: 64000,
+        },
+      },
+    })
+    expect(built.env.KETTU_PROVIDER_KEY).toBe(SECRET)
+    expect(built.acpModel).toBe('kettu-model')
+    expect(JSON.stringify(settings)).not.toContain(SECRET)
+  })
+
+  it('clears the model of the user environment, which would outrank the default, and its headers', () => {
+    const { env } = launch('kimi', 'chat')
+
+    expect(env.KIMI_MODEL_NAME).toBe('')
+    expect(env.KIMI_CODE_CUSTOM_HEADERS).toBe('')
+    expect(
+      launch('kimi', 'chat', { headers: { 'X-Tenant': 'acme' } }).env.KIMI_CODE_CUSTOM_HEADERS,
+    ).toBe('X-Tenant: acme')
+  })
+
+  it('leaves out the providers of the user, with the managed one the sign-in belongs to', () => {
+    const settings = config(
+      launch('kimi', 'chat'),
+      'theme = "dark"\n[providers."managed:kimi-code"]\ntype = "kimi"\n[models.other]\nprovider = "managed:kimi-code"\nmodel = "x"\nmax_context_size = 1\n',
+    )
+
+    expect(settings.theme).toBe('dark')
+    expect(Object.keys(settings.providers)).toEqual(['kettu'])
+    expect(Object.keys(settings.models)).toEqual(['kettu-model'])
+  })
+
+  it("links sessions and what is the user's, and neither the credentials nor the config", () => {
+    const [mirror] = launch('kimi', 'chat').mirrors!
+
+    expect(mirror!.onlyIn!['']).toEqual(expect.arrayContaining(['sessions', 'database', 'skills']))
+    for (const left of ['credentials', 'config.toml', 'logs']) {
+      expect(mirror!.onlyIn!['']).not.toContain(left)
+    }
+  })
+
+  it('drops the version of a Gemini endpoint, which it adds itself', () => {
+    expect(
+      config(launch('kimi', 'gemini', { baseUrl: 'https://api.example.com/v1beta' })).providers
+        .kettu,
+    ).toMatchObject({ type: 'google-genai', base_url: 'https://api.example.com' })
+  })
+
+  it('asks for the effort levels of a model that has them', () => {
+    const model = config(launch('kimi', 'anthropic', { efforts: ['low', 'high'] })).models[
+      'kettu-model'
+    ]
+
+    expect(model).toMatchObject({
+      capabilities: ['thinking'],
+      support_efforts: ['low', 'high'],
+      default_effort: 'low',
+    })
+  })
+})
+
+describe('droid', () => {
+  function settings(built: ReturnType<typeof launch>) {
+    return JSON.parse(built.files!['settings.json']!) as { model: string; customModels: Tree[] }
+  }
+
+  it('names a custom model in a settings file of the run, and starts on it', () => {
+    const built = launch('droid', 'chat', {
+      model: 'vendor/model-v1.5:free',
+      maxOutputTokens: 4096,
+    })
+    const file = settings(built)
+    const [model] = file.customModels
+
+    expect(built.args).toEqual([
+      '--settings',
+      `${PRIVATE_DIR_TOKEN}/settings.json`,
+      '--require-folder-trust',
+      '--no-cloud-sync',
+    ])
+    expect(model).toMatchObject({
+      model: 'vendor/model-v1.5:free',
+      provider: 'generic-chat-completion-api',
+      baseUrl: 'https://api.example.com/v1',
+      maxOutputTokens: 4096,
+      apiKey: REFERENCE,
+    })
+    expect(file.model).toBe(model.id)
+    expect(built.acpModel).toBe(model.id)
+    expect(built.env.KETTU_PROVIDER_KEY).toBe(SECRET)
+    expect(built.files!['settings.json']).not.toContain(SECRET)
+  })
+
+  it('gives each launch an id no settings file of the user or a folder can share', () => {
+    expect(settings(launch('droid', 'chat')).model).not.toBe(
+      settings(launch('droid', 'chat')).model,
+    )
+  })
+
+  it('speaks Responses as its OpenAI provider, and Anthropic without the version', () => {
+    expect(settings(launch('droid', 'responses')).customModels[0].provider).toBe('openai')
+    const anthropic = settings(launch('droid', 'anthropic', { authKind: 'x-api-key' }))
+      .customModels[0]
+    expect(anthropic).toMatchObject({ provider: 'anthropic', baseUrl: 'https://api.example.com' })
+    expect(anthropic.authMode).toBeUndefined()
+  })
+
+  it('sends a bearer token, not its own header, to an Anthropic endpoint that takes one', () => {
+    expect(settings(launch('droid', 'anthropic')).customModels[0].authMode).toBe('bearer')
+  })
+
+  it('sends no authorization for a provider without a key', () => {
+    expect(
+      settings(launch('droid', 'chat', { token: null })).customModels[0].apiKey,
+    ).toBeUndefined()
+  })
+
+  it('keeps the headers of the provider, and the effort a model starts on', () => {
+    const model = settings(
+      launch('droid', 'anthropic', { headers: { 'X-Tenant': 'acme' }, efforts: ['low', 'high'] }),
+    ).customModels[0]
+
+    expect(model.extraHeaders).toEqual({ 'X-Tenant': 'acme' })
+    expect(model.reasoningEffort).toBe('low')
+  })
+
+  it('takes no Gemini endpoint', () => {
+    expect(() => launch('droid', 'gemini')).toThrow('cannot use')
+  })
+})
+
 describe('where the key may go', () => {
   const cases: [HarnessId, ProviderProtocol[]][] = [
     ['goose', ['chat', 'responses', 'anthropic', 'gemini']],
@@ -1258,11 +1940,19 @@ describe('where the key may go', () => {
     ['kimchi', ['chat', 'responses', 'anthropic', 'gemini']],
     ['muse', ['responses']],
     ['trae', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['copilot', ['chat', 'responses', 'anthropic']],
+    ['grok', ['chat', 'responses', 'anthropic']],
+    ['minimax', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['kimi', ['chat', 'responses', 'anthropic', 'gemini']],
+    ['droid', ['chat', 'responses', 'anthropic']],
+    // Its Gemini endpoint must end in `v1beta`, which the other cases' endpoint does not.
+    ['qwen', ['chat', 'responses', 'anthropic']],
+    ['hermes', ['chat', 'responses']],
   ]
-  // Junie and Qoder refer to the variable only when the provider has a key, and send nothing
-  // without one.
+  // Junie, Qoder and Copilot refer to the variable only when the provider has a key, and send
+  // nothing without one.
   const wantKey = cases.filter(
-    ([harness]) => !['junie', 'qoder', 'qoder-cn', 'crow-cli'].includes(harness),
+    ([harness]) => !['junie', 'qoder', 'qoder-cn', 'crow-cli', 'copilot'].includes(harness),
   )
 
   it.each(cases.flatMap(([harness, protocols]) => protocols.map((p) => [harness, p] as const)))(
@@ -1302,5 +1992,181 @@ describe('where the key may go', () => {
         expect(words.some((word) => word.includes(PRIVATE_DIR_TOKEN))).toBe(hasFolder)
       }
     }
+  })
+})
+
+describe('hermes', () => {
+  function config(built: ReturnType<typeof launch>, current: string | null = null) {
+    const overlay = built.mirrors![0]!.overlay['config.yaml'] as (current: string | null) => string
+    return parseYaml(overlay(current)) as Tree
+  }
+
+  it('names the provider and the model in a copy of its config, with the key as a variable', () => {
+    const built = launch('hermes', 'chat', {
+      model: 'vendor/model-v1.5:free',
+      contextWindow: 64000,
+      headers: { 'X-Tenant': 'acme' },
+    })
+    const settings = config(built)
+    const variable = Object.keys(built.env).find((name) => name.startsWith('KETTU_KEY_'))!
+
+    expect(settings.model).toEqual({
+      default: 'vendor/model-v1.5:free',
+      provider: 'custom:kettu',
+      context_length: 64000,
+    })
+    expect(settings.providers).toEqual({
+      kettu: {
+        base_url: 'https://api.example.com/v1',
+        key_env: variable,
+        transport: 'chat_completions',
+        default_model: 'vendor/model-v1.5:free',
+        models: { 'vendor/model-v1.5:free': {}, 'example-model': {}, 'other-model': {} },
+        extra_headers: { 'X-Tenant': 'acme' },
+      },
+    })
+    expect(built.env[variable]).toBe(SECRET)
+    expect(built.env.HERMES_HOME).toBe(`${PRIVATE_DIR_TOKEN}/home`)
+    expect(JSON.stringify(settings)).not.toContain(SECRET)
+    expect(JSON.stringify(built.args ?? [])).not.toContain(SECRET)
+    expect(built.files).toBeUndefined()
+  })
+
+  it.each([
+    ['chat', 'chat_completions'],
+    ['responses', 'codex_responses'],
+  ] as const)('speaks %s as %s', (protocol, transport) => {
+    const settings = config(launch('hermes', protocol))
+
+    expect(settings.providers.kettu).toMatchObject({
+      transport,
+      base_url: 'https://api.example.com/v1',
+    })
+  })
+
+  it('takes no Anthropic or Gemini endpoint, which a session could only use by installing a package', () => {
+    expect(() => launch('hermes', 'anthropic')).toThrow('cannot use')
+    expect(() => launch('hermes', 'gemini')).toThrow('cannot use')
+  })
+
+  it('never lets it start in a way that publishes its launchers or installs anything', () => {
+    // Its start-up under a home other than the install's rebinds the launchers of the install to
+    // that home, which is gone once the session ends.
+    expect(launch('hermes', 'chat').env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+  })
+
+  it('keeps the settings of the user and leaves out everything that routes requests or wakes a bot', () => {
+    const settings = config(
+      launch('hermes', 'chat'),
+      [
+        'toolsets: [hermes-cli]',
+        'terminal:',
+        '  backend: local',
+        'model:',
+        '  default: gpt-5',
+        '  provider: openrouter',
+        'providers:',
+        '  own:',
+        '    api_key: sk-own',
+        'custom_providers:',
+        '  - name: legacy',
+        'fallback_model:',
+        '  provider: openrouter',
+        'fallback_providers: [openrouter]',
+        'auxiliary:',
+        '  vision:',
+        '    base_url: https://elsewhere.example.com',
+        '    api_key: sk-aux',
+        'delegation:',
+        '  provider: openrouter',
+        'platforms:',
+        '  telegram:',
+        '    token: bot-token',
+        'telegram:',
+        '  enabled: true',
+        'gateway:',
+        '  api_port: 8642',
+        '  unmanaged_idle_exit_seconds: 0',
+      ].join('\n'),
+    )
+
+    expect(settings.toolsets).toEqual(['hermes-cli'])
+    expect(settings.terminal).toEqual({ backend: 'local' })
+    expect(Object.keys(settings.providers)).toEqual(['kettu'])
+    expect(settings.model.provider).toBe('custom:kettu')
+    for (const left of [
+      'custom_providers',
+      'fallback_model',
+      'fallback_providers',
+      'auxiliary',
+      'delegation',
+      'platforms',
+      'telegram',
+    ]) {
+      expect(settings[left]).toBeUndefined()
+    }
+    // A port of the user's own gateway would collide, and a daemon that never leaves is no session's.
+    expect(settings.gateway).toEqual({ unmanaged_idle_exit_seconds: 20 })
+    expect(JSON.stringify(settings)).not.toMatch(/sk-|bot-token/)
+  })
+
+  it('clears what would pick another provider, model or config file over the settings', () => {
+    const { env } = launch('hermes', 'chat')
+
+    for (const name of [
+      'HERMES_INFERENCE_PROVIDER',
+      'HERMES_INFERENCE_MODEL',
+      'HERMES_MODEL',
+      'HERMES_CONFIG',
+      'HERMES_CONFIG_DIR',
+    ]) {
+      expect(env[name]).toBe('')
+    }
+  })
+
+  it('links the install and what is the user, and nothing a gateway or the sign-in keeps', () => {
+    const [mirror] = launch('hermes', 'chat').mirrors!
+
+    expect(mirror!.source).toBe('/home/user/.hermes')
+    expect(mirror!.at).toBe('home')
+    expect(mirror!.onlyIn!['']).toEqual(
+      expect.arrayContaining(['hermes-agent', 'installs', 'tools', 'skills', 'memories']),
+    )
+    for (const left of [
+      'cache',
+      'auth.json',
+      'auth.lock',
+      '.env',
+      'state.db',
+      'sessions',
+      'gateway.lock',
+      'gateway.pid',
+      'gateway.sock',
+      'gateway_state.json',
+      'config.yaml',
+    ]) {
+      expect(mirror!.onlyIn!['']).not.toContain(left)
+    }
+  })
+
+  it('mirrors the folder the instance or the environment names, else its default', () => {
+    const source = (user: ProviderUserContext) =>
+      launch('hermes', 'chat', { user }).mirrors![0]!.source
+
+    expect(source({ ...USER, configDir: '/data/hermes-work' })).toBe('/data/hermes-work')
+    expect(source({ ...USER, env: { HERMES_HOME: '/data/hermes' } })).toBe('/data/hermes')
+    expect(source(USER)).toBe('/home/user/.hermes')
+  })
+
+  it('names the daemon of the home, which the session stops as it ends', () => {
+    expect(launch('hermes', 'chat').daemon).toEqual({ kind: 'hermes-gateway', home: 'home' })
+  })
+
+  it('sends a keyless provider the placeholder key, and keeps loopback addresses off a proxy', () => {
+    const built = launch('hermes', 'chat', { token: null, baseUrl: 'http://127.0.0.1:8080/v1' })
+    const variable = Object.keys(built.env).find((name) => name.startsWith('KETTU_KEY_'))!
+
+    expect(built.env[variable]).toBe('local-no-key')
+    expect(built.env.NO_PROXY).toContain('127.0.0.1')
   })
 })

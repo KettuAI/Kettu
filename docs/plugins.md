@@ -182,7 +182,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 | Script bundle size                    | 8 MiB                                                                                                                                                                                                         |
 | Single sync turn / callback deadline  | 2,000 ms (`500 ms` for `session.beforeSend` & `session.permissionRequested`)                                                                                                                                  |
 | Overall async call answer timeout     | 30,000 ms (`60,000 ms` default for `network.download`, `100,000 ms` for `projects.add` with a 90 s user confirmation card, `115,000 ms` for `view.action`/`action.run`, `120,000 ms` for `remote.inbox.send`) |
-| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks carrying 2 MiB ciphertext Base64)                                                                                                                                           |
+| JSON value crossing bridge            | 1 MiB (`3 MiB` for `sync.*` hooks and `syncBackend` plugins' `network.fetch` calls carrying 2 MiB ciphertext Base64)                                                                                          |
 | Pending timers & in-flight host calls | 256 each per plugin                                                                                                                                                                                           |
 | Console log line length               | 8 KiB (truncated)                                                                                                                                                                                             |
 | Crash circuit breaker                 | 3 deadline/memory crashes within 60 seconds disables the script; re-enabling (`plugins.setEnabled`) or reloading (`plugins.reload`) resets the breaker                                                        |
@@ -190,7 +190,7 @@ Every Tier 2 script runs in an isolated QuickJS WebAssembly runtime inside the d
 | Status line (`status.set`)            | 120 characters, single line                                                                                                                                                                                   |
 | Random bytes (`random.bytes`)         | 1..256 bytes per call (returned as lowercase hex)                                                                                                                                                             |
 | Crypto & Base64 primitives            | 1 MiB raw byte ceiling per call                                                                                                                                                                               |
-| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body; 1 s..60 s timeout (default 20 s)                                                                                                                          |
+| `network.fetch`                       | 256 KiB request body & 256 KiB UTF-8 response body (`2,560 KiB` for `syncBackend` plugins); 1 s..60 s timeout (default 20 s)                                                                                  |
 | `network.download`                    | 10 MiB per file; max 10 files / 64 MiB held per plugin; 5 min TTL, single-use handle                                                                                                                          |
 | `network.ws.*`                        | Max 4 open WebSockets per plugin                                                                                                                                                                              |
 | `sessions.start`                      | Max 3 concurrently working sessions and max 10 starts per rolling 24 hours per plugin                                                                                                                         |
@@ -295,9 +295,9 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
 
-Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
+Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`, `proactiveSend`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
 
-- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, and `botChannel.test`.
+- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, `botChannel.send` (optional hook returning `{ ok, messageId?, error?, code? }` for host-initiated proactive outbound push to paired targets), and `botChannel.test`.
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
 

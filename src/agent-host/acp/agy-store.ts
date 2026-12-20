@@ -35,6 +35,8 @@ export const AGY_APP_DATA_DIR_FLAG = '--app-data-dir'
  * flag values (as `Record<string, string>`).
  */
 export const SESSION_ARGS_META = 'sh.kettu/session-args'
+/** Set in `initialize._meta` when the router's `--help` probe for value flags failed transiently. */
+export const SESSION_ARGS_PENDING_META = 'sh.kettu/session-args-pending'
 
 /** Single safe path segment for a session id (no separators, no `.` or `..`). */
 const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -61,10 +63,16 @@ export function isSafeAgyAppDataDir(value: unknown): value is string {
   )
 }
 
-/** Whether `initialize._meta` from the session router advertises `flag` as a supported value flag. */
+/**
+ * Whether `initialize._meta` (or a router capability update) advertises `flag` as a supported
+ * value flag, or marks it pending after a transient `--help` probe timeout.
+ */
 export function offersSessionArg(meta: unknown, flag: string): boolean {
-  const listed = (meta as Record<string, unknown> | null | undefined)?.[SESSION_ARGS_META]
-  return Array.isArray(listed) && listed.includes(flag)
+  const record = meta as Record<string, unknown> | null | undefined
+  const listed = record?.[SESSION_ARGS_META]
+  if (Array.isArray(listed) && listed.includes(flag)) return true
+  const pending = record?.[SESSION_ARGS_PENDING_META]
+  return Array.isArray(pending) && pending.includes(flag)
 }
 
 /** The `.gemini` root under `home`, using platform-appropriate path semantics when given. */

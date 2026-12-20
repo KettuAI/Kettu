@@ -272,7 +272,25 @@
     "limitAutoSwitched": {
       "title": "Switched to {{to}} automatically",
       "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
-      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}})."
+      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}}).",
+      "descriptionPreSendLimit": "{{from}} has exhausted its {{limit}} limit; automatically switched to {{to}} on the same model ({{model}}) before sending.",
+      "descriptionPreSendNoLimit": "{{from}} has reached a plan limit; automatically switched to {{to}} on the same model ({{model}}) before sending.",
+      "descriptionDisabled": "{{from}} is disabled; automatically switched to {{to}} on the same model ({{model}}).",
+      "descriptionRevoked": "{{from}}'s credentials expired or were revoked; automatically switched to {{to}} on the same model ({{model}})."
+    },
+    "accountAutoSwitchFailed": {
+      "title": "Could not switch to backup account {{to}}",
+      "description": "Automatic switch from {{from}} to {{to}} failed: {{detail}}"
+    },
+    "contentRestricted": {
+      "title": "Request blocked by content restriction",
+      "description": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying.\n{{detail}}",
+      "descriptionNoDetail": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying."
+    },
+    "concurrencyLimit": {
+      "title": "Too many concurrent requests",
+      "description": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry.\n{{detail}}",
+      "descriptionNoDetail": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry."
     },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
@@ -693,7 +711,6 @@
       "muse": "Install Muse Code from dev.meta.ai, or choose its binary in Settings › Harnesses.",
       "codewhale": "Install CodeWhale with the installer at codewhale.net, or choose its binary in Settings › Harnesses.",
       "deepseek": "Install Node.js 24.9 or later from nodejs.org, which brings npm, then reload the environment in Settings.",
-      "harn": "Install Harn, or choose its binary in Settings › Harnesses.",
       "kimchi": "Install Kimchi, or choose its binary in Settings › Harnesses.",
       "archive": "Install it in Settings › Harnesses.",
       "fakeAgent": "The fake agent runs tools/fake-agent/main.ts from the repository.",
@@ -739,6 +756,8 @@
     "operationInProgress": "Finish the merge or rebase in progress first",
     "conflicts": "Resolve the conflicts first",
     "notAChange": "{{path}} has no uncommitted changes",
+    "ambiguousChange": "{{path}} matches multiple change entries; specify which entry to act on or refresh and try again",
+    "changeStatusChanged": "{{path}} changed state since it was selected; refresh and try again",
     "nestedRepository": "{{path}} is a repository of its own; handle it from the terminal",
     "alreadyPublished": "The branch already tracks {{upstream}}",
     "remoteNotFound": "This repository has no remote named {{remote}}",
@@ -785,6 +804,12 @@
     "stashNothingToSave": "No local changes to stash",
     "stashNoCommits": "Make an initial commit before stashing changes",
     "discardConflicted": "Not discarding a conflicted file: {{path}}",
+    "commitRenameOldPathOccupied": "Cannot commit {{path}} alone: its previous path {{oldPath}} is occupied by an unselected file or folder. Select it too or move it away first.",
+    "commitRenameAncestorOccupied": "Cannot commit {{path}} alone: unselected {{blockingPath}} blocks its previous path {{oldPath}}. Select {{blockingPath}} too or move it away first.",
+    "discardRenameOldPathOccupied": "Cannot discard {{path}} alone: restoring its previous path {{oldPath}} would overwrite an unselected file or folder. Select it too or move it away first.",
+    "discardRenameAncestorOccupied": "Cannot discard {{path}} alone: restoring {{oldPath}} would overwrite unselected {{blockingPath}}. Select {{blockingPath}} too or move it away first.",
+    "discardPathOccupied": "Cannot discard {{path}} alone: restoring it would overwrite or delete an unselected file or folder at {{path}}. Select it too or move it away first.",
+    "discardAncestorOccupied": "Cannot discard {{path}} alone: restoring {{path}} would overwrite unselected {{blockingPath}}. Select {{blockingPath}} too or move it away first.",
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",
@@ -995,6 +1020,10 @@
       "waitingPrompt": "Answer the open prompt before switching Full access",
       "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
       "cancelling": "Wait for the turn to finish stopping before switching Full access"
+    },
+    "mcpBlocked": {
+      "title": "{{agent}} did not load MCP tools",
+      "description": "Kettu passed its MCP servers to {{agent}}, but {{agent}} did not connect to any of them. If this account belongs to a Google Workspace organization, Admin Controls may have MCP servers disabled — enable MCP Servers in the Gemini Admin console (gemini.admin.google.com › Browser and MCP) and restart this session."
     }
   },
   "grok": {
@@ -1395,6 +1424,10 @@
     },
     "noModel": "DeepSeek Harness has no model to run on",
     "didNotStart": "DeepSeek Harness did not start",
+    "emptyReply": "DeepSeek Harness ended the turn without a response.",
+    "emptyReplyAfterReasoning": "DeepSeek Harness finished reasoning without returning a response.",
+    "emptyReplyWithDetail": "DeepSeek Harness ended the turn without a response: {{detail}}",
+    "queryUnsupported": "This DeepSeek Harness runtime does not support {{command}} (session/query is unavailable). Update DeepSeek Harness to 0.2.2 or newer.",
     "credentialsInvalid": "{{file}} is not valid YAML; fix it or remove the key there",
     "credentialsNotMap": "{{file}} does not hold a credential map"
   },
@@ -1434,6 +1467,10 @@
     },
     "model": {
       "name": "Model"
+    },
+    "provider": {
+      "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",
+      "modelFixed": "ZCode keeps the model a conversation began on. Start a new session to use another model."
     },
     "loginFailed": "ZCode sign-in failed.",
     "loginCancelled": "ZCode sign-in was cancelled.",
@@ -1653,6 +1690,7 @@
     },
     "model": "Model",
     "provider": {
+      "needsSdk": "Cline can run on a model API only through its SDK, which did not start for this version. Update Cline in Settings › Harnesses, or use another model.",
       "name": "Provider",
       "description": "The provider Cline reaches the model through"
     },
@@ -1775,6 +1813,7 @@
     "notPerson": "This step waits for no answer",
     "notCollab": "This step is not waiting for collaborative completion",
     "inputRequired": "Enter input or attach a file before continuing",
+    "attachmentsNotAllowed": "This step does not accept attachments",
     "outcomeRequired": "Choose one of this step’s branches before continuing",
     "retriggerEmpty": "Enter instructions or material to retrigger this step",
     "noOutcome": "{{step}} has no outcome “{{outcome}}”",
@@ -2033,6 +2072,7 @@
   "commands": {
     "missingArguments": "/{{command}} wasn’t sent. It needs a value for {{names}}, typed after it.",
     "notSent": "/{{command}} wasn’t sent. It needs {{items}}.",
+    "ambiguous": "/{{command}} wasn’t sent. More than one plugin provides it; use {{options}}.",
     "missing": {
       "skill": "the skill {{name}}, which isn’t installed",
       "mcp": "the MCP server {{name}}, which isn’t installed"
@@ -2423,8 +2463,41 @@
     "noServer": "Kettu keeps no server of that id that signs in",
     "noLogin": "That browser sign-in is no longer active",
     "landing": {
-      "done": "Signed in. You can close this tab and return to Kettu.",
-      "failed": "The sign-in did not finish. You can close this tab and try again in Kettu."
+      "done": "Your access token is saved locally in Kettu. You can close this tab and return to Kettu.",
+      "cancelled": "Access was not granted and no credentials were saved. You can close this tab and reconnect in Kettu whenever you are ready.",
+      "failed": "The sign-in did not finish. You can close this tab and try again in Kettu.",
+      "expired": "This authorization already finished, timed out after five minutes, or belongs to a different attempt. Close this tab and start again from Kettu.",
+      "badgeSuccess": "Connected",
+      "badgeCancelled": "Cancelled",
+      "badgeFailed": "Failed",
+      "badgeExpired": "Expired",
+      "titleSuccess": "Signed in · Kettu",
+      "titleSuccessNamed": "Connected to {{name}} · Kettu",
+      "titleCancelled": "Sign-in cancelled · Kettu",
+      "titleFailed": "Connection failed · Kettu",
+      "titleExpired": "Link expired · Kettu",
+      "headingSuccess": "Signed in to Kettu",
+      "headingSuccessNamed": "Connected to {{name}}",
+      "headingCancelled": "Sign-in cancelled",
+      "headingCancelledNamed": "{{name}} connection cancelled",
+      "headingFailed": "Could not finish signing in",
+      "headingFailedNamed": "Could not connect to {{name}}",
+      "headingExpired": "This sign-in link has expired",
+      "factServer": "Server",
+      "factStorage": "Credentials",
+      "factStorageValue": "Local keychain (never shared with agents)",
+      "factProtocol": "Protocol",
+      "factStatus": "Status",
+      "factReason": "Reason",
+      "factNext": "Next step",
+      "expiredReason": "Invalid state or session closed",
+      "expiredNext": "Return to Kettu and click Connect",
+      "closeTab": "Close this tab",
+      "shortcutHint": "or press ⌘W / Ctrl+W to return to Kettu",
+      "closeHint": "Your browser blocked automatic closing. Press ⌘W (or Ctrl+W) to close this tab.",
+      "copyError": "Copy error",
+      "copied": "Copied",
+      "footerNote": "Local loopback · self-contained"
     }
   },
   "project": {

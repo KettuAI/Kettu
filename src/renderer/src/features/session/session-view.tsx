@@ -21,7 +21,12 @@ import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { useToastFloor } from '@renderer/components/ui/toast'
-import { ProjectPathContext, WorkspaceFoldersContext } from '@renderer/features/files/file-refs'
+import {
+  BotGrantedFoldersContext,
+  ProjectPathContext,
+  WorkspaceFoldersContext,
+  useBotGrantedFileRoots,
+} from '@renderer/features/files/file-refs'
 import { sessionWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
@@ -308,6 +313,7 @@ function SessionBody({
   const workspaceFolders = useProjectsStore(
     useShallow((s) => sessionWorkspaceRoots(folder, summary, s.projects)),
   )
+  const botGrantedFolders = useBotGrantedFileRoots(summary, hostId)
   const workspaceRootsKey = workspaceFolders.join('\0')
 
   const [actionError, setActionError] = useState<string | null>(null)
@@ -1036,25 +1042,29 @@ function SessionBody({
           <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
             <ProjectPathContext value={folder}>
               <WorkspaceFoldersContext value={workspaceFolders}>
-                {/* The drop zone covers the thread and leaves the composer in view. */}
-                <div
-                  className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
-                  data-thread-body={sessionId}
+                <BotGrantedFoldersContext
+                  value={botGrantedFolders.length > 0 ? botGrantedFolders : null}
                 >
-                  {summary.task && <StepSentBack summary={summary} />}
-                  {!archived && !away && !sessionIsArchived && !archivedProject && (
-                    <ProjectConfigSkippedBanner
-                      sessionId={sessionId}
-                      skipped={session?.projectConfigSkipped}
+                  {/* The drop zone covers the thread and leaves the composer in view. */}
+                  <div
+                    className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
+                    data-thread-body={sessionId}
+                  >
+                    {summary.task && <StepSentBack summary={summary} />}
+                    {!archived && !away && !sessionIsArchived && !archivedProject && (
+                      <ProjectConfigSkippedBanner
+                        sessionId={sessionId}
+                        skipped={session?.projectConfigSkipped}
+                      />
+                    )}
+                    {body}
+                    <DropOverlay
+                      shown={drop.over}
+                      starting={status === 'starting'}
+                      agentName={name}
                     />
-                  )}
-                  {body}
-                  <DropOverlay
-                    shown={drop.over}
-                    starting={status === 'starting'}
-                    agentName={name}
-                  />
-                </div>
+                  </div>
+                </BotGrantedFoldersContext>
               </WorkspaceFoldersContext>
             </ProjectPathContext>
             {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}

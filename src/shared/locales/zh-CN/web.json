@@ -205,5 +205,70 @@
       "unreachable": "连不上 Kettu 中继。检查这台设备的网络。",
       "retry": "重试"
     }
+  },
+  "lock": {
+    "showPassword": "显示密码",
+    "hidePassword": "隐藏密码",
+    "screen": {
+      "title": "Kettu 已锁定",
+      "intro": "输入此浏览器的锁屏密码以重新连接并继续使用。",
+      "placeholder": "锁屏密码",
+      "unlock": "解锁",
+      "forgot": "忘记密码？清除此浏览器数据"
+    },
+    "resetDialog": {
+      "title": "清除此浏览器的数据？",
+      "description": "这将清除此浏览器中保存的锁屏密码、已配对电脑、登录状态与浏览器设置。你电脑上的会话与数据不受影响，清除后可重新配对。",
+      "confirm": "清除并重置"
+    },
+    "settings": {
+      "setPassword": "设置密码",
+      "lockNow": "立即锁定",
+      "lockNowHint": "立即锁定 Kettu（{{shortcut}}）",
+      "change": "修改密码",
+      "turnOff": "关闭密码",
+      "autoLockName": "无操作自动锁定"
+    },
+    "timeouts": {
+      "off": "关闭",
+      "minutes": "{{count}} 分钟"
+    },
+    "fields": {
+      "currentPassword": "当前密码",
+      "currentPlaceholder": "输入当前密码",
+      "newPassword": "新密码",
+      "newPlaceholder": "至少 {{min}} 位字符",
+      "confirmPassword": "确认密码",
+      "confirmPlaceholder": "再次输入密码"
+    },
+    "dialogs": {
+      "enable": {
+        "title": "设置网页端锁屏密码",
+        "description": "加密此浏览器保存的主机连接信息，离席时可一键锁定防止他人误用，无需重新配对。",
+        "confirm": "开启锁屏"
+      },
+      "change": {
+        "title": "修改锁屏密码",
+        "description": "输入当前密码，再为此浏览器设置一个新的锁屏密码。",
+        "confirm": "保存密码"
+      },
+      "disable": {
+        "title": "关闭网页端锁屏？",
+        "description": "输入当前密码以取消此浏览器的锁屏保护。",
+        "confirm": "关闭锁屏"
+      }
+    },
+    "errors": {
+      "wrongPassword": "密码错误，请重试。",
+      "cooldown": "密码错误次数过多，请在 {{seconds}} 秒后重试。",
+      "tooShort": "密码至少需要 {{min}} 位字符。",
+      "mismatch": "两次输入的密码不一致。",
+      "failed": "操作未能完成，请重试。"
+    },
+    "toast": {
+      "enabled": "已开启网页端锁屏密码",
+      "changed": "锁屏密码已更新",
+      "disabled": "已关闭网页端锁屏密码"
+    }
   }
 }

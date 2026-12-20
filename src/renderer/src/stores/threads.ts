@@ -43,6 +43,8 @@ import {
   scheduleFrameFlush,
   type ThreadFlushMode,
 } from './frame-batch'
+import { useThoughtTranslationsStore } from './thought-translations'
+import { clearSessionContext } from './usage'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -1677,6 +1679,8 @@ export function forgetSession(sessionId: string): void {
   suggestionHolds.delete(sessionId)
   forgetOutline(sessionId)
   forgetReadingPosition(sessionId)
+  useThoughtTranslationsStore.getState().clearSession(sessionId)
+  clearSessionContext(sessionId)
   useThreadsStore.setState((s) => {
     if (!(sessionId in s.replicas)) return s
     const replicas = { ...s.replicas }

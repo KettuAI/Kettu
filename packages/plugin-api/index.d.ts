@@ -50,7 +50,7 @@ export interface FetchInit {
   method?: string
   /** Kettu sets Host, Content-Length and the other connection headers itself. */
   headers?: Record<string, string>
-  /** Text of at most 256 KB; not for GET and HEAD. */
+  /** Text of at most 256 KB (2,560 KB for `syncBackend` plugins); not for GET and HEAD. */
   body?: string
   /** Request timeout in milliseconds (1,000 to 60,000; default 20,000). */
   timeoutMs?: number
@@ -60,7 +60,7 @@ export interface FetchResponse {
   status: number
   /** Lowercase names; a header sent more than once is joined with ", ". */
   headers: Record<string, string>
-  /** At most 256 KB of UTF-8 text. */
+  /** At most 256 KB of UTF-8 text (2,560 KB for `syncBackend` plugins). */
   body: string
 }
 
@@ -204,6 +204,39 @@ export interface BotChannelReplyEvent {
     status?: 'accepted' | 'running' | 'waiting_user' | 'done' | 'failed'
     meta?: string
   }
+}
+
+/** Proactive outbound message delivered from the host to a Bot channel plugin via `botChannel.send`. */
+export interface BotChannelSendEvent {
+  /** Manifest `botChannels[].id`. */
+  channel: string
+  /** The connection to send on, on a channel that declares `connection`. */
+  connection?: string
+  botId: string
+  botName: string
+  botHandle: string
+  /** Target platform chat ID (paired owner direct chat or allowlisted/joined group chat). */
+  chatId: string
+  /** Optional topic or thread ID within an allowlisted group chat; null for chat root or direct chats. */
+  threadId: string | null
+  /** True when delivering to a paired owner direct chat; false for an allowlisted/joined group chat. */
+  isDirect: boolean
+  payload: {
+    title?: string
+    body: string
+    meta?: string
+  }
+}
+
+/** Structured delivery outcome returned by a plugin's `botChannel.send` hook listener. */
+export interface BotChannelSendResult {
+  ok: boolean
+  /** Platform-assigned message ID when `ok` is true. */
+  messageId?: string
+  /** Human-readable failure reason when `ok` is false. */
+  error?: string
+  /** Optional machine-readable error code (such as `unsupported`, `rate_limited`, or `not_found`). */
+  code?: string
 }
 
 export interface BotChannelTestResult {
@@ -1471,6 +1504,8 @@ export interface KettuEvents {
   'botChannel.stop': { channel: string; connection?: string }
   /** Needs `bots.bridge`: deliver an outbound Bot reply or Routine failure alert back to the platform. */
   'botChannel.reply': BotChannelReplyEvent
+  /** Needs `bots.bridge`: hook to proactively push an outbound message to a paired channel target. */
+  'botChannel.send': BotChannelSendEvent
   /**
    * Needs `bots.bridge`: hook to check a connection. With `draft`, the credentials are being
    * entered and are kept only if this answers `ok` with an `identity`.
@@ -1531,6 +1566,7 @@ export interface KettuHookResults {
   'mention.search': MentionSearchResult | void
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
+  'botChannel.send': BotChannelSendResult | void
   'botChannel.test': BotChannelTestResult | void
   'sync.getStatus': SyncBackendStatus
   'sync.listItems': SyncBackendListResult
@@ -1714,6 +1750,7 @@ export interface PluginManifestBotChannelCapabilities {
   replyModes?: BotChannelReplyMode[]
   scopes?: boolean
   sharedApp?: boolean
+  proactiveSend?: boolean
 }
 
 /** 插件在清单 `botChannels` 中声明的双向 Bot 渠道（需 `bots.bridge` 权限）。 */

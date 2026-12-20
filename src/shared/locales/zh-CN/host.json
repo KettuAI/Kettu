@@ -272,7 +272,25 @@
     "limitAutoSwitched": {
       "title": "已自动切换至 {{to}} 继续",
       "description": "{{from}} 触发{{limit}}限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
-      "descriptionNoLimit": "{{from}} 触发套餐限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。"
+      "descriptionNoLimit": "{{from}} 触发套餐限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
+      "descriptionPreSendLimit": "{{from}} 的{{limit}}限额已耗尽，发送前已自动切换至同模型可用账号 {{to}}（{{model}}）。",
+      "descriptionPreSendNoLimit": "{{from}} 的套餐限额已耗尽，发送前已自动切换至同模型可用账号 {{to}}（{{model}}）。",
+      "descriptionDisabled": "{{from}} 已停用，已自动切换至同模型可用账号 {{to}}（{{model}}）。",
+      "descriptionRevoked": "{{from}} 的登录凭据已失效或被撤销，已自动切换至同模型可用账号 {{to}}（{{model}}）。"
+    },
+    "accountAutoSwitchFailed": {
+      "title": "未能自动切换至备用账号 {{to}}",
+      "description": "从 {{from}} 切换至 {{to}} 失败：{{detail}}"
+    },
+    "contentRestricted": {
+      "title": "请求触发内容限制",
+      "description": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。\n{{detail}}",
+      "descriptionNoDetail": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。"
+    },
+    "concurrencyLimit": {
+      "title": "并发请求超限",
+      "description": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。\n{{detail}}",
+      "descriptionNoDetail": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。"
     },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
@@ -685,7 +703,6 @@
       "muse": "请从 dev.meta.ai 安装 Muse Code，或在「设置 › Harness」中选择它的程序。",
       "codewhale": "请用 codewhale.net 上的安装程序安装 CodeWhale，或在「设置 › Harness」中选择它的程序。",
       "deepseek": "请从 nodejs.org 安装 Node.js 24.9 或更高版本（自带 npm），然后在设置中点击「重新加载环境」。",
-      "harn": "请安装 Harn，或在「设置 › Harness」中选择它的程序。",
       "kimchi": "请安装 Kimchi，或在「设置 › Harness」中选择它的程序。",
       "archive": "请在「设置 › Harness」中安装。",
       "fakeAgent": "Fake agent 运行仓库中的 tools/fake-agent/main.ts。",
@@ -731,6 +748,8 @@
     "operationInProgress": "请先完成正在进行的合并或变基",
     "conflicts": "请先解决冲突",
     "notAChange": "{{path}} 没有未提交的更改",
+    "ambiguousChange": "{{path}} 匹配到多条变更记录，请指定要操作的条目或刷新后重试",
+    "changeStatusChanged": "{{path}} 的变更状态已发生变化，请刷新后重试",
     "nestedRepository": "{{path}} 是一个独立的仓库，请在终端中处理",
     "alreadyPublished": "此分支已在跟踪 {{upstream}}",
     "remoteNotFound": "此仓库没有名为 {{remote}} 的远程仓库",
@@ -777,6 +796,12 @@
     "stashNothingToSave": "没有可暂存的本地更改",
     "stashNoCommits": "请先完成首次提交，再使用 Stash 暂存更改",
     "discardConflicted": "不会丢弃有冲突的文件：{{path}}",
+    "commitRenameOldPathOccupied": "无法单独提交 {{path}}：原路径 {{oldPath}} 已被未选中的文件或文件夹占用。请一并选中，或先移走后再重试。",
+    "commitRenameAncestorOccupied": "无法单独提交 {{path}}：未选中的 {{blockingPath}} 占用了原路径 {{oldPath}} 的上级路径。请一并选中 {{blockingPath}}，或先移走后再重试。",
+    "discardRenameOldPathOccupied": "无法单独丢弃 {{path}}：恢复原路径 {{oldPath}} 会覆盖未选中的文件或文件夹。请一并选中，或先移走后再重试。",
+    "discardRenameAncestorOccupied": "无法单独丢弃 {{path}}：恢复 {{oldPath}} 会覆盖未选中的 {{blockingPath}}。请一并选中 {{blockingPath}}，或先移走后再重试。",
+    "discardPathOccupied": "无法单独丢弃 {{path}}：恢复 {{path}} 会覆盖或删除未选中的文件或文件夹。请一并选中，或先移走后再重试。",
+    "discardAncestorOccupied": "无法单独丢弃 {{path}}：恢复 {{path}} 会覆盖未选中的 {{blockingPath}}。请一并选中 {{blockingPath}}，或先移走后再重试。",
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",
@@ -986,6 +1011,10 @@
       "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
       "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
       "cancelling": "请等待当前回合停止后再切换完全访问"
+    },
+    "mcpBlocked": {
+      "title": "{{agent}} 未加载任何 MCP 工具",
+      "description": "Kettu 已向 {{agent}} 传入 MCP 服务，但 {{agent}} 未建立任何 MCP 连接。如果该账号属于 Google Workspace 组织，可能是管理员策略禁用了 MCP——请在 Gemini 管理控制台（gemini.admin.google.com › Browser and MCP）开启 MCP Servers 后重启会话。"
     }
   },
   "grok": {
@@ -1385,6 +1414,10 @@
     },
     "noModel": "DeepSeek Harness 没有可用的模型",
     "didNotStart": "DeepSeek Harness 没有启动",
+    "emptyReply": "DeepSeek Harness 结束了这一轮，但没有返回内容。",
+    "emptyReplyAfterReasoning": "DeepSeek Harness 完成思考后没有返回回复内容。",
+    "emptyReplyWithDetail": "DeepSeek Harness 结束了这一轮，但没有返回内容：{{detail}}",
+    "queryUnsupported": "当前 DeepSeek Harness 运行时不支持 {{command}}（缺少 session/query 接口），请将 DeepSeek Harness 更新到 0.2.2 或更高版本。",
     "credentialsInvalid": "{{file}} 不是有效的 YAML，请先修好它，或自己删除那里的 key",
     "credentialsNotMap": "{{file}} 里没有凭据映射"
   },
@@ -1424,6 +1457,10 @@
     },
     "model": {
       "name": "模型"
+    },
+    "provider": {
+      "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型 API。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
+      "modelFixed": "ZCode 会沿用对话开始时的模型。要换模型，请新建会话。"
     },
     "loginFailed": "ZCode 登录失败。",
     "loginCancelled": "ZCode 登录已取消。",
@@ -1643,6 +1680,7 @@
     },
     "model": "模型",
     "provider": {
+      "needsSdk": "Cline 只有通过它的 SDK 才能使用模型 API，而这个版本的 SDK 没能启动。请在「设置 › Harness」中更新 Cline，或换一个模型。",
       "name": "供应商",
       "description": "Cline 通过它调用模型"
     },
@@ -1762,6 +1800,7 @@
     "notPerson": "这一步没有在等你回答",
     "notCollab": "这一步当前不支持手动完成推进",
     "inputRequired": "请先输入内容或添加附件再继续",
+    "attachmentsNotAllowed": "这一步不支持添加附件",
     "outcomeRequired": "请先选择一个分支再继续",
     "retriggerEmpty": "请输入补充说明或新指令后再重新触发此节点",
     "noOutcome": "{{step}} 没有“{{outcome}}”这个结果",
@@ -2020,6 +2059,7 @@
   "commands": {
     "missingArguments": "/{{command}} 没有发出：命令后面还要写 {{names}} 的值。",
     "notSent": "/{{command}} 没有发出：它需要 {{items}}。",
+    "ambiguous": "/{{command}} 没有发出：有多个插件都提供了这个命令，请改用 {{options}}。",
     "missing": {
       "skill": "技能 {{name}}（没有安装）",
       "mcp": "MCP 服务器 {{name}}（没有安装）"
@@ -2409,8 +2449,41 @@
     "noServer": "Kettu 里没有这个需要登录的服务器",
     "noLogin": "该浏览器登录已失效或不存在",
     "landing": {
-      "done": "已登录。可以关掉这个标签页，回到 Kettu。",
-      "failed": "登录没有完成。可以关掉这个标签页，回到 Kettu 重试。"
+      "done": "访问令牌已安全保存在这台电脑的 Kettu 中。可以关闭这个标签页，回到 Kettu 继续工作。",
+      "cancelled": "你未授予访问权限，Kettu 没有保存任何凭据。可以关闭这个标签页，需要时再回到 Kettu 重新连接。",
+      "failed": "登录没有完成。可以关闭这个标签页，回到 Kettu 重试。",
+      "expired": "这次授权已经完成、超过五分钟未继续，或来自另一轮登录。请关闭这个标签页，在 Kettu 中重新发起连接。",
+      "badgeSuccess": "已连接",
+      "badgeCancelled": "已取消",
+      "badgeFailed": "连接失败",
+      "badgeExpired": "已失效",
+      "titleSuccess": "已登录 · Kettu",
+      "titleSuccessNamed": "已连接到 {{name}} · Kettu",
+      "titleCancelled": "已取消授权 · Kettu",
+      "titleFailed": "未能完成连接 · Kettu",
+      "titleExpired": "链接已失效 · Kettu",
+      "headingSuccess": "已登录",
+      "headingSuccessNamed": "已连接到 {{name}}",
+      "headingCancelled": "已取消登录",
+      "headingCancelledNamed": "已取消连接 {{name}}",
+      "headingFailed": "未能完成登录",
+      "headingFailedNamed": "未能连接到 {{name}}",
+      "headingExpired": "这个登录回调已失效",
+      "factServer": "服务器",
+      "factStorage": "凭据保管",
+      "factStorageValue": "本机钥匙串（不交给智能体）",
+      "factProtocol": "验证方式",
+      "factStatus": "状态",
+      "factReason": "原因",
+      "factNext": "下一步",
+      "expiredReason": "state 校验未通过或回调已关闭",
+      "expiredNext": "回到 Kettu 重新点击「连接」",
+      "closeTab": "关闭这个标签页",
+      "shortcutHint": "或直接按 ⌘W / Ctrl+W 返回 Kettu",
+      "closeHint": "浏览器未允许脚本自动关闭标签页，按 ⌘W（Windows 按 Ctrl+W）即可。",
+      "copyError": "复制错误摘要",
+      "copied": "已复制",
+      "footerNote": "仅本机回环处理 · 离线自包含"
     }
   },
   "project": {

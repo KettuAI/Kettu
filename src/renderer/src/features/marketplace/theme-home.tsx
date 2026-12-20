@@ -2,7 +2,7 @@
 // compact live preview, declarative theme options, minimal personal overrides (background, reading
 // font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
@@ -90,7 +90,10 @@ import {
 } from '@renderer/features/settings/theme-colors'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -98,22 +101,18 @@ import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
-import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
+import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
+import { backLabelForTab } from './item-page-model'
 import { checkCommunityListingUpdate } from './detail-update-check'
-import { useCanPublishNow } from './published-hooks'
 import { itemKey, updateFor } from './model'
 import { ListingFrame, Missing } from './parts'
 import { checkPluginUpdate } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
-import type { PublishSource } from './publish-dialogs'
+import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
 import { ThemeTweakPreview } from './theme-tweak-preview'
-
-const PublishWizardDialog = lazy(() =>
-  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
-)
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
   return JSON.parse(JSON.stringify(tweak)) as ThemeTweak
@@ -183,7 +182,8 @@ export function ThemeHome({
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
     [id, isBuiltIn, themesState.installed],
   )
-  const backLabel = tab === 'installed' ? t('themes.home.backToThemes') : undefined
+  const backLabel = backLabelForTab(tab, t)
+  const themeName = isBuiltIn ? 'Kettu' : (baseInstalled?.theme.name ?? null)
 
   if (!isBuiltIn && !baseInstalled) {
     return (
@@ -194,7 +194,7 @@ export function ThemeHome({
   }
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={themeName} rise>
       <ThemeHomeInner
         key={id}
         id={id}
@@ -234,9 +234,8 @@ function ThemeHomeInner({
   const locale = i18n.language
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
-  const canPublish = useCanPublishNow()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const reason = useReason()
-  const [publishSource, setPublishSource] = useState<PublishSource | null>(null)
   const [resolvingPublish, setResolvingPublish] = useState(false)
   const appearance = useSettingsStore((s) => s.settings.appearance)
   const themesState = useThemesStore((s) => s.state)
@@ -782,7 +781,7 @@ function ThemeHomeInner({
   // Marketplace update check
   const standings = communityInstalled?.standings
   const updateVer =
-    baseInstalled?.marketplace && !cloudOff
+    baseInstalled?.marketplace && !catalogOff
       ? updateFor(
           standings?.[baseInstalled.marketplace.listingId],
           baseInstalled.marketplace.version,
@@ -858,14 +857,7 @@ function ThemeHomeInner({
 
   const isLocalTheme = !isBuiltIn && !baseInstalled?.plugin && !baseInstalled?.marketplace
 
-  const launchPublishSource = (next: PublishSource) => {
-    if (!canPublish) {
-      toast(t('marketplace:redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
-    setPublishSource(next)
-  }
+  const launchPublishSource = (next: PublishSource) => openPublishSource(next)
 
   const handleHeaderPublish = async () => {
     // Non-local themes (built-in, Marketplace, plugin) or locally tweaked themes export first
@@ -874,17 +866,12 @@ function ThemeHomeInner({
       setSaveDialogOpen(true)
       return
     }
-    if (!canPublish) {
-      toast(t('marketplace:redesign.publish.signInFirst'))
-      setMarketplaceTab('published')
-      return
-    }
     setResolvingPublish(true)
     try {
       const { themes } = await scope.request('market.localThemes', undefined)
       const found = themes.find((item) => item.id === id)
       if (found?.path) {
-        setPublishSource({ kind: 'folder', path: found.path, draftId: null })
+        openPublishSource({ kind: 'folder', path: found.path, draftId: null })
       } else {
         setSaveDialogOpen(true)
       }
@@ -909,7 +896,7 @@ function ThemeHomeInner({
           listingId: baseInstalled.marketplace.listingId,
           installedVersion: baseInstalled.marketplace.version,
           name: themeName,
-          cloudOff,
+          cloudOff: catalogOff,
         })
       } finally {
         setCheckingUpdates(false)
@@ -921,7 +908,7 @@ function ThemeHomeInner({
         .getState()
         .plugins?.find((item) => item.id === baseInstalled.plugin!.id)
       if (owner && owner.source.kind !== 'local') {
-        if (owner.source.kind === 'kettu' && cloudOff) {
+        if (owner.source.kind === 'kettu' && catalogOff) {
           toast(t('marketplace:updates.cloudOff'), undefined, { tone: 'warning' })
           return
         }
@@ -1075,17 +1062,19 @@ function ThemeHomeInner({
               {t('marketplace:themes.home.resetDefaults')}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={resolvingPublish}
-            icon={<Icon icon={Upload01Icon} size={14} />}
-            onClick={() => void handleHeaderPublish()}
-          >
-            {isLocalTheme && !isTweaked
-              ? t('marketplace:themes.home.publishToMarket')
-              : t('marketplace:themes.home.exportAndPublish')}
-          </Button>
+          {!cloudOff && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={resolvingPublish}
+              icon={<Icon icon={Upload01Icon} size={14} />}
+              onClick={() => void handleHeaderPublish()}
+            >
+              {isLocalTheme && !isTweaked
+                ? t('marketplace:themes.home.publishToMarket')
+                : t('marketplace:themes.home.exportAndPublish')}
+            </Button>
+          )}
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"
@@ -1808,28 +1797,6 @@ function ThemeHomeInner({
         onBeforeExport={runQueue}
         onPublishExported={launchPublishSource}
       />
-
-      {publishSource && (
-        <Suspense fallback={null}>
-          <PublishWizardDialog
-            open
-            initialChoice={
-              publishSource.kind === 'folder'
-                ? { path: publishSource.path, draftId: publishSource.draftId }
-                : null
-            }
-            initialGithubUrl={publishSource.kind === 'github' ? publishSource.url : null}
-            initialZip={
-              publishSource.kind === 'zip'
-                ? { fileName: publishSource.fileName, dataBase64: publishSource.dataBase64 }
-                : null
-            }
-            onOpenChange={(open) => {
-              if (!open) setPublishSource(null)
-            }}
-          />
-        </Suspense>
-      )}
 
       {!isBuiltIn && !baseInstalled?.plugin && (
         <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>

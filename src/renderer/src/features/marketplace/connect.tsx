@@ -126,7 +126,7 @@ function ConnectPanel({
               : t('connect.browserFallbackOnHost', { host: hostLabel })}
         </small>
         <div className="k-mkt-connect__actions">
-          {onHost && openedOnHost && (
+          {(!onHost || openedOnHost) && (
             <Button
               size="sm"
               variant="secondary"
@@ -153,14 +153,18 @@ function ConnectPanel({
           {userCode}
         </code>
         <div className="k-mkt-connect__actions">
-          <CopyButton text={userCode} label={t('connect.copyCode')} />
           <Button
             size="sm"
+            variant="primary"
             icon={<Icon icon={Link04Icon} size={14} />}
-            onClick={() => openPage(verificationUri)}
+            onClick={() => {
+              void navigator.clipboard.writeText(userCode).catch(() => {})
+              openPage(verificationUri)
+            }}
           >
-            {t('connect.openService', { service: name })}
+            {t('connect.stage.copyAndOpen', { service: name })}
           </Button>
+          <CopyButton text={userCode} label={t('connect.copyCode')} />
         </div>
         <span className="k-mkt-connect__wait">
           <span className="ui-as-spinner" aria-hidden />

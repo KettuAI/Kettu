@@ -17,11 +17,22 @@ import {
 import {
   lineAtOffset,
   normalizePackageAssetPath,
+  parsePackageAssetRef,
   safeThemePackagePath,
+  SVG_FILTER_FRAGMENT_ID,
+  type PackageAssetRef,
   type ThemeAssetKind,
 } from './theme-paths'
 
-export { lineAtOffset, normalizePackageAssetPath, safeThemePackagePath, type ThemeAssetKind }
+export {
+  lineAtOffset,
+  normalizePackageAssetPath,
+  parsePackageAssetRef,
+  safeThemePackagePath,
+  SVG_FILTER_FRAGMENT_ID,
+  type PackageAssetRef,
+  type ThemeAssetKind,
+}
 
 export const THEME_CSS_MAX_BYTES = 512 * 1024
 
@@ -44,6 +55,11 @@ export interface ValidateThemeCssOptions {
   maxBytes?: number
   /** When false (such as inside SVG <style>), no external or package url() is allowed. */
   allowAssets?: boolean
+  /**
+   * Optional map of validated `<filter id="...">` ids per package-relative SVG asset path.
+   * When provided, every `.svg#<id>` filter fragment reference must match a declared filter id.
+   */
+  svgFilterIds?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 const HTML_BREAKOUT = /<\s*\/?\s*(?:style|script)\b/i
@@ -94,7 +110,23 @@ const STANDARD_COUNTER_STYLES = new Set([
 ])
 
 const IMAGE_ASSET_KINDS: readonly ThemeAssetKind[] = ['image', 'svg']
+const SVG_ASSET_KINDS: readonly ThemeAssetKind[] = ['svg']
 const FONT_ASSET_KINDS: readonly ThemeAssetKind[] = ['font']
+
+const SVG_FILTER_URL_PROPERTIES = new Set([
+  'filter',
+  '-webkit-filter',
+  'backdrop-filter',
+  '-webkit-backdrop-filter',
+])
+
+const IMAGE_SET_FUNCTIONS = new Set(['image-set', '-webkit-image-set', 'image'])
+
+function allowsSvgFilterFragment(declaration: Declaration | null, inFontFace: boolean): boolean {
+  if (inFontFace || !declaration) return false
+  const prop = decodeIdent(declaration.property)
+  return SVG_FILTER_URL_PROPERTIES.has(prop) || prop.startsWith('--')
+}
 
 function unclosedStringToken(raw: string): boolean {
   if (raw.length < 2) return true
@@ -225,24 +257,34 @@ export function validateThemeCss(
     offset: number,
     line: number,
     wrongKindCode: 'css-url' | 'css-content' | 'invalid-font',
+    allowSvgFragment = false,
   ): boolean => {
     if (!allowAssets) {
       record(offset, { code: 'css-url', file, line })
       return false
     }
-    const normalized = normalizePackageAssetPath(rawUrl)
-    if (!normalized) {
+    const parsed = parsePackageAssetRef(rawUrl, { allowSvgFragment })
+    if (!parsed) {
       record(offset, { code: 'css-url', file, line })
       return false
     }
+    const { asset: normalized, fragment } = parsed
     const kind = assets.get(normalized)
     if (!kind) {
       record(offset, { code: 'missing-asset', asset: normalized, file, line })
       return false
     }
-    if (!allowedKinds.includes(kind)) {
+    const requiredKinds = fragment !== null ? SVG_ASSET_KINDS : allowedKinds
+    if (!requiredKinds.includes(kind)) {
       record(offset, { code: wrongKindCode, file, line })
       return false
+    }
+    if (fragment !== null && options.svgFilterIds !== undefined) {
+      const declaredFilters = options.svgFilterIds.get(normalized)
+      if (!declaredFilters || !declaredFilters.has(fragment)) {
+        record(offset, { code: 'css-url', file, line })
+        return false
+      }
     }
     referenced.add(normalized)
     return true
@@ -252,6 +294,7 @@ export function validateThemeCss(
     fn: FunctionNode,
     allowedKinds: readonly ThemeAssetKind[],
     wrongKindCode: 'css-url' | 'css-content' | 'invalid-font',
+    allowSvgFragment = false,
   ): void => {
     const args = nonWhitespaceChildren(fn)
     const offset = offsetForNode(fn)
@@ -260,7 +303,7 @@ export function validateThemeCss(
       record(offset, { code: 'css-url', file, line })
       return
     }
-    checkAssetUrl(args[0]!.value, allowedKinds, offset, line, wrongKindCode)
+    checkAssetUrl(args[0]!.value, allowedKinds, offset, line, wrongKindCode, allowSvgFragment)
   }
 
   const checkImageSetFunction = (
@@ -405,6 +448,7 @@ export function validateThemeCss(
   }
 
   // Pass 3: Walk the AST for semantic rules on at-rules, properties, URLs, and raw fragments.
+  let imageSetDepth = 0
   walk(ast, {
     enter(this: WalkContext, node: CssNode) {
       const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
@@ -440,32 +484,43 @@ export function validateThemeCss(
 
       if (node.type === 'Url') {
         if (inContent) return
+        const allowSvgFragment =
+          imageSetDepth === 0 && allowsSvgFilterFragment(this.declaration, inFontFace)
         checkAssetUrl(
           node.value,
           inFontFace ? FONT_ASSET_KINDS : IMAGE_ASSET_KINDS,
           offsetForNode(node),
           lineForNode(node),
           inFontFace ? 'invalid-font' : 'css-url',
+          allowSvgFragment,
         )
         return
       }
 
       if (node.type === 'Function') {
         const fn = decodeIdent(node.name)
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
+          imageSetDepth++
+        }
         if (FORBIDDEN_FUNCTIONS.has(fn)) {
           record(offsetForNode(node), { code: 'css-syntax', file, line: lineForNode(node) })
           return
         }
         if (inContent) return
         if (fn === 'url' || fn === 'src') {
+          const allowSvgFragment =
+            fn === 'url' &&
+            imageSetDepth === 0 &&
+            allowsSvgFilterFragment(this.declaration, inFontFace)
           checkUrlFunction(
             node,
             inFontFace ? FONT_ASSET_KINDS : IMAGE_ASSET_KINDS,
             inFontFace ? 'invalid-font' : 'css-url',
+            allowSvgFragment,
           )
           return
         }
-        if (fn === 'image-set' || fn === '-webkit-image-set' || fn === 'image') {
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
           checkImageSetFunction(node, 'css-url', false)
         }
         return
@@ -506,6 +561,11 @@ export function validateThemeCss(
             }
           }
         })
+      }
+    },
+    leave(node: CssNode) {
+      if (node.type === 'Function' && IMAGE_SET_FUNCTIONS.has(decodeIdent(node.name))) {
+        imageSetDepth = Math.max(0, imageSetDepth - 1)
       }
     },
   })
@@ -558,6 +618,11 @@ function fontFamilyNameFromDecl(decl: Declaration): string | null {
   return joined.length > 0 ? joined : null
 }
 
+export interface ThemeCssSvgFilterRef {
+  asset: string
+  fragment: string
+}
+
 /** Collects every package asset referenced by a validated `theme.css`, tagged as image or font. */
 export function collectThemeCssAssetRefs(css: string): ThemeCssAssetRef[] {
   const ast = parse(css, {
@@ -568,39 +633,107 @@ export function collectThemeCssAssetRefs(css: string): ThemeCssAssetRef[] {
     parseCustomProperty: true,
   })
   const found = new Map<string, 'image' | 'font'>()
-  const record = (raw: string, kind: 'image' | 'font'): void => {
-    const normalized = normalizePackageAssetPath(raw)
-    if (!normalized) return
-    if (kind === 'font' || !found.has(normalized)) found.set(normalized, kind)
+  const record = (raw: string, kind: 'image' | 'font', allowSvgFragment = false): void => {
+    const parsed = parsePackageAssetRef(raw, { allowSvgFragment })
+    if (!parsed) return
+    if (kind === 'font' || !found.has(parsed.asset)) found.set(parsed.asset, kind)
   }
+  let imageSetDepth = 0
   walk(ast, {
     enter(this: WalkContext, node: CssNode) {
-      const kind: 'image' | 'font' =
-        this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face' ? 'font' : 'image'
+      const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
+      const kind: 'image' | 'font' = inFontFace ? 'font' : 'image'
       if (node.type === 'Url') {
-        record(node.value, kind)
+        const allowSvgFragment =
+          imageSetDepth === 0 && allowsSvgFilterFragment(this.declaration, inFontFace)
+        record(node.value, kind, allowSvgFragment)
         return
       }
       if (node.type === 'Function') {
         const fn = decodeIdent(node.name)
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
+          imageSetDepth++
+        }
         if (fn === 'url' || fn === 'src') {
           const args = nonWhitespaceChildren(node)
           if (args.length === 1 && args[0]!.type === 'String') {
-            record(args[0]!.value, kind)
+            const allowSvgFragment =
+              fn === 'url' &&
+              imageSetDepth === 0 &&
+              allowsSvgFilterFragment(this.declaration, inFontFace)
+            record(args[0]!.value, kind, allowSvgFragment)
           }
           return
         }
-        if (fn === 'image-set' || fn === '-webkit-image-set' || fn === 'image') {
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
           for (const child of nonWhitespaceChildren(node)) {
-            if (child.type === 'String') record(child.value, 'image')
+            if (child.type === 'String') record(child.value, 'image', false)
           }
         }
+      }
+    },
+    leave(node: CssNode) {
+      if (node.type === 'Function' && IMAGE_SET_FUNCTIONS.has(decodeIdent(node.name))) {
+        imageSetDepth = Math.max(0, imageSetDepth - 1)
       }
     },
   })
   return [...found.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([asset, kind]) => ({ asset, kind }))
+}
+
+/** Collects every package-local `.svg#<id>` filter fragment reference in `css`. */
+export function collectThemeCssSvgFilterRefs(css: string): ThemeCssSvgFilterRef[] {
+  const ast = parse(css, {
+    positions: true,
+    parseAtrulePrelude: true,
+    parseRulePrelude: true,
+    parseValue: true,
+    parseCustomProperty: true,
+  })
+  const seen = new Map<string, ThemeCssSvgFilterRef>()
+  const record = (raw: string): void => {
+    const parsed = parsePackageAssetRef(raw, { allowSvgFragment: true })
+    if (!parsed || parsed.fragment === null) return
+    const key = `${parsed.asset}#${parsed.fragment}`
+    if (!seen.has(key)) seen.set(key, { asset: parsed.asset, fragment: parsed.fragment })
+  }
+  let imageSetDepth = 0
+  walk(ast, {
+    enter(this: WalkContext, node: CssNode) {
+      const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
+      if (node.type === 'Url') {
+        if (imageSetDepth === 0 && allowsSvgFilterFragment(this.declaration, inFontFace)) {
+          record(node.value)
+        }
+        return
+      }
+      if (node.type === 'Function') {
+        const fn = decodeIdent(node.name)
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
+          imageSetDepth++
+          return
+        }
+        if (
+          fn === 'url' &&
+          imageSetDepth === 0 &&
+          allowsSvgFilterFragment(this.declaration, inFontFace)
+        ) {
+          const args = nonWhitespaceChildren(node)
+          if (args.length === 1 && args[0]!.type === 'String') {
+            record(args[0]!.value)
+          }
+        }
+      }
+    },
+    leave(node: CssNode) {
+      if (node.type === 'Function' && IMAGE_SET_FUNCTIONS.has(decodeIdent(node.name))) {
+        imageSetDepth = Math.max(0, imageSetDepth - 1)
+      }
+    },
+  })
+  return [...seen.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, ref]) => ref)
 }
 
 /**
@@ -625,7 +758,18 @@ export function rewriteThemeCssUrls(
     if (start === undefined || end === undefined || end < start) return
     replacements.push({ start, end, text })
   }
+  const resolveUrlRef = (
+    raw: string,
+    kind: 'image' | 'font',
+    allowSvgFragment: boolean,
+  ): string => {
+    const parsed = parsePackageAssetRef(raw, { allowSvgFragment })
+    const resolved = parsed ? resolveAsset(parsed.asset, kind) : null
+    if (!resolved) return 'data:,'
+    return parsed?.fragment ? `${resolved}#${parsed.fragment}` : resolved
+  }
 
+  let imageSetDepth = 0
   walk(ast, {
     enter(this: WalkContext, node: CssNode) {
       const inFontFace = this.atrule !== null && decodeIdent(this.atrule.name) === 'font-face'
@@ -644,32 +788,43 @@ export function rewriteThemeCssUrls(
       }
 
       if (node.type === 'Url') {
-        const normalized = normalizePackageAssetPath(node.value)
-        const resolved = normalized ? resolveAsset(normalized, kind) : null
-        replaceSpan(node, `url("${escapeCssUrlString(resolved ?? 'data:,')}")`)
+        const allowSvgFragment =
+          imageSetDepth === 0 && allowsSvgFilterFragment(this.declaration, inFontFace)
+        const rewritten = resolveUrlRef(node.value, kind, allowSvgFragment)
+        replaceSpan(node, `url("${escapeCssUrlString(rewritten)}")`)
         return
       }
 
       if (node.type === 'Function') {
         const fn = decodeIdent(node.name)
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
+          imageSetDepth++
+        }
         if (fn === 'url' || fn === 'src') {
           const args = nonWhitespaceChildren(node)
           if (args.length === 1 && args[0]!.type === 'String') {
-            const normalized = normalizePackageAssetPath(args[0]!.value)
-            const resolved = normalized ? resolveAsset(normalized, kind) : null
-            replaceSpan(args[0]!, `"${escapeCssUrlString(resolved ?? 'data:,')}"`)
+            const allowSvgFragment =
+              fn === 'url' &&
+              imageSetDepth === 0 &&
+              allowsSvgFilterFragment(this.declaration, inFontFace)
+            const rewritten = resolveUrlRef(args[0]!.value, kind, allowSvgFragment)
+            replaceSpan(args[0]!, `"${escapeCssUrlString(rewritten)}"`)
           }
           return
         }
-        if (fn === 'image-set' || fn === '-webkit-image-set' || fn === 'image') {
+        if (IMAGE_SET_FUNCTIONS.has(fn)) {
           for (const child of nonWhitespaceChildren(node)) {
             if (child.type === 'String') {
-              const normalized = normalizePackageAssetPath(child.value)
-              const resolved = normalized ? resolveAsset(normalized, 'image') : null
-              replaceSpan(child, `"${escapeCssUrlString(resolved ?? 'data:,')}"`)
+              const rewritten = resolveUrlRef(child.value, 'image', false)
+              replaceSpan(child, `"${escapeCssUrlString(rewritten)}"`)
             }
           }
         }
+      }
+    },
+    leave(node: CssNode) {
+      if (node.type === 'Function' && IMAGE_SET_FUNCTIONS.has(decodeIdent(node.name))) {
+        imageSetDepth = Math.max(0, imageSetDepth - 1)
       }
     },
   })

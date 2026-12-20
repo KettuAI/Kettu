@@ -15,8 +15,6 @@ import { formatActivityWorkflowSummary, summarizeActivityWorkflow } from '@share
 import type { SessionSummary } from '@shared/agent-host'
 import { botChatOfSession } from '@shared/bots'
 import type { TaskSummary } from '@shared/workflow'
-import { archiveMany, unarchiveSession } from '@renderer/app/actions'
-import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
@@ -48,6 +46,7 @@ import {
   type ActivitySession,
   type ActivityTask,
 } from './activity-sessions'
+import { archiveCompletedActivityBatch } from './archive-finished'
 import { useHostLabel } from './host-label'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -206,55 +205,17 @@ export function ActivityView() {
 
   const handleArchiveAllCompleted = () => {
     if (archivingCompleted || archivableCompleted.total === 0) return
-    const { sessionIds, taskIds, total } = archivableCompleted
+    const { sessionIds, taskIds } = archivableCompleted
     setArchivingCompleted(true)
-    void Promise.all([
-      archiveMany(sessionIds, true),
-      Promise.allSettled(taskIds.map((id) => setTaskArchived(id, true))),
-    ])
-      .then(([sessionResults, taskResults]) => {
-        const results = [...sessionResults, ...taskResults]
-        const doneSessions: string[] = []
-        const doneTasks: string[] = []
-        let firstError: string | null = null
-        results.forEach((result, index) => {
-          if (result.status === 'fulfilled') {
-            if (index < sessionIds.length) doneSessions.push(sessionIds[index]!)
-            else doneTasks.push(taskIds[index - sessionIds.length]!)
-          } else if (firstError === null) {
-            firstError = errorMessage(result.reason)
-          }
-        })
-        const doneCount = doneSessions.length + doneTasks.length
-        if (doneCount === 0) {
-          if (firstError) toast(firstError, undefined, { tone: 'warning' })
-          return
-        }
-        const message = firstError
-          ? t('activity.archivedSome', { done: doneCount, total, error: firstError })
-          : t('activity.archivedCompleted', { count: doneCount })
-        toast(
-          message,
-          {
-            label: t('row.undo'),
-            onClick: () => {
-              void Promise.allSettled([
-                ...doneSessions.map((id) => unarchiveSession(id)),
-                ...doneTasks.map((id) => setTaskArchived(id, false)),
-              ]).then((undoResults) => {
-                const failed = undoResults.find(
-                  (item): item is PromiseRejectedResult => item.status === 'rejected',
-                )
-                if (failed) toast(errorMessage(failed.reason), undefined, { tone: 'warning' })
-              })
-            },
-          },
-          firstError ? { tone: 'warning' } : undefined,
-        )
-      })
-      .finally(() => {
-        setArchivingCompleted(false)
-      })
+    void archiveCompletedActivityBatch({
+      sessionIds,
+      taskIds,
+      archiveTask: (id) => setTaskArchived(id, true),
+      unarchiveTask: (id) => setTaskArchived(id, false),
+      t,
+    }).finally(() => {
+      setArchivingCompleted(false)
+    })
   }
 
   const handleDismissAllInterrupted = () => {

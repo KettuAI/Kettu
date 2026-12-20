@@ -230,6 +230,8 @@ export type AppShellProps = {
     metaEnd?: ReactNode;
     /** Your own picture in place of the avatar or initials */
     mark?: ReactNode;
+    /** Subtle row highlight (e.g. while a browser sign-in is in progress) */
+    highlighted?: boolean;
   };
   /** "mac": the window's traffic lights in the top left corner, the sidebar toggle, Back and Forward right after them, all
    * staying put whether the sidebar shows or not; the sidebar's head only leaves them room */
@@ -612,7 +614,7 @@ export function AppShell({
   const [language, setLanguage] = useState("English");
   const [appearance, setAppearance] = useState("System");
   const userTrigger = ({ open, toggle }: { open: boolean; toggle: () => void }) => (
-    <button type="button" className="ui-as-user" aria-haspopup="menu" aria-expanded={open} title={rail ? userName || labels?.account || "Account" : undefined} onClick={toggle}>
+    <button type="button" className="ui-as-user" data-hl={user.highlighted ? "" : undefined} aria-haspopup="menu" aria-expanded={open} title={rail ? userName || labels?.account || "Account" : undefined} onClick={toggle}>
       {user.mark ?? (showAvatar ? (
         <img src={user.avatar} alt="" width={21} height={21} onError={() => setAvatarFailed(user.avatar ?? null)} />
       ) : (
@@ -3548,6 +3550,10 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 /* Kettu: only the row's own trailing chevron, not the signed-out avatar's glyph */
 .ui-as-user > svg { margin-left: auto; color: var(--faint); }
 .ui-as-user:hover { background: var(--hover); }
+.ui-as-user[data-hl] { background: var(--hover); }
+.ui-as-user[data-hl] .ui-as-user__initials { color: var(--control-on, var(--accent)); }
+.ui-as-user__spin { display: inline-block; width: 11px; height: 11px; border: 1.6px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: ui-as-spin 0.8s linear infinite; }
+@keyframes ui-as-spin { to { transform: rotate(360deg); } }
 
 /* ---------- Main ---------- */
 

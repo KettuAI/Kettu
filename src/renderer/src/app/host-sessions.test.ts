@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Project, SessionSummary } from '@shared/agent-host'
+import type {
+  AgentOptions,
+  AgentStatus,
+  ArchivedSessionsStats,
+  NoProject,
+  Project,
+  ProjectGroup,
+  SessionSummary,
+} from '@shared/agent-host'
+import type { HostSessionChange } from '@shared/host-sessions'
 import { onHost } from '@renderer/lib/host-paths'
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -109,40 +118,150 @@ function makeProject(hostId: string, name: string): Project {
   }
 }
 
-async function setupModule(storage: QuotaStorage) {
+type HostRequestHandler = (hostId: string, method: string, params: unknown) => Promise<unknown>
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function makeRawSummary(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id,
+    agentId: 'codex',
+    projectPath: `/repo/${id}`,
+    title: `Session ${id}`,
+    status: 'ready',
+    attention: null,
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    parentId: null,
+    origin: 'user',
+    subagent: null,
+    routine: null,
+    ...extra,
+  } as SessionSummary
+}
+
+function makeRawProject(name: string): Project {
+  return {
+    path: `/repo/${name}`,
+    name,
+    lastOpenedAt: 1_000,
+    missing: false,
+  }
+}
+
+function makeAgent(name: string): AgentStatus {
+  return {
+    id: 'codex',
+    harnessId: 'codex',
+    name,
+  } as AgentStatus
+}
+
+function makeAgentOptions(observedAt: number): AgentOptions {
+  return {
+    agentId: 'codex',
+    config: [],
+    levels: {},
+    remembered: {},
+    observedAt,
+  }
+}
+
+function makeArchivedStats(total: number): ArchivedSessionsStats {
+  return {
+    total,
+    topLevel: total,
+    lastUserStartedAt: null,
+    byProject: {},
+    byProjectTopLevel: {},
+    byBot: {},
+  }
+}
+
+function codedError(code: string, message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code })
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+}
+
+async function setupModule(storage: QuotaStorage, options?: { request?: HostRequestHandler }) {
   vi.resetModules()
   vi.stubGlobal('localStorage', storage)
+  let sessionListener: ((hostId: string, change: HostSessionChange) => void) | null = null
+  const requestMock = vi.fn<HostRequestHandler>(options?.request ?? (() => Promise.resolve([])))
   vi.stubGlobal('window', {
     kettu: {
       hosts: {
-        onSession: () => () => {},
+        onSession: (listener: (hostId: string, change: HostSessionChange) => void) => {
+          sessionListener = listener
+          return () => {
+            if (sessionListener === listener) sessionListener = null
+          }
+        },
+        request: requestMock,
+        status: vi.fn(() =>
+          Promise.resolve({
+            self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+            hosts: [],
+            plainTextKey: false,
+            keyFailed: false,
+          }),
+        ),
       },
     },
   })
   const [
-    { initHostSessions, persistedSummary },
+    { hostListed, initHostSessions, persistedSummary },
     { useSessionsStore },
     { useProjectsStore },
     { useHostsStore },
+    { useAgentsStore },
+    { useAgentOptionsStore },
+    { useArchivedStatsStore },
+    hostRequests,
   ] = await Promise.all([
     import('./host-sessions'),
     import('@renderer/stores/sessions'),
     import('@renderer/stores/projects'),
     import('@renderer/stores/hosts'),
+    import('@renderer/stores/agents'),
+    import('@renderer/stores/agent-options'),
+    import('@renderer/stores/archived-sessions'),
+    import('@renderer/features/settings/host-requests'),
   ])
   const handlers = {
     event: vi.fn(),
-    opened: vi.fn(),
-    closed: vi.fn(),
+    opened: vi.fn((hostId: string) => hostRequests.hostRequestsOpened(hostId)),
+    closed: vi.fn((hostId: string) => hostRequests.hostRequestsClosed(hostId)),
     resync: vi.fn(),
   }
   return {
+    hostListed,
     initHostSessions,
     persistedSummary,
     useSessionsStore,
     useProjectsStore,
     useHostsStore,
+    useAgentsStore,
+    useAgentOptionsStore,
+    useArchivedStatsStore,
+    hostRequests,
     handlers,
+    requestMock,
+    emitSession: (hostId: string, change: HostSessionChange) => {
+      if (!sessionListener) throw new Error('onSession listener was not registered')
+      sessionListener(hostId, change)
+    },
   }
 }
 
@@ -347,5 +466,428 @@ describe('host-sessions per-host localStorage persistence and migration', () => 
     expect(storage.getItem(`${CACHE_HOST_PREFIX}${HOST_B}`)).toBeNull()
     expect(storage.getItem(`${CACHE_HOST_PREFIX}${HOST_A}`)).toBeTruthy()
     expect(JSON.parse(storage.getItem(CACHE_INDEX_KEY) ?? '[]')).toEqual([HOST_A])
+  })
+})
+
+describe('host-sessions connection epoch and readLists failure guards', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function seedOnlineHost(
+    useHostsStore: Awaited<ReturnType<typeof setupModule>>['useHostsStore'],
+    hostId: string,
+    features: string[] = ['archived-sessions-lazy'],
+  ): void {
+    useHostsStore.setState({
+      status: {
+        self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+        hosts: [
+          {
+            id: hostId,
+            name: 'Remote Host',
+            platform: 'linux',
+            connection: { state: 'online', relay: 'self', features },
+          },
+        ],
+      } as never,
+    })
+  }
+
+  it('ignores stale in-flight readLists and prevents host-requests resurrection on open -> closed', async () => {
+    const storage = createQuotaStorage()
+    const sessionsReq = deferred<SessionSummary[]>()
+    const statsReq = deferred<ArchivedSessionsStats>()
+    const projectsReq = deferred<Project[]>()
+    const noProjectReq = deferred<NoProject>()
+    const groupsReq = deferred<ProjectGroup[]>()
+    const agentsReq = deferred<AgentStatus[]>()
+    const agentOptionsReq = deferred<AgentOptions[]>()
+
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        switch (method) {
+          case 'sessions.list':
+            return sessionsReq.promise
+          case 'sessions.archivedStats':
+            return statsReq.promise
+          case 'projects.list':
+            return projectsReq.promise
+          case 'projects.noProject':
+            return noProjectReq.promise
+          case 'projects.groups':
+            return groupsReq.promise
+          case 'agents.list':
+            return agentsReq.promise
+          case 'agents.options':
+            return agentOptionsReq.promise
+          default:
+            return Promise.resolve(undefined)
+        }
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A)
+    env.initHostSessions(env.handlers)
+
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    // Connection drops before any initial list request finishes.
+    env.emitSession(HOST_A, { kind: 'closed' })
+    expect(env.handlers.closed).toHaveBeenCalledTimes(1)
+    expect(env.handlers.closed).toHaveBeenCalledWith(HOST_A)
+
+    // Stale responses resolve late after the disconnect.
+    sessionsReq.resolve([makeRawSummary('stale-s1')])
+    statsReq.resolve(makeArchivedStats(3))
+    projectsReq.resolve([makeRawProject('stale-p1')])
+    noProjectReq.resolve({ pinnedAt: 100 })
+    groupsReq.resolve([{ id: 'g-stale', name: 'Stale', order: 0 }])
+    agentsReq.resolve([makeAgent('Stale Codex')])
+    agentOptionsReq.resolve([makeAgentOptions(100)])
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId['stale-s1']).toBeUndefined()
+    expect(env.useProjectsStore.getState().projects).toEqual([])
+    expect(env.useProjectsStore.getState().noProjects[HOST_A]).toBeUndefined()
+    expect(env.useProjectsStore.getState().projectGroups[HOST_A]).toBeUndefined()
+    expect(env.useArchivedStatsStore.getState().byHost[HOST_A]).toBeUndefined()
+    expect(env.useAgentsStore.getState().hosts[HOST_A]).toBeUndefined()
+    expect(env.useAgentOptionsStore.getState().hosts[HOST_A]).toBeUndefined()
+
+    // Disconnected host must not be resurrected in host-requests' open set.
+    const lateSubscriber = {
+      discovery: vi.fn(),
+      joined: vi.fn(),
+      opened: vi.fn(),
+      closed: vi.fn(),
+    }
+    const off = env.hostRequests.onHostRequests(lateSubscriber)
+    expect(lateSubscriber.opened).not.toHaveBeenCalled()
+    off()
+  })
+
+  it('prevents stale epoch from overwriting newer state or firing duplicate opened on open -> closed -> open', async () => {
+    const storage = createQuotaStorage()
+    const epoch1 = {
+      sessions: deferred<SessionSummary[]>(),
+      stats: deferred<ArchivedSessionsStats>(),
+      projects: deferred<Project[]>(),
+      noProject: deferred<NoProject>(),
+      groups: deferred<ProjectGroup[]>(),
+      agents: deferred<AgentStatus[]>(),
+      agentOptions: deferred<AgentOptions[]>(),
+    }
+    const epoch2 = {
+      sessions: deferred<SessionSummary[]>(),
+      stats: deferred<ArchivedSessionsStats>(),
+      projects: deferred<Project[]>(),
+      noProject: deferred<NoProject>(),
+      groups: deferred<ProjectGroup[]>(),
+      agents: deferred<AgentStatus[]>(),
+      agentOptions: deferred<AgentOptions[]>(),
+    }
+    const counts: Record<string, number> = {}
+    const pick = <K extends keyof typeof epoch1>(key: K) => {
+      const n = (counts[key] ?? 0) + 1
+      counts[key] = n
+      return (n === 1 ? epoch1[key] : epoch2[key]).promise
+    }
+
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        switch (method) {
+          case 'sessions.list':
+            return pick('sessions')
+          case 'sessions.archivedStats':
+            return pick('stats')
+          case 'projects.list':
+            return pick('projects')
+          case 'projects.noProject':
+            return pick('noProject')
+          case 'projects.groups':
+            return pick('groups')
+          case 'agents.list':
+            return pick('agents')
+          case 'agents.options':
+            return pick('agentOptions')
+          default:
+            return Promise.resolve(undefined)
+        }
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A)
+    env.initHostSessions(env.handlers)
+
+    // First connection opens, then flaps closed -> open before epoch 1 settles.
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+    env.emitSession(HOST_A, { kind: 'closed' })
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    // Newer epoch completes first.
+    epoch2.sessions.resolve([makeRawSummary('fresh-s')])
+    epoch2.stats.resolve(makeArchivedStats(5))
+    epoch2.projects.resolve([makeRawProject('fresh-p')])
+    epoch2.noProject.resolve({ pinnedAt: 200 })
+    epoch2.groups.resolve([{ id: 'g-fresh', name: 'Fresh', order: 0 }])
+    epoch2.agents.resolve([makeAgent('Fresh Codex')])
+    epoch2.agentOptions.resolve([makeAgentOptions(200)])
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).toHaveBeenCalledTimes(1)
+    expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
+    expect(env.hostListed(HOST_A)).toBe(true)
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['fresh-s'])
+    expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['fresh-p'])
+    expect(env.useArchivedStatsStore.getState().byHost[HOST_A]?.total).toBe(5)
+    expect(env.useAgentsStore.getState().hosts[HOST_A]?.byId.codex?.name).toBe('Fresh Codex')
+    expect(env.useAgentOptionsStore.getState().hosts[HOST_A]?.codex?.observedAt).toBe(200)
+
+    // Older epoch resolves out of order after epoch 2 already committed.
+    epoch1.sessions.resolve([makeRawSummary('stale-s')])
+    epoch1.stats.resolve(makeArchivedStats(99))
+    epoch1.projects.resolve([makeRawProject('stale-p')])
+    epoch1.noProject.resolve({ pinnedAt: 100 })
+    epoch1.groups.resolve([{ id: 'g-stale', name: 'Stale', order: 0 }])
+    epoch1.agents.resolve([makeAgent('Stale Codex')])
+    epoch1.agentOptions.resolve([makeAgentOptions(100)])
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).toHaveBeenCalledTimes(1)
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['fresh-s'])
+    expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['fresh-p'])
+    expect(env.useProjectsStore.getState().noProjects[HOST_A]?.pinnedAt).toBe(200)
+    expect(env.useProjectsStore.getState().projectGroups[HOST_A]?.map((g) => g.id)).toEqual([
+      'g-fresh',
+    ])
+    expect(env.useArchivedStatsStore.getState().byHost[HOST_A]?.total).toBe(5)
+    expect(env.useAgentsStore.getState().hosts[HOST_A]?.byId.codex?.name).toBe('Fresh Codex')
+    expect(env.useAgentOptionsStore.getState().hosts[HOST_A]?.codex?.observedAt).toBe(200)
+  })
+
+  it('ignores an older epoch that resolves after a newer open started but before the newer epoch finishes', async () => {
+    const storage = createQuotaStorage()
+    const epoch1 = {
+      sessions: deferred<SessionSummary[]>(),
+      projects: deferred<Project[]>(),
+    }
+    const epoch2 = {
+      sessions: deferred<SessionSummary[]>(),
+      projects: deferred<Project[]>(),
+    }
+    let sessionCall = 0
+    let projectCall = 0
+
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        if (method === 'sessions.list') {
+          return (++sessionCall === 1 ? epoch1.sessions : epoch2.sessions).promise
+        }
+        if (method === 'projects.list') {
+          return (++projectCall === 1 ? epoch1.projects : epoch2.projects).promise
+        }
+        if (method === 'projects.noProject') return Promise.resolve({ pinnedAt: null })
+        if (method === 'projects.groups') return Promise.resolve([])
+        return Promise.resolve([])
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A, [])
+    env.initHostSessions(env.handlers)
+
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+    env.emitSession(HOST_A, { kind: 'closed' })
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    // Epoch 1 resolves while epoch 2 is still in flight.
+    epoch1.sessions.resolve([makeRawSummary('stale-early')])
+    epoch1.projects.resolve([makeRawProject('stale-early')])
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId).toEqual({})
+    expect(env.useProjectsStore.getState().projects).toEqual([])
+
+    // Epoch 2 now completes and opens the host exactly once with fresh lists.
+    epoch2.sessions.resolve([makeRawSummary('live-s')])
+    epoch2.projects.resolve([makeRawProject('live-p')])
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).toHaveBeenCalledTimes(1)
+    expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
+    expect(env.hostListed(HOST_A)).toBe(true)
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['live-s'])
+    expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['live-p'])
+  })
+
+  it('does not invoke handlers.opened or commit partial state when readLists fails with disconnect errors', async () => {
+    const storage = createQuotaStorage()
+    let attempt = 0
+
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        if (method === 'sessions.list') {
+          if (attempt === 1) {
+            return Promise.reject(codedError('host_restarted', 'The connection to the host ended'))
+          }
+          if (attempt === 2) return Promise.resolve([makeRawSummary('partial-s')])
+          return Promise.resolve([makeRawSummary('ok-s')])
+        }
+        if (method === 'projects.list') {
+          if (attempt === 2) {
+            return Promise.reject(codedError('host_offline', 'The host is not connected'))
+          }
+          return Promise.resolve([makeRawProject('ok-p')])
+        }
+        if (method === 'projects.noProject') {
+          if (attempt === 3) {
+            return Promise.reject(codedError('host_restarted', 'The connection to the host ended'))
+          }
+          return Promise.reject(codedError('unknown_method', 'Unknown method'))
+        }
+        if (method === 'projects.groups') {
+          return Promise.reject(codedError('unknown_method', 'Unknown method'))
+        }
+        return Promise.resolve([])
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A, [])
+    env.initHostSessions(env.handlers)
+
+    // Attempt 1: sessions.list rejects -> readLists fails without opening host or mutating projects.
+    attempt = 1
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId).toEqual({})
+    expect(env.useProjectsStore.getState().projects).toEqual([])
+    expect(console.warn).toHaveBeenCalled()
+
+    // Attempt 2: sessions.list resolves but projects.list rejects -> no partial sessions commit, no opened.
+    attempt = 2
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId['partial-s']).toBeUndefined()
+    expect(env.useProjectsStore.getState().projects).toEqual([])
+
+    // Attempt 3: optional projects.noProject fails with disconnect code -> propagates as readLists failure.
+    attempt = 3
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId).toEqual({})
+
+    // Attempt 4: legacy host returns unknown_method for optional calls -> succeeds and opens once.
+    attempt = 4
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).toHaveBeenCalledTimes(1)
+    expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
+    expect(env.hostListed(HOST_A)).toBe(true)
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['ok-s'])
+    expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['ok-p'])
+  })
+
+  it('invalidates in-flight readLists when a host is forgotten/removed before lists settle', async () => {
+    const storage = createQuotaStorage()
+    const sessionsReq = deferred<SessionSummary[]>()
+    const projectsReq = deferred<Project[]>()
+
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        if (method === 'sessions.list') return sessionsReq.promise
+        if (method === 'projects.list') return projectsReq.promise
+        return Promise.resolve([])
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A, [])
+    env.initHostSessions(env.handlers)
+
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    // Host is removed before its open readLists completes.
+    env.useHostsStore.setState({
+      status: {
+        self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+        hosts: [
+          {
+            id: HOST_A,
+            name: 'Removed Host',
+            platform: 'linux',
+            connection: { state: 'stopped', reason: 'removed' },
+          },
+        ],
+      } as never,
+    })
+    expect(env.handlers.closed).toHaveBeenCalledWith(HOST_A)
+
+    sessionsReq.resolve([makeRawSummary('ghost-s')])
+    projectsReq.resolve([makeRawProject('ghost-p')])
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId['ghost-s']).toBeUndefined()
+    expect(env.useProjectsStore.getState().projects).toEqual([])
+  })
+
+  it('propagates disconnect errors from sessions.archivedStats without opening the host', async () => {
+    const storage = createQuotaStorage()
+    let failDisconnect = true
+
+    const env = await setupModule(storage, {
+      request: (_hostId, method) => {
+        if (method === 'sessions.list') return Promise.resolve([makeRawSummary('lazy-s')])
+        if (method === 'sessions.archivedStats') {
+          return failDisconnect
+            ? Promise.reject(codedError('host_restarted', 'The connection to the host ended'))
+            : Promise.reject(codedError('internal', 'Transient stats error'))
+        }
+        if (method === 'projects.list') return Promise.resolve([makeRawProject('lazy-p')])
+        return Promise.resolve([])
+      },
+    })
+    seedOnlineHost(env.useHostsStore, HOST_A)
+    env.initHostSessions(env.handlers)
+
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).not.toHaveBeenCalled()
+    expect(env.hostListed(HOST_A)).toBe(false)
+    expect(env.useSessionsStore.getState().byId['lazy-s']).toBeUndefined()
+    expect(env.useProjectsStore.getState().projects).toEqual([])
+
+    // Non-disconnect stats failures degrade gracefully and still open the host.
+    failDisconnect = false
+    env.emitSession(HOST_A, { kind: 'open' })
+    await flushMicrotasks()
+
+    expect(env.handlers.opened).toHaveBeenCalledTimes(1)
+    expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
+    expect(env.hostListed(HOST_A)).toBe(true)
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['lazy-s'])
   })
 })

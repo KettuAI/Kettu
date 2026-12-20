@@ -25,13 +25,19 @@ import type { DecisionOption } from '@shared/decision'
 import { homeMessageViewModeOf, resolveHomeMessagePrimary } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
-import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import {
+  BotGrantedFoldersContext,
+  ProjectPathContext,
+  useBotGrantedFileRoots,
+} from '@renderer/features/files/file-refs'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { Markdown } from '@renderer/features/session/markdown'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import type { MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
 
@@ -67,11 +73,20 @@ function HomeContextMarkdown({
   projectPath?: string | null
   sessionId?: string | null
 }) {
+  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const hostId = projectPath ? hostOfPath(projectPath) : null
+  const botGrantedFolders = useBotGrantedFileRoots(summary, hostId)
   const body = <Markdown markdown={markdown} className="markdown-compact" />
+  const withGrants =
+    botGrantedFolders.length > 0 ? (
+      <BotGrantedFoldersContext value={botGrantedFolders}>{body}</BotGrantedFoldersContext>
+    ) : (
+      body
+    )
   const withSession = sessionId ? (
-    <SessionIdContext value={sessionId}>{body}</SessionIdContext>
+    <SessionIdContext value={sessionId}>{withGrants}</SessionIdContext>
   ) : (
-    body
+    withGrants
   )
   const content = projectPath ? (
     <ProjectPathContext value={projectPath}>{withSession}</ProjectPathContext>

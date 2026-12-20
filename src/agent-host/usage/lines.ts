@@ -192,27 +192,91 @@ export async function eachLine(
   options: EachLineOptions = {},
 ): Promise<number> {
   const needle = options.contains ? Buffer.from(options.contains) : null
-  let carry: Buffer | null = null
-  // The file offset of carry's first byte, or of the next chunk when there is no carry.
-  let base = start
+  const overlapLen = needle && needle.length > 1 ? needle.length - 1 : 0
+  let carryParts: Buffer[] = []
+  let carryLen = 0
+  let carryMatched = false
+  let carryTail: Buffer | null = null
   let offset = start
-  for await (const chunk of source.chunks(start, options.signal)) {
+
+  const checkPieceMatchesNeedle = (piece: Buffer): boolean => {
+    if (!needle) return true
+    if (carryMatched) return true
+    if (piece.length === 0) return false
+    if (piece.indexOf(needle) >= 0) return true
+    if (carryTail && overlapLen > 0) {
+      const head = piece.subarray(0, Math.min(piece.length, overlapLen))
+      if (Buffer.concat([carryTail, head], carryTail.length + head.length).indexOf(needle) >= 0) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const updateCarryTail = (piece: Buffer): void => {
+    if (overlapLen === 0 || carryMatched || piece.length === 0) return
+    if (piece.length >= overlapLen) {
+      carryTail = Buffer.from(piece.subarray(piece.length - overlapLen))
+    } else if (carryTail) {
+      const joined = Buffer.concat([carryTail, piece], carryTail.length + piece.length)
+      carryTail =
+        joined.length > overlapLen
+          ? Buffer.from(joined.subarray(joined.length - overlapLen))
+          : joined
+    } else {
+      carryTail = Buffer.from(piece)
+    }
+  }
+
+  for await (const rawChunk of source.chunks(start, options.signal)) {
     options.signal?.throwIfAborted()
-    const buffer: Buffer = carry ? Buffer.concat([carry, chunk as Buffer]) : (chunk as Buffer)
+    const chunk = rawChunk as Buffer
     let from = 0
     for (;;) {
-      const newline = buffer.indexOf(NEWLINE, from)
-      if (newline < 0) break
-      const end = base + newline + 1
-      const slice = buffer.subarray(from, newline)
-      if (slice.length > 0 && (!needle || slice.indexOf(needle) >= 0)) {
-        line(slice.toString('utf8').replace(/\r$/, ''), end)
+      const newline = chunk.indexOf(NEWLINE, from)
+      if (newline < 0) {
+        if (from < chunk.length) {
+          const piece = from === 0 ? chunk : chunk.subarray(from)
+          if (needle && !carryMatched) {
+            if (checkPieceMatchesNeedle(piece)) {
+              carryMatched = true
+              carryTail = null
+            } else {
+              updateCarryTail(piece)
+            }
+          }
+          // Only retain unfinished slices when unfiltered or when a match is still possible.
+          // When `needle` is set and hasn't matched yet, slices are still needed in case a later
+          // chunk matches; concatenating only once at the delimiter keeps copies O(n) linear.
+          carryParts.push(piece)
+          carryLen += piece.length
+        }
+        break
       }
-      offset = end
+      const piece = chunk.subarray(from, newline)
+      if (carryParts.length > 0) {
+        const totalLen = carryLen + piece.length
+        const end = offset + totalLen + 1
+        const matched = !needle || carryMatched || checkPieceMatchesNeedle(piece)
+        if (totalLen > 0 && matched) {
+          if (piece.length > 0) carryParts.push(piece)
+          const joined = Buffer.concat(carryParts, totalLen)
+          line(joined.toString('utf8').replace(/\r$/, ''), end)
+        }
+        carryParts = []
+        carryLen = 0
+        carryMatched = false
+        carryTail = null
+        offset = end
+      } else {
+        const end = offset + piece.length + 1
+        if (piece.length > 0 && (!needle || piece.indexOf(needle) >= 0)) {
+          line(piece.toString('utf8').replace(/\r$/, ''), end)
+        }
+        offset = end
+      }
       from = newline + 1
     }
-    carry = from < buffer.length ? Buffer.from(buffer.subarray(from)) : null
-    base += from
   }
   return offset
 }

@@ -12,7 +12,13 @@ import {
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
-import type { HostPairingState, HostStatus, SshAddFailure, SshAddress } from '@shared/remote/hosts'
+import type {
+  HostPairingState,
+  HostStatus,
+  SshAddFailure,
+  SshAddress,
+  WslAddFailure,
+} from '@shared/remote/hosts'
 import {
   isShortPairingCode,
   normalizeShortPairingCode,
@@ -21,12 +27,14 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { isWindows } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
 import { openSettingsItem } from '@renderer/stores/view'
 import { LinkButton, Segmented, SetButton } from './controls'
 import { PairCode } from './host-account'
 import { Added } from './host-added'
 import { SshListBody, SshManualBody } from './host-add-ssh'
+import { WslListBody } from './host-add-wsl'
 import { closeRequest } from './pair-close'
 import {
   DIALOG_MONO_FIELD,
@@ -36,11 +44,13 @@ import {
   SettingsDialogHeader,
 } from './settings-dialog'
 import { useSshAdding, type AddHostFailure } from './ssh-adding'
+import { useWslAdding } from './wsl-adding'
 
 export type { AddHostFailure } from './ssh-adding'
 
 /** Why a pasted link or 8-character short code added no host. */
-type LinkFailure = Exclude<AddHostFailure, SshAddFailure> | 'code_not_found' | 'code_rate_limited'
+type LinkFailure =
+  Exclude<AddHostFailure, SshAddFailure | WslAddFailure> | 'code_not_found' | 'code_rate_limited'
 
 export type AddHostStep =
   | { kind: 'paste'; invalid: boolean }
@@ -49,8 +59,8 @@ export type AddHostStep =
   | { kind: 'failed'; reason: LinkFailure }
   | { kind: 'added'; host: HostStatus; updated?: boolean }
 
-/** How the machine is reached: a pairing link pasted, or over SSH. */
-export type AddHostTab = 'link' | 'ssh'
+/** How the machine is reached: a pairing link pasted, over SSH, or a local WSL 2 distro on Windows. */
+export type AddHostTab = 'link' | 'ssh' | 'wsl'
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
   event.nativeEvent.isComposing || event.keyCode === 229
@@ -64,6 +74,7 @@ export function AddHostDialog({
   open,
   onOpenChange,
   ssh,
+  initialTab,
   onAdded,
   finalFocus,
 }: {
@@ -71,6 +82,8 @@ export function AddHostDialog({
   onOpenChange: (open: boolean) => void
   /** Opens on the SSH tab's form with this address, for a machine added over SSH before. */
   ssh?: SshAddress
+  /** Optional initial tab when opening (for example `'wsl'` on Windows). */
+  initialTab?: AddHostTab
   /** The host added, as the dialog closes on it. */
   onAdded?: (host: HostStatus) => void
   /** Takes focus on close: the dialog's autofocused field is taken for the opener otherwise. */
@@ -99,6 +112,7 @@ export function AddHostDialog({
         key={round}
         open={open}
         ssh={ssh}
+        initialTab={initialTab}
         finalFocus={finalFocus}
         pairingRef={pairing}
         onDone={(host) => {
@@ -113,17 +127,23 @@ export function AddHostDialog({
 function AddHostFlow({
   open,
   ssh: sshTarget,
+  initialTab,
   finalFocus,
   pairingRef,
   onDone,
 }: {
   open: boolean
   ssh?: SshAddress
+  initialTab?: AddHostTab
   finalFocus?: RefObject<HTMLElement | null>
   pairingRef: RefObject<boolean>
   onDone: (added: HostStatus | null) => void
 }) {
-  const [tab, setTab] = useState<AddHostTab>(sshTarget ? 'ssh' : 'link')
+  const [tab, setTab] = useState<AddHostTab>(() => {
+    if (sshTarget) return 'ssh'
+    if (initialTab === 'wsl' && isWindows) return 'wsl'
+    return initialTab === 'ssh' ? 'ssh' : 'link'
+  })
   const [step, setStep] = useState<AddHostStep>({ kind: 'paste', invalid: false })
   const [draft, setDraft] = useState('')
   const [link, setLink] = useState('')
@@ -134,15 +154,20 @@ function AddHostFlow({
   const early = useRef(new Map<number, HostPairingState[]>())
   const input = useRef<HTMLInputElement>(null)
   const ssh = useSshAdding({ active: open && tab === 'ssh', prefill: sshTarget, early })
+  const wsl = useWslAdding({ active: open && tab === 'wsl' && isWindows, early })
   const { take: takeSsh, abandon: abandonSsh } = ssh
+  const { take: takeWsl, abandon: abandonWsl } = wsl
 
   const takeLink = (state: HostPairingState): void => {
     if (state.state === 'added' || state.state === 'failed') linkPairing.current = null
     if (state.state === 'added') {
       setStep({ kind: 'added', host: state.host, updated: state.updated })
     } else if (state.state === 'failed') {
-      // Only adding over SSH fails for ssh.
-      const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
+      // Only adding over SSH or WSL fails for ssh_/wsl_.
+      const reason =
+        state.reason.startsWith('ssh_') || state.reason.startsWith('wsl_')
+          ? 'unreachable'
+          : state.reason
       setStep({ kind: 'failed', reason: reason as LinkFailure })
     } else if (state.state === 'connecting') {
       setStep({ kind: 'connecting' })
@@ -162,13 +187,14 @@ function AddHostFlow({
     linkAttempt.current++
     closeLink()
     abandonSsh()
+    abandonWsl()
   }
 
   useEffect(() => {
     if (!open) return
     const off = window.kettu.hosts.onPairing(({ pairId, pairing: state }) => {
       if (pairId === linkPairing.current) takeLink(state)
-      else if (!takeSsh(pairId, state)) {
+      else if (!takeSsh(pairId, state) && !takeWsl(pairId, state)) {
         early.current.set(pairId, [...(early.current.get(pairId) ?? []), state])
       }
     })
@@ -250,13 +276,13 @@ function AddHostFlow({
     requestAnimationFrame(() => input.current?.focus())
   }
 
-  // While machines are being added over SSH, a click outside keeps the dialog.
+  // While machines are being added over SSH or WSL, a click outside keeps the dialog.
   useEffect(() => {
-    pairingRef.current = ssh.busy
-  }, [ssh.busy, pairingRef])
+    pairingRef.current = ssh.busy || wsl.busy
+  }, [ssh.busy, wsl.busy, pairingRef])
 
-  // Account-discovered computers live directly on Settings › Computers; this dialog handles only
-  // pairing links and SSH.
+  // Account-discovered computers live directly on Settings › Computers; this dialog handles
+  // pairing links, SSH, and (on Windows) local WSL 2 distributions.
   const tabs = <AddHostTabs tab={tab} onTab={setTab} />
   return (
     <SettingsDialogContent finalFocus={finalFocus}>
@@ -264,6 +290,15 @@ function AddHostFlow({
         <Added
           host={ssh.manual.host}
           onDone={() => onDone(ssh.manual.kind === 'added' ? ssh.manual.host : null)}
+        />
+      ) : tab === 'wsl' && isWindows ? (
+        <WslListBody
+          adding={wsl}
+          tabs={tabs}
+          onOpenHost={(id) => {
+            onDone(null)
+            openSettingsItem('hosts', id)
+          }}
         />
       ) : tab === 'ssh' && ssh.view === 'manual' ? (
         <SshManualBody adding={ssh} tabs={tabs} />
@@ -309,6 +344,7 @@ function AddHostTabs({ tab, onTab }: { tab: AddHostTab; onTab: (tab: AddHostTab)
         options={[
           { value: 'link', label: t('hosts.add.tabs.link') },
           { value: 'ssh', label: t('hosts.add.tabs.ssh') },
+          ...(isWindows ? [{ value: 'wsl' as const, label: t('hosts.add.tabs.wsl') }] : []),
         ]}
       />
     </div>

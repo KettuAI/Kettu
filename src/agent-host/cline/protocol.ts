@@ -140,11 +140,37 @@ export interface ModelsResult {
   model: string
 }
 
+/** The SDK's own providers for the four protocols a model API may speak. */
+export type ClineApiProvider = 'openai-compatible' | 'openai-native' | 'anthropic' | 'gemini'
+
+/** A model Kettu names for a model API, which no Cline catalog lists. */
+export interface ClineApiModel extends ClineModel {
+  /** The most it writes in one answer, when known. */
+  maxTokens?: number
+}
+
+/**
+ * The model API a session runs on. It crosses to the process once, in `session/open`, and the
+ * process keeps it in memory only: it is never saved to Cline's settings or its stores.
+ */
+export interface ClineModelApi {
+  providerId: ClineApiProvider
+  /** The name the API has in Kettu. */
+  name: string
+  baseUrl: string
+  apiKey: string
+  headers: Record<string, string>
+  model: string
+  models: ClineApiModel[]
+}
+
 export interface OpenParams {
   sessionId: string
   cwd: string
   /** The session may be in Cline's store, which then names its provider and model. */
   resume: boolean
+  /** Set for a session on a model API; the session then never reads Cline's own providers. */
+  modelApi?: ClineModelApi
   settings: Partial<ClineSettings>
   mcpServers: ClineMcpServer[]
   /** Kettu's paragraphs for the session's own instructions. */

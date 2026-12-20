@@ -43,6 +43,7 @@ import { NATIVE_SIDE_BOUNDARY, nativeSidePrompt } from '../side-chat'
 import {
   canUseClaudeGenerateSessionTitle,
   ClaudeConnection,
+  isFalseErrorClaudeResult,
   isRecognizedClaudeModel,
   promptContent,
   type ClaudeConnectionOptions,
@@ -2452,6 +2453,356 @@ describe('a turn', () => {
     ).rejects.toMatchObject({ kind: 'agent_error', message: rateLimitError })
   })
 
+  it('completes normally when a false is_error result repeats a completed assistant reply (#7739)', async () => {
+    const reply = [
+      '## Summary',
+      '',
+      '- Updated the parser.',
+      '- Verified edge cases (including `Not logged in · Please run /login` docs).',
+    ].join('\n')
+
+    // 1. Standard non-synthetic assistant reply + result(subtype=success, is_error=true, result=reply).
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_normal_1', [{ type: 'text', text: reply }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: `${reply.replace(/\n/g, '\r\n')}\r\n`,
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Summarize changes' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(target.entries()).toMatchObject([
+      { kind: 'agent', id: 'm:msg_normal_1', markdown: reply },
+    ])
+
+    // 2. Multi-step turn: tool call + failed tool_result -> final completed assistant reply with false is_error.
+    const finalReply = 'Recovered after reading the fallback file.'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_step_1', [
+          { type: 'text', text: 'Checking config...' },
+          { type: 'tool_use', id: 'tu_1', name: 'Read', input: { file_path: '/repo/missing.ts' } },
+        ]),
+        toolResult(query, 'tu_1', 'ENOENT', true),
+        assistant(query, 'msg_step_2', [{ type: 'thinking', thinking: 'Using fallback' }]),
+        assistant(query, 'msg_step_2', [{ type: 'text', text: finalReply }]),
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: finalReply,
+        stop_reason: null,
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Check config' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(target.entries().at(-1)).toMatchObject({
+      kind: 'agent',
+      id: 'm:msg_step_2#agent',
+      markdown: finalReply,
+    })
+
+    // 3. Streamed-only multi-block normal reply with false is_error (no assistant envelope).
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        {
+          type: 'stream_event',
+          event: {
+            type: 'message_start',
+            message: { id: 'msg_stream_1', model: 'claude-sonnet-5' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'text_delta', text: 'First block' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 0 },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_start',
+            index: 1,
+            content_block: { type: 'text', text: '' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: {
+            type: 'content_block_delta',
+            index: 1,
+            delta: { type: 'text_delta', text: 'Second block' },
+          },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'stream_event',
+          event: { type: 'content_block_stop', index: 1 },
+          parent_tool_use_id: null,
+          session_id: query.sessionId,
+        } as SdkMessage,
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'First block\n\nSecond block',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Stream two blocks' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    // 4. collect() also resolves cleanly when result repeats the completed normal reply with is_error.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_collect_1', [{ type: 'text', text: 'Collected answer' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Collected answer',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(s.connection.collect(sessionId, 'Collect')).resolves.toEqual(['Collected answer'])
+  })
+
+  it('still rejects genuine Claude Code errors even when assistant output preceded the result (#7739)', async () => {
+    // 1. Synthetic local command / error message without assistant.error field.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_syn_err',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: 'Unknown skill: nope' }],
+        },
+        parent_tool_use_id: null,
+        uuid: 'u-syn-err',
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Unknown skill: nope',
+        stop_reason: 'stop_sequence',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: '/nope' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Unknown skill: nope' })
+
+    // 2. Non-synthetic assistant message explicitly tagged with assistant.error.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_explicit_err', [{ type: 'text', text: 'Upstream overloaded' }], {
+          error: 'server_error',
+        }),
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Upstream overloaded',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Try again' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Upstream overloaded' })
+
+    // 3. Real assistant reply followed by a different error string in result.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_before_err', [{ type: 'text', text: 'Working on it.' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'API Error: 503 Service Unavailable',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'API Error: 503 Service Unavailable' })
+
+    // 4. Real assistant reply followed by error_during_execution or non-empty errors[].
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_exec_err', [{ type: 'text', text: 'Done.' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Done.',
+        errors: ['Stop hook failed'],
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Done.' })
+
+    // 5. Real assistant reply with non-completed terminal_reason, tool_use stop_reason, or api_error_status.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_term_err', [{ type: 'text', text: 'Partial reply' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Partial reply',
+        stop_reason: 'end_turn',
+        terminal_reason: 'blocking_limit',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Partial reply' })
+
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_api_status', [{ type: 'text', text: 'Partial reply' }]))
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Partial reply',
+        stop_reason: 'end_turn',
+        terminal_reason: 'completed',
+        api_error_status: 500,
+      } as Partial<Extract<SdkMessage, { type: 'result' }>>)
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Partial reply' })
+
+    // 6. Real assistant message that invoked a client tool (never produced a final reply after tool_use).
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_tool_only', [
+          { type: 'text', text: 'Running command...' },
+          { type: 'tool_use', id: 'tu_fail', name: 'Bash', input: { command: 'exit 1' } },
+        ]),
+      )
+      query.finish({
+        subtype: 'success',
+        is_error: true,
+        result: 'Running command...',
+        stop_reason: 'end_turn',
+      })
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run bash' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Running command...' })
+
+    // 7. Steered turn: aborted pre-steer reply must not suppress a post-steer error result.
+    let activeQuery!: FakeQuery
+    let startedSteeredTurn = false
+    s.sdk.script = (query) => {
+      activeQuery = query
+      if (!startedSteeredTurn) {
+        startedSteeredTurn = true
+        query.running()
+        query.emit(assistant(query, 'msg_pre_steer', [{ type: 'text', text: 'Pre-steer reply' }]))
+      }
+    }
+    const steered = s.connection.prompt(sessionId, [{ type: 'text', text: 'Start' }])
+    await settle()
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'Redirect' }])
+    await settle()
+    activeQuery.emit({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Pre-steer reply',
+      stop_reason: null,
+      terminal_reason: 'aborted_streaming',
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      session_id: activeQuery.sessionId,
+    } as SdkMessage)
+    activeQuery.finish({
+      subtype: 'success',
+      is_error: true,
+      result: 'Pre-steer reply',
+      stop_reason: 'end_turn',
+    })
+    await expect(steered).rejects.toMatchObject({
+      kind: 'agent_error',
+      message: 'Pre-steer reply',
+    })
+
+    // 8. Helper edge cases: tool_use stop_reason, non-success subtype, empty result.
+    const replyState = {
+      messageId: 'm1',
+      blocks: ['Done.'],
+      lastFrameBlocks: ['Done.'],
+      streamedBlocks: [],
+      hasToolUse: false,
+    }
+    const baseResult = {
+      type: 'result' as const,
+      subtype: 'success',
+      is_error: true,
+      result: 'Done.',
+      stop_reason: 'end_turn',
+      terminal_reason: 'completed',
+      total_cost_usd: 0,
+      usage: {},
+      modelUsage: {},
+      session_id: sessionId,
+    }
+    expect(isFalseErrorClaudeResult(baseResult, replyState, null)).toBe(true)
+    expect(
+      isFalseErrorClaudeResult({ ...baseResult, stop_reason: 'tool_use' }, replyState, null),
+    ).toBe(false)
+    expect(
+      isFalseErrorClaudeResult(
+        { ...baseResult, subtype: 'error_during_execution' },
+        replyState,
+        null,
+      ),
+    ).toBe(false)
+    expect(isFalseErrorClaudeResult({ ...baseResult, result: '   ' }, replyState, null)).toBe(false)
+    expect(isFalseErrorClaudeResult(baseResult, replyState, 'server_error')).toBe(false)
+    expect(isFalseErrorClaudeResult(baseResult, null, null)).toBe(false)
+  })
+
   it('deletes a session once its Claude Code has exited, which writes it last', async () => {
     s.sdk.exitOnClose = false
     const deleted = s.connection.deleteSession(sessionId)
@@ -3531,6 +3882,165 @@ describe('effort at its default', () => {
     expect(opened.modelLevels?.opus).toBeNull()
     const switched = await s.connection.setConfigOption(opened.sessionId, 'model', 'opus')
     expect(effort(switched)).toBeUndefined()
+  })
+
+  it('clears effortLevel via applyFlagSettings when switching to a model without compatible effort (#7769)', async () => {
+    const s = await setup()
+    s.sdk.settings = { ultracode: true }
+    s.sdk.init = {
+      commands: [],
+      models: [
+        {
+          value: 'default',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Default (recommended)',
+          description: 'Opus 5.5',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+        {
+          value: 'opus',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Opus 5.5',
+          description: 'Opus 5.5',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+        {
+          value: 'claude-sonnet-4-6',
+          displayName: 'Sonnet 4.6',
+          description: 'Sonnet 4.6',
+          supportsEffort: true,
+          supportedEffortLevels: ['low', 'medium', 'high', 'max'],
+        },
+        {
+          value: 'claude-haiku-4-5',
+          displayName: 'Haiku 4.5',
+          description: 'Legacy Haiku',
+          supportsEffort: false,
+        },
+        {
+          value: 'claude-medium-only',
+          displayName: 'Medium Only',
+          description: 'Starts at medium effort',
+          supportsEffort: true,
+          supportedEffortLevels: ['medium', 'high'],
+        },
+      ],
+    }
+    const flags = () =>
+      s.sdk.last.calls.filter((call) => call.method === 'applyFlagSettings').map((c) => c.args[0])
+
+    const opened = await s.connection.newSession('/repo')
+    expect(effort(opened.config)?.value).toBe('medium')
+
+    // Explicit effort on Opus 5.5 -> carry down to high on Sonnet 4.6.
+    let config = await s.connection.setConfigOption(opened.sessionId, 'effort', 'xhigh')
+    expect(effort(config)?.value).toBe('xhigh')
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-sonnet-4-6')
+    expect(effort(config)?.value).toBe('high')
+
+    // Switching to a non-effort model clears effortLevel in the CLI while preserving ultracode.
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-haiku-4-5')
+    expect(effort(config)).toBeUndefined()
+    expect(flags()).toEqual([
+      { effortLevel: 'xhigh', ultracode: true },
+      { effortLevel: 'high', ultracode: true },
+      { effortLevel: null, ultracode: true },
+    ])
+
+    // Switching back to Opus 5.5 uses its default (medium) with no extra flag update.
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'opus')
+    expect(effort(config)?.value).toBe('medium')
+    expect(flags()).toHaveLength(3)
+
+    // Switching from low to a model with no level <= low also clears effortLevel to default.
+    await s.connection.setConfigOption(opened.sessionId, 'effort', 'low')
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-medium-only')
+    expect(effort(config)?.value).toBe('high')
+    expect(flags()).toEqual([
+      { effortLevel: 'xhigh', ultracode: true },
+      { effortLevel: 'high', ultracode: true },
+      { effortLevel: null, ultracode: true },
+      { effortLevel: 'low', ultracode: true },
+      { effortLevel: null, ultracode: true },
+    ])
+
+    // Switching to a non-effort model while effort is already at default sends no redundant flags.
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-haiku-4-5')
+    expect(effort(config)).toBeUndefined()
+    expect(flags()).toHaveLength(5)
+  })
+
+  it('keeps tracked effort when clearing effortLevel fails on model switch and retries on next switch (#7769)', async () => {
+    const warnings: string[] = []
+    const s = await setup(
+      {},
+      {},
+      {
+        hooks: {
+          traffic: () => {},
+          account: () => {},
+          ignored: () => {},
+          log: (level, message) => {
+            if (level === 'warn') warnings.push(message)
+          },
+        },
+      },
+    )
+    s.sdk.init = {
+      commands: [],
+      models: [
+        {
+          value: 'default',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Default (recommended)',
+          description: 'Opus 5.5',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+        {
+          value: 'opus',
+          resolvedModel: 'claude-opus-5-5',
+          displayName: 'Opus 5.5',
+          description: 'Opus 5.5',
+          supportsEffort: true,
+          supportedEffortLevels: ALL_LEVELS,
+        },
+        {
+          value: 'claude-haiku-4-5',
+          displayName: 'Haiku 4.5',
+          description: 'Legacy Haiku',
+          supportsEffort: false,
+        },
+      ],
+    }
+    const flags = () =>
+      s.sdk.last.calls.filter((call) => call.method === 'applyFlagSettings').map((c) => c.args[0])
+
+    const opened = await s.connection.newSession('/repo')
+    await s.connection.setConfigOption(opened.sessionId, 'effort', 'high')
+
+    s.sdk.flagError = new Error('flag rejected')
+    let config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-haiku-4-5')
+    expect(effort(config)).toBeUndefined()
+    expect(warnings).toContain('Could not clear effort high: flag rejected')
+
+    // Because clearing failed, CLI still holds high; switching back to Opus reflects high accurately.
+    s.sdk.flagError = null
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'opus')
+    expect(effort(config)?.value).toBe('high')
+
+    // Next switch to the non-effort model retries and clears effortLevel; returning to Opus shows default.
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'claude-haiku-4-5')
+    expect(effort(config)).toBeUndefined()
+    config = await s.connection.setConfigOption(opened.sessionId, 'model', 'opus')
+    expect(effort(config)?.value).toBe('medium')
+    expect(flags()).toEqual([
+      { effortLevel: 'high', ultracode: false },
+      { effortLevel: null, ultracode: false },
+      { effortLevel: null, ultracode: false },
+    ])
   })
 })
 
@@ -7071,6 +7581,45 @@ describe('session titles', () => {
     expect(target.effects).toContainEqual({ kind: 'title', title: 'Debug port isolation' })
     expect(s.sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(true)
     expect(s.sdk.last.calls.some((call) => call.method === 'renameSession')).toBe(true)
+  })
+
+  it('titles an image-only first prompt from the assistant reply without letting Kettu preambles trigger early titling (#7728)', async () => {
+    const s = await setup()
+    s.sdk.generatedTitle = 'Windows Update permission error'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_img_reply',
+          model: 'claude-sonnet-4-6',
+          content: [
+            {
+              type: 'text',
+              text: 'The screenshot shows Windows Update error 0x80070005 caused by missing permissions.',
+            },
+          ],
+        },
+        parent_tool_use_id: null,
+        uuid: 'uuid-img-reply',
+        session_id: query.sessionId,
+      })
+      query.finish()
+    }
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: '<kettu-guide>\nYou are working in Kettu.\n</kettu-guide>\n\n' },
+      { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+    ])
+    await vi.waitFor(() =>
+      expect(target.thread.session.title).toBe('Windows Update permission error'),
+    )
+    const genCalls = s.sdk.last.calls.filter((call) => call.method === 'generateSessionTitle')
+    expect(genCalls).toHaveLength(1)
+    expect(genCalls[0]?.args[0]).toContain('0x80070005')
+    expect(genCalls[0]?.args[0]).not.toContain('kettu-guide')
   })
 
   it('skips title generation when opened with a fixed title', async () => {

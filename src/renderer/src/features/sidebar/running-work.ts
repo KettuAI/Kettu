@@ -1,7 +1,7 @@
 import type { RunningWork } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { terminalsAtStake, treeIds } from '@renderer/app/actions'
-import { hostAt, sessionHost } from '@renderer/lib/host'
+import { hostAt, sessionHost, terminalHost } from '@renderer/lib/host'
 import { sessionTitle } from '@renderer/stores/sessions'
 
 export type WorkKind =
@@ -137,15 +137,18 @@ export async function workAtStake(sessionIds: readonly string[]): Promise<WorkAt
   }
   const items: WorkItem[] = [
     ...work.sessions.flatMap((item) => workItems(item)),
-    ...terminalStake.terminals.map((terminal): WorkItem => ({
-      key: `terminal:${terminal.id}`,
-      kind: 'terminal',
-      name: terminal.name ?? terminal.title,
-      count: 0,
-      agentId: null,
-      hostId: null,
-      sessionId: terminal.sessionId,
-    })),
+    ...terminalStake.terminals.map((terminal): WorkItem => {
+      const sid = terminal.sessionId ?? terminal.owner?.sessionId ?? null
+      return {
+        key: `terminal:${terminal.id}`,
+        kind: 'terminal',
+        name: terminal.name ?? terminal.title,
+        count: 0,
+        agentId: null,
+        hostId: terminalHost(terminal.id) ?? (sid ? sessionHost(sid) : null),
+        sessionId: sid,
+      }
+    }),
   ]
   const unverifiedSessionIds = [...unverifiedIds]
   return {

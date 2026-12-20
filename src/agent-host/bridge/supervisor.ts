@@ -54,10 +54,18 @@ export interface AcquireBridgeLeaseInput {
   headers: Record<string, string>
 }
 
+export interface BridgeOriginChange {
+  readonly previousOrigin: string
+  readonly origin: string
+  readonly affectedTokens: readonly string[]
+}
+
 export interface BridgeTokenLease {
   readonly token: string
-  /** Loopback origin of the running bridge, e.g. `http://127.0.0.1:54321`. */
+  /** Current loopback origin of the running bridge, e.g. `http://127.0.0.1:54321`. Updates live on port fallback. */
   readonly origin: string
+  /** Subscribes to origin changes if an unavoidable port fallback moves the bridge while this lease is active. */
+  onOriginChange(listener: (nextOrigin: string, previousOrigin: string) => void): () => void
   /** Releases this token lease without affecting any other active lease. Idempotent. */
   release(): void
 }
@@ -87,6 +95,33 @@ interface StoredLease {
   apiKey: string | null
   headers: Record<string, string>
   proxyUrl: string | null
+  origin: string | null
+  readonly originListeners: Set<(nextOrigin: string, previousOrigin: string) => void>
+}
+
+function isPortBindConflict(requestedPort: number, detail: string): boolean {
+  if (requestedPort <= 0 || !detail) return false
+  const lower = detail.toLowerCase()
+  if (
+    lower.includes('eaddrinuse') ||
+    lower.includes('address already in use') ||
+    lower.includes('only one usage of each socket address')
+  ) {
+    return true
+  }
+  if (
+    lower.includes('eacces') ||
+    lower.includes('access a socket in a way forbidden by its access permissions')
+  ) {
+    return true
+  }
+  if (
+    lower.includes('permission denied') &&
+    (lower.includes('bind') || lower.includes('listen') || lower.includes(String(requestedPort)))
+  ) {
+    return true
+  }
+  return false
 }
 
 function minimalBridgeEnv(): NodeJS.ProcessEnv {
@@ -168,6 +203,7 @@ export class ProtocolBridgeSupervisor {
   private readonly leases = new Map<string, StoredLease>()
   private readonly conversionErrors = new Map<string, BridgeConversionFailure>()
   private readonly conversionListeners = new Set<(failure: BridgeConversionFailure) => void>()
+  private readonly originListeners = new Set<(change: BridgeOriginChange) => void>()
 
   private proc: BridgeHelperProcess | null = null
   private host = '127.0.0.1'
@@ -210,6 +246,14 @@ export class ProtocolBridgeSupervisor {
     this.conversionListeners.add(listener)
     return () => {
       this.conversionListeners.delete(listener)
+    }
+  }
+
+  /** Subscribes to unavoidable origin changes when the bridge restarts on a new port while leases are active. */
+  onOriginChange(listener: (change: BridgeOriginChange) => void): () => void {
+    this.originListeners.add(listener)
+    return () => {
+      this.originListeners.delete(listener)
     }
   }
 
@@ -271,6 +315,8 @@ export class ProtocolBridgeSupervisor {
       apiKey: input.apiKey,
       headers: { ...input.headers },
       proxyUrl,
+      origin: null,
+      originListeners: new Set(),
     }
     this.leases.set(token, stored)
 
@@ -292,16 +338,27 @@ export class ProtocolBridgeSupervisor {
       return {
         token,
         origin,
+        onOriginChange: () => () => undefined,
         release: () => undefined,
       }
     }
 
+    stored.origin = origin
     this.pushLease(stored)
 
     let released = false
     return {
       token,
-      origin,
+      get origin() {
+        return stored.origin ?? origin
+      },
+      onOriginChange: (listener) => {
+        if (released || !this.leases.has(token)) return () => undefined
+        stored.originListeners.add(listener)
+        return () => {
+          stored.originListeners.delete(listener)
+        }
+      },
       release: () => {
         if (released) return
         released = true
@@ -334,17 +391,36 @@ export class ProtocolBridgeSupervisor {
     this.disposed = true
     this.clearIdleTimer()
     this.clearRestartTimer()
+    for (const lease of this.leases.values()) {
+      lease.originListeners.clear()
+    }
     this.leases.clear()
     this.conversionErrors.clear()
+    this.lastBoundPort = null
     await this.stopProcess()
   }
 
   private releaseLease(token: string): void {
-    if (!this.leases.delete(token)) return
+    const stored = this.leases.get(token)
+    if (!stored) return
+    stored.originListeners.clear()
+    this.leases.delete(token)
     this.send({ type: 'lease_delete', token })
     if (this.leases.size === 0 && !this.disposed) {
+      this.clearRestartTimer()
+      if (!this.proc) {
+        this.lastBoundPort = null
+      }
       this.scheduleIdleExit()
     }
+  }
+
+  private hasLeaseRequiringLastPort(): boolean {
+    if (this.lastBoundPort === null || this.lastBoundPort <= 0) return false
+    for (const lease of this.leases.values()) {
+      if (lease.origin !== null) return true
+    }
+    return false
   }
 
   private pushLease(lease: StoredLease): void {
@@ -399,17 +475,35 @@ export class ProtocolBridgeSupervisor {
       )
     }
     let lastError: Error | null = null
+    let lastPortBlocked = false
     for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt++) {
-      const requestedPort = attempt === 0 ? (this.lastBoundPort ?? this.deps.preferredPort ?? 0) : 0
-      try {
-        return await this.spawnWithPortRetry(requestedPort, helperPath)
-      } catch (error) {
-        lastError = error as Error
-        this.deps.log?.(
-          'warn',
-          `Protocol bridge start attempt ${attempt + 1} failed: ${lastError.message}`,
+      if (this.disposed) {
+        throw new ProtocolConversionError('Protocol conversion sidecar is shutting down', {
+          stage: 'startup',
+        })
+      }
+      if (this.leases.size === 0) {
+        throw new ProtocolConversionError(
+          'Protocol conversion sidecar start cancelled because no leases remain',
+          { stage: 'startup' },
         )
       }
+      const reuseLastPort = !lastPortBlocked && this.hasLeaseRequiringLastPort()
+      const requestedPort = reuseLastPort
+        ? this.lastBoundPort!
+        : !lastPortBlocked && attempt === 0
+          ? (this.deps.preferredPort ?? 0)
+          : 0
+      const outcome = await this.spawnWithPortRetry(requestedPort, helperPath)
+      if (outcome.ok) return outcome.origin
+      if (outcome.initialPortBlocked) {
+        lastPortBlocked = true
+      }
+      lastError = outcome.error
+      this.deps.log?.(
+        'warn',
+        `Protocol bridge start attempt ${attempt + 1} failed: ${lastError.message}`,
+      )
     }
     throw new ProtocolConversionError(
       lastError?.message || 'Protocol conversion sidecar failed to start',
@@ -417,32 +511,95 @@ export class ProtocolBridgeSupervisor {
     )
   }
 
-  private async spawnWithPortRetry(initialPort: number, helperPath: string): Promise<string> {
+  private async spawnWithPortRetry(
+    initialPort: number,
+    helperPath: string,
+  ): Promise<
+    | { ok: true; origin: string }
+    | { ok: false; error: ProtocolConversionError; initialPortBlocked: boolean }
+  > {
     let portToTry = initialPort
+    let initialPortBlocked = false
     for (let retry = 0; retry < MAX_PORT_RETRIES; retry++) {
       const result = await this.spawnOnce(portToTry, helperPath)
       if (result.kind === 'ready') {
-        this.host = result.host
-        this.port = result.port
-        this.lastBoundPort = result.port
-        this.startedAt = this.now()
-        this.replayAllLeases()
-        return `http://${result.host}:${result.port}`
+        return { ok: true, origin: this.applyReadyOrigin(result.host, result.port) }
       }
       if (result.kind === 'port_in_use') {
+        if (portToTry === initialPort && initialPort > 0) {
+          initialPortBlocked = true
+        }
         this.deps.log?.(
           'info',
-          `Protocol bridge port ${portToTry} is in use; retrying on a random loopback port`,
+          `Protocol bridge port ${portToTry} could not be bound; retrying on a random loopback port`,
         )
         portToTry = 0
         continue
       }
-      throw new ProtocolConversionError(result.error, { stage: 'startup' })
+      return {
+        ok: false,
+        error: new ProtocolConversionError(result.error, { stage: 'startup' }),
+        initialPortBlocked,
+      }
     }
-    throw new ProtocolConversionError(
-      'Protocol conversion sidecar could not bind a loopback port',
-      { stage: 'startup' },
-    )
+    return {
+      ok: false,
+      error: new ProtocolConversionError(
+        'Protocol conversion sidecar could not bind a loopback port',
+        { stage: 'startup' },
+      ),
+      initialPortBlocked,
+    }
+  }
+
+  private applyReadyOrigin(nextHost: string, nextPort: number): string {
+    const nextOrigin = `http://${nextHost}:${nextPort}`
+    const affected: { lease: StoredLease; previousOrigin: string }[] = []
+    for (const lease of this.leases.values()) {
+      if (lease.origin !== null && lease.origin !== nextOrigin) {
+        affected.push({ lease, previousOrigin: lease.origin })
+        lease.origin = nextOrigin
+      }
+    }
+
+    this.host = nextHost
+    this.port = nextPort
+    this.lastBoundPort = nextPort
+    this.startedAt = this.now()
+    this.replayAllLeases()
+
+    if (this.leases.size === 0 && !this.disposed) {
+      this.scheduleIdleExit()
+    }
+
+    if (affected.length > 0) {
+      const previousOrigin = affected[0]!.previousOrigin
+      const affectedTokens = affected.map(({ lease }) => lease.token)
+      for (const { lease, previousOrigin: prev } of affected) {
+        if (!this.leases.has(lease.token)) continue
+        for (const listener of [...lease.originListeners]) {
+          try {
+            listener(nextOrigin, prev)
+          } catch {
+            // Isolate listener failures.
+          }
+        }
+      }
+      const change: BridgeOriginChange = {
+        previousOrigin,
+        origin: nextOrigin,
+        affectedTokens,
+      }
+      for (const listener of [...this.originListeners]) {
+        try {
+          listener(change)
+        } catch {
+          // Isolate listener failures.
+        }
+      }
+    }
+
+    return nextOrigin
   }
 
   private async spawnOnce(
@@ -497,6 +654,16 @@ export class ProtocolBridgeSupervisor {
       const handleMessage = (msg: BridgeToHostMessage): void => {
         switch (msg.type) {
           case 'ready':
+            if (this.disposed || this.proc !== child) {
+              this.detachIfCurrent(child)
+              try {
+                child.kill('SIGTERM')
+              } catch {
+                // Already exited.
+              }
+              finish({ kind: 'failed', error: 'Protocol conversion sidecar is shutting down' })
+              break
+            }
             finish({ kind: 'ready', host: msg.host, port: msg.port })
             break
           case 'port_in_use':
@@ -543,6 +710,11 @@ export class ProtocolBridgeSupervisor {
         const wasCurrent = this.proc === child
         if (!settled) {
           this.detachIfCurrent(child)
+          const combinedDetail = [lastBridgeError, lastStderr].filter(Boolean).join('\n')
+          if (isPortBindConflict(requestedPort, combinedDetail)) {
+            finish({ kind: 'port_in_use' })
+            return
+          }
           const detail =
             lastBridgeError ||
             lastStderr ||
@@ -589,6 +761,7 @@ export class ProtocolBridgeSupervisor {
     }
 
     if (this.leases.size === 0) {
+      this.lastBoundPort = null
       this.deps.log?.(
         'info',
         `Protocol bridge exited while idle (${signal ?? `code ${code ?? 'unknown'}`})`,
@@ -596,23 +769,36 @@ export class ProtocolBridgeSupervisor {
       return
     }
 
+    this.scheduleRestart(
+      `Protocol bridge exited unexpectedly (${signal ?? `code ${code ?? 'unknown'}`}) with ${this.leases.size} active lease(s)`,
+    )
+  }
+
+  private scheduleRestart(reason: string): void {
     const delayIdx = Math.min(this.consecutiveRestarts, this.restartDelaysMs.length - 1)
     const delayMs = this.restartDelaysMs[delayIdx] ?? 1_000
     this.consecutiveRestarts++
-    this.deps.log?.(
-      'warn',
-      `Protocol bridge exited unexpectedly (${signal ?? `code ${code ?? 'unknown'}`}) with ${this.leases.size} active lease(s); restarting in ${delayMs}ms`,
-    )
+    this.deps.log?.('warn', `${reason}; restarting in ${delayMs}ms`)
 
     this.clearRestartTimer()
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       if (this.disposed || this.leases.size === 0) return
       void this.ensureRunning().catch((error: unknown) => {
-        this.deps.log?.(
-          'error',
-          `Protocol bridge restart failed: ${(error as Error)?.message ?? String(error)}`,
-        )
+        const message = (error as Error)?.message ?? String(error)
+        this.deps.log?.('error', `Protocol bridge restart failed: ${message}`)
+        const isDownloadFailure =
+          error instanceof ProtocolConversionError && error.stage === 'download'
+        if (
+          !this.disposed &&
+          this.leases.size > 0 &&
+          !isDownloadFailure &&
+          this.consecutiveRestarts < this.restartDelaysMs.length
+        ) {
+          this.scheduleRestart(
+            `Protocol bridge restart attempt failed (${message}) with ${this.leases.size} active lease(s)`,
+          )
+        }
       })
     }, delayMs)
     this.restartTimer.unref?.()
@@ -646,10 +832,14 @@ export class ProtocolBridgeSupervisor {
 
   private async stopProcess(): Promise<void> {
     const child = this.proc
-    if (!child) return
+    if (!child) {
+      if (this.leases.size === 0) this.lastBoundPort = null
+      return
+    }
     this.stoppingProcess = true
     this.proc = null
     this.port = null
+    if (this.leases.size === 0) this.lastBoundPort = null
     try {
       await new Promise<void>((resolve) => {
         let done = false

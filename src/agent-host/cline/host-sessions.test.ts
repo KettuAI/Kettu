@@ -3,7 +3,14 @@
 
 import { describe, expect, it } from 'vitest'
 import { Host, HostError, mcpToolName, type HostPeer } from './host-sessions'
-import { ERROR, METHOD, type OpenParams, type OpenResult, type TurnResult } from './protocol'
+import {
+  ERROR,
+  METHOD,
+  type ClineModelApi,
+  type OpenParams,
+  type OpenResult,
+  type TurnResult,
+} from './protocol'
 import type {
   Sdk,
   SdkCompactionPass,
@@ -926,6 +933,137 @@ describe('Cline host sessions', () => {
     })
     expect(asked).toEqual([])
     expect(core!.approvals).toEqual([{ approved: true }])
+  })
+})
+
+const KEY = 'sk-test-key-0123456789'
+
+const modelApi: ClineModelApi = {
+  providerId: 'openai-compatible',
+  name: 'Example',
+  baseUrl: 'http://127.0.0.1:9/v1',
+  apiKey: KEY,
+  headers: { 'X-Team': 'blue' },
+  model: 'api-a',
+  models: [
+    {
+      id: 'api-a',
+      name: 'API A',
+      contextWindow: 32_000,
+      maxTokens: 4096,
+      reasoning: false,
+      images: true,
+    },
+    { id: 'api-b', name: 'API B', reasoning: true, images: false },
+  ],
+}
+
+describe('Cline host sessions on a model API', () => {
+  it('starts on the endpoint, key and headers it is given, with no sign-in and no saved provider', async () => {
+    const { open, prompt, sessionCores } = setup(world({ settings: {}, lastUsed: null }))
+    const opened = await open({ modelApi })
+    await prompt()
+
+    expect(opened.settings).toMatchObject({ provider: 'openai-compatible', model: 'api-a' })
+    expect(opened.providers).toEqual([
+      { id: 'openai-compatible', name: 'Example', ready: true, oauth: false },
+    ])
+    expect(opened.models.map((model) => model.id)).toEqual(['api-a', 'api-b'])
+    const [core] = sessionCores()
+    expect(core!.started!.config).toMatchObject({
+      providerId: 'openai-compatible',
+      modelId: 'api-a',
+      apiKey: KEY,
+      baseUrl: 'http://127.0.0.1:9/v1',
+      headers: { 'X-Team': 'blue' },
+      knownModels: {
+        'api-a': { contextWindow: 32_000, maxInputTokens: 32_000, maxTokens: 4096 },
+        'api-b': { capabilities: expect.arrayContaining(['reasoning']) },
+      },
+    })
+  })
+
+  it('sends its own headers, never the ones Cline saved for the same provider', async () => {
+    const { open, prompt, sessionCores } = setup(
+      world({
+        settings: {
+          'openai-compatible': {
+            provider: 'openai-compatible',
+            apiKey: 'saved-key',
+            baseUrl: 'https://saved.example',
+            headers: { 'X-Saved': '1' },
+          },
+        },
+      }),
+    )
+    await open({ modelApi: { ...modelApi, headers: {} } })
+    await prompt()
+
+    const config = sessionCores()[0]!.started!.config
+    expect(config.apiKey).toBe(KEY)
+    expect(config.baseUrl).toBe('http://127.0.0.1:9/v1')
+    expect(config.headers).toEqual({})
+  })
+
+  it('fails a refused turn as an error of the API, never as a sign-in Cline lost, and keeps the key out of it', async () => {
+    const { w, open, prompt } = setup()
+    await open({ modelApi })
+    w.script = { fatal: `401 unauthorized: Bearer ${KEY}` }
+
+    const error = (await prompt().catch((reason: unknown) => reason)) as HostError
+
+    expect(error).toBeInstanceOf(HostError)
+    expect(error.code).toBe(ERROR.failed)
+    expect(error.message).toContain('401 unauthorized')
+    expect(error.message).not.toContain(KEY)
+  })
+
+  it('compacts against its own endpoint, not the provider’s own host', async () => {
+    const { w, open, prompt, compact } = setup()
+    await open({ modelApi })
+    await prompt()
+    await compact()
+
+    expect(w.compactions[0]!.config).toMatchObject({
+      providerConfig: {
+        fromSettings: {
+          provider: 'openai-compatible',
+          apiKey: KEY,
+          baseUrl: 'http://127.0.0.1:9/v1',
+          headers: { 'X-Team': 'blue' },
+          contextWindow: 32_000,
+        },
+      },
+    })
+  })
+
+  it('moves between the models of its API in place, and keeps the one provider it was given', async () => {
+    const { open, prompt, set, sessionCores } = setup()
+    await open({ modelApi })
+    await prompt()
+
+    const changed = (await set({ model: 'api-b', provider: 'anthropic' })) as {
+      settings: { provider: string; model: string }
+      models: { id: string }[]
+    }
+
+    expect(sessionCores()[0]!.models).toEqual(['api-b'])
+    expect(changed.settings).toMatchObject({ provider: 'openai-compatible', model: 'api-b' })
+    expect(changed.models.map((model) => model.id)).toEqual(['api-a', 'api-b'])
+    expect(sessionCores()).toHaveLength(1)
+  })
+
+  it('starts a new core when the same session is attached to another API', async () => {
+    const { open, prompt, sessionCores } = setup()
+    await open({ modelApi })
+    await prompt()
+    await open({ modelApi: { ...modelApi, apiKey: 'sk-another-key-0123456789' } })
+    await prompt()
+
+    const cores = sessionCores()
+    expect(cores).toHaveLength(2)
+    expect(cores[0]!.disposed).toBe('kettu_model_api_change')
+    expect(cores[1]!.started!.config.apiKey).toBe('sk-another-key-0123456789')
   })
 })
 

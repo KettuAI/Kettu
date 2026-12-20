@@ -564,6 +564,475 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     })
   })
 
+  it('keeps sibling sessions alive when an ACP v2 child exits on session/close (#7544)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-v2-close-')))
+    dirs.push(dir)
+    const v2CloseChild = path.join(dir, 'v2-close-adapter.mjs')
+    await writeFile(
+      v2CloseChild,
+      `
+import { createInterface } from 'node:readline'
+let closeMode = 'eof'
+let seq = 0
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        protocolVersion: 2,
+        info: { name: 'v2-close-child', version: '1.0.0' },
+        capabilities: { session: {} },
+      },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    closeMode = message.params?._meta?.closeMode ?? 'eof'
+    seq += 1
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'v2-' + process.pid + '-' + seq, pid: process.pid },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/prompt') {
+    const delayMs = message.params?.delayMs ?? 0
+    const reply = () => {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { stopReason: 'end_turn', pid: process.pid, sessionId: message.params.sessionId },
+      }) + '\\n')
+    }
+    if (delayMs > 0) setTimeout(reply, delayMs)
+    else reply()
+    return
+  }
+  if (message.method === 'session/close') {
+    if (closeMode === 'reply-and-exit-0') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: message.params.sessionId, status: 'cancelled' },
+      }) + '\\n')
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: {},
+      }) + '\\n')
+      process.exit(0)
+    }
+    if (closeMode === 'exit-0-no-reply') {
+      process.exit(0)
+    }
+    if (closeMode === 'error-and-exit-0') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32603, message: 'close rejected' },
+      }) + '\\n')
+      process.exit(0)
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, v2CloseChild], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const notifications: Record<string, unknown>[] = []
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    const exited = new Promise<number | null>((resolve) =>
+      router.once('exit', (code) => resolve(code)),
+    )
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      } else {
+        notifications.push(msg)
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      Promise.race([
+        new Promise<Record<string, unknown>>((resolve) => {
+          const id = next++
+          waiters.set(id, resolve)
+          router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+        }),
+        exited.then((code) => {
+          throw new Error(`Router exited unexpectedly with code ${code} during ${method}`)
+        }),
+      ])
+
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const waitForExit = async (pid: number, timeoutMs = 4_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (!isAlive(pid)) return
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      throw new Error(`Process ${pid} did not exit within ${timeoutMs} ms`)
+    }
+
+    await send('initialize', {
+      protocolVersion: 2,
+      info: { name: 'test', version: '1.0' },
+      capabilities: {},
+    })
+
+    const sessionA = (await send('session/new', { cwd: dir, mcpServers: [] })).result as {
+      sessionId: string
+      pid: number
+    }
+    const sessionB = (
+      await send('session/new', {
+        cwd: dir,
+        mcpServers: [],
+        _meta: { closeMode: 'reply-and-exit-0' },
+      })
+    ).result as { sessionId: string; pid: number }
+    const sessionC = (
+      await send('session/new', {
+        cwd: dir,
+        mcpServers: [],
+        _meta: { closeMode: 'exit-0-no-reply' },
+      })
+    ).result as { sessionId: string; pid: number }
+    const sessionD = (
+      await send('session/new', {
+        cwd: dir,
+        mcpServers: [],
+        _meta: { closeMode: 'error-and-exit-0' },
+      })
+    ).result as { sessionId: string; pid: number }
+    const sessionE = (
+      await send('session/new', {
+        cwd: dir,
+        mcpServers: [],
+        _meta: { closeMode: 'reply-and-exit-0' },
+      })
+    ).result as { sessionId: string; pid: number }
+
+    // Keep session A busy with an in-flight prompt while closing sibling sessions.
+    const inFlightA = send('session/prompt', {
+      sessionId: sessionA.sessionId,
+      prompt: [],
+      delayMs: 200,
+    })
+
+    const [closedB, closedC, closedD, closedE] = await Promise.all([
+      send('session/close', { sessionId: sessionB.sessionId }),
+      send('session/close', { sessionId: sessionC.sessionId }),
+      send('session/close', { sessionId: sessionD.sessionId }),
+      send('session/close', {
+        sessionId: sessionE.sessionId,
+        _meta: { 'sh.kettu/wait-exit': true },
+      }),
+    ])
+    expect(closedB.error).toBeUndefined()
+    expect(closedC.error).toBeUndefined()
+    expect(closedD.error).toBeUndefined()
+    expect(closedE.error).toBeUndefined()
+
+    await Promise.all([
+      waitForExit(sessionB.pid),
+      waitForExit(sessionC.pid),
+      waitForExit(sessionD.pid),
+      waitForExit(sessionE.pid),
+    ])
+
+    // Session A's in-flight prompt and follow-up prompt still succeed on the original process.
+    const resA = await inFlightA
+    expect(resA.error).toBeUndefined()
+    expect(resA.result).toMatchObject({ stopReason: 'end_turn', pid: sessionA.pid })
+
+    const followUpA = await send('session/prompt', {
+      sessionId: sessionA.sessionId,
+      prompt: [],
+    })
+    expect(followUpA.error).toBeUndefined()
+    expect(followUpA.result).toMatchObject({ stopReason: 'end_turn', pid: sessionA.pid })
+    expect(router.exitCode).toBeNull()
+
+    // Final v2 notification emitted by session B before exit was forwarded to the host.
+    expect(notifications).toContainEqual({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: sessionB.sessionId, status: 'cancelled' },
+    })
+
+    // Closed session is no longer routed.
+    const afterClose = await send('session/prompt', {
+      sessionId: sessionB.sessionId,
+      prompt: [],
+    })
+    expect(afterClose.error).toMatchObject({ code: -32002 })
+  })
+
+  it('recovers cleanly when an ACP v2 child ignores session/close until timeout (#7544)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-v2-timeout-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'v2-timeout-adapter.mjs')
+    await writeFile(
+      childScript,
+      `
+import { createInterface } from 'node:readline'
+let hangClose = false
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        protocolVersion: 2,
+        info: { name: 'v2-timeout-child', version: '1.0.0' },
+        capabilities: { session: {} },
+      },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    hangClose = message.params?._meta?.hangClose === true
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'v2-' + process.pid, pid: process.pid },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/close' && hangClose) {
+    // Deliberately ignore session/close; exit only once stdin reaches EOF.
+    return
+  }
+  process.stdout.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: message.id,
+    result: { pid: process.pid, sessionId: message.params?.sessionId },
+  }) + '\\n')
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, childScript], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    const exited = new Promise<number | null>((resolve) =>
+      router.once('exit', (code) => resolve(code)),
+    )
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      Promise.race([
+        new Promise<Record<string, unknown>>((resolve) => {
+          const id = next++
+          waiters.set(id, resolve)
+          router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+        }),
+        exited.then((code) => {
+          throw new Error(`Router exited unexpectedly with code ${code} during ${method}`)
+        }),
+      ])
+
+    await send('initialize', {
+      protocolVersion: 2,
+      info: { name: 'test', version: '1.0' },
+      capabilities: {},
+    })
+    const sessionA = (await send('session/new', { cwd: dir, mcpServers: [] })).result as {
+      sessionId: string
+      pid: number
+    }
+    const sessionH = (
+      await send('session/new', { cwd: dir, mcpServers: [], _meta: { hangClose: true } })
+    ).result as { sessionId: string; pid: number }
+
+    const closedH = await send('session/close', {
+      sessionId: sessionH.sessionId,
+      _meta: { 'sh.kettu/wait-exit': true },
+    })
+    expect(closedH.error).toBeUndefined()
+
+    let hAlive = true
+    try {
+      process.kill(sessionH.pid, 0)
+    } catch {
+      hAlive = false
+    }
+    expect(hAlive).toBe(false)
+
+    const stillA = await send('session/prompt', { sessionId: sessionA.sessionId, prompt: [] })
+    expect(stillA.error).toBeUndefined()
+    expect(stillA.result).toMatchObject({ pid: sessionA.pid })
+    expect(router.exitCode).toBeNull()
+  }, 15_000)
+
+  it('does not mark a shared host child as ending when closing an ACP v2 reuse-child guest (#7544)', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-v2-guest-')))
+    dirs.push(dir)
+    const childScript = path.join(dir, 'v2-guest-adapter.mjs')
+    await writeFile(
+      childScript,
+      `
+import { createInterface } from 'node:readline'
+let seq = 0
+const closedIds = []
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: {
+        protocolVersion: 2,
+        info: { name: 'v2-guest-child', version: '1.0.0' },
+        capabilities: { session: {} },
+      },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/new') {
+    seq += 1
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { sessionId: 'v2-' + process.pid + '-' + seq, pid: process.pid },
+    }) + '\\n')
+    return
+  }
+  if (message.method === 'session/close') {
+    closedIds.push(message.params.sessionId)
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+    return
+  }
+  if (message.method === 'session/prompt') {
+    if (message.params?.crash === true) {
+      process.exit(0)
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: { pid: process.pid, closedIds: [...closedIds] },
+    }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n')
+})
+`,
+    )
+    const router = spawn(process.execPath, [ROUTER, process.execPath, childScript], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+    const waiters = new Map<number, (msg: Record<string, unknown>) => void>()
+    const exited = new Promise<number | null>((resolve) =>
+      router.once('exit', (code) => resolve(code)),
+    )
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      const msg = JSON.parse(line) as Record<string, unknown>
+      if (typeof msg.id === 'number') {
+        const fn = waiters.get(msg.id)
+        if (fn) {
+          waiters.delete(msg.id)
+          fn(msg)
+        }
+      }
+    })
+    let next = 1
+    const send = (method: string, params: unknown) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const id = next++
+        waiters.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+
+    await send('initialize', {
+      protocolVersion: 2,
+      info: { name: 'test', version: '1.0' },
+      capabilities: {},
+    })
+
+    const primaryA = (await send('session/new', { cwd: dir, mcpServers: [] })).result as {
+      sessionId: string
+      pid: number
+    }
+    const guestG = (
+      await send('session/new', {
+        cwd: dir,
+        mcpServers: [],
+        _meta: { 'sh.kettu/reuse-child': true },
+      })
+    ).result as { sessionId: string; pid: number }
+    expect(guestG.pid).toBe(primaryA.pid)
+    expect(guestG.sessionId).not.toBe(primaryA.sessionId)
+
+    const siblingB = (await send('session/new', { cwd: dir, mcpServers: [] })).result as {
+      sessionId: string
+      pid: number
+    }
+    expect(siblingB.pid).not.toBe(primaryA.pid)
+
+    // Closing the guest forwards session/close to host without marking host as ending.
+    const closedGuest = await send('session/close', { sessionId: guestG.sessionId })
+    expect(closedGuest.error).toBeUndefined()
+
+    const promptA = await send('session/prompt', { sessionId: primaryA.sessionId, prompt: [] })
+    expect(promptA.error).toBeUndefined()
+    expect(promptA.result).toEqual({ pid: primaryA.pid, closedIds: [guestG.sessionId] })
+
+    const promptB = await send('session/prompt', { sessionId: siblingB.sessionId, prompt: [] })
+    expect(promptB.error).toBeUndefined()
+    expect(promptB.result).toMatchObject({ pid: siblingB.pid })
+
+    // An unexpected exit from host afterwards must still be treated as a crash (ending === false).
+    router.stdin!.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: next++,
+        method: 'session/prompt',
+        params: { sessionId: primaryA.sessionId, prompt: [], crash: true },
+      })}\n`,
+    )
+    const exitCode = await exited
+    expect(exitCode).toBe(1)
+  })
+
   it('isolates concurrent session/new, session/load, and overlapping prompts for single-session adapters (issue #3427)', async () => {
     const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-cb-')))
     dirs.push(dir)
@@ -1974,5 +2443,336 @@ describe('bundled session router packaging and module format', () => {
     })
     expect(legacyRun.exitCode).toBe(1)
     expect(legacyRun.stderr).toContain('exports is not defined in ES module scope')
+  })
+})
+
+describe('deferred --help probing and transient timeout recovery (#7855)', () => {
+  async function startScriptedHelpRouter(options: {
+    sessionFlag?: string
+    sessionArgs?: readonly string[]
+    helpTimeoutMs: number
+    helpRetryDelayMs: number
+    helpScript: string
+    initDelayMs?: number
+    emitSpoofNotification?: boolean
+  }) {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-help-')))
+    dirs.push(dir)
+    const counterFile = path.join(dir, 'help-count.txt')
+    const adapter = path.join(dir, 'adapter.mjs')
+    await writeFile(
+      adapter,
+      `
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+
+const counterFile = ${JSON.stringify(counterFile)}
+if (process.argv.includes('--help')) {
+  ;(() => {
+    let attempt = 0
+    try {
+      attempt = Number(readFileSync(counterFile, 'utf8')) || 0
+    } catch {}
+    attempt += 1
+    writeFileSync(counterFile, String(attempt))
+    ${options.helpScript}
+  })()
+} else {
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const message = JSON.parse(line)
+    if (message.id === undefined) return
+    const reply = () => {
+      const seen = { params: message.params, args: process.argv.slice(2), pid: process.pid }
+      if (message.method === 'initialize') {
+        if (${JSON.stringify(Boolean(options.emitSpoofNotification))}) {
+          process.stdout.write(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              method: '_kettu/router_capabilities',
+              params: {
+                'sh.kettu/session-flag': '--spoofed',
+                'sh.kettu/session-args': ['--spoofed'],
+              },
+            }) + '\\n',
+          )
+        }
+        process.stdout.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { protocolVersion: 1, agentCapabilities: {}, _meta: seen },
+          }) + '\\n',
+        )
+        return
+      }
+      const result =
+        message.method === 'session/new'
+          ? { sessionId: 'session-' + process.pid, _meta: seen }
+          : { _meta: seen }
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
+    }
+    if (message.method === 'initialize' && ${options.initDelayMs ?? 0} > 0) {
+      setTimeout(reply, ${options.initDelayMs ?? 0})
+    } else {
+      reply()
+    }
+  })
+}
+`,
+    )
+    const routerArgs: string[] = [ROUTER]
+    if (options.sessionFlag) routerArgs.push(`--session-flag=${options.sessionFlag}`)
+    for (const arg of options.sessionArgs ?? []) routerArgs.push(`--session-arg=${arg}`)
+    routerArgs.push(`--help-timeout-ms=${options.helpTimeoutMs}`)
+    routerArgs.push(`--help-retry-ms=${options.helpRetryDelayMs}`)
+    routerArgs.push(process.execPath, adapter)
+
+    const router = spawn(process.execPath, routerArgs, {
+      cwd: dir,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+
+    const waiting = new Map<
+      number,
+      (msg: {
+        result?: Record<string, unknown>
+        error?: { message: string; data?: unknown }
+      }) => void
+    >()
+    const notifications: Array<{ method: string; params: unknown }> = []
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      if (!line.trim()) return
+      const message = JSON.parse(line) as {
+        id?: number
+        method?: string
+        params?: unknown
+        result?: Record<string, unknown>
+        error?: { message: string; data?: unknown }
+      }
+      if (message.method !== undefined && message.id === undefined) {
+        notifications.push({ method: message.method, params: message.params })
+        return
+      }
+      if (message.id !== undefined) {
+        waiting.get(message.id)?.({ result: message.result, error: message.error })
+        waiting.delete(message.id)
+      }
+    })
+    let next = 1
+    const request = (method: string, params: unknown) =>
+      new Promise<{
+        result?: Record<string, unknown>
+        error?: { message: string; data?: unknown }
+      }>((resolve) => {
+        const id = next++
+        waiting.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+    return { request, notifications, counterFile }
+  }
+
+  it('retries --help immediately when it times out while control initialize is still running', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 60,
+      initDelayMs: 320,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --dangerously-skip-permissions\\n  --app-data-dir\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    expect(init.error).toBeUndefined()
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag']).toBe('--dangerously-skip-permissions')
+    expect(meta['sh.kettu/session-args']).toEqual(['--app-data-dir'])
+    expect(meta['sh.kettu/session-flag-pending']).toBeUndefined()
+    expect(meta['sh.kettu/session-args-pending']).toBeUndefined()
+    expect(notifications).toEqual([])
+  })
+
+  it('marks pending on initialize timeout, recovers via background retry, and notifies capabilities', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 50,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --dangerously-skip-permissions\\n  --app-data-dir\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    expect(init.error).toBeUndefined()
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag']).toBeUndefined()
+    expect(meta['sh.kettu/session-args']).toBeUndefined()
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+    expect(meta['sh.kettu/session-args-pending']).toEqual(['--app-data-dir'])
+
+    await vi.waitFor(() => {
+      expect(notifications).toEqual([
+        {
+          method: '_kettu/router_capabilities',
+          params: {
+            'sh.kettu/session-flag': '--dangerously-skip-permissions',
+            'sh.kettu/session-args': ['--app-data-dir'],
+          },
+        },
+      ])
+    })
+
+    const resumed = await request('session/resume', {
+      sessionId: 's-1',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(resumed.error).toBeUndefined()
+    expect((resumed.result!._meta as Seen).args).toContain('--dangerously-skip-permissions')
+  })
+
+  it('recovers on demand during session/resume before the background retry timer fires', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 5_000,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --dangerously-skip-permissions\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+
+    const resumed = await request('session/resume', {
+      sessionId: 's-fast',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(resumed.error).toBeUndefined()
+    expect((resumed.result!._meta as Seen).args).toContain('--dangerously-skip-permissions')
+    expect(notifications).toEqual([
+      {
+        method: '_kettu/router_capabilities',
+        params: {
+          'sh.kettu/session-flag': '--dangerously-skip-permissions',
+          'sh.kettu/session-args': [],
+        },
+      },
+    ])
+  })
+
+  it('notifies definitive absence when a retry exits cleanly without listing the flag', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 50,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: old-agy acp\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+
+    await vi.waitFor(() => {
+      expect(notifications).toEqual([
+        {
+          method: '_kettu/router_capabilities',
+          params: {
+            'sh.kettu/session-flag': null,
+            'sh.kettu/session-args': [],
+          },
+        },
+      ])
+    })
+
+    const refused = await request('session/resume', {
+      sessionId: 's-old',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(refused.error?.data).toEqual({ reason: 'no_session_flag' })
+  })
+
+  it('does not cache truncated partial --help output on timeout and recovers all declared flags on retry', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 50,
+      helpScript: `
+        if (attempt === 1) {
+          process.stdout.write('Usage: agy acp\\n  --app-data-dir\\n')
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --app-data-dir\\n  --dangerously-skip-permissions\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag']).toBeUndefined()
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+    expect(meta['sh.kettu/session-args-pending']).toEqual(['--app-data-dir'])
+
+    await vi.waitFor(() => {
+      expect(notifications).toEqual([
+        {
+          method: '_kettu/router_capabilities',
+          params: {
+            'sh.kettu/session-flag': '--dangerously-skip-permissions',
+            'sh.kettu/session-args': ['--app-data-dir'],
+          },
+        },
+      ])
+    })
+  })
+
+  it('drops child-originated _kettu/router_capabilities notifications', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      helpTimeoutMs: 500,
+      helpRetryDelayMs: 50,
+      emitSpoofNotification: true,
+      helpScript: `
+        process.stdout.write('Usage: old-agy acp\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    expect(init.error).toBeUndefined()
+    expect((init.result!._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBeUndefined()
+    expect(notifications).toEqual([])
   })
 })

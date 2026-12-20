@@ -6,6 +6,7 @@ export const STAKPAK: AgentDefinition = {
   name: 'Stakpak',
   registryId: 'stakpak',
   launch: { kind: 'binary', command: 'stakpak', args: ['acp'] },
+  protocol: 'acp-providers',
   install: {
     hint: 'detect.hint.archive',
     url: 'https://stakpak.dev',

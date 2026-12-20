@@ -287,6 +287,7 @@ function userContentSnippet(content: readonly UserContent[]): string {
     switch (ref.kind) {
       case 'attachment':
         if (ref.attachment.name.trim()) refs.push(`[attached ${ref.attachment.name.trim()}]`)
+        else refs.push(`[attached ${ref.attachment.type}]`)
         break
       case 'link':
       case 'terminal':
@@ -297,9 +298,10 @@ function userContentSnippet(content: readonly UserContent[]): string {
         break
       case 'audio':
       case 'video':
-        if (ref.name?.trim()) refs.push(`[${ref.kind}: ${ref.name.trim()}]`)
+        refs.push(ref.name?.trim() ? `[${ref.kind}: ${ref.name.trim()}]` : `[${ref.kind}]`)
         break
       case 'image':
+        refs.push('[image]')
         break
       default:
         if (ref.label.trim()) refs.push(`[${ref.label.trim()}]`)
@@ -403,6 +405,38 @@ export function titleConversationContext(
   return clipChars(sections.join('\n\n'), TITLE_CONTEXT_CHARS)
 }
 
+/**
+ * Extracts bounded conversation context for automatic post-turn session titling when the opening
+ * user message had no text (such as an image- or media-only prompt). Ignores internal Kettu
+ * system/approval turns and requires at least one non-empty assistant reply after a user message
+ * so placeholder media tags alone never lock in a low-signal title.
+ */
+export function postTurnTitleContext(entries: readonly ThreadEntry[]): string {
+  const relevant: ThreadEntry[] = []
+  let seenUser = false
+  let ignoringTurn = false
+  let hasAssistantReply = false
+  for (const entry of entries) {
+    if (entry.kind === 'user') {
+      if (entry.kettu || entry.approval) {
+        if (!entry.steered) ignoringTurn = true
+        continue
+      }
+      seenUser = true
+      ignoringTurn = false
+      relevant.push(entry)
+      continue
+    }
+    if (entry.kind === 'agent') {
+      if (!seenUser || ignoringTurn) continue
+      if (entry.markdown.trim() !== '') hasAssistantReply = true
+      relevant.push(entry)
+    }
+  }
+  if (!hasAssistantReply) return ''
+  return titleConversationContext(relevant)
+}
+
 /** The message's text parts, joined and cut for the prompt. */
 export function titleMessageText(message: readonly UserContent[]): string {
   const cleaned = stripLegacyBotContextFromContent(message) ?? message
@@ -423,6 +457,23 @@ export function writeSessionTitle(
     name: 'the session title',
     what: 'title',
     instruction: sessionTitleInstruction(request.language, request.constraints),
+  })
+}
+
+/**
+ * Asks a lightweight model in a hidden session to write an automatic session title from
+ * conversation context (used after the first turn when the opening user message had no text),
+ * then removes the hidden session.
+ */
+export function writeSessionTitleFromContext(
+  runtime: HiddenRuntime,
+  request: RegenerateSessionTitleRequest,
+): Promise<string> {
+  return writeOneText(runtime, request, request.context, {
+    name: 'the session title',
+    what: 'title',
+    cut: TITLE_CONTEXT_CHARS,
+    instruction: regenerateSessionTitleInstruction(request.language, request.constraints),
   })
 }
 

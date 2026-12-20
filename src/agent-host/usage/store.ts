@@ -201,6 +201,15 @@ export class UsageStore {
     })
   }
 
+  subagentTurnUsage(agentId: AgentId, acpSessionId: string): Promise<TurnUsage | null> {
+    if (!agentId || !acpSessionId.trim()) return Promise.resolve(null)
+    return this.request({
+      op: 'subagentTurnUsage',
+      agentId,
+      acpSessionId,
+    })
+  }
+
   stats(): Promise<SourceStats[]> {
     return this.request({ op: 'stats' })
   }

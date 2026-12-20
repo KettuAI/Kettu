@@ -7,7 +7,7 @@ import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { UpdateStatus } from '@shared/updates'
+import type { UpdateBusySummary, UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
 import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
@@ -266,8 +266,15 @@ interface HarnessOptions {
     options: DetectWindowsLockedFilesOptions,
   ) => Promise<WindowsLockedFilesCheckResult>
   confirmQuitWhileRunning?: boolean
-  waitableSessions?: () => Promise<number | null>
-  busyTerminals?: () => Promise<number | null>
+  automatic?: SettingsFile['updates']['automatic']
+  waitableSessions?: (timeoutMs?: number) => Promise<number | null>
+  busyTerminals?: (timeoutMs?: number) => Promise<number | null>
+  confirmationBusyWork?: (timeoutMs?: number) => Promise<UpdateBusySummary | null>
+  isInitiatorOnline?: (deviceId: string) => boolean
+  confirmationPollMs?: number
+  confirmationTimeoutMs?: number
+  initiatorOfflineGraceMs?: number
+  waitBusyStallMs?: number
   userDataDir?: string
   now?: () => number
 }
@@ -286,6 +293,7 @@ function createHarness(options: HarnessOptions = {}) {
   const settings = makeSettings({
     confirmQuitWhileRunning: options.confirmQuitWhileRunning ?? true,
   })
+  if (options.automatic) settings.updates.automatic = options.automatic
   const captureUpdateResume = vi.fn(async () => {
     order.push('captureUpdateResume')
   })
@@ -321,11 +329,20 @@ function createHarness(options: HarnessOptions = {}) {
       options.waitableSessions ??
       (async () => busySessions.filter((s) => s.turnStartedAt !== null).length),
     busyTerminals: options.busyTerminals ?? (async () => busyTerminals.length),
+    confirmationBusyWork:
+      options.confirmationBusyWork ??
+      ((timeoutMs) => refs.quit!.confirmationBusySummary(timeoutMs)),
     requestMove: (reqOptions) => refs.quit!.request('move', false, false, reqOptions),
     respondUpdateConfirmation: (requestId, action, by) =>
       refs.quit!.respondUpdate(requestId, action, by),
     cancelPendingUpdateConfirmation: (requestId, code) =>
       refs.quit!.cancelPendingUpdate(requestId, code),
+    clearPendingUpdateConfirmation: (requestId) => refs.quit!.clearPendingUpdate(requestId),
+    isInitiatorOnline: options.isInitiatorOnline ?? ((id) => remote.online.includes(id)),
+    confirmationPollMs: options.confirmationPollMs,
+    confirmationTimeoutMs: options.confirmationTimeoutMs,
+    initiatorOfflineGraceMs: options.initiatorOfflineGraceMs,
+    waitBusyStallMs: options.waitBusyStallMs,
     flushRemoteEvents,
     runWindowsInstaller: options.runWindowsInstaller,
     checkWindowsLockedFiles: options.checkWindowsLockedFiles,
@@ -2479,5 +2496,435 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     } finally {
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
     }
+  })
+
+  it('propagates shutDown flush failures into quit error handling without re-hiding committed windows (#7525)', async () => {
+    const win = makeFakeWindow({ id: 241 })
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    const onBeforeHideWindows = vi.fn()
+    const onExitCommitted = vi.fn()
+    const onCleanExit = vi.fn()
+    const clearUpdateResume = vi.fn(async () => {})
+    const relaunch = vi.fn(() => ({ args: ['--relaunch'] }))
+    const shutDown = vi.fn(async () => {
+      throw new AggregateError(
+        [Object.assign(new Error('EACCES'), { code: 'EACCES' })],
+        'Could not flush state before exit: settings',
+      )
+    })
+
+    const quit = new QuitFlow({
+      settings: () => makeSettings({ confirmQuitWhileRunning: false }),
+      busySessions: async () => [],
+      busyTerminals: async () => [],
+      clearUpdateResume,
+      onBeforeHideWindows,
+      onExitCommitted,
+      shutDown,
+      onCleanExit,
+      installUpdate: async () => {},
+      moveApp: async () => false,
+      restartWhenIdle: () => {},
+    })
+
+    expect(quit.restart(relaunch)).toBe(true)
+    await vi.waitFor(() => expect(mockState.quit).toHaveBeenCalledTimes(1))
+
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(onBeforeHideWindows).toHaveBeenCalledTimes(1)
+    expect(onExitCommitted).toHaveBeenCalledTimes(1)
+    expect(onCleanExit).toHaveBeenCalledTimes(1)
+    expect(clearUpdateResume).toHaveBeenCalled()
+    expect(mockState.relaunch).not.toHaveBeenCalled()
+  })
+
+  it('rolls back acceptedPhase and reports restart_failed when restartConfirmed() is rejected by an active quit dialog (#7607)', async () => {
+    const win = makeFakeWindow({ id: 251 })
+    mockState.currentWindow = win
+    mockState.allWindows = [win]
+    mockState.appWindows = [win]
+
+    const h = createHarness({ sessions: [BUSY_SESSION] })
+    await makeUpdateReady(h.updater)
+
+    // Open a normal quit confirmation dialog so QuitFlow is busy (phase !== 'idle')
+    // while Updater has no update confirmation of its own.
+    expect(h.quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const quitPrompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number; reason: string } | undefined
+    expect(quitPrompt?.reason).toBe('quit')
+    expect(h.updater.getStatus().confirmation).toBeNull()
+
+    // Clicking "Restart now" in the update dialog calls restartConfirmed(); QuitFlow rejects it.
+    // Updater must roll back acceptedPhase and report restart_failed rather than sticking in accepted.
+    h.updater.restartConfirmed()
+    const failed = h.updater.getStatus()
+    expect(failed.state.kind).toBe('ready')
+    expect(failed.phase).toBe('failed')
+    expect(failed.outcome).toMatchObject({
+      kind: 'failed',
+      code: 'restart_failed',
+      message: 'Another quit or restart is already in progress',
+      requestId: failed.requestId,
+      by: 'host',
+    })
+    expect(failed.initiator).toEqual({ kind: 'local', deviceId: null, deviceName: null })
+
+    // Cancelling the normal quit dialog leaves QuitFlow idle without stalling the update state.
+    h.quit.respond(quitPrompt!.id, false)
+    await flushMicrotasks()
+    expect(h.shutDown).not.toHaveBeenCalled()
+    expect(h.updater.getStatus().phase).toBe('failed')
+    expect(h.updater.getStatus().state.kind).toBe('ready')
+
+    // Retrying restartConfirmed() once QuitFlow is idle succeeds cleanly.
+    h.updater.restartConfirmed()
+    await flushMicrotasks()
+    expect(h.captureUpdateResume).toHaveBeenCalledTimes(1)
+    expect(h.shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
+  })
+
+  it('guards restartConfirmed() and restart() during active accepted and timing confirmation phases (#7607)', async () => {
+    const h = createHarness({ sessions: [BUSY_SESSION] })
+    await makeUpdateReady(h.updater)
+    const requestSpy = vi.spyOn(h.quit, 'request')
+
+    const remoteRestart = h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    expect(h.updater.getStatus().phase).toBe('accepted')
+    const acceptedRequestId = h.updater.getStatus().requestId
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    // Calling restartConfirmed() or restart() during acceptedPhase must be a no-op
+    // and preserve the in-flight request without emitting a spurious restart_failed.
+    h.updater.restartConfirmed()
+    h.updater.restart()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('accepted')
+    expect(h.updater.getStatus().requestId).toBe(acceptedRequestId)
+    expect(h.updater.getStatus().initiator).toEqual({
+      kind: 'remote',
+      deviceId: DEVICE_A,
+      deviceName: 'iPhone A',
+    })
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    await remoteRestart
+    await flushMicrotasks()
+    const awaiting = h.updater.getStatus()
+    expect(awaiting.phase).toBe('awaiting_confirmation')
+    expect(awaiting.confirmation?.requestId).toBe(acceptedRequestId)
+
+    // Calling restartConfirmed() while timing confirmation is active must be a no-op.
+    h.updater.restartConfirmed()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('awaiting_confirmation')
+    expect(h.updater.getStatus().confirmation?.requestId).toBe(acceptedRequestId)
+    expect(h.updater.getStatus().initiator).toEqual({
+      kind: 'remote',
+      deviceId: DEVICE_A,
+      deviceName: 'iPhone A',
+    })
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    // Cancelling the pending remote confirmation still works cleanly afterward.
+    await h.admin.answer(DEVICE_A, 'updates.confirm', {
+      requestId: acceptedRequestId!,
+      action: 'cancel',
+    })
+    await flushMicrotasks()
+    expect(h.updater.getStatus().phase).toBe('cancelled')
+  })
+
+  it('guards restartConfirmed() during active Windows hostConfirmation phase (#7607)', async () => {
+    let finishUac!: (result: WindowsInstallResult) => void
+    const h = createHarness({
+      platform: 'win32',
+      confirmQuitWhileRunning: false,
+      runWindowsInstaller: vi.fn(async (opts: WindowsInstallOptions) => {
+        await opts.onAwaitingHostConfirmation?.()
+        return new Promise<WindowsInstallResult>((resolve) => {
+          finishUac = resolve
+        })
+      }),
+    })
+    await makeUpdateReady(h.updater)
+    mockState.autoUpdater!.installerPath = 'C:\\Temp\\Kettu-0.1.29-x64-setup.exe'
+    mockState.autoUpdater!.downloadedUpdateHelper = {
+      file: mockState.autoUpdater!.installerPath,
+      downloadedFileInfo: { isAdminRightsRequired: true },
+    }
+    const requestSpy = vi.spyOn(h.quit, 'request')
+
+    await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    await flushMicrotasks()
+    const hostAwaiting = h.updater.getStatus()
+    expect(hostAwaiting.phase).toBe('awaiting_host_confirmation')
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    h.updater.restartConfirmed()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('awaiting_host_confirmation')
+    expect(h.updater.getStatus().requestId).toBe(hostAwaiting.requestId)
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    finishUac({
+      kind: 'cancelled',
+      code: 'host_confirmation_cancelled',
+      exitCode: 1223,
+      message: 'Windows system confirmation was cancelled on the host',
+    })
+    await flushMicrotasks()
+    expect(h.updater.getStatus().phase).toBe('cancelled')
+  })
+
+  it('guards restartConfirmed() during active restarting phase (#7607)', async () => {
+    let finishShutdown!: () => void
+    const h = createHarness({ confirmQuitWhileRunning: false })
+    h.shutDown.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishShutdown = resolve
+        }),
+    )
+    await makeUpdateReady(h.updater)
+    const requestSpy = vi.spyOn(h.quit, 'request')
+
+    h.updater.restartConfirmed()
+    await flushMicrotasks()
+    const restarting = h.updater.getStatus()
+    expect(restarting.phase).toBe('restarting')
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+
+    h.updater.restartConfirmed()
+    expect(requestSpy).toHaveBeenCalledTimes(1)
+    expect(h.updater.getStatus().phase).toBe('restarting')
+    expect(h.updater.getStatus().requestId).toBe(restarting.requestId)
+    expect(h.updater.getStatus().outcome).toBeNull()
+
+    finishShutdown()
+    await flushMicrotasks()
+    expect(mockState.autoUpdater!.quitAndInstall).toHaveBeenCalledWith(true, true)
+  })
+
+  it('escalates busy-query timeout and exits waiting_for_idle cleanly on prolonged unresponsive queries without falsely restarting (#7740)', async () => {
+    vi.useFakeTimers()
+    try {
+      const seenTimeouts: number[] = []
+      let mode: 'timeout' | 'slow-idle' | 'busy' = 'timeout'
+      let clock = 1_770_000_000_000
+      const h = createHarness({
+        sessions: [BUSY_SESSION],
+        waitBusyStallMs: 15_000,
+        now: () => clock,
+        waitableSessions: async (timeoutMs = 2_000) => {
+          seenTimeouts.push(timeoutMs)
+          if (mode === 'timeout') return null
+          if (mode === 'slow-idle') {
+            // Simulates a host whose agent-host needs > 2000ms under load and succeeds once escalated.
+            return timeoutMs >= 4_000 ? 0 : null
+          }
+          return 1
+        },
+        busyTerminals: async () => 0,
+      })
+      await makeUpdateReady(h.updater)
+
+      // 1. Enter waiting_for_idle and observe escalating timeouts (2000 -> 4000 -> 8000 -> 10000).
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req1 = h.updater.getStatus().confirmation!.requestId
+      await h.admin.answer(DEVICE_A, 'updates.confirm', { requestId: req1, action: 'whenIdle' })
+      await flushMicrotasks()
+      expect(h.updater.getStatus().phase).toBe('waiting_for_idle')
+
+      // Advance across 4 timed-out polls (3s poll interval each) without hitting stall bound yet.
+      for (let i = 0; i < 3; i++) {
+        clock += 3_000
+        await vi.advanceTimersByTimeAsync(3_050)
+      }
+      expect(seenTimeouts.slice(0, 4)).toEqual([2_000, 4_000, 8_000, 10_000])
+      expect(h.updater.getStatus().phase).toBe('waiting_for_idle')
+      expect(h.shutDown).not.toHaveBeenCalled()
+
+      // 2. Once stalled past waitBusyStallMs (>= 5 consecutive unknown polls), exit waiting_for_idle
+      // cleanly into ready/failed instead of hanging forever, without calling shutDown/quitAndInstall.
+      clock += 10_000
+      await vi.advanceTimersByTimeAsync(3_050)
+      await flushMicrotasks()
+
+      const stalled = h.updater.getStatus()
+      expect(stalled.state.kind).toBe('ready')
+      expect(stalled.phase).toBe('failed')
+      expect(stalled.restartWhenIdle).toBeNull()
+      expect(stalled.outcome).toMatchObject({
+        kind: 'failed',
+        code: 'restart_failed',
+        by: 'host',
+      })
+      expect(h.shutDown).not.toHaveBeenCalled()
+      expect(mockState.autoUpdater!.quitAndInstall).not.toHaveBeenCalled()
+
+      // 3. Subsequent remote updates.restart recovers cleanly; once escalated timeout >= 4000ms
+      // succeeds, escalation resets and confirmed idle restarts cleanly.
+      seenTimeouts.length = 0
+      mode = 'slow-idle'
+      await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+      await flushMicrotasks()
+      const req2 = h.updater.getStatus().confirmation!.requestId
+      await h.admin.answer(DEVICE_A, 'updates.confirm', { requestId: req2, action: 'whenIdle' })
+      await flushMicrotasks()
+
+      // First poll uses 2000ms (returns null), second uses 4000ms (returns 0 -> idle poll 1/2, resets timeout to 2000ms).
+      clock += 3_000
+      await vi.advanceTimersByTimeAsync(3_050)
+      expect(seenTimeouts.slice(0, 2)).toEqual([2_000, 4_000])
+      expect(h.shutDown).not.toHaveBeenCalled()
+
+      // Allow the reset 2000ms poll to succeed as confirmed idle (2/2).
+      mode = 'busy'
+      clock += 3_000
+      await vi.advanceTimersByTimeAsync(3_050)
+      expect(seenTimeouts[2]).toBe(2_000)
+      expect(h.shutDown).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes stale desktop awaiting_confirmation on idle/offline/TTL and adopts auto-downloads so remote updates.confirm succeeds (#7740)', async () => {
+    // Part A: Adopting an already-running automatic background download transfers ownership to
+    // DEVICE_A so completion opens confirmation for DEVICE_A instead of rejecting with forbidden.
+    let resolveAutoDownload!: () => void
+    let clock = 1_770_000_000_000
+    const autoH = createHarness({
+      sessions: [BUSY_SESSION],
+      automatic: 'download',
+      now: () => clock,
+      confirmationTimeoutMs: 60_000,
+      initiatorOfflineGraceMs: 10_000,
+      confirmationPollMs: 600_000,
+    })
+    mockState.autoUpdater!.checkForUpdates.mockResolvedValueOnce({
+      isUpdateAvailable: true,
+      updateInfo: { version: '0.1.85', files: [] },
+    })
+    mockState.autoUpdater!.downloadUpdate.mockImplementationOnce(
+      () =>
+        new Promise<string[]>((resolve) => {
+          resolveAutoDownload = () => {
+            mockState.autoUpdater!.emit('update-downloaded', { version: '0.1.85' })
+            resolve([])
+          }
+        }),
+    )
+    await autoH.updater.check()
+    await flushMicrotasks()
+    expect(autoH.updater.getStatus().state.kind).toBe('downloading')
+    expect(autoH.updater.getStatus().initiator).toBeNull()
+
+    // Remote DEVICE_A triggers updates.download while auto-download is active -> adopts initiator.
+    const adopted = await autoH.admin.answer(DEVICE_A, 'updates.download', undefined)
+    expect('result' in adopted).toBe(true)
+    expect((adopted as { result: UpdateStatus }).result.initiator).toEqual({
+      kind: 'remote',
+      deviceId: DEVICE_A,
+      deviceName: 'iPhone A',
+    })
+
+    // Download completes -> opens awaiting_confirmation owned by DEVICE_A -> updates.confirm('now') succeeds!
+    resolveAutoDownload()
+    await flushMicrotasks()
+    const awaiting = autoH.updater.getStatus()
+    expect(awaiting.phase).toBe('awaiting_confirmation')
+    expect(awaiting.confirmation?.initiator).toEqual({
+      kind: 'remote',
+      deviceId: DEVICE_A,
+      deviceName: 'iPhone A',
+    })
+    const confirmed = await autoH.admin.answer(DEVICE_A, 'updates.confirm', {
+      requestId: awaiting.confirmation!.requestId,
+      action: 'now',
+    })
+    expect('result' in confirmed).toBe(true)
+    await flushMicrotasks()
+    expect(autoH.captureUpdateResume).toHaveBeenCalledWith(5_000)
+    expect(autoH.shutDown).toHaveBeenCalledTimes(1)
+
+    // Part B: Stale desktop confirmation clears back to ready when host becomes idle or the
+    // initiating device goes offline past grace or TTL expires, unblocking DEVICE_B.
+    const win = makeFakeWindow({ id: 301 })
+    mockState.currentWindow = win
+    let deviceAOnline = true
+    const staleH = createHarness({
+      sessions: [BUSY_SESSION],
+      now: () => clock,
+      isInitiatorOnline: (id) => (id === DEVICE_A ? deviceAOnline : true),
+      confirmationTimeoutMs: 60_000,
+      initiatorOfflineGraceMs: 10_000,
+      confirmationPollMs: 600_000,
+    })
+    await makeUpdateReady(staleH.updater)
+
+    // 1. Local confirmation clears once busy work finishes so DEVICE_B can restart cleanly.
+    staleH.updater.restart()
+    await flushMicrotasks()
+    expect(staleH.updater.getStatus().phase).toBe('awaiting_confirmation')
+    const localReqId = staleH.updater.getStatus().confirmation!.requestId
+
+    staleH.setBusySessions([])
+    const staleConfirm = await staleH.admin.answer(DEVICE_B, 'updates.confirm', {
+      requestId: localReqId,
+      action: 'now',
+    })
+    expect(staleConfirm).toMatchObject({ error: { code: 'conflict' } })
+    expect(staleH.updater.getStatus().phase).toBe('ready')
+    expect(staleH.updater.getStatus().confirmation).toBeNull()
+
+    // 2. Remote confirmation owned by DEVICE_A clears once DEVICE_A stays offline past grace,
+    // allowing DEVICE_B to initiate updates.restart and confirm cleanly.
+    staleH.setBusySessions([BUSY_SESSION])
+    await staleH.admin.answer(DEVICE_A, 'updates.restart', undefined)
+    await flushMicrotasks()
+    expect(staleH.updater.getStatus().phase).toBe('awaiting_confirmation')
+    const reqA = staleH.updater.getStatus().confirmation!.requestId
+
+    // DEVICE_A goes offline; within grace window DEVICE_B is still forbidden.
+    deviceAOnline = false
+    staleH.setRemoteStatus({
+      ...makeRemoteStatus([
+        { id: DEVICE_A, name: 'iPhone A' },
+        { id: DEVICE_B, name: 'iPhone B' },
+      ]),
+      online: [DEVICE_B],
+    })
+    await flushMicrotasks()
+    clock += 5_000
+    expect(
+      await staleH.admin.answer(DEVICE_B, 'updates.confirm', { requestId: reqA, action: 'now' }),
+    ).toMatchObject({ error: { code: 'forbidden' } })
+
+    // Past offline grace window, updates.restart clears the stale confirmation and accepts DEVICE_B.
+    clock += 6_000
+    const takeover = await staleH.admin.answer(DEVICE_B, 'updates.restart', undefined)
+    expect('result' in takeover).toBe(true)
+    expect((takeover as { result: UpdateStatus }).result.phase).toBe('accepted')
+    await flushMicrotasks()
+
+    const awaitingB = staleH.updater.getStatus()
+    expect(awaitingB.phase).toBe('awaiting_confirmation')
+    expect(awaitingB.confirmation?.initiator.deviceId).toBe(DEVICE_B)
+
+    // 3. Hard TTL expiry also clears an unanswered confirmation back to ready.
+    clock += 61_000
+    const statusAfterTtl = await staleH.admin.answer(DEVICE_B, 'updates.status', undefined)
+    expect(statusAfterTtl).toMatchObject({
+      result: { phase: 'ready', confirmation: null },
+    })
   })
 })

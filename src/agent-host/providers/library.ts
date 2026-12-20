@@ -16,6 +16,8 @@ import {
   isLoopbackUrl,
   isProviderAuthKind,
   maskKeyLast4,
+  normalizeProtocolEndpointUrl,
+  normalizeProviderEndpoints,
   parseBalanceJsonPath,
   type ModelPrice,
   type ModelProvider,
@@ -569,7 +571,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const endpoints: ProviderEndpoints = {}
     for (const protocol of PROVIDER_PROTOCOLS) {
       if (typeof raw.endpoints[protocol] === 'string' && raw.endpoints[protocol].trim()) {
-        endpoints[protocol] = raw.endpoints[protocol].trim()
+        endpoints[protocol] = normalizeProtocolEndpointUrl(raw.endpoints[protocol], protocol)
       }
     }
     const local = isLocalEndpoints(endpoints)
@@ -938,7 +940,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
     const preset = input.presetId ? this.findPreset(input.presetId) : null
     const id = this.allocateId(input.id, preset?.id ?? input.presetId, input.name)
-    const isLocal = isLocalEndpoints(input.endpoints)
+    const normalizedEndpoints = normalizeProviderEndpoints(input.endpoints)
+    const isLocal = isLocalEndpoints(normalizedEndpoints)
     const now = this.now()
     const apiKey = input.apiKey?.trim() || null
 
@@ -954,9 +957,11 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? presetModelsToProviderModels(preset.models)
         : []
 
-    const resolvedRoute = preset ? inferPresetRoute(preset, input.endpoints, input.routeId) : null
+    const resolvedRoute = preset
+      ? inferPresetRoute(preset, normalizedEndpoints, input.routeId)
+      : null
     const endpointsModified =
-      preset && !isLocal ? !this.isPresetStandardEndpoints(preset, input.endpoints) : false
+      preset && !isLocal ? !this.isPresetStandardEndpoints(preset, normalizedEndpoints) : false
 
     const stored: StoredProvider = {
       id,
@@ -971,7 +976,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           : {}),
       ...(endpointsModified ? { endpointsModified: true } : {}),
       followPresetUpdates: input.followPresetUpdates ?? Boolean(preset),
-      endpoints: { ...input.endpoints },
+      endpoints: normalizedEndpoints,
       // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
       // 仅当未提供密钥且未显式指定 authKind 时才默认 none，避免强清本地反代令牌。
       authKind: input.authKind ?? preset?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer'),
@@ -1014,7 +1019,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       const current = this.entries.get(providerId)
       if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
 
-      const nextEndpoints = patch.endpoints ? { ...patch.endpoints } : current.endpoints
+      const nextEndpoints = patch.endpoints
+        ? normalizeProviderEndpoints(patch.endpoints)
+        : current.endpoints
       const isLocal = isLocalEndpoints(nextEndpoints)
       const preset = current.presetId ? this.findPreset(current.presetId) : null
       const inferredRoute = preset
@@ -1288,7 +1295,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     for (const protocol of PROVIDER_PROTOCOLS) {
       const raw = item.endpoints?.[protocol]
       if (typeof raw === 'string' && raw.trim().length > 0) {
-        endpoints[protocol] = sanitizeSyncEndpointUrl(raw)
+        endpoints[protocol] = normalizeProtocolEndpointUrl(sanitizeSyncEndpointUrl(raw), protocol)
       }
     }
     if (Object.keys(endpoints).length === 0) {
@@ -1455,8 +1462,10 @@ export class ProviderLibrary implements ProviderLibraryService {
     const startGeneration = existing ? this.getConfigGeneration(existing.id) : null
     const startBalanceSpec = existing ? cloneBalanceSpec(existing.balanceSpec) : null
     const storedApiKey = existing ? (this.secretKeys.get(existing.id) ?? null) : null
-    const endpoints = input.endpoints
-      ? { ...input.endpoints }
+    const normalizedInputEndpoints =
+      input.endpoints !== undefined ? normalizeProviderEndpoints(input.endpoints) : undefined
+    const endpoints = normalizedInputEndpoints
+      ? { ...normalizedInputEndpoints }
       : existing
         ? { ...existing.endpoints }
         : {}
@@ -1468,7 +1477,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     const overridesConnection = Boolean(
       existing &&
       (input.baseUrl !== undefined ||
-        (input.endpoints !== undefined && !sameEndpoints(input.endpoints, existing.endpoints)) ||
+        (normalizedInputEndpoints !== undefined &&
+          !sameEndpoints(normalizedInputEndpoints, existing.endpoints)) ||
         (input.authKind !== undefined && input.authKind !== existing.authKind) ||
         (input.headers !== undefined && !sameHeaders(input.headers, existing.headers)) ||
         (input.apiKey !== undefined && apiKey !== storedApiKey)),
@@ -1482,7 +1492,8 @@ export class ProviderLibrary implements ProviderLibraryService {
     const sameEndpointTarget = Boolean(
       existing &&
       input.baseUrl === undefined &&
-      (input.endpoints === undefined || sameEndpoints(input.endpoints, existing.endpoints)),
+      (normalizedInputEndpoints === undefined ||
+        sameEndpoints(normalizedInputEndpoints, existing.endpoints)),
     )
 
     if (apiKey) addLogSecret(apiKey)
@@ -1530,7 +1541,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     let detectedBalanceSpec: ProviderBalanceSpec | null = null
     if (
       testStillCurrent &&
-      (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
+      result.outcome === 'ok' &&
       !result.isLocal &&
       (balanceSpec || shouldAutoDetectBalance) &&
       (apiKey || authKind === 'none')
@@ -1588,7 +1599,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (current && !this.stopped && this.getConfigGeneration(existing.id) === startGeneration) {
         const checkedAt = this.now()
         const state: ProviderStatus['state'] =
-          result.outcome === 'ok' || result.outcome === 'no_models_endpoint'
+          result.outcome === 'ok'
             ? 'connected'
             : result.outcome === 'auth_error'
               ? 'auth_error'
@@ -1615,7 +1626,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           } else if (
             shouldAutoDetectBalance &&
             !detectedBalanceSpec &&
-            (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
+            result.outcome === 'ok' &&
             current.balanceSpec?.reader === 'auto'
           ) {
             current.balanceSpec = null
@@ -1760,6 +1771,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         flaggedChanged = true
       }
     }
+    // `/v1/models` sync never probes inference routes, so preserve existing per-protocol probe
+    // results instead of overwriting verified `unsupported`/`error`/`ok` states.
     latest.status = {
       state: 'connected',
       checkedAt,
@@ -1767,16 +1780,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       error: null,
       errorKind: null,
       httpStatus: probe.httpStatus ?? 200,
-      ...(probe.protocols
-        ? {
-            protocols: {
-              ...(latest.status.protocols ?? {}),
-              ...probe.protocols,
-            },
-          }
-        : latest.status.protocols
-          ? { protocols: latest.status.protocols }
-          : {}),
+      ...(latest.status.protocols ? { protocols: latest.status.protocols } : {}),
     }
     if (flaggedChanged) {
       latest.updatedAt = checkedAt
@@ -1795,25 +1799,33 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   async applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider> {
-    const current = this.entries.get(input.providerId)
-    if (!current) throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
+    const updated = await this.runSerializedWrite(async () => {
+      const current = this.entries.get(input.providerId)
+      if (!current)
+        throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
 
-    const removeSet = new Set(input.remove ?? [])
-    const nextModels = current.models.filter((model) => !removeSet.has(model.id))
-    const existingIds = new Set(nextModels.map((model) => model.id))
+      const removeSet = new Set(input.remove ?? [])
+      const nextModels = current.models.filter((model) => !removeSet.has(model.id))
+      const existingIds = new Set(nextModels.map((model) => model.id))
 
-    for (const model of input.add ?? []) {
-      if (!existingIds.has(model.id)) {
-        nextModels.push(structuredClone(model))
-        existingIds.add(model.id)
+      for (const model of input.add ?? []) {
+        if (!existingIds.has(model.id)) {
+          nextModels.push(structuredClone(model))
+          existingIds.add(model.id)
+        }
       }
-    }
 
-    current.models = nextModels
-    current.updatedAt = this.now()
-    await this.persist()
+      const nextEntry: StoredProvider = {
+        ...cloneProvider(current),
+        models: nextModels,
+        updatedAt: this.now(),
+      }
+      await this.writeEntriesSnapshot(this.withEntry(input.providerId, nextEntry))
+      this.entries.set(input.providerId, nextEntry)
+      return nextEntry
+    })
     this.notify()
-    return this.toPublicView(current)
+    return this.toPublicView(updated)
   }
 
   /**
@@ -1925,16 +1937,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           error: null,
           errorKind: null,
           httpStatus: probe.httpStatus ?? 200,
-          ...(probe.protocols
-            ? {
-                protocols: {
-                  ...(current.status.protocols ?? {}),
-                  ...probe.protocols,
-                },
-              }
-            : current.status.protocols
-              ? { protocols: current.status.protocols }
-              : {}),
+          ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
         }
       }
       await this.persist()
@@ -1950,16 +1953,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         error: probe.message,
         errorKind: probe.errorKind ?? 'not_running',
         httpStatus: null,
-        ...(probe.protocols
-          ? {
-              protocols: {
-                ...(current.status.protocols ?? {}),
-                ...probe.protocols,
-              },
-            }
-          : current.status.protocols
-            ? { protocols: current.status.protocols }
-            : {}),
+        ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
       }
       await this.persist()
       this.notify()

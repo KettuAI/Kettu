@@ -201,6 +201,19 @@ function offsetAt(timeZone: string, at: number): number {
 }
 
 /**
+ * The constant UTC offset across local day `day` and its surrounding margin, or null when a clock
+ * change occurs near that day so callers resolve each civil time explicitly.
+ */
+function constantDayOffset(timeZone: string, day: number): number | null {
+  const midnight = day * DAY
+  const before = offsetAt(timeZone, midnight - 18 * 60 * MINUTE)
+  const mid = offsetAt(timeZone, midnight + 12 * 60 * MINUTE)
+  if (mid !== before) return null
+  const after = offsetAt(timeZone, midnight + 42 * 60 * MINUTE)
+  return after === before ? before : null
+}
+
+/**
  * A local time as an instant. A time in a gap runs once at the gap's end; a repeated time runs
  * once, at its first occurrence.
  */
@@ -493,6 +506,7 @@ function nextCron(
   const end = dayNumberOf(localTimeOf(timeZone, Math.min(until, after + HORIZON)))
   const afterWall = wallOf(timeZone, after)
   const runs: ScheduledRun[] = []
+  let lastAt = Number.NEGATIVE_INFINITY
   for (let day = start; day <= end && runs.length < count; day++) {
     const civil = civilOfDay(day)
     if (!dayMatches(cron, civil, day)) continue
@@ -502,9 +516,10 @@ function nextCron(
         // A clock change moves a time by at most a couple of hours; anything earlier is past.
         if (nominal < afterWall - 3 * 60 * MINUTE) continue
         const run = resolveCivil(timeZone, { ...civil, hour, minute })
-        if (run.at <= after) continue
+        if (run.at <= after || run.at <= lastAt) continue
         if (run.at > until) return runs
         runs.push(run)
+        lastAt = run.at
         if (runs.length >= count) return runs
       }
     }
@@ -573,36 +588,42 @@ function cronOccurrences(
   const start = dayNumberOf(localTimeOf(timeZone, floor))
   const end = dayNumberOf(localTimeOf(timeZone, until))
   const perDay = cron.hours.length * cron.minutes.length
+  const firstHour = cron.hours[0]!
+  const firstMinute = cron.minutes[0]!
+  const lastHour = cron.hours[cron.hours.length - 1]!
+  const lastMinute = cron.minutes[cron.minutes.length - 1]!
   let count = 0
   let first: ScheduledRun | null = null
   let last: ScheduledRun | null = null
-  let lastMiddleCivil: Civil | null = null
-  let endMatched = false
+  let lastAt = Number.NEGATIVE_INFINITY
   for (let day = start; day <= end; day++) {
     const civil = civilOfDay(day)
     if (!dayMatches(cron, civil, day)) continue
-    if (day === start || day === end) {
+    const offset = day === start || day === end ? null : constantDayOffset(timeZone, day)
+    if (offset === null) {
       for (const run of candidateRuns(cron, civil, timeZone)) {
-        if (run.at <= floor || run.at > until) continue
+        if (run.at <= floor || run.at > until || run.at <= lastAt) continue
         first ??= run
         last = run
+        lastAt = run.at
         count += 1
-        if (day === end) endMatched = true
       }
     } else {
-      // 中间日全天都在 (floor, until] 内：保留计数快速路径，同时记录首个与最后一个匹配日，
-      // 防止跨日补跑静默返回 null 或 last 滞后导致后续重复计数。
-      if (first === null) {
-        const runs = candidateRuns(cron, civil, timeZone)
-        first = runs[0] ?? null
+      // Middle day with a constant UTC offset: every slot lies strictly inside (floor, until]
+      // and cannot collide with an adjacent day's gap-shifted run.
+      const dayFirst: ScheduledRun = {
+        at: Date.UTC(civil.year, civil.month - 1, civil.day, firstHour, firstMinute) - offset,
+        shift: null,
       }
-      lastMiddleCivil = civil
+      const dayLast: ScheduledRun = {
+        at: Date.UTC(civil.year, civil.month - 1, civil.day, lastHour, lastMinute) - offset,
+        shift: null,
+      }
+      first ??= dayFirst
+      last = dayLast
+      lastAt = dayLast.at
       count += perDay
     }
-  }
-  if (!endMatched && lastMiddleCivil !== null) {
-    const runs = candidateRuns(cron, lastMiddleCivil, timeZone)
-    last = runs.at(-1) ?? last
   }
   if (!first || !last) return null
   return { first, last, count }
@@ -657,15 +678,38 @@ export function occurrencesBetween(
   }
 }
 
-function frequentField(cron: Cron): ScheduleField {
+const MIN_GAP_MINUTES = MIN_GAP / MINUTE
+// 2024-01-01..2052-01-01 spans a full 28-year Gregorian cycle without a century leap-year skip,
+// covering every possible (month, day, weekday) adjacency including leap days and year boundaries.
+const CYCLE_START_DAY = dayNumberOf({ year: 2024, month: 1, day: 1 })
+const CYCLE_END_DAY = dayNumberOf({ year: 2052, month: 1, day: 1 })
+
+function hasConsecutiveMatchingDays(cron: Cron): boolean {
+  let prevMatched = false
+  for (let day = CYCLE_START_DAY; day <= CYCLE_END_DAY; day++) {
+    const matched = dayMatches(cron, civilOfDay(day), day)
+    if (matched && prevMatched) return true
+    prevMatched = matched
+  }
+  return false
+}
+
+/**
+ * Whether a cron expression's normal civil-time cadence has two runs closer than `MIN_GAP`.
+ * Validated in civil time so DST spring-forward shifts never falsely reject periodic schedules.
+ */
+function isCronTooFrequent(cron: Cron): boolean {
   const minutes = cron.minutes
-  const close = minutes.some((minute, index) => index > 0 && minute - minutes[index - 1]! < 5)
-  const hours = cron.hours
-  const consecutive =
-    hours.some((hour, index) => index > 0 && hour - hours[index - 1]! === 1) ||
-    (hours.length > 1 && hours[0] === 0 && hours[hours.length - 1] === 23)
+  for (let index = 1; index < minutes.length; index++) {
+    if (minutes[index]! - minutes[index - 1]! < MIN_GAP_MINUTES) return true
+  }
   const across = 60 - minutes[minutes.length - 1]! + minutes[0]!
-  return close || (consecutive && across < 5) ? 'minute' : 'expression'
+  if (across >= MIN_GAP_MINUTES) return false
+  const hours = cron.hours
+  for (let index = 1; index < hours.length; index++) {
+    if (hours[index]! - hours[index - 1]! === 1) return true
+  }
+  return hours[0] === 0 && hours[hours.length - 1] === 23 && hasConsecutiveMatchingDays(cron)
 }
 
 /** What is wrong with a schedule, or null when it can be saved and run. */
@@ -732,13 +776,9 @@ export function validateSchedule(
     case 'cron': {
       const cron = parseCron(schedule.expression)
       if ('reason' in cron) return cron
-      const runs = nextRuns(schedule, now, { count: 200, until: now + HORIZON, timeZone: zone })
+      const runs = nextRuns(schedule, now, { count: 1, until: now + HORIZON, timeZone: zone })
       if (runs.length === 0) return { reason: 'never', field: 'expression' }
-      for (let index = 1; index < runs.length; index++) {
-        if (runs[index]!.at - runs[index - 1]!.at < MIN_GAP) {
-          return { reason: 'frequent', field: frequentField(cron) }
-        }
-      }
+      if (isCronTooFrequent(cron)) return { reason: 'frequent', field: 'minute' }
       return null
     }
   }

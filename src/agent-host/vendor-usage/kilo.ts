@@ -1,7 +1,16 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
+import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
-import { balance, number, object, type VendorUsage } from './common'
+import { processControl } from '../process-tree'
+import {
+  balance,
+  number,
+  object,
+  vendorSpawnSpec,
+  type VendorSpawnFn,
+  type VendorUsage,
+} from './common'
 
 export function parseKiloProfile(value: unknown): VendorUsage | null {
   const body = object(value)
@@ -66,13 +75,23 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+export interface ReadKiloProfileOptions {
+  platform?: Platform
+  spawn?: VendorSpawnFn
+}
+
 export async function readKiloProfile(
   command: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  options: ReadKiloProfileOptions = {},
 ): Promise<VendorUsage | null> {
   const port = await freePort()
-  const server = spawn(
+  const {
+    file,
+    args: spawnArgs,
+    shell,
+  } = vendorSpawnSpec(
     command,
     [
       ...args.filter((arg) => arg !== 'acp'),
@@ -82,12 +101,19 @@ export async function readKiloProfile(
       '--port',
       String(port),
     ],
-    {
+    options.platform,
+  )
+  let server: ChildProcess
+  try {
+    server = (options.spawn ?? spawn)(file, spawnArgs, {
       env,
       stdio: 'ignore',
       windowsHide: true,
-    },
-  )
+      ...(shell ? { shell: true } : {}),
+    })
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error))
+  }
   let spawnError: Error | null = null
   let exited = false
   const stop = new AbortController()
@@ -135,10 +161,23 @@ export async function readKiloProfile(
     stop.abort()
     server.off('exit', onExit)
     if (server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
-      try {
-        server.kill()
-      } catch {
-        // Process already exited or failed to start.
+      if (shell && process.platform === 'win32' && !options.spawn) {
+        // On Windows, killing cmd.exe alone leaves the child `kilo serve` process running.
+        void processControl('win32')
+          .taskkill([server.pid])
+          .catch(() => {
+            try {
+              server.kill()
+            } catch {
+              // Process already exited or failed to start.
+            }
+          })
+      } else {
+        try {
+          server.kill()
+        } catch {
+          // Process already exited or failed to start.
+        }
       }
     }
   }

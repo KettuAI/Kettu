@@ -32,6 +32,8 @@ export const PAGE_ENTRIES = 60
 export const PAGE_LIMIT = 500
 /** Base64 media data longer than this is stored once per session as bytes of its own. */
 export const INLINE_MEDIA_LIMIT = 32 * 1024
+/** Content ref kinds whose large payloads are stored in the session's `blobs` table. */
+export const CARRIED_MEDIA_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 
 /** How a read gives an image the store keeps apart: by its hash, or with its bytes. */
 export type ImageMode = 'refs' | 'inline'
@@ -305,7 +307,7 @@ export interface ThreadWrite {
   setAside?: PositionedEntry[]
   /** The bytes of attachments the entries name by hash: a sent image or pasted text. */
   blobs?: StoredBlob[]
-  /** Extra session blob hashes kept across a `replace` write (e.g. non-blocking inbox previews). */
+  /** Extra session blob hashes kept across `replace` and `setAside` writes (e.g. inbox previews). */
   keepBlobs?: string[]
   /** Requests a passive WAL checkpoint right after commit so main DB stays synced before search indexing. */
   checkpoint?: boolean
@@ -603,7 +605,7 @@ const mapContent = (map: (ref: Json) => Json) => (item: Json) => {
 
 /**
  * The hashes of the bytes the entries name in the thread store: their sent attachments', and the
- * images they hold as references.
+ * images, sounds and clips they hold as references.
  */
 export function storedBlobs(entries: readonly ThreadEntry[]): Set<string> {
   const hashes = new Set<string>()
@@ -620,7 +622,25 @@ export function storedBlobs(entries: readonly ThreadEntry[]): Set<string> {
       }
     }
   }
-  for (const hash of imageBlobs(entries)) hashes.add(hash)
+  for (const hash of mediaBlobs(entries)) hashes.add(hash)
+  return hashes
+}
+
+/** The hashes of the images, sounds and clips the entries hold as references to the thread store. */
+export function mediaBlobs(entries: readonly ThreadEntry[]): Set<string> {
+  const hashes = new Set<string>()
+  for (const entry of entries) {
+    mapRefs(entry as unknown as Json, (ref) => {
+      if (
+        CARRIED_MEDIA_KINDS.has(String(ref.kind)) &&
+        typeof ref.blob === 'string' &&
+        ref.blob !== ''
+      ) {
+        hashes.add(ref.blob)
+      }
+      return ref
+    })
+  }
   return hashes
 }
 

@@ -24,6 +24,7 @@ import {
   type SyncPeerChangeEntry,
   type SyncPeerChangeNotification,
   type SyncPeerNotifier,
+  type SyncPutResult,
   type SyncStateKind,
   type SyncStatusSummary,
   type SyncStorageBackend,
@@ -105,10 +106,289 @@ export interface SyncApplyResult {
   deletes?: SyncApplyItemOutcome[]
 }
 
+/** Operation type performed for an item during backup rollback. */
+export type SyncRollbackOperation = 'upsert' | 'delete'
+
+/** Selector identifying a specific item operation to retry during backup rollback. */
+export interface SyncRollbackItemRef {
+  operation: SyncRollbackOperation
+  domain: Exclude<ConfigSyncDomain, 'settings'>
+  itemId: string
+}
+
+/** Per-item failed or deferred outcome reported by a backup rollback. */
+export interface SyncRollbackItemOutcome extends SyncRollbackItemRef {
+  status: Exclude<SyncApplyItemStatus, 'applied'>
+  reason?: string
+}
+
+/** Non-success completion status reported by `SyncRollbackError`. */
+export type SyncRollbackFailureStatus = 'failed' | 'partial' | 'deferred'
+
+/** Options for `ConfigSyncManager.rollback`. */
+export interface SyncRollbackOptions {
+  /** Retry only the specified failed or deferred items without reapplying successful items. */
+  retryItems?: readonly SyncRollbackItemRef[]
+}
+
+/**
+ * Error thrown when a backup rollback reports failed or deferred item outcomes.
+ * Distinguishes total failure or deferral from partial completion and lists items to retry.
+ */
+export class SyncRollbackError extends Error {
+  readonly code: 'sync_rollback_failed' | 'sync_rollback_partial' | 'sync_rollback_deferred'
+  readonly status: SyncRollbackFailureStatus
+  readonly snapshot?: SyncBackupSnapshot
+  readonly appliedCount: number
+  readonly applied: SyncRollbackItemRef[]
+  readonly failed: SyncRollbackItemOutcome[]
+  readonly deferred: SyncRollbackItemOutcome[]
+  readonly retryItems: SyncRollbackItemOutcome[]
+
+  constructor(params: {
+    status: SyncRollbackFailureStatus
+    snapshot?: SyncBackupSnapshot
+    appliedCount: number
+    applied: readonly SyncRollbackItemRef[]
+    failed: readonly SyncRollbackItemOutcome[]
+    deferred: readonly SyncRollbackItemOutcome[]
+    message?: string
+  }) {
+    const failed = params.failed.map((item) => ({ ...item }))
+    const deferred = params.deferred.map((item) => ({ ...item }))
+    super(
+      params.message ??
+        formatSyncRollbackErrorMessage({
+          status: params.status,
+          appliedCount: params.appliedCount,
+          failed,
+          deferred,
+        }),
+    )
+    this.name = 'SyncRollbackError'
+    this.status = params.status
+    this.code =
+      params.status === 'partial'
+        ? 'sync_rollback_partial'
+        : params.status === 'deferred'
+          ? 'sync_rollback_deferred'
+          : 'sync_rollback_failed'
+    if (params.snapshot) {
+      this.snapshot = structuredClone(params.snapshot)
+    }
+    this.appliedCount = params.appliedCount
+    this.applied = params.applied.map((item) => ({ ...item }))
+    this.failed = failed
+    this.deferred = deferred
+    this.retryItems = [...failed, ...deferred]
+  }
+
+  withSnapshot(snapshot: SyncBackupSnapshot): SyncRollbackError {
+    return new SyncRollbackError({
+      status: this.status,
+      snapshot,
+      appliedCount: this.appliedCount,
+      applied: this.applied,
+      failed: this.failed,
+      deferred: this.deferred,
+      message: this.message,
+    })
+  }
+}
+
+const ROLLBACK_OUTCOME_PRIORITY: Record<SyncApplyItemStatus, number> = {
+  applied: 0,
+  deferred: 1,
+  failed: 2,
+}
+
+function formatSyncRollbackErrorMessage(params: {
+  status: SyncRollbackFailureStatus
+  appliedCount: number
+  failed: readonly SyncRollbackItemOutcome[]
+  deferred: readonly SyncRollbackItemOutcome[]
+}): string {
+  const counts: string[] = []
+  if (params.appliedCount > 0) counts.push(`${params.appliedCount} applied`)
+  if (params.failed.length > 0) counts.push(`${params.failed.length} failed`)
+  if (params.deferred.length > 0) counts.push(`${params.deferred.length} deferred`)
+  const retryItems = [...params.failed, ...params.deferred]
+  const preview = retryItems
+    .slice(0, 5)
+    .map((item) => {
+      const detail = item.reason ? `${item.status}: ${item.reason}` : item.status
+      return `${item.domain}/${item.itemId} (${item.operation}, ${detail})`
+    })
+    .join(', ')
+  const suffix = retryItems.length > 5 ? `, and ${retryItems.length - 5} more` : ''
+  const heading =
+    params.status === 'partial'
+      ? 'Sync rollback partially completed'
+      : params.status === 'deferred'
+        ? 'Sync rollback deferred'
+        : 'Sync rollback failed'
+  return `${heading} (${counts.join(', ')}): ${preview}${suffix}`
+}
+
+function rollbackOutcomeLookupKeys(
+  domain: Exclude<ConfigSyncDomain, 'settings'>,
+  rawItemId: string,
+): string[] {
+  const keys = [itemKey(domain, rawItemId)]
+  const decoded = decodeSyncItemId(rawItemId)
+  if (decoded && decoded !== rawItemId) {
+    keys.push(itemKey(domain, decoded))
+  }
+  if (rawItemId.length > 0) {
+    const encoded = encodeSyncItemId(rawItemId)
+    if (encoded !== rawItemId) {
+      keys.push(itemKey(domain, encoded))
+    }
+  }
+  return keys
+}
+
+function resolveRollbackOperationOutcomes(
+  operation: SyncRollbackOperation,
+  batchItems:
+    readonly { domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }[] | undefined,
+  rawOutcomes: readonly SyncApplyItemOutcome[] | undefined,
+  applied: SyncRollbackItemRef[],
+  failed: SyncRollbackItemOutcome[],
+  deferred: SyncRollbackItemOutcome[],
+): void {
+  const outcomes = rawOutcomes ?? []
+  const matchedIndices = new Set<number>()
+  const outcomeByKey = new Map<string, { index: number; outcome: SyncApplyItemOutcome }>()
+
+  for (let i = 0; i < outcomes.length; i++) {
+    const outcome = outcomes[i]!
+    for (const key of rollbackOutcomeLookupKeys(outcome.domain, outcome.itemId)) {
+      const existing = outcomeByKey.get(key)
+      if (
+        !existing ||
+        ROLLBACK_OUTCOME_PRIORITY[outcome.status] >=
+          ROLLBACK_OUTCOME_PRIORITY[existing.outcome.status]
+      ) {
+        outcomeByKey.set(key, { index: i, outcome })
+      }
+    }
+  }
+
+  const pushOutcome = (
+    domain: Exclude<ConfigSyncDomain, 'settings'>,
+    itemId: string,
+    outcome: SyncApplyItemOutcome | undefined,
+  ): void => {
+    if (!outcome || outcome.status === 'applied') {
+      applied.push({ operation, domain, itemId })
+      return
+    }
+    const entry: SyncRollbackItemOutcome = {
+      operation,
+      domain,
+      itemId,
+      status: outcome.status,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
+    }
+    if (outcome.status === 'failed') failed.push(entry)
+    else deferred.push(entry)
+  }
+
+  if (batchItems) {
+    const matchedBatchKeys = new Set<string>()
+    for (const item of batchItems) {
+      let matched: { index: number; outcome: SyncApplyItemOutcome } | undefined
+      const keys = rollbackOutcomeLookupKeys(item.domain, item.itemId)
+      for (const key of keys) {
+        matchedBatchKeys.add(key)
+        if (!matched) {
+          matched = outcomeByKey.get(key)
+        }
+      }
+      if (matched) matchedIndices.add(matched.index)
+      pushOutcome(item.domain, item.itemId, matched?.outcome)
+    }
+
+    // Preserve any failed/deferred outcomes returned outside batchItems so none are dropped.
+    const seenExtraKeys = new Set<string>()
+    for (let i = 0; i < outcomes.length; i++) {
+      if (matchedIndices.has(i)) continue
+      const raw = outcomes[i]!
+      const keys = rollbackOutcomeLookupKeys(raw.domain, raw.itemId)
+      if (keys.some((key) => matchedBatchKeys.has(key) || seenExtraKeys.has(key))) continue
+      for (const key of keys) seenExtraKeys.add(key)
+      const resolved = keys.map((key) => outcomeByKey.get(key)?.outcome).find(Boolean) ?? raw
+      if (resolved.status === 'applied') continue
+      pushOutcome(resolved.domain, resolved.itemId, resolved)
+    }
+  } else {
+    const seenKeys = new Set<string>()
+    for (const raw of outcomes) {
+      const keys = rollbackOutcomeLookupKeys(raw.domain, raw.itemId)
+      if (keys.some((key) => seenKeys.has(key))) continue
+      for (const key of keys) seenKeys.add(key)
+      const resolved = keys.map((key) => outcomeByKey.get(key)?.outcome).find(Boolean) ?? raw
+      pushOutcome(resolved.domain, resolved.itemId, resolved)
+    }
+  }
+}
+
+/**
+ * Validates per-item rollback outcomes and throws `SyncRollbackError` whenever any upsert or
+ * delete failed or was deferred.
+ */
+export function assertSyncRollbackSucceeded(
+  result: SyncApplyResult | void,
+  context?: { batch?: SyncApplyBatch; snapshot?: SyncBackupSnapshot },
+): void {
+  if (!result) return
+  const applied: SyncRollbackItemRef[] = []
+  const failed: SyncRollbackItemOutcome[] = []
+  const deferred: SyncRollbackItemOutcome[] = []
+
+  resolveRollbackOperationOutcomes(
+    'upsert',
+    context?.batch?.upserts,
+    result.upserts,
+    applied,
+    failed,
+    deferred,
+  )
+  resolveRollbackOperationOutcomes(
+    'delete',
+    context?.batch?.deletes,
+    result.deletes,
+    applied,
+    failed,
+    deferred,
+  )
+
+  if (failed.length === 0 && deferred.length === 0) return
+
+  const appliedSettingsCount = context?.batch
+    ? Object.keys(context.batch.settings).filter((key) => key !== 'memory.providers').length
+    : 0
+  const appliedCount = applied.length + appliedSettingsCount
+  const status: SyncRollbackFailureStatus =
+    appliedCount > 0 ? 'partial' : failed.length > 0 ? 'failed' : 'deferred'
+
+  throw new SyncRollbackError({
+    status,
+    ...(context?.snapshot ? { snapshot: context.snapshot } : {}),
+    appliedCount,
+    applied,
+    failed,
+    deferred,
+  })
+}
+
 /** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
 export interface SyncRestoreContext {
   domains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
+  /** Optional item allowlist for retrying failed/deferred items without reapplying applied ones. */
+  retryItems?: readonly SyncRollbackItemRef[]
 }
 
 /**
@@ -120,7 +400,10 @@ export interface LocalSyncAdapter {
   /** 将经过合并与审批门禁的远端增量变更落盘到本机。 */
   applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void>
   /** 回滚时将快照中的完整导出状态写回本机。 */
-  restoreBackupState(snapshotState: ExportedSyncItems, context?: SyncRestoreContext): Promise<void>
+  restoreBackupState(
+    snapshotState: ExportedSyncItems,
+    context?: SyncRestoreContext,
+  ): Promise<SyncApplyResult | void>
 }
 
 interface SyncedSettingsGroupPayload {
@@ -180,6 +463,15 @@ interface PersistedItemState {
   pendingApply?: 'deferred' | 'failed'
   /** Machine-readable reason recorded alongside `pendingApply` (e.g. `single_host_remote_owner`). */
   pendingApplyReason?: string
+  /**
+   * Set when a remote deletion tombstone could not be applied locally yet (`'deferred'` e.g.
+   * external memory backend or unmapped project, `'failed'` for transient delete failure).
+   * Retried on subsequent syncs and prevents `reconcileLocalCollections()` from resurrecting the
+   * undeleted local item.
+   */
+  pendingDeleteApply?: 'deferred' | 'failed'
+  /** Machine-readable reason recorded alongside `pendingDeleteApply`. */
+  pendingDeleteApplyReason?: string
   /** True while local record changes or deletions have not yet been confirmed by the backend. */
   pendingUpload?: boolean
   /** True while an unresolved conflict holds this item from automatic reconcile, upload, or tombstone. */
@@ -228,10 +520,11 @@ export interface ConfigSyncManagerOptions {
   requireExecutableGate?: boolean
   /** Optional guard invoked at unified sync entrypoints; when false, sync and peer notifications are no-ops. */
   isSyncEnabled?: () => boolean
-  providerOptions?: Omit<SyncProviderOptions, 'optionalDomains'>
+  providerOptions?: Omit<SyncProviderOptions, 'optionalDomains' | 'enabledDomains'>
   maxConflictRetries?: number
   maxBackups?: number
   now?: () => number
+  log?: { warn(message: string): void }
 }
 
 export interface SyncRunOptions {
@@ -254,6 +547,42 @@ export interface SyncRunResult {
 
 function itemKey(domain: ConfigSyncDomain, itemId: string): string {
   return `${domain}\0${itemId}`
+}
+
+function formatSyncBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function formatQuotaExceededError(
+  target: string,
+  putRes: Extract<SyncPutResult, { ok: false; reason: 'quota_exceeded' }>,
+): string {
+  const details: string[] = []
+  const hasUsed =
+    typeof putRes.usedBytes === 'number' &&
+    Number.isFinite(putRes.usedBytes) &&
+    putRes.usedBytes >= 0
+  const hasQuota =
+    typeof putRes.quotaBytes === 'number' &&
+    Number.isFinite(putRes.quotaBytes) &&
+    putRes.quotaBytes >= 0
+  if (hasUsed && hasQuota) {
+    details.push(`${formatSyncBytes(putRes.usedBytes!)} / ${formatSyncBytes(putRes.quotaBytes!)}`)
+  } else if (hasQuota && putRes.quotaBytes! > 0) {
+    details.push(`limit ${formatSyncBytes(putRes.quotaBytes!)}`)
+  } else if (hasUsed) {
+    details.push(`used ${formatSyncBytes(putRes.usedBytes!)}`)
+  }
+  const detailSuffix = details.length > 0 ? ` (${details.join(', ')})` : ''
+  const customMessage =
+    typeof putRes.message === 'string' && putRes.message.trim().length > 0
+      ? `: ${putRes.message.trim()}`
+      : ''
+  return `Sync storage quota exceeded while uploading "${target}"${detailSuffix}${customMessage}`
 }
 
 function sanitizeConflictStem(value: string): string {
@@ -360,7 +689,7 @@ function hasSyncPrefixToken(itemId: string, prefixWithColon: string): boolean {
   const logical = decodeSyncItemId(itemId) ?? itemId
   if (logical.startsWith(prefixWithColon)) return true
   if (itemId.startsWith(SYNC_HASHED_ITEM_ID_PREFIX)) {
-    const stem = prefixWithColon.slice(0, -1)
+    const stem = prefixWithColon.slice(0, -1).replace(/[^a-zA-Z0-9-]+/g, '-')
     const rest = itemId.slice(SYNC_HASHED_ITEM_ID_PREFIX.length)
     return rest.startsWith(`${stem}-`) || rest.startsWith(`${stem}_`)
   }
@@ -412,6 +741,12 @@ function isScopeUnavailable(
     const decodedSecretId = decodeSyncItemId(itemId) ?? itemId
     if (decodedSecretId === 'service:cloudflare-token') {
       return unavailableScopes.has('secrets.cloudflare')
+    }
+    if (
+      decodedSecretId === 'service:own-relay-key' ||
+      hasSyncPrefixToken(itemId, 'service:own-relay-key:')
+    ) {
+      return unavailableScopes.has('secrets.ownRelay')
     }
     if (
       hasSyncPrefixToken(itemId, 'provider-key:') ||
@@ -508,6 +843,7 @@ export class ConfigSyncManager {
     }
     this.providerOptions = {
       ...options.providerOptions,
+      enabledDomains: [...this.enabledDomains],
       optionalDomains: this.optionalDomains,
     }
   }
@@ -1051,6 +1387,7 @@ export class ConfigSyncManager {
     this.enabledDomains.clear()
     for (const domain of enabledDomains) this.enabledDomains.add(domain)
     Object.assign(this.optionalDomains, optionalDomains)
+    this.providerOptions.enabledDomains = [...this.enabledDomains]
     this.providerOptions.optionalDomains = { ...this.optionalDomains }
 
     if (newlyEnabled) {
@@ -1105,7 +1442,14 @@ export class ConfigSyncManager {
   /** 查询同步引擎当前状态摘要。 */
   async getStatus(): Promise<SyncStatusSummary> {
     await this.ensureLoaded()
-    const backups = await this.backupStore.listBackups()
+    let backupCount = 0
+    let backupError: string | null = null
+    try {
+      const backups = await this.backupStore.listBackups()
+      backupCount = backups.length
+    } catch (error) {
+      backupError = error instanceof Error ? error.message : String(error)
+    }
     return {
       state: this.runState,
       backendId: this.options.backend.id,
@@ -1117,10 +1461,10 @@ export class ConfigSyncManager {
       quotaBytes: this.state.quotaBytes,
       pendingApprovals: this.gate.listPending().length,
       unresolvedConflicts: this.state.conflicts.filter((c) => !c.resolved).length,
-      backupCount: backups.length,
+      backupCount,
       enabledDomains: [...this.enabledDomains],
       optionalDomains: { ...this.optionalDomains },
-      error: this.lastError,
+      error: this.lastError ?? backupError,
     }
   }
 
@@ -1152,11 +1496,19 @@ export class ConfigSyncManager {
       }
 
       if (batch.upserts.length > 0) {
+        const backupDomains = [...new Set(batch.upserts.map((u) => u.domain))].filter(
+          (d) => d !== 'secrets',
+        )
         const rawBefore = await this.options.adapter.readLocalInput()
-        const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+        const snapshotBefore = exportPortableWorkspace(rawBefore, {
+          ...this.providerOptions,
+          enabledDomains: [...new Set([...this.enabledDomains, ...backupDomains])].filter(
+            (d) => d !== 'secrets',
+          ),
+        })
         await this.backupStore.createBackup({
           reason: 'pre-approval-apply',
-          domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
+          domains: backupDomains,
           optionalDomains: { ...this.optionalDomains },
           itemCount: batch.upserts.length,
           state: this.sanitizeBackupState(snapshotBefore),
@@ -1338,6 +1690,7 @@ export class ConfigSyncManager {
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
               ...(needsUpload ? { pendingUpload: true } : {}),
+              pendingDeleteApply: 'failed',
               record: createTombstoneRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
@@ -1463,7 +1816,12 @@ export class ConfigSyncManager {
 
         if (needsPreApplyBackup && conflict.domain !== 'secrets') {
           const rawBefore = await this.options.adapter.readLocalInput()
-          const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+          const snapshotBefore = exportPortableWorkspace(rawBefore, {
+            ...this.providerOptions,
+            enabledDomains: [...new Set([...this.enabledDomains, conflict.domain])].filter(
+              (d) => d !== 'secrets',
+            ),
+          })
           await this.backupStore.createBackup({
             reason: 'pre-sync-apply',
             domains: [conflict.domain],
@@ -1485,6 +1843,7 @@ export class ConfigSyncManager {
         }
         Object.assign(this.state.stagedExecutables, pendingStaged)
         this.recordApplyOutcomes(batch.upserts, applyResult)
+        this.recordDeleteOutcomes(batch.deletes, applyResult)
       }
 
       conflict.resolved = true
@@ -1505,15 +1864,24 @@ export class ConfigSyncManager {
   }
 
   /** 一键回滚到指定的本地快照状态。 */
-  async rollback(snapshotId: string): Promise<SyncBackupSnapshot> {
+  async rollback(snapshotId: string, options?: SyncRollbackOptions): Promise<SyncBackupSnapshot> {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
       return this.backupStore.rollback(snapshotId, async (snapshotState, snapshot) => {
-        await this.options.adapter.restoreBackupState(snapshotState, {
-          domains: snapshot.domains,
-          optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
-        })
+        try {
+          const result = await this.options.adapter.restoreBackupState(snapshotState, {
+            domains: snapshot.domains,
+            optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
+            ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),
+          })
+          assertSyncRollbackSucceeded(result, { snapshot })
+        } catch (error) {
+          if (error instanceof SyncRollbackError && !error.snapshot) {
+            throw error.withSnapshot(snapshot)
+          }
+          throw error
+        }
       })
     })
   }
@@ -1691,6 +2059,9 @@ export class ConfigSyncManager {
         this.localHostId = rawLocal.optional.botOwner.hostId
       }
       let exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
+      for (const warning of exportedLocal.warnings) {
+        this.options.log?.warn(`Config sync export warning: ${warning}`)
+      }
       const recoveredLocal = await this.recoverPendingSettingsApplies(
         rawLocal,
         exportedLocal,
@@ -1722,6 +2093,7 @@ export class ConfigSyncManager {
       for (const [k, entry] of Object.entries(draftState.items)) {
         if (
           entry.conflictHold ||
+          entry.pendingDeleteApply ||
           this.hasUnresolvedConflict(entry.record.domain, entry.record.itemId, draftState)
         ) {
           continue
@@ -1877,6 +2249,7 @@ export class ConfigSyncManager {
           const logicalItemId = knownLogical
           const key = itemKey(meta.domain, logicalItemId)
           const existingState = draftState.items[key]
+          const remoteDeleteRevision = fetched.revision || meta.revision
           const remoteTomb = createTombstoneRecord({
             domain: meta.domain,
             itemId: logicalItemId,
@@ -1900,7 +2273,7 @@ export class ConfigSyncManager {
             }
             draftState.items[key] = {
               etag: fetched.etag ?? meta.etag ?? null,
-              revision: fetched.revision,
+              revision: remoteDeleteRevision,
               remoteItemId: meta.itemId,
               conflictHold: true,
               record: existingState?.record ?? remoteTomb,
@@ -1947,7 +2320,7 @@ export class ConfigSyncManager {
                   })
             draftState.items[key] = {
               etag: null,
-              revision: fetched.revision,
+              revision: remoteDeleteRevision,
               remoteItemId: meta.itemId,
               pendingUpload: true,
               record: preservedRecord,
@@ -1956,21 +2329,55 @@ export class ConfigSyncManager {
             pulledCount += 1
             continue
           }
+          if (
+            existingState &&
+            existingState.record.deleted &&
+            existingState.pendingDeleteApply &&
+            remoteDeleteRevision > 0 &&
+            existingState.revision >= remoteDeleteRevision
+          ) {
+            // Re-queue pending local delete retry without inflating the tombstone's Lamport clock.
+            applyBatch.deletes.push({ domain: meta.domain, itemId: logicalItemId })
+            dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
+          }
+          if (
+            existingState &&
+            !existingState.pendingDeleteApply &&
+            remoteDeleteRevision > 0 &&
+            existingState.revision >= remoteDeleteRevision &&
+            (existingState.record.deleted || existingState.pendingUpload)
+          ) {
+            // Already applied this remote tombstone revision (e.g. cursor held back by another
+            // failed delete in an earlier round); skip so a later local recreation is not wiped.
+            continue
+          }
           const mergeRes = mergeCollectionItem(existingState?.record ?? null, remoteTomb, { now })
           const localLiveWon = mergeRes.winner === 'local' && !mergeRes.record.deleted
           if (mergeRes.winner === 'remote' && existingState && !existingState.record.deleted) {
             preDeleteEntries.set(key, structuredClone(existingState))
           }
+          const needsLocalDelete =
+            mergeRes.winner === 'remote' &&
+            (!existingState ||
+              !existingState.record.deleted ||
+              existingState.pendingDeleteApply !== undefined ||
+              existingState.pendingApply !== undefined ||
+              existingState.gated === true)
           draftState.items[key] = {
             etag: fetched.etag ?? meta.etag ?? null,
-            revision: fetched.revision,
+            revision: remoteDeleteRevision,
             remoteItemId: meta.itemId,
             ...(mergeRes.conflict ? { conflictHold: true } : {}),
             ...(localLiveWon ? { pendingUpload: true } : {}),
+            ...(needsLocalDelete ? { pendingDeleteApply: 'failed' as const } : {}),
             record: mergeRes.record,
           }
           if (mergeRes.winner === 'remote') {
-            applyBatch.deletes.push({ domain: meta.domain, itemId: logicalItemId })
+            if (needsLocalDelete) {
+              applyBatch.deletes.push({ domain: meta.domain, itemId: logicalItemId })
+            }
             pendingGateRemovals.push({ domain: meta.domain, itemId: logicalItemId })
             delete draftState.stagedExecutables[`${meta.domain}:${logicalItemId}`]
             dirtyItemKeys.delete(key)
@@ -2149,6 +2556,14 @@ export class ConfigSyncManager {
                     : {}),
                 }
               : {}),
+            ...(existingState?.pendingDeleteApply && mergeRes.record.deleted
+              ? {
+                  pendingDeleteApply: existingState.pendingDeleteApply,
+                  ...(existingState.pendingDeleteApplyReason
+                    ? { pendingDeleteApplyReason: existingState.pendingDeleteApplyReason }
+                    : {}),
+                }
+              : {}),
             ...(needsPush ? { pendingUpload: true } : {}),
             record: mergeRes.record,
           }
@@ -2169,10 +2584,54 @@ export class ConfigSyncManager {
 
       // 4. Snapshot before applying pulled remote changes and retry any previously deferred/failed items.
       let backupCreated: SyncBackupSnapshot | null = null
+      let hasFailedDeleteApply = false
       const pendingRetryUpserts: SyncApplyBatch['upserts'] = []
+      const pendingRetryDeletes: SyncApplyBatch['deletes'] = []
       const batchUpsertKeys = new Set(applyBatch.upserts.map((u) => itemKey(u.domain, u.itemId)))
       const batchDeleteKeys = new Set(applyBatch.deletes.map((d) => itemKey(d.domain, d.itemId)))
       for (const [key, entry] of Object.entries(draftState.items)) {
+        if (entry.pendingDeleteApply) {
+          if (!entry.record.deleted || entry.gated) {
+            delete entry.pendingDeleteApply
+            delete entry.pendingDeleteApplyReason
+          } else if (entry.record.domain === 'settings') {
+            delete entry.pendingDeleteApply
+            delete entry.pendingDeleteApplyReason
+          } else {
+            const domain = entry.record.domain
+            let shouldRetryDelete = true
+            if (
+              entry.pendingDeleteApply === 'deferred' &&
+              entry.pendingDeleteApplyReason === 'unmapped_bot'
+            ) {
+              let retryUnmappedBotMemory = false
+              if (domain === 'memory' && entry.record.itemId.startsWith('bot:')) {
+                const secondColon = entry.record.itemId.indexOf(':', 4)
+                if (secondColon > 4) {
+                  const botPersonaId = `bot-persona:${entry.record.itemId.slice(4, secondColon)}`
+                  retryUnmappedBotMemory =
+                    batchUpsertKeys.has(itemKey('optional', botPersonaId)) ||
+                    Object.hasOwn(exportedLocal.optional, botPersonaId)
+                }
+              }
+              shouldRetryDelete = retryUnmappedBotMemory
+            }
+            if (
+              shouldRetryDelete &&
+              !batchUpsertKeys.has(key) &&
+              !batchDeleteKeys.has(key) &&
+              this.isItemEnabled(domain, entry.record.itemId) &&
+              !isScopeUnavailable(domain, entry.record.itemId, unavailableScopes) &&
+              !entry.conflictHold &&
+              !this.hasUnresolvedConflict(domain, entry.record.itemId, draftState)
+            ) {
+              pendingRetryDeletes.push({
+                domain,
+                itemId: entry.record.itemId,
+              })
+            }
+          }
+        }
         if (!entry.pendingApply) continue
         if (entry.record.deleted || entry.gated || entry.record.value === null) {
           delete entry.pendingApply
@@ -2227,6 +2686,9 @@ export class ConfigSyncManager {
         for (const retryUpsert of pendingRetryUpserts) {
           applyBatch.upserts.push(retryUpsert)
         }
+        for (const retryDelete of pendingRetryDeletes) {
+          applyBatch.deletes.push(retryDelete)
+        }
         const affectedDomains: ConfigSyncDomain[] = []
         if (Object.keys(applyBatch.settings).length > 0) affectedDomains.push('settings')
         for (const u of applyBatch.upserts) affectedDomains.push(u.domain)
@@ -2256,26 +2718,15 @@ export class ConfigSyncManager {
         }
         const applyResult = await this.options.adapter.applyRemoteChanges(applyBatch)
         this.recordApplyOutcomes(applyBatch.upserts, applyResult, draftState)
-        for (const outcome of applyResult?.deletes ?? []) {
-          if (outcome.status === 'applied') continue
-          const key = itemKey(outcome.domain, outcome.itemId)
-          const preserved = preDeleteEntries.get(key)
-          if (preserved && outcome.reason === 'single_host_local_owner') {
-            draftState.lamport += 1
-            draftState.items[key] = {
-              ...preserved,
-              etag: null,
-              pendingUpload: true,
-              record: {
-                ...preserved.record,
-                lamport: draftState.lamport,
-                baseChecksum: null,
-              },
-            }
-            dirtyItemKeys.add(key)
-          }
-        }
-      } else if (pendingRetryUpserts.length > 0) {
+        const deleteOutcomeSummary = this.recordDeleteOutcomes(
+          applyBatch.deletes,
+          applyResult,
+          draftState,
+          preDeleteEntries,
+          dirtyItemKeys,
+        )
+        hasFailedDeleteApply = deleteOutcomeSummary.failedKeys.size > 0
+      } else if (pendingRetryUpserts.length > 0 || pendingRetryDeletes.length > 0) {
         if (this.disposed) {
           this.runState = 'idle'
           return this.disabledSyncResult()
@@ -2283,23 +2734,43 @@ export class ConfigSyncManager {
         const applyResult = await this.options.adapter.applyRemoteChanges({
           settings: {},
           upserts: pendingRetryUpserts,
-          deletes: [],
+          deletes: pendingRetryDeletes,
         })
         const appliedKeys = this.recordApplyOutcomes(pendingRetryUpserts, applyResult, draftState)
-        if (appliedKeys.size > 0) {
+        const deleteOutcomeSummary = this.recordDeleteOutcomes(
+          pendingRetryDeletes,
+          applyResult,
+          draftState,
+          preDeleteEntries,
+          dirtyItemKeys,
+        )
+        hasFailedDeleteApply = deleteOutcomeSummary.failedKeys.size > 0
+        const nonSecretAppliedCount =
+          pendingRetryUpserts.filter(
+            (u) => u.domain !== 'secrets' && appliedKeys.has(itemKey(u.domain, u.itemId)),
+          ).length +
+          pendingRetryDeletes.filter(
+            (d) =>
+              d.domain !== 'secrets' &&
+              deleteOutcomeSummary.appliedKeys.has(itemKey(d.domain, d.itemId)),
+          ).length
+        if (nonSecretAppliedCount > 0) {
           const appliedDomains = [
-            ...new Set(
-              pendingRetryUpserts
+            ...new Set([
+              ...pendingRetryUpserts
                 .filter((u) => appliedKeys.has(itemKey(u.domain, u.itemId)))
                 .map((u) => u.domain),
-            ),
+              ...pendingRetryDeletes
+                .filter((d) => deleteOutcomeSummary.appliedKeys.has(itemKey(d.domain, d.itemId)))
+                .map((d) => d.domain),
+            ]),
           ].filter((d) => d !== 'secrets')
           if (appliedDomains.length > 0) {
             backupCreated = await this.backupStore.createBackup({
               reason: 'pre-sync-apply',
               domains: appliedDomains,
               optionalDomains: { ...this.optionalDomains },
-              itemCount: appliedKeys.size,
+              itemCount: nonSecretAppliedCount,
               state: this.sanitizeBackupState(exportedLocal),
               now,
             })
@@ -2307,8 +2778,10 @@ export class ConfigSyncManager {
         }
       }
 
-      // Commit staged pull/apply metadata and advance cursor now that backup & apply succeeded.
-      draftState.cursor = nextCursor
+      // Commit staged pull/apply metadata and advance cursor only when backup & apply succeeded
+      // and no delete tombstone failed to apply locally.
+      draftState.cursor =
+        !skippedUnavailableRemote && !hasFailedDeleteApply ? nextCursor : draftState.cursor
       for (const removal of pendingGateRemovals) {
         await this.gate.remove(removal.domain, removal.itemId)
       }
@@ -2319,7 +2792,11 @@ export class ConfigSyncManager {
       reachedPushPhase = true
 
       if (this.disposed) {
-        if (pulledChangeCount > 0 || pendingRetryUpserts.length > 0) {
+        if (
+          pulledChangeCount > 0 ||
+          pendingRetryUpserts.length > 0 ||
+          pendingRetryDeletes.length > 0
+        ) {
           await this.saveState(masterKey)
         }
         this.runState = 'idle'
@@ -2346,7 +2823,7 @@ export class ConfigSyncManager {
         }
       }
 
-      // 5. 推送阶段（支持 412 乐观锁冲突自动拉取合并重试、409 代次冲突与 403 Pro 门禁）
+      // 5. 推送阶段（支持 412 乐观锁冲突自动拉取合并重试、409 代次冲突、403 Pro 门禁与 413/507 配额超限）
       let pushedCount = 0
       let deletedCount = 0
       const peerChanges: SyncPeerChangeEntry[] = []
@@ -2731,6 +3208,9 @@ export class ConfigSyncManager {
     const dirtyKeys = new Set<string>()
     const unavailableScopes = new Set<SyncUnavailableScope>(exported.unavailableScopes ?? [])
     const failedThemeIds = new Set<string>(exported.failedThemeIds ?? [])
+    const skippedSensitiveKeys = new Set<string>(
+      (exported.skippedSensitiveItems ?? []).map((entry) => itemKey(entry.domain, entry.itemId)),
+    )
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!this.enabledDomains.has(domain)) continue
@@ -2765,6 +3245,12 @@ export class ConfigSyncManager {
             }),
           }
           dirtyKeys.add(key)
+          continue
+        }
+
+        if (existing.pendingDeleteApply) {
+          // A remote delete tombstone has not been applied locally yet: never treat the
+          // undeleted local copy as recreated or upload it to resurrect the deleted item.
           continue
         }
 
@@ -2816,12 +3302,14 @@ export class ConfigSyncManager {
       for (const [key, entry] of Object.entries(state.items)) {
         if (entry.record.domain !== domain) continue
         if (seenItemIds.has(entry.record.itemId)) continue
+        if (skippedSensitiveKeys.has(itemKey(domain, entry.record.itemId))) continue
         if (domain === 'themes' && failedThemeIds.has(entry.record.itemId)) continue
         if (!this.isItemEnabled(domain, entry.record.itemId, entry.record.value)) continue
         if (isScopeUnavailable(domain, entry.record.itemId, unavailableScopes)) continue
         if (
           entry.gated ||
           entry.pendingApply ||
+          entry.pendingDeleteApply ||
           entry.conflictHold ||
           state.stagedExecutables[`${domain}:${entry.record.itemId}`] ||
           this.hasUnresolvedConflict(domain, entry.record.itemId, state)
@@ -2940,7 +3428,7 @@ export class ConfigSyncManager {
         const prepared = prepareBotPersonaForApply(opt as PortableBotPersonaItem, {
           sourceDeviceId,
         })
-        assertNoSensitiveLeak(prepared, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(prepared, `incoming sync item ${domain}`, { domain })
         return prepared
       }
       if (opt.kind === 'routine') {
@@ -2953,7 +3441,7 @@ export class ConfigSyncManager {
         )
       }
       if (opt.kind === 'ssh_credential') {
-        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
         return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
       }
     }
@@ -2961,11 +3449,11 @@ export class ConfigSyncManager {
     if (domain === 'hosts-network') {
       const item = value as { kind?: string }
       if (item.kind === 'ssh_credential') {
-        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
         return sanitizeSshCredential(value as import('@shared/ssh-vault').SshCredentialMeta)
       }
       if (item.kind === 'own_relay') {
-        assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+        assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
         return sanitizeOwnRelay(value as import('@shared/settings').OwnRelayConfig)
       }
     }
@@ -2975,7 +3463,7 @@ export class ConfigSyncManager {
       return value
     }
 
-    assertNoSensitiveLeak(value, `incoming sync item ${domain}`)
+    assertNoSensitiveLeak(value, `incoming sync item ${domain}`, { domain })
     return value
   }
 
@@ -3106,6 +3594,30 @@ export class ConfigSyncManager {
     await this.saveState(masterKey)
   }
 
+  private applyQuotaExceededResult(
+    target: string,
+    putRes: Extract<SyncPutResult, { ok: false; reason: 'quota_exceeded' }>,
+  ): { status: 'error'; error: string } {
+    if (
+      typeof putRes.usedBytes === 'number' &&
+      Number.isFinite(putRes.usedBytes) &&
+      putRes.usedBytes >= 0
+    ) {
+      this.state.usedBytes = putRes.usedBytes
+    }
+    if (
+      typeof putRes.quotaBytes === 'number' &&
+      Number.isFinite(putRes.quotaBytes) &&
+      putRes.quotaBytes >= 0
+    ) {
+      this.state.quotaBytes = putRes.quotaBytes
+    }
+    return {
+      status: 'error',
+      error: formatQuotaExceededError(target, putRes),
+    }
+  }
+
   private async pushSettingsGroup(
     groupId: string,
     masterKey: Uint8Array,
@@ -3152,7 +3664,7 @@ export class ConfigSyncManager {
         groupId,
         fields: workingGroup.fields,
       }
-      assertNoSensitiveLeak(payload, `settings/${groupId}`)
+      assertNoSensitiveLeak(payload, `settings/${groupId}`, { domain: 'settings' })
       const encrypted = encryptSyncJson({
         masterKey,
         accountId: this.options.accountId,
@@ -3232,6 +3744,11 @@ export class ConfigSyncManager {
         this.state.lamport = Math.max(this.state.lamport, workingLamport)
         return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
       }
+      if (putRes.reason === 'quota_exceeded') {
+        this.state.lamport = Math.max(this.state.lamport, workingLamport)
+        group.pendingUpload = true
+        return this.applyQuotaExceededResult(`settings/${groupId}`, putRes)
+      }
       if (putRes.reason === 'etag_mismatch') {
         const latest = await this.options.backend.get('settings', wireGroupId)
         if (!latest || latest.deleted) {
@@ -3267,8 +3784,8 @@ export class ConfigSyncManager {
         workingGroup.remoteItemId = wireGroupId
         continue
       }
-      this.state.lamport = Math.max(this.state.lamport, workingLamport)
-      return { status: 'skipped' }
+      const unexpectedPutRes: never = putRes
+      throw new Error(`Unhandled sync put result: ${JSON.stringify(unexpectedPutRes)}`)
     }
     this.state.lamport = Math.max(this.state.lamport, workingLamport)
     group.pendingUpload = true
@@ -3318,7 +3835,7 @@ export class ConfigSyncManager {
       if (domain === 'secrets') {
         assertSafeSecretsVaultItem(payload.value, `${domain}/${itemId}`)
       } else {
-        assertNoSensitiveLeak(payload, `${domain}/${itemId}`)
+        assertNoSensitiveLeak(payload, `${domain}/${itemId}`, { domain })
       }
       const encrypted = encryptSyncJson({
         masterKey,
@@ -3373,6 +3890,11 @@ export class ConfigSyncManager {
       if (putRes.reason === 'vault_generation_mismatch') {
         this.state.lamport = Math.max(this.state.lamport, workingLamport)
         return { status: 'generation_mismatch', serverGeneration: putRes.serverGeneration }
+      }
+      if (putRes.reason === 'quota_exceeded') {
+        this.state.lamport = Math.max(this.state.lamport, workingLamport)
+        initialEntry.pendingUpload = true
+        return this.applyQuotaExceededResult(`${domain}/${itemId}`, putRes)
       }
       if (putRes.reason === 'etag_mismatch') {
         // 412 optimistic lock conflict: route remote data through the same validation,
@@ -3461,7 +3983,12 @@ export class ConfigSyncManager {
             if (domain !== 'secrets') {
               if (this.disposed) return { status: 'skipped' }
               const rawBefore = await this.options.adapter.readLocalInput()
-              const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+              const snapshotBefore = exportPortableWorkspace(rawBefore, {
+                ...this.providerOptions,
+                enabledDomains: [...new Set([...this.enabledDomains, domain])].filter(
+                  (d) => d !== 'secrets',
+                ),
+              })
               backupCreated = await this.backupStore.createBackup({
                 reason: 'pre-sync-apply',
                 domains: [domain],
@@ -3502,8 +4029,8 @@ export class ConfigSyncManager {
         workingEntry.pendingUpload = true
         continue
       }
-      this.state.lamport = Math.max(this.state.lamport, workingLamport)
-      return { status: 'skipped' }
+      const unexpectedPutRes: never = putRes
+      throw new Error(`Unhandled sync put result: ${JSON.stringify(unexpectedPutRes)}`)
     }
     this.state.lamport = Math.max(this.state.lamport, workingLamport)
     initialEntry.pendingUpload = true
@@ -3725,5 +4252,78 @@ export class ConfigSyncManager {
       }
     }
     return appliedKeys
+  }
+
+  /**
+   * Updates `pendingDeleteApply` on tracked tombstones based on adapter delete outcomes,
+   * preserves active local single-host Bots, and returns categorized outcome keys.
+   */
+  private recordDeleteOutcomes(
+    deletes: SyncApplyBatch['deletes'],
+    result: SyncApplyResult | void,
+    state: PersistedSyncState = this.state,
+    preDeleteEntries?: ReadonlyMap<string, PersistedItemState>,
+    dirtyItemKeys?: Set<string>,
+  ): { appliedKeys: Set<string>; failedKeys: Set<string>; deferredKeys: Set<string> } {
+    const outcomeByKey = new Map<string, SyncApplyItemOutcome>()
+    for (const outcome of result?.deletes ?? []) {
+      const normalizedId = decodeSyncItemId(outcome.itemId) ?? outcome.itemId
+      outcomeByKey.set(itemKey(outcome.domain, outcome.itemId), outcome)
+      if (normalizedId !== outcome.itemId) {
+        outcomeByKey.set(itemKey(outcome.domain, normalizedId), outcome)
+      }
+    }
+    const appliedKeys = new Set<string>()
+    const failedKeys = new Set<string>()
+    const deferredKeys = new Set<string>()
+
+    for (const del of deletes) {
+      const key = itemKey(del.domain, del.itemId)
+      const entry = state.items[key]
+      const outcome =
+        outcomeByKey.get(key) ?? outcomeByKey.get(itemKey(del.domain, encodeSyncItemId(del.itemId)))
+
+      if (outcome && outcome.status !== 'applied') {
+        const preserved = preDeleteEntries?.get(key)
+        if (preserved && outcome.reason === 'single_host_local_owner') {
+          state.lamport += 1
+          state.items[key] = {
+            ...preserved,
+            etag: null,
+            pendingUpload: true,
+            record: {
+              ...preserved.record,
+              lamport: state.lamport,
+              baseChecksum: null,
+            },
+          }
+          delete state.items[key]!.pendingDeleteApply
+          delete state.items[key]!.pendingDeleteApplyReason
+          dirtyItemKeys?.add(key)
+          deferredKeys.add(key)
+          continue
+        }
+        if (entry && entry.record.deleted && !entry.gated) {
+          entry.pendingDeleteApply = outcome.status
+          if (outcome.reason) entry.pendingDeleteApplyReason = outcome.reason
+          else delete entry.pendingDeleteApplyReason
+        }
+        if (outcome.status === 'failed') {
+          failedKeys.add(key)
+        } else {
+          deferredKeys.add(key)
+        }
+      } else {
+        appliedKeys.add(key)
+        if (entry?.pendingDeleteApply) {
+          delete entry.pendingDeleteApply
+        }
+        if (entry?.pendingDeleteApplyReason) {
+          delete entry.pendingDeleteApplyReason
+        }
+      }
+    }
+
+    return { appliedKeys, failedKeys, deferredKeys }
   }
 }

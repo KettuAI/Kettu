@@ -1,0 +1,246 @@
+// The publishes under review: each is a folder, a staged copy of a repo or archive, or a draft an
+// agent prepared, with the check that was run on it. The review page of a publish is the `item`
+// that names it, so a publish survives a trip to another page and back.
+
+import { create } from 'zustand'
+import type { PublishPlan } from '@shared/agent-host'
+import type { MarketProblem } from '@shared/market-publish'
+import {
+  adoptConvertedPublishFlow,
+  adoptPublishFlowPlan,
+  canShowPublishFlow,
+  closePublishFlowRecord,
+  createPublishFlow,
+  markPublishFlowPublished,
+  patchPublishFlow,
+  patchPublishFlowEdits,
+  pickPublishFlowCandidate,
+  reconcilePublishFlowUnmount,
+  reviewInitFromPlan,
+  type PublishFlowCandidatePick,
+  type PublishFlowCloseReason,
+  type PublishFlowEdits,
+  type PublishFlowInit as SharedPublishFlowInit,
+  type PublishFlowMap,
+  type PublishFlowRecord,
+} from '@shared/market-publish-flow'
+import { openMarketplace, useViewStore } from '@renderer/stores/view'
+import { publishItem } from './published-keys'
+
+/** What a failed request's problems were, as the host passed them on. */
+export function problemsOf(error: unknown): MarketProblem[] {
+  const data = (error as { data?: { problems?: unknown } } | null)?.data
+  return Array.isArray(data?.problems) ? (data.problems as MarketProblem[]) : []
+}
+
+/** What publishing starts from when it is known: a folder, or an archive of a web client. */
+export type PublishSource =
+  | { kind: 'folder'; path: string; draftId: string | null }
+  | { kind: 'zip'; fileName: string; dataBase64: string }
+
+export interface SheetRequest {
+  open: boolean
+  /** Counts the times publishing was asked for, so each asking starts over. */
+  asked: number
+  github: string | null
+  /** A source to review right away, in place of the sheet. */
+  source: PublishSource | null
+}
+
+export const useSheetRequest = create<SheetRequest>(() => ({
+  open: false,
+  asked: 0,
+  github: null,
+  source: null,
+}))
+
+/** Opens the Publish sheet; `github` opens it on the GitHub source with that address filled in. */
+export function openPublishSheet(init?: { github?: string | null }): void {
+  useSheetRequest.setState((now) => ({
+    open: true,
+    asked: now.asked + 1,
+    github: init?.github ?? null,
+    source: null,
+  }))
+}
+
+/** Opens the review page of a folder or archive, once the account is there. */
+export function openPublishSource(source: PublishSource): void {
+  useSheetRequest.setState((now) => ({
+    open: true,
+    asked: now.asked + 1,
+    github: null,
+    source,
+  }))
+}
+
+/** Opens the review page of a folder, or of the draft kept in it. */
+export function openPublishFolder(choice: { path: string; draftId: string | null }): void {
+  openPublishSource({ kind: 'folder', ...choice })
+}
+
+export type PublishFlow = PublishFlowRecord<PublishPlan>
+export type PublishFlowInit = SharedPublishFlowInit<PublishPlan>
+export type { PublishFlowCandidatePick, PublishFlowCloseReason, PublishFlowEdits }
+
+interface FlowStore {
+  flows: PublishFlowMap<PublishPlan>
+}
+
+const useFlows = create<FlowStore>(() => ({ flows: {} }))
+
+let sequence = 0
+
+function clearStaleLastMarketplaceView(id: string): void {
+  const item = publishItem(id)
+  useViewStore.setState((state) => {
+    const last = state.lastMarketplaceView
+    if (!last || last.item !== item) return state
+    if (state.main.kind === 'marketplace' && state.main.item === item) return state
+    return {
+      lastMarketplaceView: {
+        kind: 'marketplace',
+        ...(last.tab ? { tab: last.tab } : {}),
+        ...(last.subtab ? { subtab: last.subtab } : {}),
+        ...(last.hostId !== undefined ? { hostId: last.hostId } : {}),
+      },
+    }
+  })
+}
+
+/** Starts a publish under review, and opens its page. */
+export function openPublishReview(init: PublishFlowInit): string {
+  sequence += 1
+  const id = `${Date.now().toString(36)}${sequence}`
+  useFlows.setState((state) => ({ flows: createPublishFlow(state.flows, id, init).flows }))
+  openMarketplace({ item: publishItem(id), tab: 'published' })
+  return id
+}
+
+/**
+ * Opens the page of a staged check that found a package, convertible plugin, or multi-package
+ * archive candidates, and tells whether it did. A check that found none leaves any staged copy to
+ * the caller to discard.
+ */
+export function reviewPlan(plan: PublishPlan): boolean {
+  const init = reviewInitFromPlan(plan)
+  if (!init) return false
+  openPublishReview(init)
+  return true
+}
+
+export function usePublishFlow(id: string): PublishFlow | null {
+  return useFlows((state) => state.flows[id] ?? null)
+}
+
+export function getPublishFlow(id: string): PublishFlow | null {
+  return useFlows.getState().flows[id] ?? null
+}
+
+/** Whether a publish review flow is still open for history Back/Forward navigation. */
+export function hasPublishFlow(id: string): boolean {
+  return canShowPublishFlow(useFlows.getState().flows, id)
+}
+
+/** Changes what a publish under review works on, such as a staged copy after a conversion. */
+export function updatePublishFlow(id: string, change: Partial<Omit<PublishFlow, 'id'>>): void {
+  useFlows.setState((state) => {
+    const flows = patchPublishFlow(state.flows, id, change)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/** Records a `market.checkFolder` result on an active flow, adopting any new staging root. */
+export function adoptPublishFlow(
+  id: string,
+  plan: PublishPlan,
+  discardStaged?: (folder: string) => void,
+): void {
+  let discardFolder: string | null = null
+  useFlows.setState((state) => {
+    const result = adoptPublishFlowPlan(state.flows, id, plan)
+    discardFolder = result.discardFolder
+    return result.flows === state.flows ? state : { flows: result.flows }
+  })
+  if (discardFolder) discardStaged?.(discardFolder)
+}
+
+/** Switches a multi-package flow to a chosen candidate while keeping staging root ownership. */
+export function pickPublishCandidate(id: string, pick: PublishFlowCandidatePick): void {
+  useFlows.setState((state) => {
+    const flows = pickPublishFlowCandidate(state.flows, id, pick)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/** Updates a flow after plugin conversion, discarding prior staging only when replaced outside it. */
+export function applyConvertedPublishFlow(
+  id: string,
+  convertedPath: string,
+  localLabel: string,
+  discardStaged?: (folder: string) => void,
+): void {
+  let discardFolder: string | null = null
+  useFlows.setState((state) => {
+    const result = adoptConvertedPublishFlow(state.flows, id, convertedPath, localLabel)
+    discardFolder = result.discardFolder
+    return result.flows === state.flows ? state : { flows: result.flows }
+  })
+  if (discardFolder) discardStaged?.(discardFolder)
+}
+
+/** Persists edited listing fields on a publish flow so navigating away and back keeps them. */
+export function updatePublishFlowEdits(id: string, edits: Partial<PublishFlowEdits>): void {
+  useFlows.setState((state) => {
+    const flows = patchPublishFlowEdits(state.flows, id, edits)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/** Marks a publish flow as completed once `market.publishFolder` succeeds. */
+export function markPublishFlowDone(id: string): void {
+  useFlows.setState((state) => {
+    const flows = markPublishFlowPublished(state.flows, id)
+    return flows === state.flows ? state : { flows }
+  })
+}
+
+/**
+ * Explicitly closes a publish flow (cancel/leave, draft discard, or publish completion) and
+ * discards any unpublished staged directory once.
+ */
+export function closePublishFlow(
+  id: string,
+  reason: PublishFlowCloseReason,
+  discardStaged?: (folder: string) => void,
+): void {
+  let discardFolder: string | null = null
+  let closed = false
+  useFlows.setState((state) => {
+    const result = closePublishFlowRecord(state.flows, id, reason)
+    discardFolder = result.discardFolder
+    closed = result.closed
+    return result.closed ? { flows: result.flows } : state
+  })
+  if (discardFolder) discardStaged?.(discardFolder)
+  if (closed) clearStaleLastMarketplaceView(id)
+}
+
+/**
+ * Reconciles a publish flow when `PublishReviewPage` unmounts: keeps unfinished flows and their
+ * staged directories intact for navigation back, and removes flows that already finished publishing.
+ */
+export function reconcilePublishFlowOnUnmount(id: string): void {
+  let closed = false
+  useFlows.setState((state) => {
+    const result = reconcilePublishFlowUnmount(state.flows, id)
+    closed = result.closed
+    return result.closed ? { flows: result.flows } : state
+  })
+  if (closed) clearStaleLastMarketplaceView(id)
+}
+
+/** Ends a publish under review, once it was published or closed. */
+export function endPublishFlow(id: string): void {
+  closePublishFlow(id, 'cancel')
+}

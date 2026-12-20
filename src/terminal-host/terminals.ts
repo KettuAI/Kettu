@@ -126,6 +126,8 @@ export interface TerminalManagerOptions {
   windowsBusyStartTimeoutMs?: number
   /** Terminates a Windows shell and its descendant processes before closing its ConPTY handle. */
   killWindowsTree?: (pid: number) => Promise<void>
+  /** Maximum time (ms) `dispose()` waits for Windows process-tree kills before forcing `pty.kill()`. */
+  windowsDisposeTimeoutMs?: number
   /** Whether a port serves a paired device, which never pauses the pty; none do when absent. */
   isDevicePort?: (port: string) => boolean
   /** Whether a port is still connected; when absent, port lifetime is tracked via `detach`. */
@@ -149,6 +151,9 @@ const READY_LIMIT_MS = 3000
 const WINDOWS_BUSY_INITIAL_DELAY_MS = 200
 const WINDOWS_BUSY_POLL_MS = 500
 const WINDOWS_BUSY_START_TIMEOUT_MS = 10_000
+// Stay safely inside the 6000 ms host shutdown window (`stopMs` in UtilityHost / ForkedHost)
+// so a wedged `taskkill` cannot stall shutdown past the parent's force-kill deadline.
+export const WINDOWS_DISPOSE_TIMEOUT_MS = 4500
 const BRACKETED_PASTE_START = '\x1b[200~'
 const BRACKETED_PASTE_END = '\x1b[201~'
 const CTRL_C = '\x03'
@@ -264,10 +269,19 @@ interface PendingCreate {
   terminal: Terminal | null
 }
 
+interface PendingPtyTeardown {
+  /** Resolves once `killWindowsTree` settles and `pty.kill()` has run (never rejects). */
+  done: Promise<void>
+  /** Forces `pty.kill()` immediately (idempotent) when shutdown timeout budget expires. */
+  forceKillPty(): void
+}
+
 /** Owns every pty: spawning, output batching, flow control, replay, titles and exit. */
 export class TerminalManager {
   private readonly terminals = new Map<string, Terminal>()
   private readonly pendingCreates = new Map<string, Set<PendingCreate>>()
+  private readonly opening = new Set<Terminal>()
+  private readonly pendingTeardowns = new Set<PendingPtyTeardown>()
   private shellPath: string | null = null
   /** 按当前 shellPath 缓存已解析的 Shell 规格，避免重复扫 PATH 与 Windows 别名探测。 */
   private resolvedShell: Promise<ShellSpec> | null = null
@@ -279,6 +293,7 @@ export class TerminalManager {
   private windowsBusyInFlight = false
   private spawnPty: Promise<PtySpawn> | null = null
   private disposed = false
+  private disposePromise: Promise<void> | null = null
   private readonly findOnPath: FindOnPath
   // Who uses each terminal an agent started, by terminal id, for the owner's running turn.
   private readonly controls: SurfaceControls
@@ -376,6 +391,7 @@ export class TerminalManager {
     } = {},
   ): Promise<TerminalInfo> {
     let pending: PendingCreate | null = null
+    let openingTerminal: Terminal | null = null
     if (port !== null) {
       pending = {
         detached: this.options.isPortOpen ? !this.options.isPortOpen(port) : false,
@@ -470,18 +486,22 @@ export class TerminalManager {
         quietSeq: 0,
       }
       if (pending) pending.terminal = terminal
+      openingTerminal = terminal
+      this.opening.add(terminal)
       await this.spawn(terminal)
       if (this.disposed || terminal.closed) {
-        this.stopPty(terminal, true)
+        this.stopPty(terminal)
         throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
       }
       if (port !== null && !this.isPortAlive(port, pending)) {
         this.removePortFromTerminal(terminal, port)
       }
+      this.opening.delete(terminal)
       this.terminals.set(terminal.info.id, terminal)
       this.options.sink.info(this.view(terminal))
       return this.view(terminal)
     } finally {
+      if (openingTerminal) this.opening.delete(openingTerminal)
       if (port !== null && pending !== null) {
         const set = this.pendingCreates.get(port)
         if (set) {
@@ -1407,7 +1427,7 @@ export class TerminalManager {
         throw error
       }
       if (this.disposed || terminal.closed || this.terminals.get(id) !== terminal) {
-        this.killSpawnedPty(pty)
+        this.teardownPty(pty)
         throw new TerminalError('not_found', t('terminal.terminalGone', { id }))
       }
       terminal.shell = shell
@@ -1506,7 +1526,8 @@ export class TerminalManager {
       .map(({ info }) => ({ id: info.id, projectPath: info.projectPath, title: info.title }))
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise
     this.disposed = true
     if (this.windowsBusyTimer) {
       clearTimeout(this.windowsBusyTimer)
@@ -1516,13 +1537,22 @@ export class TerminalManager {
       for (const entry of entries) entry.detached = true
     }
     this.pendingCreates.clear()
+    for (const terminal of this.opening) {
+      terminal.closed = true
+      terminal.watchWindowsBusy = false
+      terminal.sensitive.reset()
+      this.stopPty(terminal)
+    }
+    this.opening.clear()
     for (const terminal of this.terminals.values()) {
       terminal.closed = true
       terminal.watchWindowsBusy = false
       terminal.sensitive.reset()
-      this.stopPty(terminal, true)
+      this.stopPty(terminal)
     }
     this.terminals.clear()
+    this.disposePromise = this.awaitPendingTeardowns()
+    return this.disposePromise
   }
 
   private isPortAlive(port: string, pending: PendingCreate | null): boolean {
@@ -1562,14 +1592,6 @@ export class TerminalManager {
   private ensureOpen(terminal: Terminal): void {
     if (this.disposed || terminal.closed || this.terminals.get(terminal.info.id) !== terminal) {
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
-    }
-  }
-
-  private killSpawnedPty(pty: PtyProcess): void {
-    try {
-      pty.kill()
-    } catch (error) {
-      this.options.warn?.(`Could not kill a shell: ${(error as Error).message}`)
     }
   }
 
@@ -1634,7 +1656,7 @@ export class TerminalManager {
     }
     const pty = this.spawnPtyProcess(terminal, spawnPty, terminal.shell, terminal.authCommand)
     if (this.disposed || terminal.closed) {
-      this.killSpawnedPty(pty)
+      this.teardownPty(pty)
       throw new TerminalError('not_found', t('terminal.terminalGone', { id: terminal.info.id }))
     }
     this.attachPty(terminal, pty)
@@ -2054,14 +2076,21 @@ export class TerminalManager {
     terminal.typed = null
   }
 
-  private stopPty(terminal: Terminal, immediate = false): void {
+  private stopPty(terminal: Terminal): void {
     terminal.generation++
     this.clearTimers(terminal)
     terminal.pending = ''
     const { pty } = terminal
     terminal.pty = null
     if (!pty) return
+    this.teardownPty(pty)
+  }
+
+  private teardownPty(pty: PtyProcess): void {
+    let killed = false
     const killPty = (): void => {
+      if (killed) return
+      killed = true
       try {
         pty.kill()
       } catch (error) {
@@ -2080,15 +2109,54 @@ export class TerminalManager {
           `Could not kill a Windows terminal process tree: ${(error as Error).message}`,
         )
       })
-      if (immediate) {
-        killPty()
-        void treeKill
-        return
+      const teardown: PendingPtyTeardown = {
+        done: Promise.resolve(),
+        forceKillPty: killPty,
       }
-      void treeKill.finally(killPty)
+      teardown.done = treeKill.finally(() => {
+        killPty()
+        this.pendingTeardowns.delete(teardown)
+      })
+      this.pendingTeardowns.add(teardown)
       return
     }
     killPty()
+  }
+
+  private async awaitPendingTeardowns(): Promise<void> {
+    if (this.pendingTeardowns.size === 0) return
+    const timeoutMs = Math.max(
+      0,
+      this.options.windowsDisposeTimeoutMs ?? WINDOWS_DISPOSE_TIMEOUT_MS,
+    )
+    let timedOut = false
+    let timer: NodeJS.Timeout | null = null
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        resolve()
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    try {
+      while (!timedOut && this.pendingTeardowns.size > 0) {
+        const snapshot = [...this.pendingTeardowns]
+        const allDone = Promise.all(snapshot.map((entry) => entry.done)).then(() => undefined)
+        await Promise.race([allDone, timeoutPromise])
+      }
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    if (timedOut && this.pendingTeardowns.size > 0) {
+      const remaining = [...this.pendingTeardowns]
+      this.pendingTeardowns.clear()
+      this.options.warn?.(
+        `Timed out waiting ${timeoutMs} ms for ${remaining.length} Windows process tree teardown(s); forcing pty.kill()`,
+      )
+      for (const entry of remaining) {
+        entry.forceKillPty()
+      }
+    }
   }
 }
 

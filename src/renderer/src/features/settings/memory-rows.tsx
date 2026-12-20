@@ -38,7 +38,12 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ALL_MEMORY_PROJECTS, chooseMemoryProject } from '@renderer/stores/memory'
+import {
+  ALL_MEMORY_PROJECTS,
+  chooseMemoryProject,
+  enqueueMemoryProvidersChange,
+  useMemoryProvidersQueueState,
+} from '@renderer/stores/memory'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
   ControlError,
@@ -55,10 +60,11 @@ import {
   backendDisplayName,
   backendDotTone,
   backendInfoById,
-  buildDefaultProviderUpdate,
-  buildLayerOverrideUpdate,
-  buildResetLayerProviders,
+  buildDefaultProviderChange,
+  buildLayerOverrideChange,
+  buildResetLayerProviderChange,
   countLayerOverrides,
+  defaultProviderMutationTargets,
   formatMemoryLayerNames,
   openMemoryBackendPlugin,
   openMemoryPluginsInMarketplace,
@@ -209,7 +215,8 @@ export function MemoryDefaultProviderRow({
 }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
-  const [busy, setBusy] = useState(false)
+  const queueState = useMemoryProvidersQueueState(hostId)
+  const busy = queueState.busyTargets.has('default')
   const [error, setError] = useState<string | null>(null)
   const builtinLabel = t('memory.providers.builtinOption')
   const selectedPlugin = backendInfoById(backends, providers.defaultBackend)
@@ -240,15 +247,16 @@ export function MemoryDefaultProviderRow({
   }
 
   const handleChange = async (value: string): Promise<void> => {
-    setBusy(true)
     setError(null)
+    const selected = value as MemoryBackendId
     try {
-      const { next, routedPartial } = buildDefaultProviderUpdate(
-        providers,
-        value as MemoryBackendId,
-        backends,
-      )
-      await request('memory.setProviders', next)
+      const { providers: updated, planned } = await enqueueMemoryProvidersChange(hostId, {
+        targets: defaultProviderMutationTargets(selected, backends),
+        fallbackBase: providers,
+        plan: (base) => buildDefaultProviderChange(base, selected, backends),
+        submit: (update) => request('memory.setProviders', update),
+      })
+      const routedPartial = planned.meta
       if (routedPartial) {
         onAutoExpandPerLayer?.()
         const layersText = formatMemoryLayerNames(
@@ -256,7 +264,7 @@ export function MemoryDefaultProviderRow({
           (l) => layerShortName(l, t),
           locale,
         )
-        const defaultName = backendDisplayName(next.defaultBackend, backends, builtinLabel)
+        const defaultName = backendDisplayName(updated.defaultBackend, backends, builtinLabel)
         toast(
           t('memory.providers.routedPartialToast', {
             name: routedPartial.backend.name,
@@ -269,8 +277,6 @@ export function MemoryDefaultProviderRow({
       }
     } catch (caught) {
       setError(memoryErrorText(caught))
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -332,24 +338,25 @@ export function MemoryPerLayerProvidersRow({
   onToggle: () => void
 }) {
   const { t } = useTranslation('settings')
-  const { request } = useHostScope()
-  const [busyLayer, setBusyLayer] = useState<MemoryLayer | null>(null)
+  const { hostId, request } = useHostScope()
+  const queueState = useMemoryProvidersQueueState(hostId)
   const [error, setError] = useState<string | null>(null)
   const overrideCount = countLayerOverrides(providers)
   const builtinLabel = t('memory.providers.builtinOption')
   const defaultPlugin = backendInfoById(backends, providers.defaultBackend)
 
   const handleLayerChange = async (layer: MemoryLayer, value: string): Promise<void> => {
-    setBusyLayer(layer)
     setError(null)
     try {
       const nextValue = value === INHERIT_VALUE ? null : (value as MemoryBackendId)
-      const next = buildLayerOverrideUpdate(providers, layer, nextValue)
-      await request('memory.setProviders', next)
+      await enqueueMemoryProvidersChange(hostId, {
+        targets: [`layer:${layer}`],
+        fallbackBase: providers,
+        plan: (base) => buildLayerOverrideChange(base, layer, nextValue),
+        submit: (update) => request('memory.setProviders', update),
+      })
     } catch (caught) {
       setError(memoryErrorText(caught))
-    } finally {
-      setBusyLayer(null)
     }
   }
 
@@ -436,7 +443,7 @@ export function MemoryPerLayerProvidersRow({
                   <SettingSelect
                     label={t(`memory.providers.perLayer.${layer}Name`)}
                     value={override ?? INHERIT_VALUE}
-                    disabled={busyLayer !== null}
+                    disabled={queueState.busyTargets.has(`layer:${layer}`)}
                     options={options}
                     onChange={(next) => void handleLayerChange(layer, next)}
                   />
@@ -499,7 +506,8 @@ export function DegradedLayerCard({
 }) {
   const { t } = useTranslation('settings')
   const { hostId, request } = useHostScope()
-  const [busy, setBusy] = useState(false)
+  const queueState = useMemoryProvidersQueueState(hostId)
+  const busy = queueState.busyTargets.has(`layer:${layer}`)
   const [error, setError] = useState<string | null>(null)
   const name = backendDisplayName(status.backendId, backends, t('memory.providers.builtinOption'))
   const isMissing = status.state === 'missing'
@@ -521,11 +529,14 @@ export function DegradedLayerCard({
           : 'memory.degraded.errorBody'
 
   const switchToBuiltin = async (): Promise<void> => {
-    setBusy(true)
     setError(null)
     try {
-      const next = buildResetLayerProviders(providers, layer, backends)
-      await request('memory.setProviders', next)
+      await enqueueMemoryProvidersChange(hostId, {
+        targets: [`layer:${layer}`],
+        fallbackBase: providers,
+        plan: (base) => buildResetLayerProviderChange(base, layer, backends),
+        submit: (update) => request('memory.setProviders', update),
+      })
       toast(
         t('memory.degraded.switchedBuiltinToast', {
           layer: layerShortName(layer, t),
@@ -535,8 +546,6 @@ export function DegradedLayerCard({
       )
     } catch (caught) {
       setError(memoryErrorText(caught))
-    } finally {
-      setBusy(false)
     }
   }
 

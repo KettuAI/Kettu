@@ -4,8 +4,14 @@
 
 import type { AgentState, AgentStatus, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
-import { isLimitExhausted, limitsForModel, modelOptionForValue } from './plan-limits'
-import { harnessOf, isConfigValue, type AgentId, type ConfigOption } from './thread'
+import { isLimitExhausted, limitsForModel, modelOptionForValue, windowParts } from './plan-limits'
+import {
+  harnessOf,
+  isConfigValue,
+  type AgentId,
+  type ConfigOption,
+  type SessionStatus,
+} from './thread'
 
 const OPAQUE_MODEL_ALIASES = new Set(['default', 'auto'])
 const SLASH_EFFORT_SUFFIX_RE = /\/(?:minimal|low|medium|high|xhigh|extra-high|max|none)$/i
@@ -164,6 +170,7 @@ export interface LimitBackupAccountCandidate {
   state: AgentState
   registered?: boolean
   disabled?: boolean
+  officialDisabled?: boolean
   hidden?: boolean
   uninstalled?: boolean
   signIn?: AgentStatus['signIn']
@@ -205,34 +212,181 @@ export interface SelectedLimitBackupAccount {
 /** Whether a candidate account is installed, enabled, signed-in, and ready to take over immediately. */
 export function isCandidateAccountReady(candidate: LimitBackupAccountCandidate): boolean {
   if (candidate.registered === false) return false
-  if (candidate.disabled || candidate.hidden || candidate.uninstalled) return false
+  if (
+    candidate.disabled ||
+    candidate.officialDisabled ||
+    candidate.hidden ||
+    candidate.uninstalled
+  ) {
+    return false
+  }
   if (candidate.startable === false) return false
   if (candidate.state !== 'ready' && candidate.state !== 'available') return false
   if (candidate.signIn === 'required' || candidate.credentialExpired === true) return false
   return true
 }
 
+export type PreSendAccountSwitchReason = 'limit' | 'disabled' | 'revoked'
+
+export interface PreSendAccountStateInput {
+  registered?: boolean
+  disabled?: boolean
+  status?: Pick<
+    AgentStatus,
+    'disabled' | 'officialDisabled' | 'signIn' | 'credentialExpired' | 'limits'
+  > | null
+  sessionStatus?: SessionStatus | null
+  model?: ConfigOption
+  now: number
+}
+
+export interface PreSendAccountSwitchDecision {
+  reason: PreSendAccountSwitchReason
+  /** Exhausted active limit window when `reason === 'limit'`; null for disabled/revoked accounts. */
+  limit: PlanLimit | null
+}
+
+/**
+ * Evaluates before sending a prompt whether the session's current account is already known to be
+ * unavailable due to being disabled/turned off, having revoked/expired credentials, or having an
+ * exhausted active plan-limit window for the target model.
+ */
+export function evaluatePreSendAccountSwitch(
+  input: PreSendAccountStateInput,
+): PreSendAccountSwitchDecision | null {
+  if (input.registered === false) return null
+  if (
+    input.disabled === true ||
+    input.status?.disabled === true ||
+    input.status?.officialDisabled === true
+  ) {
+    return { reason: 'disabled', limit: null }
+  }
+  if (
+    input.status?.signIn === 'required' ||
+    input.status?.credentialExpired === true ||
+    input.sessionStatus === 'auth_required'
+  ) {
+    return { reason: 'revoked', limit: null }
+  }
+  const limits = input.status?.limits ?? []
+  if (limits.length === 0) return null
+  const exhausted = limitsForModel(limits, input.model)
+    .filter((limit) => isLimitExhausted(limit, input.now))
+    .sort((a, b) => {
+      const reachedDiff = Number(b.state === 'reached') - Number(a.state === 'reached')
+      if (reachedDiff !== 0) return reachedDiff
+      const resetA = a.resetsAt ?? Infinity
+      const resetB = b.resetsAt ?? Infinity
+      return resetB - resetA
+    })[0]
+  if (!exhausted) return null
+  return { reason: 'limit', limit: exhausted }
+}
+
+const HEALTHY_BACKUP_REMAINING_PERCENT = 15
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
+// Some providers emit a rolling full 7-day reset timestamp while a weekly window is still untouched
+// at 0% used; keep a small clock/rounding tolerance so full-week placeholders stay unstarted.
+const UNSTARTED_WEEKLY_RESET_TOLERANCE_MS = 5 * 60 * 1000
+const WEEKLY_WINDOW_SUFFIX_RE = /_(?:seven_day|weekly|7_day)$/
+
+// 0: healthy (>= 15%) with a started weekly countdown and known weekly usage
+// 1: healthy (>= 15%) without a started weekly countdown (unstarted 100% weekly or no weekly metadata)
+// 2: fallback for low-remaining (< 15%) or unknown (remainingPercent === null) accounts
+type BackupAccountTier = 0 | 1 | 2
+
+interface ModelQuotaEvaluation {
+  available: boolean
+  remainingPercent: number | null
+  tier: BackupAccountTier
+  weeklyResetsAt: number | null
+}
+
+function isWeeklyLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolean {
+  const parts = windowParts(limit)
+  if (parts.kind === 'seven_day' || (parts.kind === 'days' && parts.count === 7)) return true
+  const rawId = typeof limit.window === 'string' ? limit.window : ''
+  const colon = rawId.indexOf(':')
+  const id = colon >= 0 ? rawId.slice(colon + 1) : rawId
+  return WEEKLY_WINDOW_SUFFIX_RE.test(id)
+}
+
+function isFullWeekPlaceholderReset(limit: PlanLimit, now: number): boolean {
+  if (limit.resetsAt === null || !Number.isFinite(limit.resetsAt)) return false
+  const minPlaceholderMs = SEVEN_DAYS_MS - UNSTARTED_WEEKLY_RESET_TOLERANCE_MS
+  if (limit.resetsAt - now >= minPlaceholderMs) return true
+  if (
+    Number.isFinite(limit.observedAt) &&
+    limit.observedAt > 0 &&
+    limit.observedAt <= now &&
+    now - limit.observedAt < SEVEN_DAYS_MS &&
+    limit.resetsAt - limit.observedAt >= minPlaceholderMs
+  ) {
+    return true
+  }
+  return false
+}
+
+function isWeeklyCountdownStarted(limit: PlanLimit, now: number): boolean {
+  if (limit.usedPercent !== null && Number.isFinite(limit.usedPercent) && limit.usedPercent > 0) {
+    return true
+  }
+  if (limit.resetsAt === null || !Number.isFinite(limit.resetsAt) || limit.resetsAt <= now) {
+    return false
+  }
+  return !isFullWeekPlaceholderReset(limit, now)
+}
+
 function modelQuotaAvailability(
   limits: readonly PlanLimit[],
   targetModelOption: ConfigOption,
   now: number,
-): { available: boolean; remainingPercent: number | null } {
+): ModelQuotaEvaluation {
   const relevant = limitsForModel(limits, targetModelOption).filter(
     (limit) => limit.resetsAt === null || (Number.isFinite(limit.resetsAt) && limit.resetsAt > now),
   )
   if (relevant.some((limit) => isLimitExhausted(limit, now))) {
-    return { available: false, remainingPercent: 0 }
+    return { available: false, remainingPercent: 0, tier: 2, weeklyResetsAt: null }
   }
   let maxUsed: number | null = null
+  let hasStartedWeekly = false
+  let hasUnknownWeeklyUsage = false
+  let earliestWeeklyResetsAt: number | null = null
+
   for (const limit of relevant) {
-    if (limit.extraUsage || limit.usedPercent === null || !Number.isFinite(limit.usedPercent))
+    if (limit.extraUsage) continue
+    const hasUsedPercent = limit.usedPercent !== null && Number.isFinite(limit.usedPercent)
+    if (hasUsedPercent) {
+      if (maxUsed === null || limit.usedPercent! > maxUsed) maxUsed = limit.usedPercent!
+    }
+    if (!isWeeklyLimit(limit)) continue
+    if (!hasUsedPercent) {
+      hasUnknownWeeklyUsage = true
       continue
-    if (maxUsed === null || limit.usedPercent > maxUsed) maxUsed = limit.usedPercent
+    }
+    if (isWeeklyCountdownStarted(limit, now)) {
+      hasStartedWeekly = true
+      if (limit.resetsAt !== null && Number.isFinite(limit.resetsAt) && limit.resetsAt > now) {
+        if (earliestWeeklyResetsAt === null || limit.resetsAt < earliestWeeklyResetsAt) {
+          earliestWeeklyResetsAt = limit.resetsAt
+        }
+      }
+    }
   }
-  if (maxUsed === null) return { available: true, remainingPercent: null }
+
+  if (maxUsed === null) {
+    return { available: true, remainingPercent: null, tier: 2, weeklyResetsAt: null }
+  }
+  const remainingPercent = Math.max(0, Math.min(100, Math.round(100 - maxUsed)))
+  const healthy = remainingPercent >= HEALTHY_BACKUP_REMAINING_PERCENT
+  const tier: BackupAccountTier = !healthy ? 2 : hasStartedWeekly && !hasUnknownWeeklyUsage ? 0 : 1
+
   return {
     available: true,
-    remainingPercent: Math.max(0, Math.min(100, Math.round(100 - maxUsed))),
+    remainingPercent,
+    tier,
+    weeklyResetsAt: tier === 0 ? earliestWeeklyResetsAt : null,
   }
 }
 
@@ -272,8 +426,15 @@ function buildSwitchOptions(
  * Selects the best ready backup account on the **same harness** that supports the **same canonical
  * model ID** and is not currently exhausted on that model's plan-limit windows.
  *
- * Ranks eligible candidates by highest known remaining quota percentage (preserving candidate order
- * on ties), and returns `null` when no strictly verified backup account qualifies.
+ * Ranks eligible candidates in three tiers (preserving candidate order on ties):
+ * 1. Healthy (`>= 15%` remaining across active windows) accounts whose weekly countdown has
+ *    already started (earliest known weekly reset first, then highest remaining quota);
+ * 2. Healthy (`>= 15%`) accounts without a started weekly countdown (unstarted 100% weekly
+ *    windows or accounts without weekly metadata), by highest remaining quota;
+ * 3. Low-remaining (`< 15%`) or unknown (`remainingPercent === null`) fallback accounts, by
+ *    highest known remaining quota with unknown last.
+ *
+ * Returns `null` when no strictly verified backup account qualifies.
  */
 export function selectLimitBackupAccount(
   input: SelectLimitBackupAccountInput,
@@ -282,7 +443,12 @@ export function selectLimitBackupAccount(
   if (!source) return null
 
   const sourceHarness = harnessOf(input.currentAgentId)
-  const eligible: { selected: SelectedLimitBackupAccount; order: number }[] = []
+  const eligible: {
+    selected: SelectedLimitBackupAccount
+    order: number
+    tier: BackupAccountTier
+    weeklyResetsAt: number | null
+  }[] = []
 
   for (let i = 0; i < input.candidates.length; i += 1) {
     const candidate = input.candidates[i]!
@@ -304,6 +470,8 @@ export function selectLimitBackupAccount(
 
     eligible.push({
       order: i,
+      tier: quota.tier,
+      weeklyResetsAt: quota.weeklyResetsAt,
       selected: {
         agentId: candidate.id,
         name: candidate.name,
@@ -319,6 +487,12 @@ export function selectLimitBackupAccount(
   if (eligible.length === 0) return null
 
   eligible.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier
+    if (a.tier === 0 && a.weeklyResetsAt !== b.weeklyResetsAt) {
+      if (a.weeklyResetsAt === null) return 1
+      if (b.weeklyResetsAt === null) return -1
+      return a.weeklyResetsAt - b.weeklyResetsAt
+    }
     const remA = a.selected.remainingPercent ?? -1
     const remB = b.selected.remainingPercent ?? -1
     if (remB !== remA) return remB - remA

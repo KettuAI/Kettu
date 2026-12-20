@@ -21,7 +21,10 @@ import {
   NEW_SESSION_DRAFT,
   NEW_SESSION_DRAFT_PREFIX,
   nodeHasDraft,
+  parseBotDraftBotId,
   prioritizeDraftRows,
+  resolveBotEmptyComposerTarget,
+  resolvePromptBoxBotId,
   resolveSidebarGroupRows,
   rowHasDraft,
   rowInSight,
@@ -530,36 +533,193 @@ describe('createDebouncedDraftStore (reactive drafts.ts tracking)', () => {
     store.subscribeDraftedIds(listener)
 
     // Cross-window storage write for another session updates draftedIds.
-    store.handleStorageChange('draft:s-other', JSON.stringify({ ...EMPTY_DRAFT, text: 'remote' }))
+    storage.setItem('draft:s-other', JSON.stringify({ ...EMPTY_DRAFT, text: 'remote' }))
+    store.handleStorageChange('draft:s-other')
+    expect(store.read('s-other').text).toBe('remote')
     expect(store.draftedIds().has('s-other')).toBe(true)
     expect(listener).toHaveBeenCalledTimes(1)
 
     // Cross-window storage write & removal for a scoped new-session draft updates draftedIds.
-    store.handleStorageChange(
+    storage.setItem(
       'draft:new:project:/remote',
       JSON.stringify({ ...EMPTY_DRAFT, text: 'from second window' }),
     )
+    store.handleStorageChange('draft:new:project:/remote')
+    expect(store.read('new:project:/remote').text).toBe('from second window')
     expect(store.draftedIds().has('new:project:/remote')).toBe(true)
     expect(listener).toHaveBeenCalledTimes(2)
-    store.handleStorageChange('draft:new:project:/remote', null)
+    storage.removeItem('draft:new:project:/remote')
+    store.handleStorageChange('draft:new:project:/remote')
+    expect(store.read('new:project:/remote').text).toBe('')
     expect(store.draftedIds().has('new:project:/remote')).toBe(false)
     expect(listener).toHaveBeenCalledTimes(3)
 
     // Cross-window removal clears it.
-    store.handleStorageChange('draft:s-other', null)
+    storage.removeItem('draft:s-other')
+    store.handleStorageChange('draft:s-other')
+    expect(store.read('s-other').text).toBe('')
     expect(store.draftedIds().has('s-other')).toBe(false)
     expect(listener).toHaveBeenCalledTimes(4)
 
     // Pending in-memory edit is not clobbered by a stale storage event.
     store.write('s-live', { ...EMPTY_DRAFT, text: 'typing now' })
     expect(store.draftedIds().has('s-live')).toBe(true)
-    store.handleStorageChange('draft:s-live', null)
+    store.handleStorageChange('draft:s-live')
+    expect(store.read('s-live').text).toBe('typing now')
     expect(store.draftedIds().has('s-live')).toBe(true)
 
     // Full storage clear event (`key === null`) rehydrates while preserving in-memory draft.
     storage.data.clear()
-    store.handleStorageChange(null, null)
+    store.handleStorageChange(null)
     expect([...store.draftedIds()]).toEqual(['s-live'])
+  })
+
+  it('ignores stale delayed set and removal storage events across two windows while syncing valid updates', () => {
+    const storage = createMemoryStorage()
+    const storeA = createTestStore(storage)
+    const storeB = createTestStore(storage)
+    const listenerB = vi.fn()
+    storeB.subscribeDraftedIds(listenerB)
+    expect([...storeB.draftedIds()]).toEqual([])
+
+    // 1. Delayed SET after a newer local flush must keep the newer flushed draft.
+    storeA.write('s', { ...EMPTY_DRAFT, text: 'old' })
+    storeA.flush('s')
+    const delayedSetKey = storage.setCalls.at(-1)!.key
+    expect(delayedSetKey).toBe('draft:s')
+
+    storeB.write('s', { ...EMPTY_DRAFT, text: 'new' })
+    storeB.flush('s')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(1)
+
+    storeB.handleStorageChange(delayedSetKey)
+    expect(storeB.read('s').text).toBe('new')
+    expect(createTestStore(storage).read('s').text).toBe('new')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(1)
+
+    // 2. Delayed SET after a local clear must not resurrect the cleared draft.
+    storeA.write('s', { ...EMPTY_DRAFT, text: 'old-again' })
+    storeA.flush('s')
+    const delayedResurrectKey = storage.setCalls.at(-1)!.key
+
+    storeB.clear('s')
+    expect(storage.length).toBe(0)
+    expect(storeB.draftedIds().has('s')).toBe(false)
+    expect(listenerB).toHaveBeenCalledTimes(2)
+
+    storeB.handleStorageChange(delayedResurrectKey)
+    expect(storeB.read('s').text).toBe('')
+    expect(storeB.draftIds()).toEqual([])
+    expect(storeB.draftedIds().has('s')).toBe(false)
+    expect(storage.length).toBe(0)
+    expect(listenerB).toHaveBeenCalledTimes(2)
+
+    // Delayed SET after flushing an emptied draft also does not resurrect it.
+    storeA.write('s-emptied', { ...EMPTY_DRAFT, text: 'stale-empty' })
+    storeA.flush('s-emptied')
+    const delayedEmptiedKey = storage.setCalls.at(-1)!.key
+    storeB.write('s-emptied', { ...EMPTY_DRAFT })
+    storeB.flush('s-emptied')
+    storeB.handleStorageChange(delayedEmptiedKey)
+    expect(storeB.read('s-emptied').text).toBe('')
+    expect(storeB.draftIds()).toEqual([])
+    expect(storeB.draftedIds().has('s-emptied')).toBe(false)
+    expect(listenerB).toHaveBeenCalledTimes(2)
+
+    // Delayed SET also does not resurrect a bot draft cleared locally.
+    storeA.write(`${BOT_DRAFT_PREFIX}b1`, { ...EMPTY_DRAFT, text: 'old bot' })
+    storeA.flush(`${BOT_DRAFT_PREFIX}b1`)
+    const delayedBotKey = storage.setCalls.at(-1)!.key
+    storeB.clear(`${BOT_DRAFT_PREFIX}b1`)
+    storeB.handleStorageChange(delayedBotKey)
+    expect(storeB.read(`${BOT_DRAFT_PREFIX}b1`).text).toBe('')
+    expect(storeB.draftIds()).toEqual([])
+    expect(listenerB).toHaveBeenCalledTimes(2)
+
+    // 3. Delayed REMOVAL after a newer local flush must preserve both content and sidebar membership.
+    storeA.write('s', { ...EMPTY_DRAFT, text: 'initial' })
+    storeA.flush('s')
+    storeB.handleStorageChange('draft:s')
+    expect(storeB.read('s').text).toBe('initial')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(3)
+
+    storeA.clear('s')
+    const delayedRemoveKey = storage.removeCalls.at(-1)!
+    expect(delayedRemoveKey).toBe('draft:s')
+
+    // Before the removal event arrives, B writes and flushes a newer draft (resetting dirty).
+    storeB.write('s', { ...EMPTY_DRAFT, text: 'fresh-local' })
+    storeB.flush('s')
+    expect(listenerB).toHaveBeenCalledTimes(3)
+
+    storeB.handleStorageChange(delayedRemoveKey)
+    expect(storeB.read('s').text).toBe('fresh-local')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(storeB.draftedSessions()).toEqual(['s'])
+    expect(listenerB).toHaveBeenCalledTimes(3)
+
+    // Same delayed removal protection applies to scoped new-session drafts.
+    const scopedId = `${NEW_SESSION_DRAFT_PREFIX}project:/work/a`
+    storeA.write(scopedId, { ...EMPTY_DRAFT, text: 'old scoped' })
+    storeA.flush(scopedId)
+    storeB.handleStorageChange(`draft:${scopedId}`)
+    expect(storeB.draftedIds().has(scopedId)).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(4)
+
+    storeA.clear(scopedId)
+    const delayedScopedRemoveKey = storage.removeCalls.at(-1)!
+    storeB.write(scopedId, { ...EMPTY_DRAFT, text: 'new scoped' })
+    storeB.flush(scopedId)
+    storeB.handleStorageChange(delayedScopedRemoveKey)
+    expect(storeB.read(scopedId).text).toBe('new scoped')
+    expect(storeB.draftedIds().has(scopedId)).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(4)
+
+    // 4. Delayed full clear (`key === null`) after a newer local flush keeps the flushed draft.
+    storage.data.clear()
+    storeB.write('s', { ...EMPTY_DRAFT, text: 'survived-clear' })
+    storeB.flush('s')
+    storeB.handleStorageChange(null)
+    expect(storeB.read('s').text).toBe('survived-clear')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(storeB.draftedIds().has(scopedId)).toBe(false)
+    expect(listenerB).toHaveBeenCalledTimes(5)
+
+    // 5. Valid newer cross-window updates replace B's clean cached draft and update sidebar state.
+    storeB.write('s', { ...EMPTY_DRAFT, text: 'cached-in-b' })
+    storeB.flush('s')
+    expect(storeB.read('s').text).toBe('cached-in-b')
+    storeA.write('s', { ...EMPTY_DRAFT, text: 'from-window-a' })
+    storeA.flush('s')
+    storeB.handleStorageChange('draft:s')
+    expect(storeB.read('s').text).toBe('from-window-a')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(5)
+
+    // Cross-window overwrite with whitespace-only text keeps stored text but clears sidebar status.
+    storeA.write('s', { ...EMPTY_DRAFT, text: '   ' })
+    storeA.flush('s')
+    storeB.handleStorageChange('draft:s')
+    expect(storeB.read('s').text).toBe('   ')
+    expect(storeB.draftedIds().has('s')).toBe(false)
+    expect(listenerB).toHaveBeenCalledTimes(6)
+
+    // Cross-window restoration and subsequent removal sync cleanly.
+    storeA.write('s', { ...EMPTY_DRAFT, text: 'restored-from-a' })
+    storeA.flush('s')
+    storeB.handleStorageChange('draft:s')
+    expect(storeB.read('s').text).toBe('restored-from-a')
+    expect(storeB.draftedIds().has('s')).toBe(true)
+    expect(listenerB).toHaveBeenCalledTimes(7)
+
+    storeA.clear('s')
+    storeB.handleStorageChange('draft:s')
+    expect(storeB.read('s').text).toBe('')
+    expect(storeB.draftedIds().has('s')).toBe(false)
+    expect(listenerB).toHaveBeenCalledTimes(8)
   })
 
   it('keeps oversized or failed-write drafts in memory and preserves drafted status', () => {
@@ -888,5 +1048,158 @@ describe('composition with collapsed project headers and visibleOrder (#4018)', 
     expect(draftedIdsKeyForRows(projectARows, new Set(['a2', 'a1-child', 'b1']))).toBe(
       'a1-child\0a2',
     )
+  })
+})
+
+describe('parseBotDraftBotId, resolvePromptBoxBotId, and resolveBotEmptyComposerTarget', () => {
+  const REMOTE_HOST = 'a'.repeat(32)
+  const REMOTE_BOT_KEY = `kettu-host:${REMOTE_HOST}:bot-remote1`
+
+  it('extracts local and remote scoped Bot IDs from draft keys without truncating kettu-host prefixes', () => {
+    expect(parseBotDraftBotId('bot:bot-local1')).toBe('bot-local1')
+    expect(parseBotDraftBotId('bot:bot-local1:chat-2')).toBe('bot-local1')
+    expect(parseBotDraftBotId('bot:bot-local1:chat:extra:part')).toBe('bot-local1')
+
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}`)).toBe(REMOTE_BOT_KEY)
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}:chat-sub1`)).toBe(REMOTE_BOT_KEY)
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}:chat:extra:part`)).toBe(REMOTE_BOT_KEY)
+    expect(parseBotDraftBotId(`bot:${REMOTE_BOT_KEY}:`)).toBe(REMOTE_BOT_KEY)
+  })
+
+  it('returns null for non-Bot draft keys and malformed bot:/kettu-host: keys', () => {
+    expect(parseBotDraftBotId('')).toBeNull()
+    expect(parseBotDraftBotId('new')).toBeNull()
+    expect(parseBotDraftBotId('new:project:/repo')).toBeNull()
+    expect(parseBotDraftBotId('sess-123')).toBeNull()
+    expect(parseBotDraftBotId('bot:')).toBeNull()
+    expect(parseBotDraftBotId('bot::chat-1')).toBeNull()
+    expect(parseBotDraftBotId('bot:kettu-host:')).toBeNull()
+    expect(parseBotDraftBotId(`bot:kettu-host:${REMOTE_HOST}`)).toBeNull()
+    expect(parseBotDraftBotId('bot:kettu-host::bot-remote1')).toBeNull()
+    expect(parseBotDraftBotId(`bot:kettu-host:${REMOTE_HOST}:`)).toBeNull()
+    expect(parseBotDraftBotId(`bot:kettu-host:${REMOTE_HOST}::chat-sub1`)).toBeNull()
+  })
+
+  it('resolves PromptBox activeBotId from explicit botId, sessionBotId, or untruncated draft key fallback', () => {
+    expect(
+      resolvePromptBoxBotId({
+        botId: REMOTE_BOT_KEY,
+        sessionBotId: 'bot-other',
+        draft: 'bot:bot-fallback',
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: null,
+        sessionBotId: REMOTE_BOT_KEY,
+        draft: 'sess-main-1',
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: null,
+        sessionBotId: null,
+        draft: `bot:${REMOTE_BOT_KEY}`,
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: undefined,
+        sessionBotId: null,
+        draft: `bot:${REMOTE_BOT_KEY}:chat-sub1`,
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: '   ',
+        sessionBotId: null,
+        draft: `bot:${REMOTE_BOT_KEY}:chat-sub1`,
+      }),
+    ).toBe(REMOTE_BOT_KEY)
+
+    expect(
+      resolvePromptBoxBotId({
+        botId: null,
+        sessionBotId: null,
+        draft: 'new:project:/repo',
+      }),
+    ).toBeNull()
+  })
+
+  it('preserves full botId, draft key, chatKey, and remote hostId for BotEmptyComposer main and sub-chats', () => {
+    const localMain = resolveBotEmptyComposerTarget({
+      botId: 'bot-local1',
+      chatId: 'chat-main',
+      isMain: true,
+      hostId: null,
+    })
+    expect(localMain).toEqual({
+      botId: 'bot-local1',
+      hostId: null,
+      chatKey: 'bot-local1:chat-main',
+      draft: 'bot:bot-local1',
+    })
+    expect(parseBotDraftBotId(localMain.draft)).toBe('bot-local1')
+
+    const localSub = resolveBotEmptyComposerTarget({
+      botId: 'bot-local1',
+      chatId: 'chat-sub2',
+      isMain: false,
+      hostId: null,
+    })
+    expect(localSub).toEqual({
+      botId: 'bot-local1',
+      hostId: null,
+      chatKey: 'bot-local1:chat-sub2',
+      draft: 'bot:bot-local1:chat-sub2',
+    })
+    expect(parseBotDraftBotId(localSub.draft)).toBe('bot-local1')
+
+    const remoteMain = resolveBotEmptyComposerTarget({
+      botId: REMOTE_BOT_KEY,
+      chatId: 'chat-main',
+      isMain: true,
+      hostId: REMOTE_HOST,
+    })
+    expect(remoteMain).toEqual({
+      botId: REMOTE_BOT_KEY,
+      hostId: REMOTE_HOST,
+      chatKey: `${REMOTE_BOT_KEY}:chat-main`,
+      draft: `bot:${REMOTE_BOT_KEY}`,
+    })
+    expect(resolvePromptBoxBotId({ botId: remoteMain.botId, draft: remoteMain.draft })).toBe(
+      REMOTE_BOT_KEY,
+    )
+    expect(resolvePromptBoxBotId({ draft: remoteMain.draft })).toBe(REMOTE_BOT_KEY)
+
+    const remoteSub = resolveBotEmptyComposerTarget({
+      botId: REMOTE_BOT_KEY,
+      chatId: 'chat-sub1',
+      isMain: false,
+      hostId: REMOTE_HOST,
+    })
+    expect(remoteSub).toEqual({
+      botId: REMOTE_BOT_KEY,
+      hostId: REMOTE_HOST,
+      chatKey: `${REMOTE_BOT_KEY}:chat-sub1`,
+      draft: `bot:${REMOTE_BOT_KEY}:chat-sub1`,
+    })
+    expect(resolvePromptBoxBotId({ botId: remoteSub.botId, draft: remoteSub.draft })).toBe(
+      REMOTE_BOT_KEY,
+    )
+    expect(resolvePromptBoxBotId({ draft: remoteSub.draft })).toBe(REMOTE_BOT_KEY)
+
+    // Even when hostId is omitted/null, recover the remote host from kettu-host:<hostId>:<rawBotId>.
+    const remoteRecoveredHost = resolveBotEmptyComposerTarget({
+      botId: REMOTE_BOT_KEY,
+      chatId: 'chat-sub1',
+      isMain: false,
+      hostId: null,
+    })
+    expect(remoteRecoveredHost.hostId).toBe(REMOTE_HOST)
   })
 })

@@ -56,6 +56,7 @@ import {
   hostFilePath,
   openFileInDefaultApp,
   showFileInManager,
+  type LocalFileAccessScope,
 } from './operations'
 import { nameOf } from './paths'
 
@@ -82,6 +83,7 @@ function FileChip({
   label: customLabel,
   projectPath,
   hostFile,
+  localScope,
   previewSource,
   onOpen,
   onOpenEntry = null,
@@ -101,6 +103,8 @@ function FileChip({
   projectPath: string
   /** The file's path as its host writes it, without any line suffix. */
   hostFile: string
+  /** Optional host-verified root scope enforced when opening or revealing a local file. */
+  localScope?: LocalFileAccessScope
   previewSource: FilePreviewSource
   onOpen: (() => void) | null
   onOpenEntry?: ((path: string, folder: boolean) => void) | null
@@ -138,12 +142,12 @@ function FileChip({
     if (fileLinkClickTarget({ localFile, mod: isMod(event) }) === 'default-app') {
       event.preventDefault()
       // 文件夹无法通过默认应用打开，Mod+点击改为在系统文件管理器中定位显示。
-      if (folder) showFileInManager(localFile!)
-      else openFileInDefaultApp(localFile!)
+      if (folder) showFileInManager(localFile!, localScope)
+      else openFileInDefaultApp(localFile!, localScope)
       return
     }
     if (onOpen) onOpen()
-    else if (folder && localFile) showFileInManager(localFile)
+    else if (folder && localFile) showFileInManager(localFile, localScope)
   }
   const trigger = (
     <ContextMenuTrigger
@@ -205,12 +209,12 @@ function FileChip({
         {localFile && (
           <>
             {!folder && (
-              <ContextMenuItem onClick={() => openFileInDefaultApp(localFile)}>
+              <ContextMenuItem onClick={() => openFileInDefaultApp(localFile, localScope)}>
                 <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
                 {t('preview.openWithDefault')}
               </ContextMenuItem>
             )}
-            <ContextMenuItem onClick={() => showFileInManager(localFile)}>
+            <ContextMenuItem onClick={() => showFileInManager(localFile, localScope)}>
               <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
               {t('preview.showIn', { name: fileManagerName() })}
             </ContextMenuItem>
@@ -297,19 +301,38 @@ export function FileLink({
   const targetKey = `${fileRoot}\0${file.path}`
   const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const range = normalizeLineRange(file.line, file.endLine)
+  const grantSessionId = file.granted && sessionId ? sessionId : undefined
   const previewSource = useMemo<FilePreviewSource>(
     () => ({
       kind: 'project',
       projectPath: fileRoot,
       path: file.path,
       ...(!file.folder && shouldReadAsText(file.path, range) && { asText: true }),
+      ...(grantSessionId && { sessionId: grantSessionId }),
     }),
-    [fileRoot, file.path, file.folder, range],
+    [fileRoot, file.path, file.folder, range, grantSessionId],
+  )
+  const localScope = useMemo<LocalFileAccessScope>(
+    () => ({
+      projectPath: fileRoot,
+      relativePath: file.path,
+      ...(grantSessionId && { sessionId: grantSessionId }),
+    }),
+    [fileRoot, file.path, grantSessionId],
   )
   const isFolder =
     file.folder === true || detectedFolderKey === targetKey || isDetectedDirectory(previewSource)
   const previewable = !isFolder && !file.root && htmlPreviewAllowed && isHtmlFile(file.path)
   const rootOption = file.root ? { root: file.root } : undefined
+  const folderOptions = {
+    ...rootOption,
+    ...(grantSessionId && { sessionId: grantSessionId }),
+  }
+  const openOptions = {
+    preview: true,
+    ...folderOptions,
+    ...(file.granted && { granted: true }),
+  }
   return (
     <FileChip
       path={file.path}
@@ -319,15 +342,16 @@ export function FileLink({
       label={label}
       projectPath={fileRoot}
       hostFile={hostFilePath(fileRoot, file.path)}
+      localScope={localScope}
       previewSource={previewSource}
       onOpen={
         isFolder
-          ? () => revealFolder(file.projectPath, file.path, rootOption)
-          : () => openFile(file.projectPath, file.path, file.line, { preview: true, ...rootOption })
+          ? () => revealFolder(file.projectPath, file.path, folderOptions)
+          : () => openFile(file.projectPath, file.path, file.line, openOptions)
       }
       onOpenEntry={(entryPath, entryFolder) => {
-        if (entryFolder) revealFolder(file.projectPath, entryPath, rootOption)
-        else openFile(file.projectPath, entryPath, null, { preview: true, ...rootOption })
+        if (entryFolder) revealFolder(file.projectPath, entryPath, folderOptions)
+        else openFile(file.projectPath, entryPath, null, openOptions)
       }}
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
       onDownload={

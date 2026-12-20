@@ -60,6 +60,7 @@ import {
   repeatsFirstMessage,
   titleWithoutAhead,
   toolEntryId,
+  withoutAhead,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -330,6 +331,76 @@ export function isClaudeSignInError(
   return failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
 }
 
+export interface TurnAssistantReply {
+  messageId: string
+  /** Non-empty text blocks observed across `assistant` frames for this message. */
+  blocks: string[]
+  /** Non-empty text blocks from the most recent `assistant` frame for this message. */
+  lastFrameBlocks: string[]
+  /** Text blocks accumulated from `stream_event` `text_delta` chunks for this message. */
+  streamedBlocks: string[]
+  /** Whether this message included a client tool call (`tool_use` / `mcp_tool_use`). */
+  hasToolUse: boolean
+}
+
+const NORMAL_RESULT_STOP_REASONS: ReadonlySet<string> = new Set(['end_turn', 'stop_sequence'])
+
+function normalizeReplyText(text: string): string {
+  return text.replace(/\r\n?/g, '\n').trim()
+}
+
+function replyMatchesResultText(reply: TurnAssistantReply, resultText: string): boolean {
+  const target = normalizeReplyText(resultText)
+  if (!target) return false
+  const candidates = new Set<string>()
+  const add = (value: string): void => {
+    const normalized = normalizeReplyText(value)
+    if (normalized) candidates.add(normalized)
+  }
+  for (const rawList of [reply.blocks, reply.lastFrameBlocks, reply.streamedBlocks]) {
+    const list = rawList.filter((item) => item !== '')
+    if (list.length === 0) continue
+    add(list.join(''))
+    add(list.join('\n'))
+    add(list.join('\n\n'))
+    add(list[list.length - 1]!)
+  }
+  return candidates.has(target)
+}
+
+/**
+ * Detects a false-positive `result.is_error` on a normally completed Claude Code turn where
+ * `result.result` repeats the already-completed non-synthetic assistant reply instead of
+ * carrying a genuine error.
+ */
+export function isFalseErrorClaudeResult(
+  result: ResultMessage,
+  lastReply: TurnAssistantReply | null,
+  failure: string | null,
+): boolean {
+  if (!result.is_error || result.subtype !== 'success') return false
+  if (failure !== null || !lastReply || lastReply.hasToolUse) return false
+  if (
+    Array.isArray(result.errors) &&
+    result.errors.some((item) => typeof item === 'string' && item.trim() !== '')
+  ) {
+    return false
+  }
+  const apiErrorStatus = (result as { api_error_status?: unknown }).api_error_status
+  if (
+    (typeof apiErrorStatus === 'number' && apiErrorStatus >= 400) ||
+    (typeof apiErrorStatus === 'string' && apiErrorStatus.trim() !== '')
+  ) {
+    return false
+  }
+  if (result.terminal_reason != null && result.terminal_reason !== 'completed') return false
+  if (result.stop_reason != null && !NORMAL_RESULT_STOP_REASONS.has(result.stop_reason)) {
+    return false
+  }
+  if (typeof result.result !== 'string' || !result.result.trim()) return false
+  return replyMatchesResultText(lastReply, result.result)
+}
+
 class Input implements AsyncIterable<UserInput> {
   private readonly items: UserInput[] = []
   private waiting: ((result: IteratorResult<UserInput>) => void) | null = null
@@ -383,6 +454,8 @@ interface Turn {
   notice: string | null
   /** The kind of error such a message names, such as `authentication_failed`. */
   failure: string | null
+  /** Latest non-synthetic, non-error top-level assistant reply observed in this turn. */
+  lastReply: TurnAssistantReply | null
   /** The agent messages' text, for `collect`. */
   texts: string[] | null
   /** The agent's text as it streams, for `answer`. */
@@ -517,6 +590,7 @@ function newTurn(
     error: null,
     notice: null,
     failure: null,
+    lastReply: null,
     texts,
     onText: null,
     onActivity: null,
@@ -2148,9 +2222,19 @@ export class ClaudeConnection implements AgentConnection {
         if (session.options.hidden) return
       }
     } else if (message.type === 'user') {
+      const user = message as UserMessage
       // 某些 CLI 路径在后台任务完成后可能跳过 init/running 直接回放 <task-notification> 唤醒新一轮。
-      if (!turn && !session.options.hidden && isTaskNotificationUser(message as UserMessage)) {
+      if (!turn && !session.options.hidden && isTaskNotificationUser(user)) {
         turn = this.agentTurn(session)
+      }
+      if (
+        turn &&
+        !user.parent_tool_use_id &&
+        !user.agent_id &&
+        Array.isArray(user.message.content) &&
+        user.message.content.some((block) => block.type === 'tool_result')
+      ) {
+        turn.lastReply = null
       }
     } else if (message.type === 'assistant') {
       const assistant = message as AssistantMessage
@@ -2166,15 +2250,47 @@ export class ClaudeConnection implements AgentConnection {
         if (turn && top) {
           turn.notice = text || assistant.error || null
           turn.failure = assistant.error ?? null
+          turn.lastReply = null
         }
         if (synthetic && assistant.error) return
       }
       if (top && !synthetic) {
         if (assistant.message.model) session.model = assistant.message.model
         session.uuids.set(assistant.message.id, assistant.uuid)
-        const text = assistant.message.content
-          .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
-          .join('')
+        const contentBlocks = Array.isArray(assistant.message.content)
+          ? assistant.message.content
+          : []
+        const textBlocks = contentBlocks.flatMap((block) =>
+          block.type === 'text' &&
+          typeof (block as { text?: unknown }).text === 'string' &&
+          (block as { text: string }).text !== ''
+            ? [(block as { text: string }).text]
+            : [],
+        )
+        const text = textBlocks.join('')
+        if (turn && !assistant.error) {
+          turn.notice = null
+          turn.failure = null
+          const hasToolUse = contentBlocks.some(
+            (block) => block.type === 'tool_use' || block.type === 'mcp_tool_use',
+          )
+          const messageId = assistant.message.id ?? ''
+          if (turn.lastReply && messageId !== '' && turn.lastReply.messageId === messageId) {
+            if (textBlocks.length > 0) {
+              turn.lastReply.blocks.push(...textBlocks)
+              turn.lastReply.lastFrameBlocks = [...textBlocks]
+            }
+            if (hasToolUse) turn.lastReply.hasToolUse = true
+          } else {
+            turn.lastReply = {
+              messageId,
+              blocks: [...textBlocks],
+              lastFrameBlocks: [...textBlocks],
+              streamedBlocks: [],
+              hasToolUse,
+            }
+          }
+        }
         if (text) {
           turn?.texts?.push(text)
           turn?.onActivity?.()
@@ -2194,6 +2310,46 @@ export class ClaudeConnection implements AgentConnection {
       const top = !stream.parent_tool_use_id && !stream.agent_id
       if (!turn && top && event.type === 'message_start' && !session.options.hidden) {
         turn = this.agentTurn(session)
+      }
+      if (turn && top) {
+        if (event.type === 'message_start') {
+          if (event.message?.model === SYNTHETIC_MODEL) {
+            turn.lastReply = null
+          } else if (event.message?.id) {
+            turn.lastReply = {
+              messageId: event.message.id,
+              blocks: [],
+              lastFrameBlocks: [],
+              streamedBlocks: [],
+              hasToolUse: false,
+            }
+          }
+        } else if (event.type === 'content_block_start' && turn.lastReply) {
+          const blockType = event.content_block?.type
+          if (blockType === 'tool_use' || blockType === 'mcp_tool_use') {
+            turn.lastReply.hasToolUse = true
+          } else if (blockType === 'text') {
+            const initial =
+              typeof (event.content_block as { text?: unknown }).text === 'string'
+                ? (event.content_block as { text: string }).text
+                : ''
+            turn.lastReply.streamedBlocks.push(initial)
+          }
+        } else if (
+          event.type === 'content_block_delta' &&
+          event.delta?.type === 'text_delta' &&
+          event.delta.text &&
+          turn.lastReply
+        ) {
+          turn.notice = null
+          turn.failure = null
+          if (turn.lastReply.streamedBlocks.length === 0) {
+            turn.lastReply.streamedBlocks.push(event.delta.text)
+          } else {
+            turn.lastReply.streamedBlocks[turn.lastReply.streamedBlocks.length - 1] +=
+              event.delta.text
+          }
+        }
       }
       if (
         turn?.onActivity &&
@@ -2420,12 +2576,14 @@ export class ClaudeConnection implements AgentConnection {
     const aborted =
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
     turn.error = null
-    if (turn.cancelled || aborted) turn.stopReason = 'cancelled'
-    else if (result.stop_reason === 'max_tokens') turn.stopReason = 'max_tokens'
+    if (turn.cancelled || aborted) {
+      turn.stopReason = 'cancelled'
+      turn.lastReply = null
+    } else if (result.stop_reason === 'max_tokens') turn.stopReason = 'max_tokens'
     else if (result.stop_reason === 'refusal') turn.stopReason = 'refusal'
     else if (result.subtype === 'error_max_turns' || result.subtype === 'error_max_budget_usd') {
       turn.stopReason = 'max_turn_requests'
-    } else if (result.is_error) {
+    } else if (result.is_error && !isFalseErrorClaudeResult(result, turn.lastReply, turn.failure)) {
       const text =
         (result.subtype === 'success' ? result.result : result.errors?.join('\n')) ||
         turn.notice ||
@@ -2439,6 +2597,12 @@ export class ClaudeConnection implements AgentConnection {
       )
       if (missing) session.stale = true
     } else {
+      if (result.is_error) {
+        this.context.hooks.log(
+          'warn',
+          `Ignoring false is_error on completed Claude Code result for session ${session.id} (stop_reason=${String(result.stop_reason)}, terminal_reason=${String(result.terminal_reason ?? '')})`,
+        )
+      }
       turn.stopReason = 'end_turn'
     }
     // 不发送状态事件的旧版 CLI、收到 result 时已处于 idle 的会话、主动中断的回合，
@@ -2811,7 +2975,9 @@ export class ClaudeConnection implements AgentConnection {
       sessionId: session.id,
       blocks: content.map((block) => block.type),
     })
-    const text = blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+    const text = withoutAhead(
+      blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n'),
+    )
     this.noteTitle(session, `\n${text}\n`)
     // Claude Code keeps it as the message's uuid in the transcript, where a rewind finds it.
     const uuid = randomUUID()
@@ -2998,12 +3164,16 @@ export class ClaudeConnection implements AgentConnection {
       typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
     if (wantedModel !== null) {
       const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
+      const resolvedModel = modelOption?.choices?.some((choice) => choice.value === wantedModel)
+        ? wantedModel
+        : (resolveListedModel(session.models, wantedModel, { allowDefault: true })?.value ?? null)
       if (
         modelOption &&
-        wantedModel !== modelOption.value &&
-        modelOption.choices?.some((choice) => choice.value === wantedModel)
+        resolvedModel !== null &&
+        resolvedModel !== modelOption.value &&
+        modelOption.choices?.some((choice) => choice.value === resolvedModel)
       ) {
-        await this.applyOption(session, OPTION_IDS.model, wantedModel)
+        await this.applyOption(session, OPTION_IDS.model, resolvedModel)
       }
     }
     signal.throwIfAborted()
@@ -3277,17 +3447,16 @@ export class ClaudeConnection implements AgentConnection {
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)
-          session.choices.effort = DEFAULT_EFFORT
-          if (carried !== null) {
-            try {
-              await this.applyFlags(session, { effortLevel: carried })
-              session.choices.effort = carried
-            } catch (error) {
-              this.context.hooks.log(
-                'warn',
-                `Could not carry effort ${effort}: ${errorText(error)}`,
-              )
-            }
+          try {
+            await this.applyFlags(session, { effortLevel: carried })
+            session.choices.effort = carried ?? DEFAULT_EFFORT
+          } catch (error) {
+            this.context.hooks.log(
+              'warn',
+              carried === null
+                ? `Could not clear effort ${effort}: ${errorText(error)}`
+                : `Could not carry effort ${effort}: ${errorText(error)}`,
+            )
           }
         }
         session.config = buildConfig(

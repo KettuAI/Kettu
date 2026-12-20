@@ -1,9 +1,41 @@
 // What a command block shows of a shell's output.
 
 import type { HarnessId } from '@shared/agents'
+import {
+  SHELL_HISTORY_CHUNK_CHARS,
+  SHELL_HISTORY_CHUNK_LINES,
+  SHELL_TAIL,
+  advanceAnsiTone,
+  ansiRuns,
+  getShellChunkRuns,
+  parseAnsiRuns,
+  unwrapFencedBlock,
+  updateShellOutputStream,
+  type AnsiRun,
+  type AnsiTone,
+  type ShellOutputChunk,
+  type ShellOutputStreamOptions,
+  type ShellOutputStreamState,
+} from '@shared/shell-output'
 import type { AnyToolContent, ToolEntry } from '@shared/thread'
 
-const FENCED = /^(`{3,})[^\n`]*\n(?:([\s\S]*?)\n)?\1$/
+export {
+  SHELL_HISTORY_CHUNK_CHARS,
+  SHELL_HISTORY_CHUNK_LINES,
+  SHELL_TAIL,
+  advanceAnsiTone,
+  ansiRuns,
+  getShellChunkRuns,
+  parseAnsiRuns,
+  unwrapFencedBlock,
+  updateShellOutputStream,
+  type AnsiRun,
+  type AnsiTone,
+  type ShellOutputChunk,
+  type ShellOutputStreamOptions,
+  type ShellOutputStreamState,
+}
+
 const NON_WS = /\S/
 const WS_CHAR = /\s/
 
@@ -36,30 +68,10 @@ function toLf(text: string): string {
   return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
 }
 
-/**
- * The text inside a single fenced code block, or null when the text is not one fenced block.
- * An inner line starting with a fence at least as long would have closed the block early, so
- * multi-block or raw Markdown output stays intact instead of losing outer backticks.
- */
-function unwrapFencedBlock(text: string): string | null {
-  const trimmed = text.trim()
-  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return null
-  const match = FENCED.exec(trimmed)
-  if (!match) return null
-  const [, fence, body = ''] = match
-  // 逐行原地扫描，避免对大块命令输出做 split('\n') 分配海量短字符串数组。
-  const target = fence!
-  let start = 0
-  while (start <= body.length) {
-    let end = body.indexOf('\n', start)
-    if (end === -1) end = body.length
-    let i = start
-    while (i < end && (body.charCodeAt(i) === 32 || body.charCodeAt(i) === 9)) i++
-    if (end - i >= target.length && body.startsWith(target, i)) return null
-    if (end === body.length) break
-    start = end + 1
-  }
-  return body
+function stripTrailingNewlines(text: string): string {
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 10) end--
+  return end === text.length ? text : text.slice(0, end)
 }
 
 function normalizeCommandText(command: string): string {
@@ -68,15 +80,15 @@ function normalizeCommandText(command: string): string {
     .replace(/^\$\s+/, '')
 }
 
-/**
- * Whether a tool content item only echoes the command itself (such as `$ <command>` or
- * `` `$ <command>` ``), which some ACP agents send ahead of stdout/stderr.
- */
-export function isCommandEcho(item: AnyToolContent, command: string | null | undefined): boolean {
-  if (item.type !== 'markdown' || !command) return false
-  const raw = item.markdown
-  const start = firstNonWsIndex(raw)
-  if (start < 0) return false
+function matchesCommandEchoText(text: string, cmd: string): boolean {
+  if (text === `\`$ ${cmd}\``) return true
+  const prompt = /^\$\s+([\s\S]+)$/.exec(text)
+  if (prompt !== null && prompt[1]!.trim() === cmd) return true
+  const inline = /^(`+)\s*\$\s+([\s\S]+?)\s*\1$/.exec(text)
+  return inline !== null && inline[2]!.trim() === cmd
+}
+
+function maybeCommandEchoRaw(raw: string, start: number): boolean {
   const first = raw[start]!
   if (first !== '`' && first !== '$') return false
   if (first === '`') {
@@ -106,9 +118,21 @@ export function isCommandEcho(item: AnyToolContent, command: string | null | und
       return false
     }
   }
+  return true
+}
+
+/**
+ * Whether a tool content item only echoes the command itself (such as `$ <command>` or
+ * `` `$ <command>` ``), which some ACP agents send ahead of stdout/stderr.
+ */
+export function isCommandEcho(item: AnyToolContent, command: string | null | undefined): boolean {
+  if (item.type !== 'markdown' || !command) return false
+  const raw = item.markdown
+  const start = firstNonWsIndex(raw)
+  if (start < 0 || !maybeCommandEchoRaw(raw, start)) return false
   const cmd = normalizeCommandText(command)
   if (cmd === '') return false
-  if (first === '$') {
+  if (raw[start] === '$') {
     const afterDollar = firstNonWsIndex(raw, start + 1)
     if (afterDollar < 0) return false
     const end = lastNonWsIndex(raw)
@@ -116,11 +140,7 @@ export function isCommandEcho(item: AnyToolContent, command: string | null | und
   }
   const normalized = toLf(raw)
   const text = (unwrapFencedBlock(normalized) ?? normalized).trim()
-  if (text === `\`$ ${cmd}\``) return true
-  const prompt = /^\$\s+([\s\S]+)$/.exec(text)
-  if (prompt !== null && prompt[1]!.trim() === cmd) return true
-  const inline = /^(`+)\s*\$\s+([\s\S]+?)\s*\1$/.exec(text)
-  return inline !== null && inline[2]!.trim() === cmd
+  return matchesCommandEchoText(text, cmd)
 }
 
 function isEmptyFencedBlock(text: string, start: number): boolean {
@@ -195,8 +215,9 @@ export function extractCommandContent<T extends AnyToolContent>(
   command?: string | null,
 ): { output: string | null; rest: IndexedToolContent<T>[] } {
   const parts: string[] = []
-  const seen = new Set<string>()
+  let seen: Set<string> | null = null
   const rest: IndexedToolContent<T>[] = []
+  let normalizedCmd: string | null | undefined
 
   for (let index = 0; index < content.length; index++) {
     const item = content[index]!
@@ -204,19 +225,46 @@ export function extractCommandContent<T extends AnyToolContent>(
       rest.push({ item, index })
       continue
     }
-    if (isCommandEcho(item, command)) continue
-    const normalized = toLf(item.markdown)
+    const raw = item.markdown
+    const start = firstNonWsIndex(raw)
+    if (start < 0) continue
+    const normalized = toLf(raw)
     const unwrapped = unwrapFencedBlock(normalized)
+    if (command && maybeCommandEchoRaw(raw, start)) {
+      if (normalizedCmd === undefined) {
+        const cmd = normalizeCommandText(command)
+        normalizedCmd = cmd === '' ? null : cmd
+      }
+      if (normalizedCmd !== null) {
+        let canEcho = true
+        if (raw[start] === '$') {
+          const afterDollar = firstNonWsIndex(raw, start + 1)
+          const end = afterDollar >= 0 ? lastNonWsIndex(raw) : -1
+          canEcho = afterDollar >= 0 && end - afterDollar + 1 <= normalizedCmd.length * 2
+        }
+        if (canEcho) {
+          const candidate = (unwrapped ?? normalized).trim()
+          if (matchesCommandEchoText(candidate, normalizedCmd)) continue
+        }
+      }
+    }
     const body = unwrapped ?? (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized)
-    if (body.trim() === '') continue
-    const key = body.replace(/\n+$/, '')
+    if (firstNonWsIndex(body) < 0) continue
+    if (parts.length === 0) {
+      parts.push(body)
+      continue
+    }
+    if (seen === null) {
+      seen = new Set([stripTrailingNewlines(parts[0]!)])
+    }
+    const key = stripTrailingNewlines(body)
     if (seen.has(key)) continue
     seen.add(key)
     parts.push(body)
   }
 
   return {
-    output: parts.length > 0 ? parts.join('\n') : null,
+    output: parts.length === 0 ? null : parts.length === 1 ? parts[0]! : parts.join('\n'),
     rest,
   }
 }
@@ -231,9 +279,6 @@ export function commandOutput(
 ): string | null {
   return extractCommandContent(content, command).output
 }
-
-/** A shell block shows this many of the output's last lines until opened. */
-export const SHELL_TAIL = 12
 
 function findTailSplit(trimmed: string): { cut: number; earlier: number } {
   let cut = trimmed.length
@@ -291,54 +336,4 @@ export function exitOf(
   if (stated) return { code: Number(stated[1]), output: output!.slice(stated[0].length) }
   const strict = harness === 'claude-code' || harness === 'codex'
   return { code: status === 'completed' && strict ? 0 : null, output }
-}
-
-/** A run of output in one of the colors a shell block keeps. */
-export interface AnsiRun {
-  text: string
-  tone: 'red' | 'green' | 'dim' | 'bold' | null
-}
-
-// Every escape sequence a terminal reads: CSI (colors, cursor moves), OSC (titles, links) and the
-// two-character ones.
-// eslint-disable-next-line no-control-regex
-const ESCAPE = /\x1b(?:\[([0-9;?]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
-
-/**
- * The output split by color, keeping only red, green, dim and bold, the colors that carry
- * meaning in test and build output; every other escape sequence is dropped.
- */
-export function ansiRuns(text: string): AnsiRun[] {
-  if (!text) return []
-  if (!text.includes('\x1b')) return [{ text, tone: null }]
-  const runs: AnsiRun[] = []
-  let tone: AnsiRun['tone'] = null
-  let at = 0
-  const push = (part: string) => {
-    if (!part) return
-    const last = runs[runs.length - 1]
-    if (last && last.tone === tone) last.text += part
-    else runs.push({ text: part, tone })
-  }
-  for (const match of text.matchAll(ESCAPE)) {
-    push(text.slice(at, match.index))
-    at = match.index + match[0].length
-    if (match[2] !== 'm') continue
-    const codes = (match[1] || '0').split(';').map(Number)
-    for (let i = 0; i < codes.length; i++) {
-      const code = codes[i]
-      // A foreground, background or underline color by index (5;n) or by value (2;r;g;b).
-      if (code === 38 || code === 48 || code === 58) {
-        i += codes[i + 1] === 5 ? 2 : codes[i + 1] === 2 ? 4 : 0
-        continue
-      }
-      if (code === 0 || code === 39 || code === 22) tone = null
-      else if (code === 31 || code === 91) tone = 'red'
-      else if (code === 32 || code === 92) tone = 'green'
-      else if (code === 2 || code === 90) tone = 'dim'
-      else if (code === 1) tone = tone ?? 'bold'
-    }
-  }
-  push(text.slice(at))
-  return runs
 }

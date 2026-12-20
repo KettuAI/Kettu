@@ -15,6 +15,7 @@ import type {
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf, START_MODE_CHARS, type HarnessId } from '@shared/agents'
 import { longer } from '@shared/artifacts'
+import { baseRefProblem, MAX_BASE_REF_LENGTH } from '@shared/branch-name'
 import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
 import {
   BOT_FOLDER_ACCESS_LEVELS,
@@ -32,11 +33,13 @@ import {
   resolveToolAgentStatus,
   type AgentToolProviderReadiness,
   type HostBridgeTarget,
+  type HostTargetProject,
   type RemoteAgentCatalogEntry,
   type RemoteHistoryTurn,
   type RemoteToolMarkReadResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
+import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
@@ -45,6 +48,11 @@ import {
   checkAutoArchivePolicy,
   type AutoArchiveSettings,
 } from '@shared/session-auto-archive'
+import {
+  formatRetryAtIso,
+  sanitizeSessionEndedFailure,
+  type SessionEndedFailure,
+} from '@shared/session-failure'
 import type { StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
@@ -176,6 +184,8 @@ export interface BotDispatchBridgeResult {
   /** Whether Kettu scheduled/started this Bot work session in an isolated git worktree. */
   worktree?: boolean
   error: string | null
+  /** Optional mapped tool error code when status is `failed` (defaults to `not_allowed`). */
+  errorCode?: SessionToolErrorCode
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
 }
@@ -226,6 +236,10 @@ export interface SessionToolsDeps {
       worktree?: boolean
       /** Optional Git repositories to include when creating a multi-repo worktree. */
       repositories?: string[]
+      /** Optional explicit base branch/ref for the new worktree. */
+      baseBranch?: string
+      /** Start an independent top-level session with no parent/startedBy or report link. */
+      detach?: boolean
       /** 外部 MCP 发起时的来源展示名。 */
       externalTitle?: string
     },
@@ -362,6 +376,12 @@ export interface SessionToolsDeps {
   ): Promise<string | null>
   /** Whether `callerId` is a personal owner-direct `bot_main` conversation (not external channel/webhook/work). */
   isOwnerDirectBot?(sessionId: string): boolean
+  /**
+   * Whether `sessionId` is currently running a turn initiated directly by a human user prompt in a
+   * regular user session (never unattended, delegated, inter-session, report, routine, task,
+   * external channel, or Bot turns). Fail-closed when omitted.
+   */
+  isDirectUserTurn?(sessionId: string): boolean
   /** Toggles a local `bot_work` session's visibility (`bot_private` ↔ `project`) in place. */
   setBotWorkVisibility?(sessionId: string, visibility: BotWorkVisibility): void
   /** The Bot's name and avatar, which head its message in the user's session. */
@@ -420,6 +440,8 @@ export interface SessionToolsDeps {
     role?: string
     worktree?: boolean
     repositories?: string[]
+    /** Optional explicit base branch/ref for the new worktree. */
+    baseBranch?: string
     /** Optional visibility override (`bot_private` or `project`). */
     visibility?: BotWorkVisibility
     sourceSessionId: string
@@ -679,6 +701,11 @@ const REPOSITORIES: Schema = {
   maxItems: 64,
   description: 'Git repos for multi-repo worktree (relative/full paths).',
 }
+// Kept short: start_session is a core tool under a tool-declaration budget; baseBranchArg checks it.
+const BASE_BRANCH: Schema = {
+  type: 'string',
+  description: 'Worktree base branch/ref (default: current).',
+}
 const TITLE: Schema = {
   type: 'string',
   minLength: 1,
@@ -771,6 +798,12 @@ const REPORT: Schema = {
   type: 'boolean',
   default: true,
   description: 'Report back on turn end.',
+}
+// Kept short: start_session is a core tool under a tool-declaration budget; detachArg checks it.
+const DETACH: Schema = {
+  type: 'boolean',
+  default: false,
+  description: 'Independent top-level session; no parent/report link (user turns only).',
 }
 const NOW: Schema = {
   type: 'boolean',
@@ -919,10 +952,21 @@ export const SESSION_TOOLS: Tool[] = [
             working_sessions: { type: ['integer', 'null'] },
             projects: {
               type: 'array',
-              items: object({ path: { type: 'string' }, name: { type: 'string' } }, [
-                'path',
-                'name',
-              ]),
+              items: object(
+                {
+                  path: { type: 'string' },
+                  name: { type: 'string' },
+                  multi_repo: { type: 'boolean' },
+                  repositories: { type: 'array', items: { type: 'string' } },
+                  default_worktree_repositories: {
+                    anyOf: [
+                      { type: 'string', enum: ['all', 'explicit_required'] },
+                      { type: 'array', items: { type: 'string' } },
+                    ],
+                  },
+                },
+                ['path', 'name'],
+              ),
             },
             extra_folders: {
               type: 'array',
@@ -1201,6 +1245,7 @@ export const SESSION_TOOLS: Tool[] = [
         project: PROJECT_TARGET,
         worktree: WORKTREE,
         repositories: REPOSITORIES,
+        baseBranch: BASE_BRANCH,
         title: TITLE,
         agent: AGENT,
         model: MODEL,
@@ -1209,6 +1254,7 @@ export const SESSION_TOOLS: Tool[] = [
         mode: MODE,
         role: ROLE,
         report: REPORT,
+        detach: DETACH,
         replaces: REPLACES,
         retry_of: RETRY_OF,
         after: AFTER,
@@ -1222,6 +1268,7 @@ export const SESSION_TOOLS: Tool[] = [
         object(
           {
             ...INFO,
+            detached: { type: 'boolean' },
             mode_lowered: { type: 'boolean' },
             worktree_forced: { type: 'boolean' },
             held: { type: 'boolean' },
@@ -1360,6 +1407,12 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
 // retry_of、after 与 visibility 只对 Bot 派发的工作生效，其他会话传了也会被拒绝；Claude Code 每次请求都发送
 // start_session 的完整 schema，所以已知不是 Bot 的会话不再声明这些参数，调用时照常校验。
 const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set(['retry_of', 'after', 'visibility'])
+const USER_ONLY_START_ARGS: ReadonlySet<string> = new Set(['detach'])
+const DERIVED_START_OMITTED_ARGS: ReadonlySet<string> = new Set([
+  ...BOT_ONLY_START_ARGS,
+  'report',
+  'replaces',
+])
 const BOT_MAIN_ONLY_TOOLS: ReadonlySet<string> = new Set(['set_session_visibility'])
 
 const START_OUTSIDE_BOTS: Tool = (() => {
@@ -1372,13 +1425,70 @@ const START_OUTSIDE_BOTS: Tool = (() => {
   return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
 })()
 
-/** The self-management tools a started (leaf) sub-session may use. */
+const START_FOR_BOTS: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(
+      ([key]) => !USER_ONLY_START_ARGS.has(key),
+    ),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
+const START_NON_USER_AUTOMATED: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(
+      ([key]) => !BOT_ONLY_START_ARGS.has(key) && !USER_ONLY_START_ARGS.has(key),
+    ),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
+const START_DETACHED_ONLY: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {})
+      .filter(([key]) => !DERIVED_START_OMITTED_ARGS.has(key))
+      .map(([key, schema]) =>
+        key === 'detach'
+          ? [
+              key,
+              {
+                type: 'boolean',
+                description:
+                  'Must be true here: creates an independent top-level session with no parent/report link (user turns only).',
+              },
+            ]
+          : [key, schema],
+      ),
+  )
+  return {
+    ...tool,
+    description:
+      'Starts an independent top-level session (requires detach: true on a direct user-prompt turn; no parent/report link).',
+    inputSchema: { ...tool.inputSchema, properties, required: ['prompt', 'detach'] },
+  }
+})()
+
+/** The self-management tools a non-user leaf derived sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
   HISTORY_TOOL,
   'rename_session',
   'archive_session',
   'list_sessions',
+])
+
+/**
+ * Session tools exposed to a derived user session: self-management plus read-only target/agent
+ * lookup and detached-only `start_session` (enforced on direct user-prompt turns only).
+ */
+const DERIVED_USER_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...CHILD_SESSION_TOOL_NAMES,
+  LIST_TARGETS_TOOL,
+  'list_agents',
+  'start_session',
 ])
 
 export function isSessionToolName(name: string): boolean {
@@ -1389,11 +1499,19 @@ export function isSessionToolName(name: string): boolean {
 export function sessionToolsForRole(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
+  isSubsession?: boolean
   routineAllowSubsessions?: boolean
   isBotRoutine?: boolean
 }): Tool[] {
-  const { origin, isDerived, routineAllowSubsessions, isBotRoutine } = params
-  // Leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
+  const { origin, isDerived, isSubsession, routineAllowSubsessions, isBotRoutine } = params
+  // Derived user sessions keep depth-1 child dispatch closed, exposing self-management, read-only
+  // target/agent lookup, and detached-only `start_session` (enforced on direct user turns only).
+  if (isDerived && origin === 'user') {
+    return SESSION_TOOLS.filter((tool) => DERIVED_USER_SESSION_TOOL_NAMES.has(tool.name)).map(
+      (tool) => (tool.name === 'start_session' ? START_DETACHED_ONLY : tool),
+    )
+  }
+  // Other leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return SESSION_TOOLS.filter((tool) => CHILD_SESSION_TOOL_NAMES.has(tool.name))
   }
@@ -1405,15 +1523,27 @@ export function sessionToolsForRole(params: {
   }
   const botRoutineDispatch =
     origin === 'routine' && routineAllowSubsessions === true && isBotRoutine === true
-  // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
+  if (origin === 'user') {
+    const startTool = isSubsession === true ? START_DETACHED_ONLY : START_OUTSIDE_BOTS
+    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
+      tool.name === 'start_session' ? startTool : tool,
+    )
+  }
+  // Non-user automated roles (workflow steps, non-Bot routines, subagents) never use `detach`.
   if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work' && !botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
-      tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool,
+      tool.name === 'start_session' ? START_NON_USER_AUTOMATED : tool,
     )
   }
   if (origin === 'bot_work' || botRoutineDispatch) {
-    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name))
+    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
+      tool.name === 'start_session' ? START_FOR_BOTS : tool,
+    )
   }
+  if (origin === 'bot_main') {
+    return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? START_FOR_BOTS : tool))
+  }
+  // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
   return SESSION_TOOLS
 }
 
@@ -1424,9 +1554,20 @@ export function sessionToolsForRole(params: {
 export function sessionRoleRestrictionNote(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
+  isSubsession?: boolean
   routineAllowSubsessions?: boolean
 }): string | null {
-  const { origin, isDerived, routineAllowSubsessions } = params
+  const { origin, isDerived, isSubsession, routineAllowSubsessions } = params
+  if (isDerived && origin === 'user') {
+    return (
+      'Session scope: this session was started by another session (max nesting depth is 1), so ' +
+      'nested child dispatch and coordination tools (`send_message`, `stop_session`, ' +
+      '`archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) are ' +
+      'intentionally unavailable here. Only during a direct human user-prompt turn may you call ' +
+      '`start_session` with `detach: true` to create an independent top-level session with no ' +
+      'parent or report link.'
+    )
+  }
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
@@ -1434,6 +1575,14 @@ export function sessionRoleRestrictionNote(params: {
       '`stop_session`, `archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) ' +
       'are intentionally unavailable here; only self-management session tools (`get_session`, ' +
       '`read_session_history`, `list_sessions`, `rename_session`, `archive_session`) are exposed.'
+    )
+  }
+  if (origin === 'user' && isSubsession === true) {
+    return (
+      'Session scope: this is a child sub-session (max nesting depth is 1), so nested child ' +
+      'dispatch is unavailable. Only during a direct human user-prompt turn may you call ' +
+      '`start_session` with `detach: true` to create an independent top-level session with no ' +
+      'parent or report link.'
     )
   }
   if (origin === 'routine' && routineAllowSubsessions !== true) {
@@ -1656,6 +1805,21 @@ function repositoriesArg(o: Args): string[] | undefined {
   return list
 }
 
+function baseBranchArg(o: Args): string | undefined {
+  const value = o.baseBranch
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    throw invalid('baseBranch must be a non-empty git branch or ref string.')
+  }
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed !== value || baseRefProblem(trimmed) !== null) {
+    throw invalid(
+      `baseBranch must be a valid git branch or ref (1 to ${MAX_BASE_REF_LENGTH} chars, no leading "-" or revision operators).`,
+    )
+  }
+  return trimmed
+}
+
 function title(o: Args): string {
   const value = o.title
   if (typeof value !== 'string' || value.length === 0 || longer(value, TITLE_CHARS)) {
@@ -1821,6 +1985,13 @@ function report(o: Args): boolean {
   const value = o.report
   if (value === undefined || value === null) return true
   if (typeof value !== 'boolean') throw invalid('report must be true or false.')
+  return value
+}
+
+function detachArg(o: Args): boolean {
+  const value = o.detach
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalid('detach must be true or false.')
   return value
 }
 
@@ -1990,6 +2161,47 @@ function worktreeText(session: Pick<ToolSession, 'worktreePath' | 'worktreeBranc
   return session.worktreeBranch
     ? ` in worktree ${session.worktreePath} (branch: ${session.worktreeBranch})`
     : ` in worktree ${session.worktreePath}`
+}
+
+const MAX_LIST_TARGETS_REPOS_SHOWN = 64
+
+function formatStructuredTargetProject(project: HostTargetProject): Record<string, unknown> {
+  return {
+    path: project.path,
+    name: project.name,
+    ...(project.multiRepo ? { multi_repo: true } : {}),
+    ...(project.repositories && project.repositories.length > 0
+      ? { repositories: project.repositories }
+      : {}),
+    ...(project.defaultWorktreeRepositories !== undefined
+      ? { default_worktree_repositories: project.defaultWorktreeRepositories }
+      : {}),
+  }
+}
+
+function formatTargetProjectText(project: HostTargetProject): string {
+  if (!project.multiRepo) return `${project.name} (${project.path})`
+  const repos = project.repositories ?? []
+  const count = repos.length
+  const shown = repos.slice(0, MAX_LIST_TARGETS_REPOS_SHOWN)
+  const remaining = count - shown.length
+  const repoList =
+    remaining > 0 ? `${shown.join(', ')}, ... (+${remaining} more)` : shown.join(', ')
+  const defaultHint =
+    project.defaultWorktreeRepositories === 'all'
+      ? 'all'
+      : project.defaultWorktreeRepositories === 'explicit_required'
+        ? count > WORKTREE_DEFAULT_REPO_LIMIT
+          ? `explicit repositories required (>${WORKTREE_DEFAULT_REPO_LIMIT} limit)`
+          : 'explicit repositories required'
+        : Array.isArray(project.defaultWorktreeRepositories) &&
+            project.defaultWorktreeRepositories.length > 0
+          ? project.defaultWorktreeRepositories.join(', ')
+          : count > WORKTREE_DEFAULT_REPO_LIMIT
+            ? `explicit repositories required (>${WORKTREE_DEFAULT_REPO_LIMIT} limit)`
+            : 'all'
+  const reposPart = repoList ? `; repos: ${repoList}` : ''
+  return `${project.name} (${project.path}, multi-repo: ${count} repos, default worktree: ${defaultHint}${reposPart})`
 }
 
 function modelsText(models: readonly OfferedModel[]): string {
@@ -2422,6 +2634,7 @@ export class SessionTools {
             'project',
             'worktree',
             'repositories',
+            'baseBranch',
             'title',
             'agent',
             'model',
@@ -2430,6 +2643,7 @@ export class SessionTools {
             'mode',
             'role',
             'report',
+            'detach',
             'replaces',
             'retry_of',
             'after',
@@ -2841,7 +3055,7 @@ export class SessionTools {
         online: t.online,
         self: t.self,
         working_sessions: t.load?.workingSessions ?? null,
-        projects: t.projects,
+        projects: t.projects.map(formatStructuredTargetProject),
         ...(t.extraFolders && t.extraFolders.length > 0
           ? {
               extra_folders: t.extraFolders.map((f) => ({
@@ -2862,9 +3076,7 @@ export class SessionTools {
         const tag = t.self ? 'this computer' : 'paired remote'
         const load = t.load ? `, working: ${t.load.workingSessions}` : ''
         const projects =
-          t.projects.length > 0
-            ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ')
-            : '(none)'
+          t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
         const extraLine =
           t.extraFolders && t.extraFolders.length > 0
             ? `\n  extra_folders: ${t.extraFolders
@@ -2934,7 +3146,7 @@ export class SessionTools {
       online: t.online,
       self: t.self,
       working_sessions: t.load?.workingSessions ?? null,
-      projects: t.projects,
+      projects: t.projects.map(formatStructuredTargetProject),
       agents: t.agents.map((a) => ({
         id: a.id,
         name: a.name,
@@ -2947,7 +3159,7 @@ export class SessionTools {
       const tag = t.self ? 'this computer' : 'paired remote'
       const load = t.load ? `, working: ${t.load.workingSessions}` : ''
       const projects =
-        t.projects.length > 0 ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ') : '(none)'
+        t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
       const agents =
         t.agents.length > 0
           ? t.agents.map((a) => `${a.id}${a.status === 'ready' ? '' : ` [${a.status}]`}`).join(', ')
@@ -3692,6 +3904,9 @@ export class SessionTools {
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         targetId = session.id
+        if (session.origin === 'bot_main') {
+          throw notAllowed('You cannot archive a Bot main conversation.')
+        }
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
         const remotePolicy = this.checkAutoArchiveAllowed(session)
         if (!remotePolicy.allowed) {
@@ -4001,13 +4216,52 @@ export class SessionTools {
       } catch (error) {
         mapHostError(error)
       }
+      const remoteById = new Map<string, SessionSummary>()
+      const remoteChildren = new Map<string, SessionSummary[]>()
+      for (const item of summaries) {
+        remoteById.set(item.id, item)
+        if (!item.parentId) continue
+        let list = remoteChildren.get(item.parentId)
+        if (!list) {
+          list = []
+          remoteChildren.set(item.parentId, list)
+        }
+        list.push(item)
+      }
+      const archivedSet = new Set<string>()
+      const isRemoteArchived = (item: SessionSummary): boolean => {
+        let cur: SessionSummary | undefined = item
+        const seen = new Set<string>()
+        while (cur && !seen.has(cur.id)) {
+          if (cur.archivedAt !== null || archivedSet.has(cur.id)) return true
+          seen.add(cur.id)
+          cur = cur.parentId ? remoteById.get(cur.parentId) : undefined
+        }
+        return false
+      }
+      const remoteActiveDescendants = (rootId: string): SessionSummary[] => {
+        const out: SessionSummary[] = []
+        const seen = new Set<string>([rootId])
+        const walk = (id: string): void => {
+          for (const rec of remoteChildren.get(id) ?? []) {
+            if (seen.has(rec.id)) continue
+            seen.add(rec.id)
+            if (rec.archivedAt !== null || archivedSet.has(rec.id)) continue
+            out.push(rec)
+            walk(rec.id)
+          }
+        }
+        walk(rootId)
+        return out
+      }
       const owned = summaries.filter(
         (item) =>
           item.origin !== 'subagent' &&
-          item.archivedAt === null &&
+          !isRemoteArchived(item) &&
           this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, item.id),
       )
       for (const summary of owned) {
+        if (isRemoteArchived(summary)) continue
         const session = summaryToToolSession(summary, true, ownerId)
         const title = titleOf(session)
         if (excluded.has(session.id)) {
@@ -4018,16 +4272,45 @@ export class SessionTools {
           skipped.push({ id: session.id, title, reason: 'cannot archive a Bot main conversation' })
           continue
         }
-        if (WORKING.has(session.status)) {
+        if (WORKING.has(session.status) || summary.permissionCount > 0) {
+          const reason = WORKING.has(session.status)
+            ? toolStatus(session.status)
+            : 'awaiting_permission'
           skipped.push({
             id: session.id,
             title,
-            reason: `still running (${toolStatus(session.status)})`,
+            reason: `still running (${reason})`,
           })
           continue
         }
         if (!includeFailed && toolStatus(session.status) === 'failed') {
           skipped.push({ id: session.id, title, reason: 'failed (include_failed is false)' })
+          continue
+        }
+        const descendants = remoteActiveDescendants(session.id)
+        if (descendants.some((desc) => excluded.has(desc.id))) {
+          skipped.push({ id: session.id, title, reason: 'excluded' })
+          continue
+        }
+        if (descendants.some((desc) => desc.origin === 'bot_main')) {
+          skipped.push({ id: session.id, title, reason: 'cannot archive a Bot main conversation' })
+          continue
+        }
+        if (descendants.some((desc) => WORKING.has(desc.status) || desc.permissionCount > 0)) {
+          skipped.push({ id: session.id, title, reason: 'still running (descendant)' })
+          continue
+        }
+        if (
+          !includeFailed &&
+          descendants.some(
+            (desc) => desc.origin !== 'subagent' && toolStatus(desc.status) === 'failed',
+          )
+        ) {
+          skipped.push({
+            id: session.id,
+            title,
+            reason: 'failed descendant (include_failed is false)',
+          })
           continue
         }
         try {
@@ -4047,6 +4330,7 @@ export class SessionTools {
             session.id,
             agentName,
           )
+          archivedSet.add(session.id)
           archived.push({ id: session.id, title })
         } catch (error) {
           skipped.push({
@@ -4060,7 +4344,61 @@ export class SessionTools {
       const children = (this.deps.started?.(ownerId) ?? []).filter(
         (item) => item.startedBy === ownerId && item.origin !== 'subagent' && !item.archived,
       )
+      const allLocal = this.deps.listAll?.()
+      const buildParentIndex = (pool: readonly ToolSession[]): Map<string, ToolSession[]> => {
+        const byParent = new Map<string, ToolSession[]>()
+        for (const item of pool) {
+          if (!item.parentId) continue
+          let list = byParent.get(item.parentId)
+          if (!list) {
+            list = []
+            byParent.set(item.parentId, list)
+          }
+          list.push(item)
+        }
+        return byParent
+      }
+      const globalByParent = allLocal ? buildParentIndex(allLocal) : null
+      const projectByParent = new Map<string, Map<string, ToolSession[]>>()
+      const archivedSet = new Set<string>()
+      const isLocalArchived = (item: ToolSession): boolean => {
+        if (archivedSet.has(item.id)) return true
+        let parentId = item.parentId
+        const seen = new Set<string>([item.id])
+        while (parentId && !seen.has(parentId)) {
+          if (archivedSet.has(parentId)) return true
+          seen.add(parentId)
+          const parent = this.deps.info(parentId)
+          if (parent?.archived) return true
+          parentId = parent?.parentId ?? null
+        }
+        return false
+      }
+      const localActiveDescendants = (root: ToolSession): ToolSession[] => {
+        let byParent = globalByParent
+        if (!byParent) {
+          byParent = projectByParent.get(root.projectPath) ?? null
+          if (!byParent) {
+            byParent = buildParentIndex(this.deps.list?.(root.projectPath) ?? [])
+            projectByParent.set(root.projectPath, byParent)
+          }
+        }
+        const out: ToolSession[] = []
+        const seen = new Set<string>([root.id])
+        const walk = (id: string): void => {
+          for (const rec of byParent.get(id) ?? []) {
+            if (seen.has(rec.id)) continue
+            seen.add(rec.id)
+            if (rec.archived || archivedSet.has(rec.id)) continue
+            out.push(rec)
+            walk(rec.id)
+          }
+        }
+        walk(root.id)
+        return out
+      }
       for (const child of children) {
+        if (isLocalArchived(child)) continue
         if (excluded.has(child.id)) {
           skipped.push({ id: child.id, title: titleOf(child), reason: 'excluded' })
           continue
@@ -4076,8 +4414,43 @@ export class SessionTools {
           })
           continue
         }
+        const descendants = localActiveDescendants(check.session)
+        if (descendants.some((desc) => excluded.has(desc.id))) {
+          skipped.push({ id: check.session.id, title: titleOf(check.session), reason: 'excluded' })
+          continue
+        }
+        if (descendants.some((desc) => desc.origin === 'bot_main')) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: 'cannot archive a Bot main conversation',
+          })
+          continue
+        }
+        if (descendants.some((desc) => WORKING.has(desc.status))) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: 'still running (descendant)',
+          })
+          continue
+        }
+        if (
+          !includeFailed &&
+          descendants.some(
+            (desc) => desc.origin !== 'subagent' && toolStatus(desc.status) === 'failed',
+          )
+        ) {
+          skipped.push({
+            id: check.session.id,
+            title: titleOf(check.session),
+            reason: 'failed descendant (include_failed is false)',
+          })
+          continue
+        }
         try {
           await this.deps.archiveNow(check.session.id, agentName)
+          archivedSet.add(check.session.id)
           archived.push({ id: check.session.id, title: titleOf(check.session) })
         } catch (error) {
           skipped.push({
@@ -4465,17 +4838,35 @@ export class SessionTools {
       serviceTier: option(o, 'service_tier'),
     }
     const rawWantedMode = mode(o)
-    // 外部 MCP 无法接收 Kettu 内部回合完成回调，始终关闭 report 并指引外部按需查询。
-    const reported = external ? false : report(o)
+    const detach = detachArg(o)
+    const explicitReport = o.report === undefined || o.report === null ? undefined : report(o)
+    // External MCP callers cannot receive turn-end reports, and detached top-level sessions never
+    // report back to a parent; always disable reporting for both.
+    const reported = external || detach ? false : (explicitReport ?? true)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
     const explicitWorktreeFalse = o.worktree === false
     const repositories = repositoriesArg(o)
+    const baseBranch = baseBranchArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
     const visibility = visibilityArg(o)
     const replaces = replacesArg(o)
+
+    if (detach && explicitReport === true) {
+      throw invalid(
+        'detach: true cannot be combined with report: true; detached top-level sessions never report back.',
+      )
+    }
+    if (detach && replaces) {
+      throw invalid('detach: true cannot be combined with replaces.')
+    }
+    if (detach && external) {
+      throw notAllowed(
+        'detach: true is only allowed during a direct user prompt inside a Kettu user session, not external MCP clients.',
+      )
+    }
 
     const callerInfo = external ? null : this.deps.info(caller.sessionId)
     if (!external && !callerInfo) throw notFound(caller.sessionId)
@@ -4501,6 +4892,21 @@ export class SessionTools {
       this.deps.botFolderWork?.(caller.sessionId) === true
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
+
+    if (detach) {
+      const callerOrigin = callerInfo?.origin ?? 'user'
+      if (callerOrigin !== 'user' || botMainId !== null || botFolderId !== null) {
+        throw notAllowed(
+          'detach: true is only available in regular user sessions during a direct user-prompt turn, not Bot conversations, Bot work sessions, routines, or automated tasks.',
+        )
+      }
+      if (this.deps.isDirectUserTurn?.(caller.sessionId) !== true) {
+        throw notAllowed(
+          'start_session with detach: true is only allowed during a turn started directly by a human user prompt, not an unattended, delegated, inter-session, or automated turn.',
+        )
+      }
+    }
+
     const remoteHost = await this.resolveRemoteHost(
       hostArg(o),
       botMainId === null && botFolderId === null,
@@ -4517,6 +4923,9 @@ export class SessionTools {
 
     if (repositories && explicitWorktreeFalse) {
       throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
+    if (baseBranch !== undefined && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'baseBranch cannot be combined with worktree: false.')
     }
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
@@ -4536,6 +4945,7 @@ export class SessionTools {
         worktree: useWorktree,
         explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
+        ...(baseBranch !== undefined ? { baseBranch } : {}),
         ...(visibility ? { visibility } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
@@ -4551,10 +4961,16 @@ export class SessionTools {
     if (visibility) {
       throw new SessionToolError('invalid', 'visibility applies only to work a Bot starts.')
     }
-    const effectiveWorktree = useWorktree || repositories !== undefined
+    if (baseBranch !== undefined && projectParam === null) {
+      throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
+    }
+    const effectiveWorktree = useWorktree || repositories !== undefined || baseBranch !== undefined
 
-    // A started session may not start another, which rules out loops across hosts; a Bot work
-    // session (or Bot-bound Routine in a project) may start only a local sub-session in that project.
+    // A started or child session may not spawn nested sub-sessions (max depth is 1), which rules
+    // out loops across hosts; only a regular user session on a direct human user-prompt turn may
+    // pass `detach: true` to create an independent top-level session with no parent/report chain.
+    // A Bot work session (or Bot-bound Routine in a project) may start only a local sub-session
+    // in that project.
     const isProjectBotRoutine =
       callerInfo?.origin === 'routine' &&
       this.deps.botIdOfSession?.(caller.sessionId) !== null &&
@@ -4566,24 +4982,32 @@ export class SessionTools {
           "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
-    } else if (callerInfo && callerInfo.startedBy !== null) {
+    } else if (
+      !detach &&
+      callerInfo &&
+      (callerInfo.startedBy !== null || callerInfo.parentId !== null)
+    ) {
+      const isUserChild = callerInfo.origin === undefined || callerInfo.origin === 'user'
       throw new SessionToolError(
         'not_allowed',
-        'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
+        isUserChild
+          ? 'A child or derived session cannot start nested sub-sessions (max depth is 1). During a direct user-prompt turn, pass detach: true to start an independent top-level session instead.'
+          : 'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
       )
     }
 
-    // Check optional working concurrency and unarchived child limits.
+    // Check optional working concurrency and unarchived child limits (detached top-level sessions
+    // are not owned child sessions of the caller and bypass per-parent child limits).
     // Idle owned children named in `replaces` will be archived right after the replacement starts,
     // so exclude them from the pre-flight unarchived count only when they are actually eligible.
     const replaceableLocalIds = new Set<string>()
-    if (replaces && replaces.length > 0) {
+    if (!detach && replaces && replaces.length > 0) {
       for (const targetId of replaces) {
         const check = await this.checkOwnedIdleChildLocal(caller, ownerId, targetId)
         if (check.ok) replaceableLocalIds.add(check.session.id)
       }
     }
-    const startSlot = await this.reserveStartSlot(ownerId, replaceableLocalIds)
+    const startSlot = detach ? null : await this.reserveStartSlot(ownerId, replaceableLocalIds)
 
     if (remoteHost && remoteHost.hostId) {
       try {
@@ -4597,12 +5021,16 @@ export class SessionTools {
           roleRef: named,
           worktree: effectiveWorktree,
           ...(repositories ? { repositories } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
           ...(replaces ? { replaces } : {}),
+          ...(detach ? { detach: true } : {}),
           report: reported,
-          onStarted: () => this.releaseChildSlot(startSlot),
+          onStarted: () => {
+            if (startSlot) this.releaseChildSlot(startSlot)
+          },
         })
       } finally {
-        this.releaseChildSlot(startSlot)
+        if (startSlot) this.releaseChildSlot(startSlot)
       }
     }
 
@@ -4743,6 +5171,8 @@ export class SessionTools {
           ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
           ...(effectiveWorktree ? { worktree: true } : {}),
           ...(repositories ? { repositories } : {}),
+          ...(baseBranch !== undefined ? { baseBranch } : {}),
+          ...(detach ? { detach: true } : {}),
           ...(caller.external ? { externalTitle: caller.external.label } : {}),
           options,
           report: reported,
@@ -4759,7 +5189,7 @@ export class SessionTools {
         throw error
       }
     } finally {
-      this.releaseChildSlot(startSlot)
+      if (startSlot) this.releaseChildSlot(startSlot)
     }
     const session = this.deps.info(started)
     if (!session) throw notFound(started)
@@ -4772,7 +5202,7 @@ export class SessionTools {
     const held = this.deps.held(started)
     const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
     return result(
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
+      `Started ${detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
         (role && left.length > 0
           ? ` The role ${role.title} suggested ${listed(left)}, which is not available here, ` +
@@ -4782,12 +5212,15 @@ export class SessionTools {
         (held
           ? ' Kettu could not set every value it starts with, so its first message waits for ' +
             'the user in that session, and no report comes until they send it.'
-          : external
-            ? ' Use get_session or read_session_history to check progress and read the reply.'
-            : '') +
+          : detach
+            ? ' It runs as an independent top-level session with no parent or report link.'
+            : external
+              ? ' Use get_session or read_session_history to check progress and read the reply.'
+              : '') +
         replaced.textNote,
       {
         ...infoOf(session, ownerId, undefined, current, choices),
+        ...(detach ? { detached: true } : {}),
         ...(lowered ? { mode_lowered: true } : {}),
         ...(held ? { held: true } : {}),
         ...(role ? { role: role.title } : {}),
@@ -4875,6 +5308,7 @@ export class SessionTools {
       worktree: boolean
       explicitWorktreeFalse: boolean
       repositories?: string[]
+      baseBranch?: string
       visibility?: BotWorkVisibility
       fromFolderWork?: true
       retryOf?: string
@@ -4907,6 +5341,9 @@ export class SessionTools {
       }
       if (params.repositories && params.repositories.length > 0) {
         throw new SessionToolError('invalid', 'repositories requires a git project path or name.')
+      }
+      if (params.baseBranch !== undefined) {
+        throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
       }
       dispatchWorkspace = true
     } else if (this.deps.botTargets) {
@@ -5096,6 +5533,7 @@ export class SessionTools {
       ...(resolvedRoleRef ? { role: resolvedRoleRef } : {}),
       worktree: dispatchWorkspace ? false : params.worktree,
       ...(params.repositories ? { repositories: params.repositories } : {}),
+      ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
@@ -5103,7 +5541,10 @@ export class SessionTools {
       ...(params.after ? { after: params.after } : {}),
     })
     if (outcome.status === 'failed') {
-      throw new SessionToolError('not_allowed', outcome.error ?? 'Failed to dispatch Bot session.')
+      throw new SessionToolError(
+        outcome.errorCode ?? 'not_allowed',
+        outcome.error ?? 'Failed to dispatch Bot session.',
+      )
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())
@@ -5180,7 +5621,9 @@ export class SessionTools {
       roleRef?: string
       worktree: boolean
       repositories?: string[]
+      baseBranch?: string
       replaces?: string[]
+      detach?: boolean
       report: boolean
       onStarted?: () => void
     },
@@ -5308,15 +5751,17 @@ export class SessionTools {
         resolvedMode = { id: effective, name: modeLabel(targetHarness, effective).name }
         remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, effective) ?? 1)
       }
-    } else if (rankedTarget && starter !== null) {
+    } else if (rankedTarget && (starter !== null || params.detach)) {
       const inherited = inheritedMode(targetHarness, remoteCeiling, {
         allowFullAccess: allowRemoteFull,
       })
-      options.mode = inherited
-      resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+      if (starter !== null) {
+        options.mode = inherited
+        resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+      }
       remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, inherited) ?? 1)
     } else if (!rankedTarget) {
-      if (starter !== null || harnessOf(chosenAgent.id) === 'pi') {
+      if (starter !== null || harnessOf(chosenAgent.id) === 'pi' || params.detach) {
         remotePermissionMode = workflowPermissionForRank(unrankedCap)
       }
     }
@@ -5343,6 +5788,8 @@ export class SessionTools {
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
         ...(params.repositories ? { repositories: params.repositories } : {}),
+        ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
+        ...(params.detach ? { detach: true } : {}),
         report: params.report,
       })
       this.noteStartSuccess(remoteFailureKey)
@@ -5353,7 +5800,7 @@ export class SessionTools {
       mapHostError(error, { host: remoteHost })
     }
 
-    const session = summaryToToolSession(created, true, ownerId)
+    const session = summaryToToolSession(created, !params.detach, ownerId)
     const effectiveProjectName =
       resolvedProject.path === null || created.scratch
         ? null
@@ -5372,17 +5819,20 @@ export class SessionTools {
       remoteHost,
     )
     const text =
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
+      `Started ${params.detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}${worktreeText(session)}. ` +
-      (external
-        ? 'Use get_session or read_session_history to check progress and read the reply.'
-        : 'Kettu will report back when its turn ends; do not poll in a loop.') +
+      (params.detach
+        ? 'It runs as an independent top-level session with no parent or report link.'
+        : external
+          ? 'Use get_session or read_session_history to check progress and read the reply.'
+          : 'Kettu will report back when its turn ends; do not poll in a loop.') +
       replaced.textNote
     return result(text, {
       ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
         hostName: remoteHost.name,
       }),
+      ...(params.detach ? { detached: true } : {}),
       ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
       ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
     })
@@ -6115,15 +6565,36 @@ export class SessionTools {
 }
 
 /**
+ * Formats the allowlisted failure-reason and explicit-source retry-after suffix appended to a
+ * failed sub-session report (`stopReason === null`). Returns an empty string when the failure is
+ * absent or not in the strict allowlist, ensuring raw error prose never crosses to parent prompts.
+ */
+export function formatReportFailureSuffix(
+  failure?: SessionEndedFailure | null,
+  options?: { timeZone?: string; now?: number },
+): string {
+  const sanitized = sanitizeSessionEndedFailure(failure, options?.now)
+  if (!sanitized) return ''
+  const retryText =
+    sanitized.retryAt !== undefined ? formatRetryAtIso(sanitized.retryAt, options?.timeZone) : null
+  return retryText !== null
+    ? ` (reason: ${sanitized.reason}; retry after ${retryText})`
+    : ` (reason: ${sanitized.reason})`
+}
+
+/**
  * What a session is told when a turn it asked a started session for ends. It goes in as a user
  * message, so it holds nothing another agent wrote, not even the title it may give its session:
- * the reply is read through get_session.
+ * the reply is read through get_session. When a turn fails with a reliably classified allowlisted
+ * reason, only that enum category and an explicit-source RFC 3339 retry-after timestamp are added.
  */
 export function reportText(
   agent: string,
   sessionId: string,
   stopReason: StopReason | null,
   round?: number,
+  failure?: SessionEndedFailure | null,
+  options?: { timeZone?: string; now?: number },
 ): string {
   const turnLabel =
     typeof round === 'number' && Number.isSafeInteger(round) && round >= 1
@@ -6141,11 +6612,54 @@ export function reportText(
       : stopReason === 'refusal'
         ? 'ended in a refusal'
         : stopReason === null
-          ? 'failed'
+          ? `failed${formatReportFailureSuffix(failure, options)}`
           : 'ended at a limit'
   return (
     `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
     'Read its reply with get_session.'
+  )
+}
+
+/**
+ * Formats a cross-host sub-session completion or failure report using the same allowlisted failure
+ * summary rules as local `reportText`.
+ */
+export function crossHostReportText(
+  params: {
+    targetAgentName: string
+    targetSessionId: string
+    targetHostId: string
+    targetHostName: string
+    stopReason: StopReason | null
+    round?: number
+    failure?: SessionEndedFailure | null
+  },
+  options?: { timeZone?: string; now?: number },
+): string {
+  const turnLabel =
+    typeof params.round === 'number' && Number.isSafeInteger(params.round) && params.round >= 1
+      ? `the turn (round ${params.round})`
+      : 'the turn'
+  if (params.stopReason === 'cancelled') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+      `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
+      'Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ' +
+      `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
+    )
+  }
+  const how =
+    params.stopReason === 'end_turn'
+      ? 'has ended'
+      : params.stopReason === 'refusal'
+        ? 'ended in a refusal'
+        : params.stopReason === null
+          ? `failed${formatReportFailureSuffix(params.failure, options)}`
+          : 'ended at a limit'
+  return (
+    `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+    `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}. ` +
+    `Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
   )
 }
 

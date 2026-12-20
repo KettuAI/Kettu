@@ -183,7 +183,13 @@ export async function installServer(
   server: CatalogServer,
   agents: AgentChoice,
   values: Record<string, string>,
-  options?: { changeAgents?: () => void; silentToast?: boolean; silentError?: boolean },
+  options?: {
+    changeAgents?: () => void
+    silentToast?: boolean
+    silentError?: boolean
+    /** Says why the install failed, whether or not a toast does. */
+    onError?: (message: string) => void
+  },
 ): Promise<boolean> {
   const busy = busyKey('mcp', server.id)
   const market = scope.useMarketplaceStore
@@ -204,6 +210,7 @@ export async function installServer(
     try {
       await editServers(scope, { put: [entry] })
     } catch (e) {
+      options?.onError?.(errorMessage(e))
       if (!options?.silentError) {
         warnRetry(
           t('toast.installFailed', { name: server.title, error: errorMessage(e) }),
@@ -310,6 +317,8 @@ export async function installSkill(
     changeAgents?: (installedId: string) => void
     silentToast?: boolean
     silentError?: boolean
+    /** Says why the install failed, whether or not a toast does. */
+    onError?: (message: string) => void
   },
 ): Promise<boolean> {
   const busy = busyKey('skill', busyId)
@@ -339,6 +348,7 @@ export async function installSkill(
     }
     return true
   } catch (e) {
+    options?.onError?.(errorMessage(e))
     if (!options?.silentError) {
       warnRetry(
         t('toast.skillFailed', { error: errorMessage(e) }),
@@ -368,8 +378,85 @@ async function changeSkill(
   }
 }
 
-export function setSkillOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
-  return changeSkill(scope, id, (skill) => ({ ...skill, on }))
+export async function setSkillOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
+  const ok = await changeSkill(scope, id, (skill) => ({ ...skill, on }))
+  if (ok) void scope.useMarketplaceStore.getState().loadSkillUsage()
+  return ok
+}
+
+/** Turns a batch of installed skills on or off in a single settings update. */
+export async function setSkillsOnBatch(
+  scope: HostScope,
+  ids: readonly string[],
+  on: boolean,
+): Promise<boolean> {
+  if (ids.length === 0) return true
+  const idSet = new Set(ids)
+  const changed = keptSkills(scope)
+    .filter((skill) => idSet.has(skill.id) && skill.on !== on)
+    .map((skill) => ({ ...skill, on }))
+  if (changed.length === 0) return true
+  try {
+    await editSkills(scope, { put: changed })
+    void scope.useMarketplaceStore.getState().loadSkillUsage()
+    toast(
+      on
+        ? t('installedView.skillsTab.turnedAllOn', { count: changed.length })
+        : t('installedView.skillsTab.turnedAllOff', { count: changed.length }),
+      undefined,
+      { tone: 'success' },
+    )
+    return true
+  } catch (e) {
+    warn(
+      t('toast.changeFailed', {
+        name: t('installedView.tabs.skills'),
+        error: errorMessage(e),
+      }),
+    )
+    return false
+  }
+}
+
+/** Rolls back a recently updated skill to its previous version on disk. */
+export async function rollBackSkill(
+  scope: HostScope,
+  id: string,
+  title?: string,
+): Promise<boolean> {
+  const busy = busyKey('skill', id)
+  const market = scope.useMarketplaceStore
+  if (market.getState().busy.includes(busy)) return false
+  setBusy(market, busy, true)
+  try {
+    const restored = await scope.request('market.rollBackSkill', { id })
+    void market.getState().loadSkillUsage()
+    void market.getState().checkSkillUpdates([id])
+    const restoredVer = restored.version?.slice(0, 7) ?? ''
+    toast(
+      restoredVer
+        ? t('updatesPage.rolledBack', {
+            name: title ?? displayTitle(restored.name),
+            version: restoredVer,
+          })
+        : t('updatesPage.rolledBackSimple', {
+            name: title ?? displayTitle(restored.name),
+          }),
+      undefined,
+      { tone: 'success' },
+    )
+    return true
+  } catch (e) {
+    warn(
+      t('toast.changeFailed', {
+        name: title ?? id,
+        error: errorMessage(e),
+      }),
+    )
+    return false
+  } finally {
+    setBusy(market, busy, false)
+  }
 }
 
 export function setSkillAgents(
@@ -573,6 +660,7 @@ export async function updateManagedSkill(
     }
     await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
     clearSkillUpdate(market, kept.id)
+    void market.getState().loadSkillUsage()
     if (!options?.silentSuccess) {
       toast(
         t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
@@ -660,16 +748,18 @@ export function opensBrowserOnHost(scope: Pick<HostScope, 'hostId'>, spec?: McpS
  * since connecting is installing; a kept one only signs in again. The browser page opens at once
  * (locally for this desktop, or on the target host when connecting remotely); the device code
  * shows in the popover. A Connect that fails, is cancelled or takes longer than five minutes takes
- * a server it added out again.
+ * a server it added out again. A caller that signs in on several computers says its own toast.
+ * Answers whether the server ended connected.
  */
 export async function connectServer(
   scope: HostScope,
   server: CatalogServer | MarketServer,
   agents: AgentChoice,
-): Promise<void> {
+  options: { silentToast?: boolean } = {},
+): Promise<boolean> {
   const serverId = server.id
   const current = flowOf(scope, serverId)
-  if (current && current.phase !== 'failed') return
+  if (current && current.phase !== 'failed') return false
   const openOnHost = opensBrowserOnHost(scope, server.spec)
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
@@ -709,10 +799,13 @@ export async function connectServer(
         start: null,
         error: errorMessage(e),
       })
-      return
+      return false
     }
     // Cancelled while it was saved: the cancel found nothing to take out yet.
-    if (!flowOf(scope, serverId)) return dropFresh(scope, serverId, server.title)
+    if (!flowOf(scope, serverId)) {
+      await dropFresh(scope, serverId, server.title)
+      return false
+    }
   }
 
   let start
@@ -722,38 +815,47 @@ export async function connectServer(
       openOnHost ? { serverId, openOnHost: true } : { serverId },
     )
   } catch (e) {
-    return failConnect(scope, serverId, server.title, errorMessage(e))
+    await failConnect(scope, serverId, server.title, errorMessage(e))
+    return false
   }
   const flow = flowOf(scope, serverId)
   // Cancelled while the host was asked: the sign-in it began is let go at once.
-  if (!flow || flow.phase !== 'starting') return cancelLogin(scope, start.loginId)
+  if (!flow || flow.phase !== 'starting') {
+    cancelLogin(scope, start.loginId)
+    return false
+  }
   setConnectFlow(scope.useMarketplaceStore, serverId, { ...flow, phase: 'waiting', start })
   // 仅本机桌面直连由当前窗口打开授权页；远端主机由宿主机直接打开或降级为复制链接。
   if (start.kind === 'browser' && !openOnHost) openPage(start.url)
 
   const end = await waitForLogin(start.loginId, LOGIN_TIMEOUT_MS)
   // Cancelled, or another Connect began meanwhile.
-  if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return
+  if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
   if (!end) {
     cancelLogin(scope, start.loginId)
-    return failConnect(scope, serverId, server.title, t('connect.timedOut'))
+    await failConnect(scope, serverId, server.title, t('connect.timedOut'))
+    return false
   }
   if (end.connection.state !== 'connected') {
     const why = end.error ?? connectionProblem(end.connection) ?? t('connect.notConnected')
-    return failConnect(scope, serverId, server.title, why)
+    await failConnect(scope, serverId, server.title, why)
+    return false
   }
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
-  toast(
-    scope.hostId !== null
-      ? t('multiHost.toast.connectedOn', {
-          name: server.title,
-          host: resolveHostLabel(scope.hostId),
-        })
-      : t('toast.connected', { name: server.title }),
-    undefined,
-    { tone: 'success' },
-  )
+  if (!options.silentToast) {
+    toast(
+      scope.hostId !== null
+        ? t('multiHost.toast.connectedOn', {
+            name: server.title,
+            host: resolveHostLabel(scope.hostId),
+          })
+        : t('toast.connected', { name: server.title }),
+      undefined,
+      { tone: 'success' },
+    )
+  }
   void scope.request('market.checkMcp', { serverId }).catch(() => {})
+  return true
 }
 
 /**
@@ -818,11 +920,7 @@ export function dismissConnect(scope: HostScope, serverId: string): void {
 export async function disconnectServer(scope: HostScope, server: MarketServer): Promise<void> {
   try {
     await scope.request('market.disconnect', { serverId: server.id })
-    scope.useMarketplaceStore.setState((s) =>
-      s.connections
-        ? { connections: { ...s.connections, [server.id]: { state: 'disconnected' } } }
-        : s,
-    )
+    scope.useMarketplaceStore.getState().putConnection(server.id, { state: 'disconnected' })
     toast(t('toast.disconnected', { name: server.title }), undefined, { tone: 'success' })
   } catch (e) {
     warn(t('toast.disconnectFailed', { name: server.title, error: errorMessage(e) }))
@@ -860,6 +958,7 @@ export async function updateCommunitySkill(
     await editSkills(scope, { put: [{ ...skill, agents: current.agents, on: current.on }] })
     clearSkillUpdate(market, kept.id)
     communityChanged(scope)
+    void market.getState().loadSkillUsage()
     if (!options?.silentSuccess) {
       toast(t('toast.updated', { name: skill.name, version: skill.version ?? '' }), undefined, {
         tone: 'success',

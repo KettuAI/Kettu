@@ -3,6 +3,7 @@ import {
   ProtocolBridgeSupervisor,
   ProtocolConversionError,
   type BridgeHelperProcess,
+  type BridgeOriginChange,
   type HostToBridgeMessage,
 } from './index'
 
@@ -349,5 +350,281 @@ describe('ProtocolBridgeSupervisor', () => {
     })
     expect(spawnedWith).toEqual(['/data/native-plugins/sh.kettu.protocol-bridge/0.1.0/bridge'])
     lease.release()
+  })
+
+  it('keeps retrying the previous bound port across transient pre-ready restart failures while active leases exist (#7505)', async () => {
+    const requestedPorts: number[] = []
+    const originChanges: BridgeOriginChange[] = []
+    const leaseOriginChanges: { next: string; prev: string }[] = []
+    const listeningByOrigin = new Map<string, Set<string>>()
+    let spawnCount = 0
+    let firstProc!: FakeBridgeProcess
+    const initialBoundPort = 42690
+
+    const sup = new ProtocolBridgeSupervisor({
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      restartDelaysMs: [15, 30],
+      spawnHelper: async (port) => {
+        requestedPorts.push(port)
+        spawnCount++
+        const attempt = spawnCount
+        const proc = new FakeBridgeProcess()
+
+        // First restart after crash exits before `ready` without any port-binding error.
+        if (attempt === 2) {
+          queueMicrotask(() => {
+            proc.emitStderr('transient bootstrap failure')
+            proc.emitExit(1, null)
+          })
+          return proc
+        }
+
+        const boundPort = port || initialBoundPort + attempt - 1
+        const origin = `http://127.0.0.1:${boundPort}`
+        const activeTokens = new Set<string>()
+        const origWrite = proc.write.bind(proc)
+        proc.write = (line: string) => {
+          origWrite(line)
+          const parsed = JSON.parse(line.trim()) as HostToBridgeMessage
+          if (parsed.type === 'lease_set') activeTokens.add(parsed.token)
+          else if (parsed.type === 'lease_delete') activeTokens.delete(parsed.token)
+        }
+        listeningByOrigin.set(origin, activeTokens)
+        proc.onExit(() => {
+          if (listeningByOrigin.get(origin) === activeTokens) {
+            listeningByOrigin.delete(origin)
+          }
+        })
+
+        if (attempt === 1) firstProc = proc
+        queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: boundPort }))
+        return proc
+      },
+    })
+    supervisors.push(sup)
+    sup.onOriginChange((change) => originChanges.push(change))
+
+    const lease = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-repro-7505',
+      headers: {},
+    })
+    lease.onOriginChange((next, prev) => leaseOriginChanges.push({ next, prev }))
+
+    const originalOrigin = lease.origin
+    expect(originalOrigin).toBe(`http://127.0.0.1:${initialBoundPort}`)
+    expect(listeningByOrigin.get(originalOrigin)?.size).toBe(1)
+
+    // Crash the running bridge while the original port remains free.
+    firstProc.emitExit(1, null)
+    expect(sup.isRunning()).toBe(false)
+    expect(listeningByOrigin.has(originalOrigin)).toBe(false)
+
+    // Restart #1 fails transiently before ready; restart #2 must still request initialBoundPort.
+    await vi.waitFor(() => expect(spawnCount).toBe(3))
+    await vi.waitFor(() => expect(sup.isRunning()).toBe(true))
+
+    expect(requestedPorts).toEqual([0, initialBoundPort, initialBoundPort])
+    expect(sup.activeLeaseCount()).toBe(1)
+    expect(sup.currentOrigin()).toBe(originalOrigin)
+    expect(lease.origin).toBe(originalOrigin)
+    expect(originChanges).toEqual([])
+    expect(leaseOriginChanges).toEqual([])
+    expect(listeningByOrigin.get(originalOrigin)?.size).toBe(1)
+    expect(listeningByOrigin.get(originalOrigin)?.has(lease.token)).toBe(true)
+
+    lease.release()
+  })
+
+  it('falls back cleanly to port 0 on EADDRINUSE, replays leases, and notifies origin change without looping', async () => {
+    const procs: FakeBridgeProcess[] = []
+    const requestedPorts: number[] = []
+    const supervisorEvents: BridgeOriginChange[] = []
+    const leaseEvents: { next: string; prev: string }[] = []
+
+    const sup = new ProtocolBridgeSupervisor({
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      restartDelaysMs: [15, 30],
+      spawnHelper: async (port) => {
+        requestedPorts.push(port)
+        const proc = new FakeBridgeProcess()
+        procs.push(proc)
+        if (procs.length === 1) {
+          queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: 42100 }))
+        } else if (procs.length === 2) {
+          queueMicrotask(() => {
+            proc.emitStdout({ type: 'port_in_use', port, error: 'EADDRINUSE' })
+            proc.emitExit(3, null)
+          })
+        } else {
+          queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: 42101 }))
+        }
+        return proc
+      },
+    })
+    supervisors.push(sup)
+    sup.onOriginChange((change) => supervisorEvents.push(change))
+
+    const lease = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-eaddrinuse',
+      headers: {},
+    })
+    lease.onOriginChange((next, prev) => leaseEvents.push({ next, prev }))
+    expect(lease.origin).toBe('http://127.0.0.1:42100')
+
+    procs[0]!.emitExit(1, null)
+
+    await vi.waitFor(() => expect(procs).toHaveLength(3))
+    await vi.waitFor(() => expect(sup.isRunning()).toBe(true))
+
+    expect(requestedPorts).toEqual([0, 42100, 0])
+    expect(sup.currentOrigin()).toBe('http://127.0.0.1:42101')
+    expect(lease.origin).toBe('http://127.0.0.1:42101')
+    expect(leaseEvents).toEqual([
+      { prev: 'http://127.0.0.1:42100', next: 'http://127.0.0.1:42101' },
+    ])
+    expect(supervisorEvents).toEqual([
+      {
+        previousOrigin: 'http://127.0.0.1:42100',
+        origin: 'http://127.0.0.1:42101',
+        affectedTokens: [lease.token],
+      },
+    ])
+    expect(procs[2]!.written.some((m) => m.type === 'lease_set' && m.token === lease.token)).toBe(
+      true,
+    )
+
+    lease.release()
+  })
+
+  it('falls back to port 0 on EACCES bind failures and does not retry the blocked port on subsequent attempts', async () => {
+    const procs: FakeBridgeProcess[] = []
+    const requestedPorts: number[] = []
+    const leaseEvents: { next: string; prev: string }[] = []
+
+    const sup = new ProtocolBridgeSupervisor({
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      restartDelaysMs: [15, 30],
+      spawnHelper: async (port) => {
+        requestedPorts.push(port)
+        const proc = new FakeBridgeProcess()
+        procs.push(proc)
+        if (procs.length === 1) {
+          queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: 42200 }))
+        } else if (procs.length === 2) {
+          queueMicrotask(() => {
+            proc.emitStdout({
+              type: 'error',
+              message: `listen 127.0.0.1:${port}: bind: permission denied`,
+            })
+            proc.emitExit(1, null)
+          })
+        } else if (procs.length === 3) {
+          // Transient crash on the port-0 fallback; next start attempt must stay on port 0.
+          queueMicrotask(() => proc.emitExit(1, null))
+        } else {
+          queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: 42201 }))
+        }
+        return proc
+      },
+    })
+    supervisors.push(sup)
+
+    const lease = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-eacces',
+      headers: {},
+    })
+    lease.onOriginChange((next, prev) => leaseEvents.push({ next, prev }))
+
+    procs[0]!.emitExit(1, null)
+
+    await vi.waitFor(() => expect(procs).toHaveLength(4))
+    await vi.waitFor(() => expect(sup.isRunning()).toBe(true))
+
+    expect(requestedPorts).toEqual([0, 42200, 0, 0])
+    expect(lease.origin).toBe('http://127.0.0.1:42201')
+    expect(leaseEvents).toEqual([
+      { prev: 'http://127.0.0.1:42200', next: 'http://127.0.0.1:42201' },
+    ])
+
+    lease.release()
+  })
+
+  it('starts cleanly on port 0 when no active leases require the previous origin', async () => {
+    const procs: FakeBridgeProcess[] = []
+    const requestedPorts: number[] = []
+    const originChanges: BridgeOriginChange[] = []
+
+    const sup = new ProtocolBridgeSupervisor({
+      resolveHelper: async () => '/fake/kettu-protocol-bridge',
+      idleExitMs: 20,
+      restartDelaysMs: [40],
+      spawnHelper: async (port) => {
+        requestedPorts.push(port)
+        const proc = new FakeBridgeProcess()
+        procs.push(proc)
+        const boundPort = procs.length === 1 ? 42300 : procs.length === 2 ? 42301 : 42302
+        queueMicrotask(() => proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: boundPort }))
+        return proc
+      },
+    })
+    supervisors.push(sup)
+    sup.onOriginChange((change) => originChanges.push(change))
+
+    // 1) Lease released -> idle exit -> next lease starts on port 0 without pinning 42300.
+    const lease1 = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-1',
+      headers: {},
+    })
+    expect(lease1.origin).toBe('http://127.0.0.1:42300')
+    lease1.release()
+    await vi.waitFor(() => expect(sup.isRunning()).toBe(false))
+
+    const lease2 = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-2',
+      headers: {},
+    })
+    expect(requestedPorts).toEqual([0, 0])
+    expect(lease2.origin).toBe('http://127.0.0.1:42301')
+    expect(originChanges).toEqual([])
+
+    // 2) Crash while lease2 is active, then lease2 is released before restart timer fires:
+    // supervisor cancels the pending restart and a later lease starts cleanly on port 0.
+    procs[1]!.emitExit(1, null)
+    lease2.release()
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    expect(procs).toHaveLength(2)
+
+    const lease3 = await sup.acquireLease({
+      upstreamUrl: 'https://api.deepseek.com/v1',
+      agentProtocol: 'responses',
+      upstreamProtocol: 'chat',
+      authKind: 'bearer',
+      apiKey: 'sk-3',
+      headers: {},
+    })
+    expect(requestedPorts).toEqual([0, 0, 0])
+    expect(lease3.origin).toBe('http://127.0.0.1:42302')
+    expect(originChanges).toEqual([])
+    lease3.release()
   })
 })

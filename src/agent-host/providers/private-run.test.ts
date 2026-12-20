@@ -235,6 +235,123 @@ describe('removing a run a harness filled with read-only files', () => {
   })
 })
 
+describe('cleanup retries and secret scrubbing on transient lock errors', () => {
+  it('retries with backoff on transient EBUSY, EPERM, and ENOTEMPTY before deleting a run holding API keys', async () => {
+    const root = await tempRoot()
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-private-run-retry-'))
+    roots.push(parent)
+    const user = path.join(parent, '.harness')
+    await mkdir(path.join(user, 'sessions'), { recursive: true })
+    await writeFile(path.join(user, 'sessions', 'one.jsonl'), 'turn')
+
+    const sleeps: number[] = []
+    const codes = ['EBUSY', 'EPERM', 'ENOTEMPTY'] as const
+    let attempts = 0
+    const run = await createPrivateRun(root, {
+      files: { 'providers.json': '{"apiKey":"sk-plaintext-secret"}' },
+      mirrors: [{ source: user, at: 'home', overlay: { 'settings.json': '{}' } }],
+      env: {},
+      args: [],
+      cleanup: {
+        retryDelaysMs: [10, 20, 40],
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+        removeDir: async (folder) => {
+          const code = codes[attempts++]
+          if (code) throw Object.assign(new Error(`${code}: locked`), { code })
+          await rm(folder, { recursive: true, force: true })
+        },
+      },
+    })
+
+    await run.remove()
+
+    expect(attempts).toBe(4)
+    expect(sleeps).toEqual([10, 20, 40])
+    expect(await readdir(root)).toHaveLength(0)
+    expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+  })
+
+  it('scrubs unlocked plaintext API-key files and mirror overlays even when persistent EBUSY blocks folder removal, and allows a later retry', async () => {
+    const root = await tempRoot()
+    const parent = await mkdtemp(path.join(os.tmpdir(), 'kettu-private-run-scrub-'))
+    roots.push(parent)
+    const user = path.join(parent, '.harness')
+    await mkdir(path.join(user, 'sessions'), { recursive: true })
+    await writeFile(path.join(user, 'sessions', 'one.jsonl'), 'turn')
+
+    const sleeps: number[] = []
+    let locked = true
+    let attempts = 0
+    const run = await createPrivateRun(root, {
+      files: { 'providers.json': '{"apiKey":"sk-plaintext-secret"}' },
+      mirrors: [
+        { source: user, at: 'home', overlay: { 'settings.json': '{"token":"sk-overlay-secret"}' } },
+      ],
+      env: {},
+      args: [],
+      cleanup: {
+        retryDelaysMs: [5, 10],
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+        removeDir: async (folder) => {
+          attempts++
+          if (locked)
+            throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+          await rm(folder, { recursive: true, force: true })
+        },
+      },
+    })
+
+    await expect(run.remove()).rejects.toMatchObject({ code: 'EBUSY' })
+    expect(attempts).toBe(3)
+    expect(sleeps).toEqual([5, 10])
+    // Secret-bearing files are scrubbed even when an unrelated handle keeps the run dir locked.
+    await expect(lstat(path.join(run.dir, 'providers.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    await expect(lstat(path.join(run.dir, 'home', 'settings.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
+
+    // Once the lock clears, a subsequent remove() call retries and finishes removing the folder.
+    locked = false
+    await run.remove()
+    expect(await readdir(root)).toHaveLength(0)
+  })
+
+  it('does not retry non-retryable errors but still scrubs private secret files', async () => {
+    const root = await tempRoot()
+    const sleeps: number[] = []
+    let attempts = 0
+    const run = await createPrivateRun(root, {
+      files: { 'providers.json': '{"apiKey":"sk-plaintext-secret"}' },
+      env: {},
+      args: [],
+      cleanup: {
+        retryDelaysMs: [10, 20],
+        sleep: async (ms) => {
+          sleeps.push(ms)
+        },
+        removeDir: async () => {
+          attempts++
+          throw Object.assign(new Error('EINVAL: invalid argument'), { code: 'EINVAL' })
+        },
+      },
+    })
+
+    await expect(run.remove()).rejects.toMatchObject({ code: 'EINVAL' })
+    expect(attempts).toBe(1)
+    expect(sleeps).toEqual([])
+    await expect(lstat(path.join(run.dir, 'providers.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+  })
+})
+
 describe('sweepPrivateRuns', () => {
   it('removes every run a host before it left behind', async () => {
     const root = await tempRoot()
@@ -273,4 +390,32 @@ describe('sweepPrivateRuns', () => {
       expect(await readFile(path.join(user, 'sessions', 'one.jsonl'), 'utf8')).toBe('turn')
     },
   )
+
+  it('retries transient EBUSY and EPERM errors with backoff', async () => {
+    const root = await tempRoot()
+    await createPrivateRun(root, {
+      files: { 'providers.json': '{"apiKey":"sk-leftover"}' },
+      env: {},
+      args: [],
+    })
+    const sleeps: number[] = []
+    const codes = ['EBUSY', 'EPERM'] as const
+    let attempts = 0
+
+    await sweepPrivateRuns(root, {
+      retryDelaysMs: [5, 10],
+      sleep: async (ms) => {
+        sleeps.push(ms)
+      },
+      removeDir: async (folder) => {
+        const code = codes[attempts++]
+        if (code) throw Object.assign(new Error(`${code}: busy`), { code })
+        await rm(folder, { recursive: true, force: true })
+      },
+    })
+
+    expect(attempts).toBe(3)
+    expect(sleeps).toEqual([5, 10])
+    await expect(readdir(root)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 })

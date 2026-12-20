@@ -18,6 +18,8 @@ import {
 export const SUGGEST_TOOL = 'suggest_next_message'
 /** Environment variable overriding Antigravity's next-message suggestion route (`marker` | `tool` | `off`). */
 export const AGY_SUGGEST_ENV = 'KETTU_AGY_SUGGEST'
+/** Environment variable overriding Codex's next-message suggestion route (`marker` | `fork` | `off`). */
+export const CODEX_SUGGEST_ENV = 'KETTU_CODEX_SUGGEST'
 /** A suggestion's characters at most: the composer shows one line of it. */
 export const SUGGESTION_CHARS = 300
 /** How long a fork may take to suggest before it is given up. */
@@ -26,10 +28,13 @@ export const SUGGEST_TIMEOUT_MS = 60_000
 /** Antigravity's configurable next-message suggestion mode. */
 export type AgySuggestMode = 'marker' | 'tool' | 'off'
 
+/** Codex's configurable next-message suggestion mode. */
+export type CodexSuggestMode = 'marker' | 'fork' | 'off'
+
 /**
- * How an agent suggests: Claude Code's own prompt suggestions, Codex's ephemeral fork, a fork the
- * agent makes and Kettu removes, a hidden reply-tail HTML comment marker, or the MCP tool; null
- * when it gives none.
+ * How an agent suggests: Claude Code's own prompt suggestions, Codex's post-turn sample/fork route
+ * (`KETTU_CODEX_SUGGEST=fork`), a fork the agent makes and Kettu removes, a hidden reply-tail HTML
+ * comment marker, or the MCP tool; null when it gives none.
  */
 export type SuggestionRoute = 'claude' | 'codex' | 'fork' | 'tool' | 'marker'
 
@@ -39,6 +44,16 @@ export function agySuggestMode(
 ): AgySuggestMode {
   const value = raw?.trim().toLowerCase()
   if (value === 'tool') return 'tool'
+  if (value === 'off') return 'off'
+  return 'marker'
+}
+
+/** Resolves Codex's suggestion mode from `KETTU_CODEX_SUGGEST` (`marker` by default). */
+export function codexSuggestMode(
+  raw: string | undefined = process.env[CODEX_SUGGEST_ENV],
+): CodexSuggestMode {
+  const value = raw?.trim().toLowerCase()
+  if (value === 'fork' || value === 'sample' || value === 'codex') return 'fork'
   if (value === 'off') return 'off'
   return 'marker'
 }
@@ -53,10 +68,15 @@ export function suggestionRoute(
   capabilities: { forkSession: boolean } | null,
   allowsKettuTools: boolean,
   agyMode: AgySuggestMode = agySuggestMode(),
+  codexMode: CodexSuggestMode = codexSuggestMode(),
 ): SuggestionRoute | null {
   const harness = harnessOf(agentId)
   if (harness === 'claude-code') return 'claude'
-  if (harness === 'codex') return 'codex'
+  if (harness === 'codex') {
+    if (codexMode === 'off') return null
+    if (codexMode === 'fork') return 'codex'
+    return 'marker'
+  }
   if (harness === 'antigravity') {
     if (agyMode === 'off') return null
     if (agyMode === 'tool') return allowsKettuTools ? 'tool' : null
@@ -68,7 +88,10 @@ export function suggestionRoute(
 
 /** Whether the session is in plan mode, where no suggestion is given, as Claude Code gives none. */
 export function planModeOn(config: readonly ConfigOption[]): boolean {
-  return config.some((option) => option.category === 'mode' && option.value === 'plan')
+  return config.some(
+    (option) =>
+      (option.category === 'mode' || option.id === 'collaboration_mode') && option.value === 'plan',
+  )
 }
 
 /** What a fork of the session is asked, as a side question. */

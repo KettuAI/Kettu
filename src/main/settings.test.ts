@@ -50,6 +50,7 @@ import {
   withAddedAgent,
   withAgentBinary,
   withAgentColor,
+  withFirstStart,
   withoutAgent,
   withOwnRelay,
   withRenamedAgent,
@@ -97,7 +98,7 @@ describe('the onboarding and the cloud switch on load', () => {
   it('starts the onboarding on a fresh install, with the cloud on until a choice', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().onboarding).toEqual({ done: false, step: 'welcome' })
-    expect(store.get().cloud).toEqual({ enabled: true })
+    expect(store.get().cloud).toEqual({ enabled: true, marketplaceCatalog: false })
   })
 
   it('skips the onboarding for a file from before it, keeping the cloud on', async () => {
@@ -122,7 +123,40 @@ describe('the onboarding and the cloud switch on load', () => {
     })
     const store = await SettingsStore.load(dir)
     expect(store.get().onboarding).toEqual({ done: false, step: 'agents' })
-    expect(store.get().cloud.enabled).toBe(false)
+    expect(store.get().cloud).toEqual({ enabled: false, marketplaceCatalog: false })
+  })
+
+  it('defaults cloud.marketplaceCatalog to false on fresh and upgraded installs and preserves it across cloud toggles', async () => {
+    // Fresh install defaults to cloud on, marketplaceCatalog off.
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().cloud).toEqual({ enabled: true, marketplaceCatalog: false })
+    expect(hostSettings(fresh.get(), 'en').marketplaceCatalog).toBe(true)
+
+    // Upgraded settings file with cloud.enabled=false and no marketplaceCatalog key defaults to false.
+    await save({ version: 1, initialSetup: { done: true }, cloud: { enabled: false } })
+    const upgraded = await SettingsStore.load(dir)
+    expect(upgraded.get().cloud).toEqual({ enabled: false, marketplaceCatalog: false })
+    expect(hostSettings(upgraded.get(), 'en').marketplaceCatalog).toBe(false)
+
+    // Turning on marketplaceCatalog in Local mode persists and flips hostSettings().marketplaceCatalog.
+    upgraded.update({ cloud: { marketplaceCatalog: true } })
+    expect(upgraded.get().cloud).toEqual({ enabled: false, marketplaceCatalog: true })
+    expect(hostSettings(upgraded.get(), 'en').marketplaceCatalog).toBe(true)
+
+    // Turning cloud back on keeps the stored marketplaceCatalog preference intact.
+    upgraded.update({ cloud: { enabled: true } })
+    expect(upgraded.get().cloud).toEqual({ enabled: true, marketplaceCatalog: true })
+    expect(hostSettings(upgraded.get(), 'en').marketplaceCatalog).toBe(true)
+    await upgraded.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().cloud).toEqual({ enabled: true, marketplaceCatalog: true })
+
+    // Invalid types are rejected in patches and fall back to false on disk.
+    expect(() => validateSettingsPatch({ cloud: { marketplaceCatalog: 'yes' } })).toThrow()
+    await save({ version: 1, cloud: { enabled: false, marketplaceCatalog: 1 } })
+    const bad = await SettingsStore.load(dir)
+    expect(bad.get().cloud).toEqual({ enabled: false, marketplaceCatalog: false })
   })
 
   it('falls back to the defaults for values it does not know', async () => {
@@ -2403,6 +2437,31 @@ describe('sidebar project sort preference', () => {
   })
 })
 
+describe('macOS app bundle icon sync opt-in', () => {
+  it('defaults to false, validates booleans, persists and stays client-only', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.macSyncAppBundleIcon).toBe(false)
+    await save({ version: 1, appearance: { macSyncAppBundleIcon: true } })
+    expect((await SettingsStore.load(dir)).get().appearance.macSyncAppBundleIcon).toBe(true)
+    for (const bad of ['yes', 1, null, {}]) {
+      await save({ version: 1, appearance: { macSyncAppBundleIcon: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.macSyncAppBundleIcon).toBe(false)
+    }
+
+    const patch = validateSettingsPatch({ appearance: { macSyncAppBundleIcon: true } })
+    expect(patch).toEqual({ appearance: { macSyncAppBundleIcon: true } })
+    const next = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(next.appearance.macSyncAppBundleIcon).toBe(true)
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    expect(
+      withHostSettings(next, hostSettingsPart(DEFAULT_SETTINGS)).appearance.macSyncAppBundleIcon,
+    ).toBe(true)
+
+    for (const bad of ['yes', 1, null, []]) {
+      expect(() => validateSettingsPatch({ appearance: { macSyncAppBundleIcon: bad } })).toThrow()
+    }
+  })
+})
+
 describe('window always on top', () => {
   it('defaults to false and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.alwaysOnTop).toBe(false)
@@ -2724,32 +2783,52 @@ describe('code block appearance defaults', () => {
 })
 
 describe('host cloud setting exposure to paired devices', () => {
-  it('includes cloud.enabled in hostSettingsPart as read-only and defaults missing older parts to on', () => {
+  it('includes cloud.enabled and marketplaceCatalog in hostSettingsPart as read-only and defaults missing older parts', () => {
     const cloudOff = structuredClone(DEFAULT_SETTINGS)
     cloudOff.cloud.enabled = false
+    cloudOff.cloud.marketplaceCatalog = true
     const cloudOn = structuredClone(DEFAULT_SETTINGS)
     cloudOn.cloud.enabled = true
+    cloudOn.cloud.marketplaceCatalog = false
 
     const offPart = hostSettingsPart(cloudOff)
     const onPart = hostSettingsPart(cloudOn)
-    expect(offPart.cloud).toEqual({ enabled: false })
-    expect(onPart.cloud).toEqual({ enabled: true })
+    expect(offPart.cloud).toEqual({ enabled: false, marketplaceCatalog: true })
+    expect(onPart.cloud).toEqual({ enabled: true, marketplaceCatalog: false })
 
-    // Remote host cloud.enabled overrides the viewer's local setting in either direction.
-    expect(withHostSettings(cloudOn, offPart).cloud).toEqual({ enabled: false })
-    expect(withHostSettings(cloudOff, onPart).cloud).toEqual({ enabled: true })
+    // Remote host cloud settings override the viewer's local settings in either direction.
+    expect(withHostSettings(cloudOn, offPart).cloud).toEqual({
+      enabled: false,
+      marketplaceCatalog: true,
+    })
+    expect(withHostSettings(cloudOff, onPart).cloud).toEqual({
+      enabled: true,
+      marketplaceCatalog: false,
+    })
 
-    // An older host omits cloud from settings.get; treat it as on rather than inheriting local off.
+    // An older host omits cloud from settings.get; treat cloud as on and marketplaceCatalog as off.
     const olderPart = structuredClone(offPart)
     delete olderPart.cloud
-    expect(withHostSettings(cloudOff, olderPart).cloud).toEqual({ enabled: true })
+    expect(withHostSettings(cloudOff, olderPart).cloud).toEqual({
+      enabled: true,
+      marketplaceCatalog: false,
+    })
 
-    // Paired devices never treat cloud as a writable host setting.
+    // An older host with cloud.enabled only defaults marketplaceCatalog to false.
+    const legacyCloudOnly = structuredClone(offPart)
+    delete legacyCloudOnly.cloud?.marketplaceCatalog
+    expect(withHostSettings(cloudOff, legacyCloudOnly).cloud).toEqual({
+      enabled: false,
+      marketplaceCatalog: false,
+    })
+
+    // Paired devices never treat cloud or cloud.marketplaceCatalog as writable host settings.
     expect(splitSettingsPatch({ cloud: { enabled: false } })).toEqual({
       host: null,
       client: { cloud: { enabled: false } },
     })
     expect(readOnlyHostKeys({ cloud: { enabled: false } })).toEqual(['cloud'])
+    expect(readOnlyHostKeys({ cloud: { marketplaceCatalog: true } })).toEqual(['cloud'])
     expect(readOnlyHostKeys({ cloud: {} })).toEqual(['cloud'])
     expect(readOnlyHostKeys({ git: { backgroundFetch: true } })).toEqual([])
   })
@@ -5476,6 +5555,36 @@ describe('notifications.botWork setting (#5503)', () => {
     }
   })
 
+  it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {
+    const retiredDir = await mkdtemp(join(tmpdir(), 'kettu-settings-retired-harn-'))
+    try {
+      await writeFile(
+        join(retiredDir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          agentRegistrationVersion: 1,
+          remoteDirectVersion: 1,
+          startedSessionsLimitsVersion: 1,
+          initialSetup: { done: true },
+          onboarding: { done: true, step: 'welcome' },
+          general: { defaultAgent: 'harn' },
+          agents: { harn: { enabled: true, binaryPath: '/usr/local/bin/harn' } },
+        }),
+        'utf8',
+      )
+      const store = await SettingsStore.load(retiredDir)
+      expect(store.get().general.defaultAgent).toBeNull()
+      expect(store.get().agents.harn).toEqual({ enabled: true, binaryPath: '/usr/local/bin/harn' })
+    } finally {
+      await rm(retiredDir, { recursive: true, force: true })
+    }
+
+    const first = withFirstStart(DEFAULT_SETTINGS, ['harn', 'codex'])
+    expect(first.agents.harn).toBeUndefined()
+    expect(first.agents.codex).toEqual({ enabled: true })
+    expect(first.general.defaultAgent).toBe('codex')
+  })
+
   it('scopes bots settings and autoArchiveFinishedBotWork to the remote host (#6429)', () => {
     const patch = {
       bots: { maxConcurrent: 4, allowAgentHandoff: false },
@@ -5501,6 +5610,41 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(fromOlder.general.autoArchiveFinishedBotWork).toBe(
       DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
     )
+  })
+
+  it('validates and forwards optional bots search exclusion and archived work retention settings', () => {
+    const patch = validateSettingsPatch({
+      bots: {
+        excludeArchivedWorkFromSearch: false,
+        archivedWorkRetentionDays: 30,
+      },
+    })
+    const updated = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(updated.bots.excludeArchivedWorkFromSearch).toBe(false)
+    expect(updated.bots.archivedWorkRetentionDays).toBe(30)
+    expect(hostSettings(updated, 'en').bots).toMatchObject({
+      excludeArchivedWorkFromSearch: false,
+      archivedWorkRetentionDays: 30,
+    })
+    expect(hostSettingsPart(updated).bots).toMatchObject({
+      excludeArchivedWorkFromSearch: false,
+      archivedWorkRetentionDays: 30,
+    })
+
+    // Null disables retention pruning cleanly.
+    const disabled = mergeSettings(
+      updated,
+      validateSettingsPatch({ bots: { archivedWorkRetentionDays: null } }),
+    )
+    expect(disabled.bots.archivedWorkRetentionDays).toBeNull()
+
+    // Invalid retention values or non-boolean search exclusion flags are rejected.
+    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 0 } })).toThrow()
+    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 366 } })).toThrow()
+    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 14.5 } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ bots: { excludeArchivedWorkFromSearch: 'yes' } }),
+    ).toThrow()
   })
 })
 
@@ -5634,5 +5778,48 @@ describe('withAgentBinary restoring uninstalled harnesses (#6538)', () => {
     expect(fresh.agents.cline).toEqual({
       binaryPath: '/usr/local/bin/cline',
     })
+  })
+})
+
+describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
+  it('rejects flush() when writing settings.json fails and persists once storage recovers', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { theme: 'light' } })
+    await store.flush()
+    expect(store.hasPendingWrite).toBe(false)
+
+    // Blocking settings.json.tmp makes atomic open() fail across platforms and user IDs.
+    const blocker = join(dir, 'settings.json.tmp')
+    await mkdir(blocker)
+
+    store.update({ appearance: { theme: 'dark' } })
+    expect(store.hasPendingWrite).toBe(true)
+    await expect(store.flush()).rejects.toThrow()
+    expect(store.hasPendingWrite).toBe(true)
+
+    // Reloading from disk still sees the previous persisted theme because the write did not land.
+    const onDisk = await SettingsStore.load(dir)
+    expect(onDisk.get().appearance.theme).toBe('light')
+
+    await rm(blocker, { recursive: true, force: true })
+    await store.flush()
+    expect(store.hasPendingWrite).toBe(false)
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().appearance.theme).toBe('dark')
+  })
+
+  it('does not abort SettingsStore.load() if the one-time registration migration flush fails', async () => {
+    await save({ version: 1, general: { language: 'en' } })
+    const blocker = join(dir, 'settings.json.tmp')
+    await mkdir(blocker)
+
+    const store = await SettingsStore.load(dir)
+    expect(store.get().agentRegistrationVersion).toBe(1)
+    expect(store.hasPendingWrite).toBe(true)
+
+    await rm(blocker, { recursive: true, force: true })
+    await store.flush()
+    expect(store.hasPendingWrite).toBe(false)
   })
 })

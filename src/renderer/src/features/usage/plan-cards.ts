@@ -6,6 +6,7 @@ import {
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
 import { windowParts } from '@shared/plan-limits'
+import { windowLength, windowPace, type WindowPace } from '@shared/plan-quota'
 import { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
 import { planName } from '@shared/session-groups'
 import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
@@ -22,31 +23,11 @@ import {
   type PlanReading,
 } from '@renderer/lib/plan-readings'
 
+export { windowLength, windowPace, type WindowPace }
+
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
-
-/** How long a plan window runs, which orders the rings; null when its id does not say. */
-export function windowLength(window: string): number | null {
-  if (window === 'five_hour' || window === 'rolling' || window.startsWith('five_hour_')) {
-    return 5 * HOUR
-  }
-  if (window === 'seven_day' || window === 'weekly' || window.startsWith('seven_day_')) {
-    return 7 * DAY
-  }
-  if (window === 'monthly') return 30 * DAY
-  if (window === 'annual') return 365 * DAY
-  const counted = /^(\d+)_(minute|hour|day)$/.exec(window)
-  if (!counted) return null
-  return Number(counted[1]) * { minute: MINUTE, hour: HOUR, day: DAY }[counted[2]!]!
-}
-
-/**
- * A window that counts one model or model group, such as Claude Code's weekly Fable window or
- * Antigravity's 5-hour window for its Gemini models.
- */
-const perModel = (window: string): boolean =>
-  window.startsWith('seven_day_') || window.startsWith('five_hour_')
 
 export interface CardRing {
   limit: PlanLimit
@@ -68,12 +49,15 @@ export function cardRings(limits: readonly PlanLimit[], now: number): CardRing[]
   const ordered = orderPlanWindows(
     limits
       .filter((limit) => limit.usedPercent !== null)
-      .map((limit) => ({
-        item: limit,
-        scope: windowParts(limit).scope,
-        length: windowLength(limit.window) ?? -1,
-        perModel: perModel(limit.window),
-      })),
+      .map((limit) => {
+        const parts = windowParts(limit)
+        return {
+          item: limit,
+          scope: parts.scope,
+          length: windowLength(limit) ?? -1,
+          perModel: parts.scope !== null,
+        }
+      }),
   )
   return ordered.map((limit) => {
     const stale = limit.resetsAt !== null && limit.resetsAt <= now
@@ -119,6 +103,8 @@ export interface UsageCard {
   /** The plan without the brand its mark shows, such as "Ultra"; null when unknown. */
   tier: string | null
   rings: CardRing[]
+  /** Windows reporting an amount without a percentage (e.g. remaining-only windows). */
+  unmeasured?: PlanLimit[]
   balances?: ProviderBalance[]
   state: CardState
   /** When its windows were last read; null when they never were. */
@@ -224,6 +210,7 @@ export function usageCards(
         for (const provider of providers) {
           const limits = provider.usage!.limits
           const rings = cardRings(limits, now)
+          const unmeasured = limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
           const card: UsageCard = {
             key: ownKey(hostId, `${agent.id}:${provider.id}`),
             agentId: agent.id,
@@ -234,9 +221,14 @@ export function usageCards(
             plan: provider.name,
             tier: null,
             rings,
+            ...(unmeasured.length > 0 ? { unmeasured } : {}),
             balances: provider.usage!.balances,
             state:
-              provider.usage!.state === 'error' ? 'failed' : rings.length > 0 ? 'ready' : 'notYet',
+              provider.usage!.state === 'error'
+                ? 'failed'
+                : rings.length > 0 || unmeasured.length > 0
+                  ? 'ready'
+                  : 'notYet',
             readAt: readAtOf(limits),
             places: [place],
             resets: null,
@@ -277,6 +269,7 @@ export function usageCards(
         continue
       }
       const rings = cardRings(limits, now)
+      const unmeasured = limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
       const read = reads[key]
       const signedIn = agent.account?.kind === 'account' ? agent.account : null
       const card: UsageCard = {
@@ -289,14 +282,17 @@ export function usageCards(
         plan: signedIn ? joinPlanTier(signedIn.label, signedIn.tier) : null,
         tier: planTier(agent.account),
         rings,
+        ...(unmeasured.length > 0 ? { unmeasured } : {}),
         balances,
         state:
-          read === 'failed'
-            ? 'failed'
-            : rings.length > 0 || balances.length > 0
+          read === 'reading'
+            ? rings.length > 0 || unmeasured.length > 0 || balances.length > 0
               ? 'ready'
-              : read === 'reading'
-                ? 'reading'
+              : 'reading'
+            : read === 'failed' || Boolean(agent.limitsError)
+              ? 'failed'
+              : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
+                ? 'ready'
                 : 'notYet',
         readAt: readAtOf(limits),
         places: [place],
@@ -382,38 +378,6 @@ export function ringStroke(count: number, size: number): { stroke: number; gap: 
   return { stroke: 2, gap: 1 }
 }
 
-/** Before this share of a window has passed, its rate says too little to project. */
-const PACE_FROM = 0.05
-
-/** How a window's use stands against its time. */
-export interface WindowPace {
-  /** The share of the window already passed, 0 to 1. */
-  passed: number
-  /** Where its use heads by the reset at the rate so far, in percent; null too early to tell. */
-  projected: number | null
-  /** When it runs out at that rate, if that is before its reset; null otherwise. */
-  outAt: number | null
-}
-
-/**
- * A window's pace, for one of known length and reset time that counts a share of the plan; null
- * for one counted in credits or requests, one of unknown length, and one whose reset has passed.
- */
-export function windowPace(limit: PlanLimit, now: number): WindowPace | null {
-  if (limit.amount || limit.usedPercent === null || limit.resetsAt === null) return null
-  if (limit.resetsAt <= now) return null
-  const length = windowLength(limit.window)
-  if (length === null) return null
-  const elapsed = length - Math.min(limit.resetsAt - now, length)
-  const passed = elapsed / length
-  if (passed < PACE_FROM) return { passed, projected: null, outAt: null }
-  const used = Math.min(100, limit.usedPercent)
-  const projected = used / passed
-  const outAt =
-    used > 0 && used < 100 && projected > 100 ? now + ((100 - used) / used) * elapsed : null
-  return { passed, projected, outAt: outAt !== null && outAt < limit.resetsAt ? outAt : null }
-}
-
 /** 卡片内默认逐行展示重置时间的窗口数上限；超过时仅对已用完或预计提前用完的窗口常驻次行。 */
 export const PLAN_CARD_DETAIL_WINDOW_LIMIT = 2
 
@@ -493,7 +457,7 @@ export function planCardResetPlan(rings: readonly CardRing[], now: number): Plan
     .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
 
   if (upcoming.length === 0) {
-    const allUntimed = windows.every((slot) => windowLength(slot.ring.limit.window) === null)
+    const allUntimed = windows.every((slot) => windowLength(slot.ring.limit) === null)
     return { windows, footerReset: allUntimed ? { kind: 'none' } : { kind: 'not-started' } }
   }
 

@@ -504,11 +504,17 @@ export interface BotGrantTarget {
   hostId: string | null
   path: string
   source: 'project' | 'extra_folder'
+  /**
+   * Authorized enclosing project root path when `source === 'extra_folder'` inherits access
+   * from a parent project or computer grant.
+   */
+  inheritedProjectPath?: string
 }
 
 /**
  * The highest level any grant gives the target, or null when none covers it. A computer grant
- * covers its projects, not other folders; a one-time grant without a level is read-only.
+ * covers its registered projects (and subdirectories explicitly resolved inside them), not
+ * arbitrary folders; a one-time grant without a level is read-only.
  */
 export function grantLevelForTarget(
   grants: readonly BotGrant[],
@@ -519,11 +525,29 @@ export function grantLevelForTarget(
   const want = normalizeBotProjectPath(target.path, platform)
   const same = (path: string) => normalizeBotProjectPath(path, platform) === want
   const coversFolder = (root: string) => isBotPathEqualOrInside(target.path, root, platform)
+  const inheritedProjectKey =
+    target.source === 'extra_folder' && target.inheritedProjectPath
+      ? normalizeBotProjectPath(target.inheritedProjectPath, platform)
+      : ''
+  const inheritedValid =
+    inheritedProjectKey !== '' &&
+    isBotPathEqualOrInside(target.path, target.inheritedProjectPath!, platform)
+  const sameInheritedProject = (path: string) =>
+    inheritedValid && normalizeBotProjectPath(path, platform) === inheritedProjectKey
   let level: BotGrantLevel | null = null
   for (const grant of grants) {
     if (!isBotPlaceGrant(grant) || grant.hostId !== target.hostId) continue
     if (target.source === 'extra_folder') {
-      if (grant.kind === 'folder' && coversFolder(grant.path)) level = maxLevel(level, grant.level)
+      if (grant.kind === 'folder' && coversFolder(grant.path)) {
+        level = maxLevel(level, grant.level)
+      } else if (
+        grant.kind === 'project' &&
+        (inheritedValid ? sameInheritedProject(grant.path) : coversFolder(grant.path))
+      ) {
+        level = maxLevel(level, grant.level)
+      } else if (inheritedValid && grant.kind === 'computer') {
+        level = maxLevel(level, grant.level)
+      }
       continue
     }
     if (grant.kind === 'computer' || (grant.kind === 'project' && same(grant.path))) {
@@ -535,7 +559,10 @@ export function grantLevelForTarget(
     const covers =
       target.source === 'project'
         ? once.projectMode === 'all_projects' || once.projectPaths.some(same)
-        : (once.folderPaths ?? []).some(coversFolder)
+        : (once.folderPaths ?? []).some(coversFolder) ||
+          (inheritedValid
+            ? once.projectMode === 'all_projects' || once.projectPaths.some(sameInheritedProject)
+            : once.projectPaths.some(coversFolder))
     if (covers) level = maxLevel(level, once.level ?? 'read')
   }
   return level
@@ -545,7 +572,7 @@ export function grantLevelForTarget(
 export type BotEntry =
   | { kind: 'owner' }
   | { kind: 'external'; maxLevel?: BotGrantLevel }
-  | { kind: 'handoff'; callerLevel: BotGrantLevel }
+  | { kind: 'handoff'; callerLevel: BotGrantLevel; origin?: 'owner' | 'routine' }
 
 /**
  * 返回任务来源入口允许的最高权限级别：主人及定时任务为 full，外部渠道与 Webhook 按用户配置的 `maxLevel`（缺省 read，可放开至 full），Bot 交接不超过调用方级别。

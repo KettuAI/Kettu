@@ -11,7 +11,7 @@ import {
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isActiveBotRequest, type BotAvatar as BotAvatarSpec } from '@shared/bots'
-import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
+import { collectCandidateTreeIds, collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { shouldShowSessionRowTime } from '@shared/sidebar-activity-time'
 import { nodeHasDraft } from '@shared/sidebar-drafts'
 import { INDENT_PAD } from '@shared/sidebar-tree'
@@ -40,6 +40,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostOfSession, type SessionNode } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
 import { openBot, useViewStore } from '@renderer/stores/view'
 import { archiveFinishedSessions } from './archive-finished'
 import {
@@ -284,11 +285,33 @@ function BotWorkGroupMenuItems({
         .map((node) => node.summary.id),
     ),
   )
+  const nodeSessionIds = useMemo(() => collectCandidateTreeIds(nodes), [nodes])
+  const busyTerminalSessionIds = useTerminalsStore(
+    useSameList((s) => {
+      if (nodeSessionIds.size === 0) return []
+      const ids: string[] = []
+      const seen = new Set<string>()
+      for (const terminal of Object.values(s.byId)) {
+        if (!isRunningTerminal(terminal)) continue
+        const sid = terminal.sessionId ?? terminal.owner?.sessionId ?? null
+        if (!sid || seen.has(sid) || !nodeSessionIds.has(sid)) continue
+        seen.add(sid)
+        ids.push(sid)
+      }
+      return ids
+    }),
+  )
   const finishedIds = useMemo(() => {
-    if (activeIds.length === 0) return collectFinishedArchivableIds(nodes)
-    const active = new Set(activeIds)
-    return collectFinishedArchivableIds(nodes, { isActiveBotWork: (id) => active.has(id) })
-  }, [nodes, activeIds])
+    if (activeIds.length === 0 && busyTerminalSessionIds.length === 0) {
+      return collectFinishedArchivableIds(nodes)
+    }
+    const active = activeIds.length > 0 ? new Set(activeIds) : null
+    const busy = busyTerminalSessionIds.length > 0 ? new Set(busyTerminalSessionIds) : null
+    return collectFinishedArchivableIds(nodes, {
+      ...(active ? { isActiveBotWork: (id) => active.has(id) } : {}),
+      ...(busy ? { hasRunningWork: (id) => busy.has(id) } : {}),
+    })
+  }, [nodes, activeIds, busyTerminalSessionIds])
 
   const moveAllPrivate = () => {
     const targets = nodes.map((node) => node.summary.id)

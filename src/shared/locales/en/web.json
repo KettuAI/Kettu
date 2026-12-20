@@ -205,5 +205,70 @@
       "unreachable": "Kettu can’t reach its relay. Check this device’s connection.",
       "retry": "Try again"
     }
+  },
+  "lock": {
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "screen": {
+      "title": "Kettu is locked",
+      "intro": "Enter the lock password for this browser to reconnect and continue.",
+      "placeholder": "Lock password",
+      "unlock": "Unlock",
+      "forgot": "Forgot password? Clear this browser’s data"
+    },
+    "resetDialog": {
+      "title": "Clear this browser’s data?",
+      "description": "This removes the lock password, paired computers, sign-in, and settings stored in this browser. Your computers and sessions stay untouched, and you can pair this browser again.",
+      "confirm": "Clear and reset"
+    },
+    "settings": {
+      "setPassword": "Set password",
+      "lockNow": "Lock now",
+      "lockNowHint": "Lock Kettu now ({{shortcut}})",
+      "change": "Change password",
+      "turnOff": "Turn off",
+      "autoLockName": "Auto-lock after inactivity"
+    },
+    "timeouts": {
+      "off": "Off",
+      "minutes": "{{count}} min"
+    },
+    "fields": {
+      "currentPassword": "Current password",
+      "currentPlaceholder": "Enter current password",
+      "newPassword": "New password",
+      "newPlaceholder": "At least {{min}} characters",
+      "confirmPassword": "Confirm password",
+      "confirmPlaceholder": "Re-enter password"
+    },
+    "dialogs": {
+      "enable": {
+        "title": "Set browser lock password",
+        "description": "Encrypts paired computer records in this browser so stepping away won’t let others use your sessions. No re-pairing is needed.",
+        "confirm": "Enable lock"
+      },
+      "change": {
+        "title": "Change lock password",
+        "description": "Enter your current password, then choose a new password for this browser.",
+        "confirm": "Save password"
+      },
+      "disable": {
+        "title": "Turn off browser lock?",
+        "description": "Enter your current password to remove the lock screen from this browser.",
+        "confirm": "Turn off lock"
+      }
+    },
+    "errors": {
+      "wrongPassword": "Incorrect password. Try again.",
+      "cooldown": "Too many incorrect attempts. Try again in {{seconds}}s.",
+      "tooShort": "Use at least {{min}} characters.",
+      "mismatch": "The two passwords do not match.",
+      "failed": "Could not update the browser lock. Try again."
+    },
+    "toast": {
+      "enabled": "Browser lock enabled",
+      "changed": "Lock password updated",
+      "disabled": "Browser lock turned off"
+    }
   }
 }

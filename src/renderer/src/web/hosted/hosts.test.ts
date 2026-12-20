@@ -11,7 +11,7 @@ vi.mock('./config', () => ({
   relayUrl: 'https://relay.kettu.sh',
 }))
 
-const { RelayMiss, relayDial } = await import('./hosts')
+const { RelayMiss, prioritizeRelays, relayDial } = await import('./hosts')
 import type { DialRegions } from './hosts'
 
 const MAIN = 'https://relay.kettu.sh'
@@ -108,5 +108,53 @@ describe('hosted relayDial when signed out', () => {
     } finally {
       host.stop()
     }
+  })
+})
+
+describe('prioritizeRelays for discovery and code pairing', () => {
+  it('places confirmed host relays before speculative cold-start regions while preserving relative order', () => {
+    const COLD_A = 'https://la-1.o.relay.kettu.sh:24443'
+    const COLD_B = 'https://hk-1.o.relay.kettu.sh:24443'
+    const FOUND_REGION = 'https://hz-2.cn.relay.kettu.sh:24443'
+    const dialed: string[] = []
+    const drained: string[] = []
+    const base: DialRegions = {
+      endpoints: () => [{ url: COLD_A }, { url: COLD_B }, { url: FOUND_REGION }, { url: MAIN }],
+      dialed: (url) => dialed.push(url),
+      drained: (url) => drained.push(url),
+    }
+
+    // Main-only discovery puts MAIN first instead of waiting behind cold-start regions.
+    const mainOnly = prioritizeRelays(base, [MAIN])
+    expect(mainOnly.endpoints('host-1', [MAIN]).map((e) => e.url)).toEqual([
+      MAIN,
+      COLD_A,
+      COLD_B,
+      FOUND_REGION,
+    ])
+
+    // Multi-relay discovery keeps the base relative order among confirmed endpoints, then fallbacks.
+    const multi = prioritizeRelays(base, [MAIN, FOUND_REGION, 'https://unlisted.example.com'])
+    expect(multi.endpoints('host-1', [FOUND_REGION, MAIN]).map((e) => e.url)).toEqual([
+      FOUND_REGION,
+      MAIN,
+      COLD_A,
+      COLD_B,
+    ])
+
+    // Callbacks delegate cleanly to the wrapped DialRegions.
+    multi.dialed(FOUND_REGION, 'joined')
+    multi.drained(FOUND_REGION, () => {})
+    expect(dialed).toEqual([FOUND_REGION])
+    expect(drained).toEqual([FOUND_REGION])
+  })
+
+  it('returns the underlying DialRegions unchanged when confirmed list is empty', () => {
+    const base: DialRegions = {
+      endpoints: () => [{ url: MAIN }],
+      dialed: () => {},
+      drained: () => {},
+    }
+    expect(prioritizeRelays(base, [])).toBe(base)
   })
 })

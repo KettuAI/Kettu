@@ -6,6 +6,7 @@ import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/p
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseDocument } from 'yaml'
@@ -171,15 +172,174 @@ describe('dsh turns', () => {
 
   it('sends text and images in order, and a file link as a path dsh reads itself', () => {
     expect(
-      promptContent([
-        { type: 'text', text: 'look' },
-        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
-        { type: 'resource_link', uri: 'file:///work/app/a%20b.ts', name: 'a b.ts' },
-      ]),
+      promptContent(
+        [
+          { type: 'text', text: 'look' },
+          { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+          { type: 'resource_link', uri: 'file:///work/app/a%20b.ts', name: 'a b.ts' },
+        ],
+        'linux',
+      ),
     ).toEqual([
       { type: 'text', text: 'look' },
       { type: 'image', data: 'AAAA', mimeType: 'image/png' },
       { type: 'text', text: '@/work/app/a b.ts' },
+    ])
+  })
+
+  it('decodes Windows drive, encoded, and UNC file URIs without a leading slash (#7698)', () => {
+    const encodedDrive = pathToFileURL('C:\\Users\\Alice\\my project\\中文 100% #1.ts', {
+      windows: true,
+    }).href
+    const encodedUnc = pathToFileURL('\\\\fileserver\\shared docs\\文档 100%.wav', {
+      windows: true,
+    }).href
+
+    expect(
+      promptContent(
+        [
+          { type: 'resource_link', uri: 'file:///C:/Users/Alice/app.ts', name: 'app.ts' },
+          { type: 'resource_link', uri: encodedDrive, name: '中文 100% #1.ts' },
+          {
+            type: 'audio',
+            mimeType: 'audio/wav',
+            data: '',
+            uri: 'file:///c%3a/Users/Alice/clip%20%E9%9F%B3%E9%A2%91.wav',
+          },
+          { type: 'audio', mimeType: 'audio/wav', data: '' },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file://localhost/D:/my%20repo/%E6%96%87%E6%A1%A3.md',
+              mimeType: 'text/markdown',
+              text: 'hello',
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'FILE:///D:/data/archive%20100%25.bin',
+              mimeType: 'application/octet-stream',
+              blob: 'AAAA',
+            },
+          },
+          {
+            type: 'resource_link',
+            uri: 'file://fileserver/shared%20docs/dir/spec%20%231.ts',
+            name: 'spec #1.ts',
+          },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: encodedUnc },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file://127.0.0.1/C$/Users/Alice/readme.txt',
+              mimeType: 'text/plain',
+              text: 'unc',
+            },
+          },
+        ],
+        'win32',
+      ),
+    ).toEqual([
+      { type: 'text', text: '@C:\\Users\\Alice\\app.ts' },
+      { type: 'text', text: '@C:\\Users\\Alice\\my project\\中文 100% #1.ts' },
+      { type: 'text', text: 'c:\\Users\\Alice\\clip 音频.wav' },
+      { type: 'text', text: '<file path="D:\\my repo\\文档.md">\nhello\n</file>' },
+      { type: 'text', text: 'D:\\data\\archive 100%.bin' },
+      { type: 'text', text: '@\\\\fileserver\\shared docs\\dir\\spec #1.ts' },
+      { type: 'text', text: '\\\\fileserver\\shared docs\\文档 100%.wav' },
+      {
+        type: 'text',
+        text: '<file path="\\\\127.0.0.1\\C$\\Users\\Alice\\readme.txt">\nunc\n</file>',
+      },
+    ])
+  })
+
+  it('decodes POSIX file URIs with spaces, CJK, percent-encoding, and localhost authority (#7698)', () => {
+    const encodedPosix = pathToFileURL('/Users/alice/my project/中文 100% #1.ts', {
+      windows: false,
+    }).href
+
+    expect(
+      promptContent(
+        [
+          { type: 'resource_link', uri: encodedPosix, name: '中文 100% #1.ts' },
+          {
+            type: 'audio',
+            mimeType: 'audio/wav',
+            data: '',
+            uri: 'file://localhost/work/app/audio%20%E9%9F%B3%E9%A2%91.wav',
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'FILE:///work/app/notes%20100%25.md',
+              mimeType: 'text/markdown',
+              text: 'body',
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///work/app/blob%20file.bin',
+              mimeType: 'application/octet-stream',
+              blob: 'AAAA',
+            },
+          },
+        ],
+        'darwin',
+      ),
+    ).toEqual([
+      { type: 'text', text: '@/Users/alice/my project/中文 100% #1.ts' },
+      { type: 'text', text: '/work/app/audio 音频.wav' },
+      { type: 'text', text: '<file path="/work/app/notes 100%.md">\nbody\n</file>' },
+      { type: 'text', text: '/work/app/blob file.bin' },
+    ])
+  })
+
+  it('keeps non-file and invalid file URIs intact as a safe fallback (#7698)', () => {
+    expect(
+      promptContent(
+        [
+          { type: 'resource_link', uri: 'https://example.com/a%20b.ts', name: 'a b.ts' },
+          { type: 'resource_link', uri: 'C:\\Users\\Alice\\plain.ts', name: 'plain.ts' },
+          { type: 'resource_link', uri: 'file:relative.txt', name: 'relative.txt' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///C:/Users/%E0%A4%A.wav' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///C:/Users/a%2Fb.wav' },
+          { type: 'resource_link', uri: 'file:///work/app/posix-only.ts', name: 'posix-only.ts' },
+        ],
+        'win32',
+      ),
+    ).toEqual([
+      { type: 'text', text: '@https://example.com/a%20b.ts' },
+      { type: 'text', text: '@C:\\Users\\Alice\\plain.ts' },
+      { type: 'text', text: '@file:relative.txt' },
+      { type: 'text', text: 'file:///C:/Users/%E0%A4%A.wav' },
+      { type: 'text', text: 'file:///C:/Users/a%2Fb.wav' },
+      { type: 'text', text: '@file:///work/app/posix-only.ts' },
+    ])
+
+    expect(
+      promptContent(
+        [
+          { type: 'resource_link', uri: '/work/app/plain.ts', name: 'plain.ts' },
+          { type: 'resource_link', uri: 'file:relative.txt', name: 'relative.txt' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///tmp/%E0%A4%A.wav' },
+          { type: 'audio', mimeType: 'audio/wav', data: '', uri: 'file:///tmp/a%2Fb.wav' },
+          {
+            type: 'resource_link',
+            uri: 'file://fileserver/share/remote.ts',
+            name: 'remote.ts',
+          },
+        ],
+        'linux',
+      ),
+    ).toEqual([
+      { type: 'text', text: '@/work/app/plain.ts' },
+      { type: 'text', text: '@file:relative.txt' },
+      { type: 'text', text: 'file:///tmp/%E0%A4%A.wav' },
+      { type: 'text', text: 'file:///tmp/a%2Fb.wav' },
+      { type: 'text', text: '@file://fileserver/share/remote.ts' },
     ])
   })
 })
@@ -608,6 +768,19 @@ describe('dsh static model provider temporary --patch', () => {
 
     proc.notify('session.event', {
       sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-patch-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     })
     await turn
@@ -859,6 +1032,19 @@ describe('dsh static model provider temporary --patch', () => {
 
     procs[0]!.notify('session.event', {
       sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-eff-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    procs[0]!.notify('session.event', {
+      sessionId: opened.sessionId,
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     })
     await turn1
@@ -893,6 +1079,19 @@ describe('dsh static model provider temporary --patch', () => {
       sessionId: opened.sessionId,
     })
 
+    procs[1]!.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 2,
+          step: 1,
+          message: { id: 'a-eff-2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
     procs[1]!.notify('session.event', {
       sessionId: opened.sessionId,
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
@@ -1192,6 +1391,19 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     })
     proc.notify('session.event', {
       sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 2,
+        time: 1_001,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-cat-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     })
     await turn
@@ -1464,15 +1676,618 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: {
-        type: 'turn/end',
+        type: 'assistant/message',
         seq: 13,
         time: 13,
+        data: {
+          turn: 2,
+          step: 1,
+          message: { id: 'a-skill-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    proc.notify('session.event', {
+      sessionId: opened.sessionId,
+      event: {
+        type: 'turn/end',
+        seq: 14,
+        time: 14,
         data: { turn: 2, reason: { kind: 'completed' } },
       },
     })
     await skillTurn
 
     connection.close()
+  })
+
+  function fakeLegacyDsh(errorCode: -32603 | -32601 = -32603) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        if (rawChild.exitCode === null && rawChild.signalCode === null) {
+          rawChild.exitCode = 0
+          stdout.end()
+          rawChild.emit('exit', 0, null)
+        }
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown }[] = []
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    const exit = (code = 0): void => {
+      if (rawChild.exitCode !== null || rawChild.signalCode !== null) return
+      rawChild.exitCode = code
+      stdout.end()
+      rawChild.emit('exit', code, null)
+    }
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+        received.push(msg)
+        if (msg.id !== undefined && msg.method !== undefined) {
+          if (msg.method === 'session/query') {
+            stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: {
+                  code: errorCode,
+                  message:
+                    errorCode === -32601
+                      ? 'Method not found'
+                      : 'unknown DeepSeek Harness SDK runtime method: session/query',
+                },
+              })}\n`,
+            )
+            continue
+          }
+          const result =
+            msg.method === 'initialize'
+              ? { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' } }
+              : msg.method === 'session/prompt'
+                ? { messageId: 'm-1' }
+                : {}
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n`)
+        }
+      }
+    })
+    return { child, received, notify, exit }
+  }
+
+  it('recovers across multi-turn restarts when the runtime rejects session/query as an unknown method (#7733)', async () => {
+    const root = await makeTempDir('kettu-dsh-legacy-resume-')
+    const repo = path.join(root, 'repo')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'deploy'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'deploy', 'SKILL.md'),
+      '---\nname: deploy\ndescription: Deploy service\n---\n',
+      'utf8',
+    )
+
+    const procs: ReturnType<typeof fakeLegacyDsh>[] = []
+    const logs: string[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        const p = fakeLegacyDsh(-32603)
+        procs.push(p)
+        return p.child
+      },
+      hooks: {
+        log: (_level, message) => logs.push(message),
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+
+    try {
+      const opened = await connection.newSession(repo, {
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://example.com/v1',
+            model: 'deepseek-chat',
+            authKind: 'bearer',
+            apiKey: 'sk-test',
+            models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+          },
+        },
+      })
+      const { target, state } = makeThreadTarget(repo, opened.sessionId)
+      connection.register(opened.sessionId, target)
+
+      expect(connection.supportsCompact).toBe(true)
+      expect(state().session.commands.map((c) => c.name)).toEqual([
+        'compact',
+        'plan',
+        'goal',
+        'permission',
+        'deploy',
+      ])
+
+      // Round 1 works on a fresh session without touching session/query.
+      const turn1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'round 1' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-r1', role: 'assistant', content: [{ type: 'text', text: 'r1 ok' }] },
+          },
+        },
+      })
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn1).stopReason).toBe('end_turn')
+      expect(procs[0]!.received.some((m) => m.method === 'session/query')).toBe(false)
+
+      // Process exits between rounds (e.g. idle recycle or crash); round 2 resumes persisted session.
+      procs[0]!.exit(0)
+      const turn2 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'round 2' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      // Handshake hit session/query once, disabled it, and still proceeded cleanly to session/prompt.
+      expect(procs[1]!.received.filter((m) => m.method === 'session/query')).toHaveLength(1)
+      expect(procs[1]!.received.some((m) => m.method === 'session/resume')).toBe(true)
+      procs[1]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 2,
+          time: 2,
+          data: {
+            turn: 2,
+            step: 1,
+            message: { id: 'a-r2', role: 'assistant', content: [{ type: 'text', text: 'r2 ok' }] },
+          },
+        },
+      })
+      procs[1]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 3,
+          time: 3,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn2).stopReason).toBe('end_turn')
+
+      // Built-in query commands are withdrawn (skills stay) and supportsCompact flips false.
+      expect(connection.supportsCompact).toBe(false)
+      expect(state().session.commands.map((c) => c.name)).toEqual(['deploy'])
+      expect(logs.some((msg) => msg.includes('session/query'))).toBe(true)
+
+      // Round 3 after another restart skips session/query completely.
+      procs[1]!.exit(0)
+      const turn3 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'round 3' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(3))
+      await vi.waitFor(() =>
+        expect(procs[2]!.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs[2]!.received.some((m) => m.method === 'session/query')).toBe(false)
+      procs[2]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 3,
+          time: 3,
+          data: {
+            turn: 3,
+            step: 1,
+            message: { id: 'a-r3', role: 'assistant', content: [{ type: 'text', text: 'r3 ok' }] },
+          },
+        },
+      })
+      procs[2]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 4,
+          time: 4,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn3).stopReason).toBe('end_turn')
+
+      // Switching permission preset does not call session/query; switching to plan rejects cleanly.
+      const updated = await connection.setConfigOption(
+        opened.sessionId,
+        'mode',
+        'danger-full-access',
+      )
+      expect(updated.find((opt) => opt.id === 'mode')?.value).toBe('danger-full-access')
+      expect(procs[2]!.received.some((m) => m.method === 'session/query')).toBe(false)
+
+      await expect(connection.setConfigOption(opened.sessionId, 'mode', 'plan')).rejects.toThrow(
+        /session\/query/i,
+      )
+
+      // /compact rejects with an actionable error instead of forwarding literal "/compact" to the model.
+      const promptsBefore = procs[2]!.received.filter((m) => m.method === 'session/prompt').length
+      await expect(
+        connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+      ).rejects.toThrow(/\/compact/)
+      expect(procs[2]!.received.filter((m) => m.method === 'session/prompt')).toHaveLength(
+        promptsBefore,
+      )
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('disables session/query up front for known pre-0.2.2 runtimes and allows matching skills over session/prompt (#7733)', async () => {
+    const root = await makeTempDir('kettu-dsh-old-version-')
+    const repo = path.join(root, 'repo')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    await mkdir(path.join(repo, '.dsh', 'skills', 'goal'), { recursive: true })
+    await writeFile(
+      path.join(repo, '.dsh', 'skills', 'goal', 'SKILL.md'),
+      '---\nname: goal\ndescription: Custom goal skill\n---\n',
+      'utf8',
+    )
+
+    const procs: ReturnType<typeof fakeLegacyDsh>[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      cliVersion: '0.2.1-rc.5',
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        const p = fakeLegacyDsh(-32603)
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+
+    try {
+      const opened = await connection.newSession(repo, {
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://example.com/v1',
+            model: 'deepseek-chat',
+            authKind: 'bearer',
+            apiKey: 'sk-test',
+            models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+          },
+        },
+      })
+      const { target, state } = makeThreadTarget(repo, opened.sessionId)
+      connection.register(opened.sessionId, target)
+
+      expect(connection.supportsCompact).toBe(false)
+      expect(state().session.commands).toEqual([
+        { name: 'goal', description: 'Custom goal skill', kind: 'skill' },
+      ])
+
+      // Rejects /compact before even spawning a process.
+      await expect(
+        connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+      ).rejects.toThrow(/\/compact/)
+      expect(procs).toHaveLength(0)
+
+      // A skill named `goal` still runs via session/prompt when built-ins are disabled.
+      const skillTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: '/goal ship' }])
+      await vi.waitFor(() =>
+        expect(procs[0]?.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      expect(procs[0]!.received.some((m) => m.method === 'session/query')).toBe(false)
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              id: 'a-goal-skill',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'shipped' }],
+            },
+          },
+        },
+      })
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await skillTurn).stopReason).toBe('end_turn')
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('handles first-time session/query rejection during /compact, live mode switches, and plan handshakes (#7733)', async () => {
+    const root = await makeTempDir('kettu-dsh-query-discover-')
+    const dshHome = path.join(root, 'dsh-home')
+    const agentsHome = path.join(root, 'agents-home')
+    const providerLaunch = {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model: 'deepseek-chat',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text' as const] }],
+      },
+    }
+
+    // 1. Runtime discovery during /compact (e.g. auto-compact after several turns).
+    const compactProc = fakeLegacyDsh(-32603)
+    const connCompact = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => compactProc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connCompact.newSession(root, { providerLaunch })
+      const { target, state } = makeThreadTarget(root, opened.sessionId)
+      connCompact.register(opened.sessionId, target)
+
+      await expect(
+        connCompact.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }]),
+      ).rejects.toThrow(/\/compact/)
+      expect(connCompact.supportsCompact).toBe(false)
+      expect(state().session.commands).toEqual([])
+      expect(compactProc.received.some((m) => m.method === 'session/prompt')).toBe(false)
+    } finally {
+      connCompact.close()
+    }
+
+    // 2. Runtime discovery during live mode switch with -32601: non-plan succeeds, plan reverts & rejects.
+    const modeProc = fakeLegacyDsh(-32601)
+    const connMode = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => modeProc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connMode.newSession(root, { providerLaunch })
+      const t1 = connMode.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(modeProc.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      modeProc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-mode-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          },
+        },
+      })
+      modeProc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await t1
+
+      const afterMode = await connMode.setConfigOption(opened.sessionId, 'mode', 'read-only')
+      expect(afterMode.find((opt) => opt.id === 'mode')?.value).toBe('read-only')
+      expect(connMode.supportsCompact).toBe(false)
+    } finally {
+      connMode.close()
+    }
+
+    // 3. Runtime discovery when entering plan mode on a live process reverts mode and rejects cleanly.
+    const planLiveProc = fakeLegacyDsh(-32603)
+    const connPlanLive = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => planLiveProc.child,
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connPlanLive.newSession(root, { providerLaunch })
+      const t1 = connPlanLive.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(planLiveProc.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      planLiveProc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-plan-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          },
+        },
+      })
+      planLiveProc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await t1
+
+      await expect(connPlanLive.setConfigOption(opened.sessionId, 'mode', 'plan')).rejects.toThrow(
+        /\/plan/,
+      )
+      expect(connPlanLive.supportsCompact).toBe(false)
+      // Mode reverted to workspace-write rather than remaining stuck in plan.
+      const settled = await connPlanLive.setConfigOption(
+        opened.sessionId,
+        'mode',
+        'workspace-write',
+      )
+      expect(settled.find((opt) => opt.id === 'mode')?.value).toBe('workspace-write')
+    } finally {
+      connPlanLive.close()
+    }
+
+    // 4. Pre-spawn plan mode hitting unknown session/query in handshake resets plan mode and emits config.
+    const planHandshakeProcs: ReturnType<typeof fakeLegacyDsh>[] = []
+    const connPlanHandshake = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome },
+      spawn: () => {
+        const p = fakeLegacyDsh(-32603)
+        planHandshakeProcs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      const opened = await connPlanHandshake.newSession(root, { providerLaunch })
+      const { target, state } = makeThreadTarget(root, opened.sessionId)
+      connPlanHandshake.register(opened.sessionId, target)
+
+      await connPlanHandshake.setConfigOption(opened.sessionId, 'mode', 'plan')
+      await expect(
+        connPlanHandshake.prompt(opened.sessionId, [{ type: 'text', text: 'plan task' }]),
+      ).rejects.toThrow(/\/plan/)
+      expect(connPlanHandshake.supportsCompact).toBe(false)
+      expect(state().session.config.find((opt) => opt.id === 'mode')?.value).toBe('workspace-write')
+
+      // Subsequent normal turn succeeds without calling session/query.
+      const normalTurn = connPlanHandshake.prompt(opened.sessionId, [
+        { type: 'text', text: 'normal task' },
+      ])
+      await vi.waitFor(() =>
+        expect(planHandshakeProcs[1]?.received.some((m) => m.method === 'session/prompt')).toBe(
+          true,
+        ),
+      )
+      expect(planHandshakeProcs[1]!.received.some((m) => m.method === 'session/query')).toBe(false)
+      planHandshakeProcs[1]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-ph-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          },
+        },
+      })
+      planHandshakeProcs[1]!.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await normalTurn).stopReason).toBe('end_turn')
+    } finally {
+      connPlanHandshake.close()
+    }
   })
 })
 
@@ -1728,6 +2543,19 @@ describe('dsh process lifecycle races (#6336)', () => {
 
     p2.notify('session.event', {
       sessionId: opened.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-p2-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    p2.notify('session.event', {
+      sessionId: opened.sessionId,
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     })
     expect((await p2Turn).stopReason).toBe('end_turn')
@@ -1859,6 +2687,19 @@ describe('dsh process lifecycle races (#6336)', () => {
     )
     procs[2]!.notify('session.event', {
       sessionId: openedRetry.sessionId,
+      event: {
+        type: 'assistant/message',
+        seq: 1,
+        time: 1,
+        data: {
+          turn: 1,
+          step: 1,
+          message: { id: 'a-retry-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        },
+      },
+    })
+    procs[2]!.notify('session.event', {
+      sessionId: openedRetry.sessionId,
       event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
     })
     expect((await retryTurn).stopReason).toBe('end_turn')
@@ -1958,6 +2799,19 @@ describe('dsh process lifecycle races (#6336)', () => {
       expect(procs).toHaveLength(1)
       procs[0]!.notify('session.event', {
         sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-cold-2', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          },
+        },
+      })
+      procs[0]!.notify('session.event', {
+        sessionId: opened.sessionId,
         event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
       })
       expect((await secondTurn).stopReason).toBe('end_turn')
@@ -1997,9 +2851,1110 @@ describe('dsh process lifecycle races (#6336)', () => {
       )
       procs[1]!.notify('session.event', {
         sessionId: 'kettu-resumed-cancel',
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              id: 'a-resumed-2',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'ok' }],
+            },
+          },
+        },
+      })
+      procs[1]!.notify('session.event', {
+        sessionId: 'kettu-resumed-cancel',
         event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
       })
       expect((await followUp).stopReason).toBe('end_turn')
+    } finally {
+      connection.close()
+    }
+  })
+})
+
+describe('dsh empty turn error surfacing (#7710)', () => {
+  const tempDirs: string[] = []
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  function fakeDsh(
+    onRequest?: (
+      msg: { id: number; method: string; params?: unknown },
+      notify: (method: string, params: unknown) => void,
+    ) => unknown,
+  ) {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const rawChild = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: () => {
+        if (rawChild.exitCode === null && rawChild.signalCode === null) {
+          rawChild.exitCode = 0
+          stdout.end()
+          rawChild.emit('exit', 0, null)
+        }
+        return true
+      },
+    })
+    const child = rawChild as unknown as ChildProcess
+    const received: { id?: number; method?: string; params?: unknown }[] = []
+    const notify = (method: string, params: unknown): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
+    }
+    const writeStderr = (text: string): void => {
+      stderr.write(text)
+    }
+    let buf = ''
+    stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString()
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
+        received.push(msg)
+        if (msg.id !== undefined && msg.method !== undefined) {
+          const result = onRequest?.({ id: msg.id, method: msg.method, params: msg.params }, notify)
+          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: result ?? {} })}\n`)
+        }
+      }
+    })
+    return { child, received, notify, writeStderr }
+  }
+
+  function makeProviderLaunch() {
+    return {
+      env: {},
+      dshProvider: {
+        providerKey: 'kettu_custom',
+        displayName: 'Custom',
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.com/v1',
+        model: 'deepseek-chat',
+        authKind: 'bearer' as const,
+        apiKey: 'sk-test',
+        models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text' as const] }],
+      },
+    }
+  }
+
+  function makeConnection(
+    root: string,
+    spawnProc: () => ReturnType<typeof fakeDsh>,
+    logs: string[] = [],
+  ) {
+    return new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: () => spawnProc().child,
+      hooks: {
+        log: (_level, message) => logs.push(message),
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+      },
+    })
+  }
+
+  it('rejects an empty first assistant turn with a clear fallback diagnostic and lets subsequent turns recover', async () => {
+    const root = await makeTempDir('kettu-dsh-empty-fallback-')
+    const proc = fakeDsh()
+    const logs: string[] = []
+    const connection = makeConnection(root, () => proc, logs)
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+
+      // 1. No assistant/message emitted at all before turn/end(completed).
+      const turn1 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(turn1).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness ended the turn without a response.',
+      })
+
+      // 2. Whitespace-only assistant/message with no tool activity also rejects cleanly.
+      const turn2 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello again' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(2),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/start', seq: 3, time: 3, data: { turn: 2 } },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 4,
+          time: 4,
+          data: {
+            turn: 2,
+            step: 1,
+            message: {
+              id: 'a-blank',
+              role: 'assistant',
+              content: [{ type: 'text', text: '   \n' }],
+            },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 5,
+          time: 5,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(turn2).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness ended the turn without a response.',
+      })
+
+      // 3. Reasoning-only assistant/message with no visible text or tool calls surfaces reasoning-only diagnostic.
+      const turn3 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'think only' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(3),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 6,
+          time: 6,
+          data: {
+            turn: 3,
+            step: 1,
+            message: {
+              id: 'a-think',
+              role: 'assistant',
+              content: [{ type: 'reasoning', text: 'Thinking through the question...' }],
+            },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 7,
+          time: 7,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(turn3).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness finished reasoning without returning a response.',
+      })
+
+      // 4. Subsequent normal turn recovers cleanly on the same session.
+      const turn4 = connection.prompt(opened.sessionId, [{ type: 'text', text: 'now reply' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(4),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 8,
+          time: 8,
+          data: {
+            turn: 4,
+            step: 1,
+            message: {
+              id: 'a-ok',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'Recovered.' }],
+            },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 9,
+          time: 9,
+          data: { turn: 4, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await turn4).stopReason).toBe('end_turn')
+      expect(logs.some((line) => line.includes('turn ended empty'))).toBe(true)
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('prefers captured upstream retry, notification, prompt-result, and stderr diagnostics on empty turns', async () => {
+    const root = await makeTempDir('kettu-dsh-empty-diag-')
+    let promptReply: unknown = { messageId: 'm-1' }
+    const proc = fakeDsh((msg) => (msg.method === 'session/prompt' ? promptReply : {}))
+    const connection = makeConnection(root, () => proc)
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+
+      // 1. llm/retry 401 auth failure followed by empty completed turn preserves auth_required.
+      const authTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'llm/retry',
+          seq: 1,
+          time: 1,
+          data: {
+            retry: 1,
+            maxRetries: 1,
+            delayMs: 100,
+            failure: { message: 'Invalid API key', code: 'AUTH', status: 401 },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(authTurn).rejects.toMatchObject({
+        kind: 'auth_required',
+        message: 'Invalid API key',
+      })
+
+      // 2. Error notification captured during turn surfaces on empty completion with status/code intact.
+      const notifTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'quota check' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(2),
+      )
+      proc.notify('session.error', {
+        sessionId: opened.sessionId,
+        error: { message: 'Insufficient Balance', code: 'QUOTA', status: 402 },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 3,
+          time: 3,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(notifTurn).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'Insufficient Balance',
+        data: { code: 'QUOTA', status: 402 },
+      })
+
+      // 3. Stderr written during turn surfaces redacted detail while ignoring Cordis info logs.
+      const stderrTurn = connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'stderr test' },
+      ])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(3),
+      )
+      proc.writeStderr(
+        '\x1b[32m2026-12-20 03:00:00 [I] sdk request started\x1b[0m\n' +
+          '(node:1234) ExperimentalWarning: SQLite\n' +
+          '\x1b[31mError: upstream 502 Bad Gateway (Bearer sk-1234567890abcdef123456)\x1b[0m\n',
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 4,
+          time: 4,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(stderrTurn).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(AgentRequestError)
+        const err = error as AgentRequestError
+        expect(err.kind).toBe('agent_error')
+        expect(err.message).toContain('502 Bad Gateway')
+        expect(err.message).not.toContain('sk-1234567890abcdef123456')
+        expect(err.message).not.toContain('ExperimentalWarning')
+        expect(err.message).not.toContain('[I] sdk request started')
+        return true
+      })
+
+      // 4. Benign-only stderr (Cordis [I] / Node warning) falls back to the generic empty-reply message.
+      const noiseTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'noise only' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(4),
+      )
+      proc.writeStderr(
+        '2026-12-20 03:00:01 [I] cordis ready\n(node:1234) DeprecationWarning: test\n',
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 5,
+          time: 5,
+          data: { turn: 4, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(noiseTurn).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness ended the turn without a response.',
+      })
+
+      // 5. Explicit error payload returned from session/prompt rejects immediately.
+      promptReply = {
+        ok: false,
+        error: { message: 'Rate limit exceeded', code: 'RATE_LIMIT', status: 429 },
+      }
+      await expect(
+        connection.prompt(opened.sessionId, [{ type: 'text', text: 'prompt error' }]),
+      ).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'Rate limit exceeded',
+        data: { code: 'RATE_LIMIT', status: 429 },
+      })
+
+      // 6. turn/end(error) with empty message falls back to captured retry detail.
+      promptReply = { messageId: 'm-6' }
+      const emptyErrTurn = connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'empty err' },
+      ])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(6),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'llm/retry',
+          seq: 6,
+          time: 6,
+          data: {
+            retry: 1,
+            delayMs: 50,
+            failure: { message: 'Gateway timeout', code: 'TIMEOUT', status: 504 },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 7,
+          time: 7,
+          data: { turn: 6, reason: { kind: 'error', error: { message: '', code: 'UNKNOWN' } } },
+        },
+      })
+      await expect(emptyErrTurn).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'Gateway timeout',
+        data: { code: 'TIMEOUT', status: 504 },
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('surfaces cold-start error stderr on an empty first turn and clears it once a turn succeeds', async () => {
+    const root = await makeTempDir('kettu-dsh-startup-stderr-')
+    const proc = fakeDsh((msg) => {
+      if (msg.method === 'initialize') {
+        proc.writeStderr('2026-12-20 03:00:00 [E] provider init failed: missing credentials\n')
+      }
+      return {}
+    })
+    const connection = makeConnection(root, () => proc)
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+
+      // Empty first turn picks up the cold-start error from stderr.
+      const firstTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(firstTurn).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: expect.stringContaining('provider init failed: missing credentials'),
+      })
+
+      // A successful turn clears pre-turn startup stderr so it never leaks into later turns.
+      const okTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'second' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(2),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 2,
+          time: 2,
+          data: {
+            turn: 2,
+            step: 1,
+            message: {
+              id: 'a-2',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'All good.' }],
+            },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 3,
+          time: 3,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await okTurn).stopReason).toBe('end_turn')
+
+      // A later empty turn without new stderr uses the generic message, not the old startup error.
+      const laterEmpty = connection.prompt(opened.sessionId, [{ type: 'text', text: 'third' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(3),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 4,
+          time: 4,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(laterEmpty).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness ended the turn without a response.',
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('does not misclassify text replies, tool-only turns, media replies, slash commands, or cancelled turns as errors', async () => {
+    const root = await makeTempDir('kettu-dsh-no-false-pos-')
+    let cmdSeq = 0
+    const procs: ReturnType<typeof fakeDsh>[] = []
+    const connection = makeConnection(root, () => {
+      const p = fakeDsh((msg, notify) => {
+        if (msg.method === 'session/query') {
+          const commandId = `cmd-${++cmdSeq}`
+          const params = msg.params as { sessionId: string; contentBlocks: { text?: string }[] }
+          const text = params.contentBlocks[0]?.text ?? ''
+          if (text.startsWith('/permission ')) {
+            notify('session.query.completed', {
+              sessionId: params.sessionId,
+              commandId,
+              finishReason: 'completed',
+              finalResponse: '',
+            })
+            return { kind: 'command', execution: { commandId, result: { kind: 'success' } } }
+          }
+          if (text.startsWith('/plan ')) {
+            return { kind: 'command', execution: { commandId, result: { kind: 'success' } } }
+          }
+        }
+        return {}
+      })
+      procs.push(p)
+      return p
+    })
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+
+      // 1. Normal text reply succeeds even if an earlier llm/retry fired during the turn.
+      const textTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'say hi' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(1))
+      const proc = procs[0]!
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'llm/retry',
+          seq: 1,
+          time: 1,
+          data: {
+            retry: 1,
+            delayMs: 10,
+            failure: { message: 'Temporary hiccup', code: 'TRANSIENT', status: 503 },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 2,
+          time: 2,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'Hi!' }] },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 3,
+          time: 3,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await textTurn).stopReason).toBe('end_turn')
+
+      // 2. Tool-only turn (tool/call + tool/result, zero assistant text) succeeds.
+      const toolTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'run echo' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(2),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'tool/call',
+          seq: 4,
+          time: 4,
+          data: {
+            turn: 2,
+            step: 1,
+            callId: 'c-1',
+            name: 'bash',
+            arguments: '{"command":"echo ok"}',
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'tool/result',
+          seq: 5,
+          time: 5,
+          data: {
+            turn: 2,
+            step: 1,
+            message: {
+              id: 'r-1',
+              role: 'tool',
+              toolCallId: 'c-1',
+              content: [{ type: 'text', text: 'ok' }],
+            },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 6,
+          time: 6,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await toolTurn).stopReason).toBe('end_turn')
+
+      // 3. Media-only assistant reply succeeds.
+      const mediaTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'draw chart' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(3),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 7,
+          time: 7,
+          data: {
+            turn: 3,
+            step: 1,
+            message: {
+              id: 'a-img',
+              role: 'assistant',
+              content: [
+                {
+                  type: 'image',
+                  attachment: {
+                    attachmentId: 'img-1',
+                    mediaType: 'image/png',
+                    bytes: 128,
+                    width: 64,
+                    height: 64,
+                  },
+                },
+              ],
+            },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 8,
+          time: 8,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await mediaTurn).stopReason).toBe('end_turn')
+
+      // 4. Built-in silent slash command (/permission) succeeds without false positive.
+      const slashTurn = await connection.prompt(opened.sessionId, [
+        { type: 'text', text: '/permission read-only' },
+      ])
+      expect(slashTurn.stopReason).toBe('end_turn')
+
+      // 5. Slash command starting a model turn that ends completely empty DOES surface an error.
+      const emptyPlanTurn = connection.prompt(opened.sessionId, [
+        { type: 'text', text: '/plan design api' },
+      ])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/query')).toHaveLength(2),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/start', seq: 9, time: 9, data: { turn: 4 } },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 10,
+          time: 10,
+          data: { turn: 4, reason: { kind: 'completed' } },
+        },
+      })
+      proc.notify('session.query.completed', {
+        sessionId: opened.sessionId,
+        commandId: `cmd-${cmdSeq}`,
+        finishReason: 'completed',
+        finalResponse: '',
+      })
+      await expect(emptyPlanTurn).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness ended the turn without a response.',
+      })
+
+      // 6. Server-aborted / interrupted empty turns resolve as cancelled, not errors.
+      const abortedTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'abort me' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(4),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 11,
+          time: 11,
+          data: { turn: 5, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+        },
+      })
+      expect((await abortedTurn).stopReason).toBe('cancelled')
+
+      // 7. Explicit non-end_turn stop reasons (max-tokens / blocked) resolve with their StopReason.
+      const refusalTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'blocked' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(5),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 12,
+          time: 12,
+          data: { turn: 6, reason: { kind: 'blocked' } },
+        },
+      })
+      expect((await refusalTurn).stopReason).toBe('refusal')
+
+      // 8. User-cancelled empty turn via connection.cancel() resolves as cancelled, not an error.
+      const userCancelTurn = connection.prompt(opened.sessionId, [
+        { type: 'text', text: 'stop early' },
+      ])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(6),
+      )
+      await connection.cancel(opened.sessionId)
+      expect((await userCancelTurn).stopReason).toBe('cancelled')
+
+      // 9. Agent-initiated background wakeup turn (`own: true`) with no output and no error ends quietly.
+      const effects: { kind: string; phase?: string; error?: unknown }[] = []
+      const scope = newTurnScope()
+      connection.register(opened.sessionId, {
+        context: () =>
+          ({
+            thread: { session: { config: [] }, byId: {}, order: [] },
+            replaying: false,
+            cancelling: false,
+            scope,
+            now: 0,
+            nextId: () => 'e-1',
+            sessionIdFor: () => null,
+          }) as unknown as ReturnType<SessionTarget['context']>,
+        apply: (output) => {
+          for (const effect of output.effects) effects.push(effect)
+        },
+        requestPermission: async () => ({ optionId: 'allow-once' }),
+        send: () => {},
+        requeue: () => {},
+        startMode: () => null,
+      })
+      const resumeTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'warm up' }])
+      await vi.waitFor(() => expect(procs).toHaveLength(2))
+      const proc2 = procs[1]!
+      await vi.waitFor(() =>
+        expect(proc2.received.some((m) => m.method === 'session/prompt')).toBe(true),
+      )
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: {
+              id: 'a-warm',
+              role: 'assistant',
+              content: [{ type: 'text', text: 'ready' }],
+            },
+          },
+        },
+      })
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      expect((await resumeTurn).stopReason).toBe('end_turn')
+
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/start', seq: 3, time: 3, data: { turn: 2 } },
+      })
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 4,
+          time: 4,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      await vi.waitFor(() =>
+        expect(effects.filter((e) => e.kind === 'agentTurn').map((e) => e.phase)).toEqual([
+          'started',
+          'ended',
+        ]),
+      )
+
+      // 10. Agent-initiated turn (`own: true`) that observes an error event before empty end surfaces failure.
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/start', seq: 5, time: 5, data: { turn: 3 } },
+      })
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'llm/error',
+          seq: 6,
+          time: 6,
+          data: { message: 'Model overloaded', code: 'OVERLOADED', status: 503 },
+        },
+      })
+      proc2.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 7,
+          time: 7,
+          data: { turn: 3, reason: { kind: 'completed' } },
+        },
+      })
+      await vi.waitFor(() =>
+        expect(effects.filter((e) => e.kind === 'agentTurn').map((e) => e.phase)).toEqual([
+          'started',
+          'ended',
+          'started',
+          'failed',
+        ]),
+      )
+      expect(effects.at(-1)?.error).toMatchObject({
+        kind: 'agent_error',
+        message: 'Model overloaded',
+        data: { code: 'OVERLOADED', status: 503 },
+      })
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('handles collect empty turns, Cordis stderr filtering, nested status merging, and /compact boundaries', async () => {
+    const root = await makeTempDir('kettu-dsh-empty-edges-')
+    let cmdSeq = 0
+    let promptHandler:
+      | ((
+          params: { sessionId: string },
+          notify: (method: string, params: unknown) => void,
+        ) => unknown)
+      | null = null
+    const proc = fakeDsh((msg, notify) => {
+      if (msg.method === 'session/prompt' && promptHandler) {
+        return promptHandler(msg.params as { sessionId: string }, notify)
+      }
+      if (msg.method === 'session/query') {
+        const commandId = `cmd-${++cmdSeq}`
+        const params = msg.params as { sessionId: string; contentBlocks: { text?: string }[] }
+        const text = params.contentBlocks[0]?.text ?? ''
+        if (text === '/compact') {
+          return { kind: 'command', execution: { commandId, result: { kind: 'success' } } }
+        }
+      }
+      return {}
+    })
+    const connection = makeConnection(root, () => proc)
+
+    try {
+      const opened = await connection.newSession(root, { providerLaunch: makeProviderLaunch() })
+
+      // 1. turnError formats HTTP status when message is blank and code is UNKNOWN.
+      expect(turnError({ message: '', code: 'UNKNOWN', status: 502 })).toMatchObject({
+        kind: 'agent_error',
+        message: 'HTTP 502',
+        data: { code: 'UNKNOWN', status: 502 },
+      })
+
+      // 2. Outer status 401 paired with string error preserves auth_required.
+      const nestedAuth = connection.prompt(opened.sessionId, [{ type: 'text', text: 'auth check' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(1),
+      )
+      proc.notify('session.error', {
+        sessionId: opened.sessionId,
+        error: 'Token expired',
+        status: 401,
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 1,
+          time: 1,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(nestedAuth).rejects.toMatchObject({
+        kind: 'auth_required',
+        message: 'Token expired',
+      })
+
+      // 3. Cordis time-only [I]/[S] lines are filtered and [E] lines beat trailing benign lines.
+      const cordisStderr = connection.prompt(opened.sessionId, [{ type: 'text', text: 'cordis' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(2),
+      )
+      proc.writeStderr(
+        '03:00:00 [I] request queued\n' +
+          '2026-12-20 03:00:01 [S] transport ready\n' +
+          '03:00:02 [E] upstream HTTP 503 unavailable\n' +
+          'flushing session cache\n' +
+          'closing socket\n',
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 2,
+          time: 2,
+          data: { turn: 2, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(cordisStderr).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(AgentRequestError)
+        const err = error as AgentRequestError
+        expect(err.message).toContain('upstream HTTP 503 unavailable')
+        expect(err.message).not.toContain('[I] request queued')
+        expect(err.message).not.toContain('[S] transport ready')
+        expect(err.message).not.toContain('closing socket')
+        return true
+      })
+
+      // 4. Cancelled turn/end arriving before session/prompt resolves with an error stays cancelled.
+      promptHandler = (params, notify) => {
+        notify('session.event', {
+          sessionId: params.sessionId,
+          event: {
+            type: 'turn/end',
+            seq: 3,
+            time: 3,
+            data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } },
+          },
+        })
+        return { ok: false, error: 'aborted' }
+      }
+      expect(
+        (await connection.prompt(opened.sessionId, [{ type: 'text', text: 'cancel race' }]))
+          .stopReason,
+      ).toBe('cancelled')
+      promptHandler = null
+
+      // 5. collect() rejects on an empty turn instead of silently returning [].
+      const emptyCollect = connection.collect(opened.sessionId, 'summarize')
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/prompt')).toHaveLength(4),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 4,
+          time: 4,
+          data: { turn: 4, reason: { kind: 'completed' } },
+        },
+      })
+      await expect(emptyCollect).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'DeepSeek Harness ended the turn without a response.',
+      })
+
+      // 6. Clean /compact with turn/start + compaction events succeeds; failed compaction surfaces error.
+      const cleanCompact = connection.prompt(opened.sessionId, [{ type: 'text', text: '/compact' }])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/query')).toHaveLength(1),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/start', seq: 5, time: 5, data: { turn: 5 } },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'compaction/start',
+          seq: 6,
+          time: 6,
+          data: { compactionId: 'c-clean', turn: 5 },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'compaction/end', seq: 7, time: 7, data: { compactionId: 'c-clean' } },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'turn/end',
+          seq: 8,
+          time: 8,
+          data: { turn: 5, reason: { kind: 'completed' } },
+        },
+      })
+      proc.notify('session.query.completed', {
+        sessionId: opened.sessionId,
+        commandId: `cmd-${cmdSeq}`,
+        finishReason: 'completed',
+        finalResponse: '',
+      })
+      expect((await cleanCompact).stopReason).toBe('end_turn')
+
+      const failedCompact = connection.prompt(opened.sessionId, [
+        { type: 'text', text: '/compact' },
+      ])
+      await vi.waitFor(() =>
+        expect(proc.received.filter((m) => m.method === 'session/query')).toHaveLength(2),
+      )
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'compaction/start',
+          seq: 9,
+          time: 9,
+          data: { compactionId: 'c-fail', turn: 6 },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'compaction/end',
+          seq: 10,
+          time: 10,
+          data: { compactionId: 'c-fail', error: { message: 'Summary request timed out' } },
+        },
+      })
+      proc.notify('session.query.completed', {
+        sessionId: opened.sessionId,
+        commandId: `cmd-${cmdSeq}`,
+        finishReason: 'completed',
+        finalResponse: '',
+      })
+      await expect(failedCompact).rejects.toMatchObject({
+        kind: 'agent_error',
+        message: 'Summary request timed out',
+      })
     } finally {
       connection.close()
     }

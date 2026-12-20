@@ -514,13 +514,14 @@ function detectUnsupportedSocksAuthFromUrl(url: URL | null): UnsupportedSocksPro
 
 /**
  * 检测自定义代理或环境变量代理中是否包含 SOCKS 内联凭据；
- * Chromium/Electron 会话无法通过 HTTP 407 `login` 回调完成 SOCKS 认证。
+ * `off` 直连模式直接跳过环境变量扫描；Chromium/Electron 会话无法通过 HTTP 407 `login` 回调完成 SOCKS 认证。
  */
 export function detectUnsupportedSocksProxyAuth(
   proxy: ProxySettings,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): UnsupportedSocksProxyAuth | null {
+  if (proxy.mode === 'off') return null
   if (proxy.mode === 'custom') {
     return detectUnsupportedSocksAuthFromUrl(URL.parse(proxy.url.trim()))
   }

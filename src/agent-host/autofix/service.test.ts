@@ -165,12 +165,14 @@ function makeFakeGit(
 
 function makeWorktrees() {
   const created: string[] = []
+  const requests: Array<{ base: string; text: string; singleRepository?: boolean }> = []
   const removed: string[] = []
   let idx = 0
   const worktrees: AutoFixWorktrees = {
     create: async (_projectPath, req) => {
       idx += 1
       created.push(req.base)
+      requests.push(req)
       return {
         path: `/tmp/wt-autofix-${idx}`,
         branch: `autofix/pr-${idx}`,
@@ -191,7 +193,7 @@ function makeWorktrees() {
       return { ok: true }
     },
   }
-  return { worktrees, created, removed }
+  return { worktrees, created, requests, removed }
 }
 
 describe('AutoFix prompt & push safety guards', () => {
@@ -323,7 +325,7 @@ describe('AutoFixService orchestration', () => {
       dirtyMain: true,
       headAfterCommit: 'new-pushed-sha',
     })
-    const { worktrees, created, removed } = makeWorktrees()
+    const { worktrees, created, requests, removed } = makeWorktrees()
     const pr = makePr()
     const { git } = makeFakeGit(() => makeContext(pr))
     const service = new AutoFixService({
@@ -343,6 +345,13 @@ describe('AutoFixService orchestration', () => {
     await service.waitIdle()
 
     expect(created.length).toBe(1)
+    expect(requests).toEqual([
+      {
+        base: 'origin/fix/42-flaky',
+        text: 'autofix pr-42 fix/42-flaky',
+        singleRepository: true,
+      },
+    ])
     expect(removed).toEqual(['/tmp/wt-autofix-1'])
     const finalWatch = service.get(pr.url)!
     expect(finalWatch.phase).toBe('pushed')

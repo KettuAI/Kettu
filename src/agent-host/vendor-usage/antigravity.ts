@@ -290,10 +290,10 @@ export function replyError(reply: unknown): string | null {
 
 const QUOTA_UNAVAILABLE_RE =
   /unavailable|unable to retrieve|no (?:account )?quota summary is available/i
-const QUOTA_EXHAUSTED_RE =
-  /\b(?:quota\s+exhausted|exhausted|depleted|out\s+of\s+(?:prepaid\s+)?(?:ai\s+)?credits?|spending\s+limit\s+reached|disabled)\b/i
 const GENERIC_BUCKET_LABEL_RE = /^(?:remaining|balance|limit|quota|available|usage)$/i
 const KNOWN_SUMMARY_TITLE_RE = /^(Gemini Teams Quota|Workspace AI Credits)\b/i
+const ADMIN_MANAGED_QUOTA_RE =
+  /\b(?:managed\s+by\s+your\s+(?:workspace\s+)?administrator|contact\s+your\s+(?:workspace\s+)?administrator\s+for\s+usage|organization'?s\s+(?:shared\s+quota|pay-as-you-go\s+ai\s+credits)|prepaid\s+ai\s+credits)\b/i
 
 function stripModelsLine(description: string): string {
   return description
@@ -301,6 +301,12 @@ function stripModelsLine(description: string): string {
     .filter((line) => !/^\s*Models within this group:/i.test(line))
     .join('\n')
     .trim()
+}
+
+function isAdminManagedSummaryText(title: string, description: string): boolean {
+  const summary = stripModelsLine(description)
+  if (!summary || QUOTA_UNAVAILABLE_RE.test(summary)) return false
+  return ADMIN_MANAGED_QUOTA_RE.test(summary) || KNOWN_SUMMARY_TITLE_RE.test(title)
 }
 
 function untimedWindowFor(scope: string): { window: string; label: string } {
@@ -332,11 +338,11 @@ function balanceTitle(groupName: string, bucketName: string): string {
 }
 
 /**
- * The quota groups' windows in agy's `/usage` reply, each timed window per group as
- * `five_hour_<group>` or `seven_day_<group>` with the group's models, plus untimed quota summaries
- * (`<group>_usage`, `resetsAt: null`) and numeric credit balances (`remaining_amount`) used by
- * Google Workspace Team and pay-as-you-go plans; null for a reply that is not a successful
- * `/usage`.
+ * The quota groups' windows in agy's `/usage` reply: timed windows per group as
+ * `five_hour_<group>` or `seven_day_<group>` with the group's models, untimed buckets that carry a
+ * real `remaining_fraction`, and numeric credit balances (`remaining_amount`). Bucketless prose
+ * summaries (such as Workspace Team administrator notices) carry no percentage and are omitted
+ * rather than fabricated as 0%; null for a reply that is not a successful `/usage`.
  */
 export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage | null {
   const data = commandData(reply, 'usage')
@@ -355,23 +361,10 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
     const group = object(value)
     if (!group) continue
     const name = typeof group.name === 'string' ? group.name.trim() : ''
-    const description = typeof group.description === 'string' ? group.description.trim() : ''
     const models = groupModels(group)
     const rawBuckets = Array.isArray(group.buckets) ? group.buckets : []
 
-    if (rawBuckets.length === 0) {
-      // Workspace Team and PAYG accounts report an informational summary group with no buckets
-      // (e.g. "Gemini Teams Quota" or "Workspace AI Credits"). Ignore groups whose description only
-      // lists models or reports quota unavailability.
-      const summary = stripModelsLine(description)
-      if (!summary || QUOTA_UNAVAILABLE_RE.test(summary)) continue
-      const untimed = name ? untimedWindowFor(name) : { window: 'usage', label: 'Usage' }
-      const exhausted = QUOTA_EXHAUSTED_RE.test(summary)
-      pushLimit(percentLimit(untimed.window, untimed.label, exhausted ? 100 : 0, now, null), models)
-      continue
-    }
-
-    if (!name) continue
+    if (rawBuckets.length === 0 || !name) continue
     for (const item of rawBuckets) {
       const bucket = object(item)
       if (!bucket) continue
@@ -381,7 +374,6 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
       const resetsAt = parsedReset !== null && parsedReset > 0 ? parsedReset : null
       const kind = inferBucketWindow(bucket, resetsAt, now)
       const bucketName = typeof bucket.name === 'string' ? bucket.name.trim() : ''
-      const bucketDesc = typeof bucket.description === 'string' ? bucket.description.trim() : ''
 
       const rawLeft = bucket.remaining_fraction
       let left = number(rawLeft)
@@ -413,38 +405,49 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
         continue
       }
 
-      // Untimed bucket (no 5h/weekly window and no reset time), such as Workspace shared quota or
-      // pay-as-you-go AI credits.
+      // Untimed bucket (no 5h/weekly window and no reset time) with an actual fraction or credit amount.
       if (left === null && bucket.disabled === true) left = 0
       if (left !== null && left >= 0 && left <= 1) {
         const untimed = untimedBucketWindowFor(name, bucketName, usedWindows)
         pushLimit(percentLimit(untimed.window, untimed.label, 100 - left * 100, now, null), models)
       } else if (amount !== null && amount >= 0) {
         balances.push(balance(balanceTitle(name, bucketName), amount, 'credits'))
-      } else if (bucketDesc && !QUOTA_UNAVAILABLE_RE.test(bucketDesc)) {
-        const untimed = untimedBucketWindowFor(name, bucketName, usedWindows)
-        const exhausted = QUOTA_EXHAUSTED_RE.test(bucketDesc)
-        pushLimit(
-          percentLimit(untimed.window, untimed.label, exhausted ? 100 : 0, now, null),
-          models,
-        )
       }
     }
   }
 
-  if (limits.length === 0 && balances.length === 0) {
-    const topDescription = typeof data.description === 'string' ? data.description.trim() : ''
-    if (topDescription && !QUOTA_UNAVAILABLE_RE.test(topDescription)) {
-      const knownTitle = KNOWN_SUMMARY_TITLE_RE.exec(topDescription)?.[1] ?? ''
-      const untimed = knownTitle
-        ? untimedWindowFor(knownTitle)
-        : { window: 'usage', label: 'Usage' }
-      const exhausted = QUOTA_EXHAUSTED_RE.test(topDescription)
-      pushLimit(percentLimit(untimed.window, untimed.label, exhausted ? 100 : 0, now, null), [])
+  return { limits, balances }
+}
+
+/**
+ * Whether a successful `agy usage --json` reply reports an administrator-managed Workspace quota
+ * summary (e.g. Gemini Team Standard/Premium or Workspace PAYG) with no numeric quota buckets or
+ * credit balances.
+ */
+export function isAntigravityAdminManagedUsage(reply: unknown): boolean {
+  const data = commandData(reply, 'usage')
+  if (!data) return false
+  const parsed = parseAntigravityUsage(reply, 0)
+  if (!parsed || parsed.limits.length > 0 || parsed.balances.length > 0) return false
+  const groups = Array.isArray(data.groups) ? data.groups : []
+  for (const value of groups) {
+    const group = object(value)
+    if (!group) continue
+    const name = typeof group.name === 'string' ? group.name.trim() : ''
+    const description = typeof group.description === 'string' ? group.description.trim() : ''
+    if (isAdminManagedSummaryText(name, description)) return true
+    const rawBuckets = Array.isArray(group.buckets) ? group.buckets : []
+    for (const item of rawBuckets) {
+      const bucket = object(item)
+      const bucketDesc = typeof bucket?.description === 'string' ? bucket.description.trim() : ''
+      if (isAdminManagedSummaryText(name, bucketDesc)) return true
     }
   }
-
-  return { limits, balances }
+  const topDescription = typeof data.description === 'string' ? data.description.trim() : ''
+  return isAdminManagedSummaryText(
+    KNOWN_SUMMARY_TITLE_RE.exec(topDescription)?.[1] ?? '',
+    topDescription,
+  )
 }
 
 /** Parsed result of an `agy acp` 1.5.31+ `/usage` markdown response. */
@@ -454,6 +457,8 @@ export interface AntigravityAcpUsageReport {
   totalTokens: number | null
   /** Whether the reply included a `### Quota` section (false for session-only gateway replies). */
   hasQuotaSection: boolean
+  /** True when `### Quota` only contained an administrator-managed summary with no numeric quota. */
+  adminManaged?: boolean
 }
 
 const ACP_CONTEXT_RE = /^-\s*Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens\b/i
@@ -782,6 +787,7 @@ export function parseAntigravityAcpUsage(
   const balances: ProviderBalance[] = []
   const usedWindows = new Set<string>()
   const quotaNotes: string[] = []
+  let sawAdminManaged = false
   const existingByWindow = new Map<string, PlanLimit>()
   for (const item of existingLimits ?? []) existingByWindow.set(item.window, item)
   const pushLimit = (limit: PlanLimit): void => {
@@ -830,7 +836,8 @@ export function parseAntigravityAcpUsage(
     if (section !== 'quota') continue
 
     // Bucketless informational group formatted by agy's ACP `/usage` as `- **Name**: Description`
-    // (for example Workspace "Gemini Teams Quota" or "Workspace AI Credits").
+    // (for example Workspace "Gemini Teams Quota" or "Workspace AI Credits"). Only emit a limit or
+    // balance when numeric figures are actually present; prose-only admin notices stay empty.
     const groupSummaryMatch = ACP_GROUP_SUMMARY_RE.exec(trimmed)
     if (groupSummaryMatch) {
       currentGroup = null
@@ -846,13 +853,15 @@ export function parseAntigravityAcpUsage(
           continue
         }
       }
-      const untimed = name ? untimedWindowFor(name) : { window: 'usage', label: 'Usage' }
-      let usedPercent = QUOTA_EXHAUSTED_RE.test(detail) ? 100 : 0
       if (pctMatch) {
         const pct = Number(pctMatch[1])
-        if (Number.isFinite(pct) && pct >= 0 && pct <= 100) usedPercent = 100 - pct
+        if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+          const untimed = name ? untimedWindowFor(name) : { window: 'usage', label: 'Usage' }
+          pushLimit(percentLimit(untimed.window, untimed.label, 100 - pct, now, null))
+        }
+        continue
       }
-      pushLimit(percentLimit(untimed.window, untimed.label, usedPercent, now, null))
+      if (isAdminManagedSummaryText(name, detail)) sawAdminManaged = true
       continue
     }
 
@@ -959,19 +968,20 @@ export function parseAntigravityAcpUsage(
               continue
             }
           }
-          if (pctMatch || KNOWN_SUMMARY_TITLE_RE.test(labelPart)) {
-            const untimed = untimedWindowFor(labelPart)
-            let usedPercent = QUOTA_EXHAUSTED_RE.test(detailPart) ? 100 : 0
-            if (pctMatch) {
-              const pct = Number(pctMatch[1])
-              if (Number.isFinite(pct) && pct >= 0 && pct <= 100) usedPercent = 100 - pct
+          if (pctMatch) {
+            const pct = Number(pctMatch[1])
+            if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+              const untimed = untimedWindowFor(labelPart)
+              pushLimit(percentLimit(untimed.window, untimed.label, 100 - pct, now, null))
             }
-            pushLimit(percentLimit(untimed.window, untimed.label, usedPercent, now, null))
             continue
           }
+          if (isAdminManagedSummaryText(labelPart, detailPart)) sawAdminManaged = true
+          continue
         }
-        const exhausted = QUOTA_EXHAUSTED_RE.test(text)
-        pushLimit(percentLimit('usage', 'Usage', exhausted ? 100 : 0, now, null))
+        if (isAdminManagedSummaryText(KNOWN_SUMMARY_TITLE_RE.exec(text)?.[1] ?? '', text)) {
+          sawAdminManaged = true
+        }
         continue
       }
       quotaNotes.push(trimmed)
@@ -980,18 +990,20 @@ export function parseAntigravityAcpUsage(
 
   if (limits.length === 0 && balances.length === 0 && quotaNotes.length > 0) {
     const note = quotaNotes.join(' ').trim()
-    if (note && !QUOTA_UNAVAILABLE_RE.test(note)) {
-      const knownTitle = KNOWN_SUMMARY_TITLE_RE.exec(note)?.[1] ?? ''
-      const untimed = knownTitle
-        ? untimedWindowFor(knownTitle)
-        : { window: 'usage', label: 'Usage' }
-      const exhausted = QUOTA_EXHAUSTED_RE.test(note)
-      pushLimit(percentLimit(untimed.window, untimed.label, exhausted ? 100 : 0, now, null))
+    if (isAdminManagedSummaryText(KNOWN_SUMMARY_TITLE_RE.exec(note)?.[1] ?? '', note)) {
+      sawAdminManaged = true
     }
   }
 
+  const adminManaged = limits.length === 0 && balances.length === 0 && sawAdminManaged
   if (!sawSessionHeading && !sawQuotaHeading) return null
-  if (limits.length === 0 && balances.length === 0 && context === null && totalTokens === null) {
+  if (
+    limits.length === 0 &&
+    balances.length === 0 &&
+    context === null &&
+    totalTokens === null &&
+    !adminManaged
+  ) {
     return null
   }
   return {
@@ -999,6 +1011,7 @@ export function parseAntigravityAcpUsage(
     context,
     totalTokens,
     hasQuotaSection: sawQuotaHeading,
+    ...(adminManaged ? { adminManaged: true } : {}),
   }
 }
 

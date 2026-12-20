@@ -389,7 +389,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(cloudOff ? [] : without(account, ['storage'])),
         ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
         ...(cloudOff ? [] : edge(account, 'footer')),
-        ...take(general, ['cloud', 'other-connections']),
+        ...take(general, ['cloud', 'marketplace-catalog', 'other-connections']),
         ...(showSync
           ? [
               linkRow(

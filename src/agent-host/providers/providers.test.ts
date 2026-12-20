@@ -18,12 +18,15 @@ import {
   NON_CHAT_MODEL_RE,
   deriveProtocolEndpointsFromBaseUrl,
   fetchProviderModels,
+  inferenceEndpointUrl,
+  modelsEndpointUrl,
   pickProbeModelForProtocol,
   pickProbeModelsForProtocol,
 } from './probe'
 import {
   validateProviderCreate,
   validateProviderRefreshModels,
+  validateProviderTest,
   validateProviderUpdate,
 } from './validate'
 
@@ -147,6 +150,8 @@ describe('provider preset manifest signing and merging', () => {
             ...SAMPLE_MANIFEST.presets[0],
             badge: '¥3 bonus',
             zhBadge: '送 ¥3',
+            endpointHint: '  Official dedicated API domain.  ',
+            zhEndpointHint: '  官方专用 API 域名。  ',
             iconSvg: safeSvg,
           },
         ],
@@ -158,6 +163,8 @@ describe('provider preset manifest signing and merging', () => {
     if (withSafeIcon.ok) {
       expect(withSafeIcon.manifest.presets[0]?.badge).toBe('¥3 bonus')
       expect(withSafeIcon.manifest.presets[0]?.zhBadge).toBe('送 ¥3')
+      expect(withSafeIcon.manifest.presets[0]?.endpointHint).toBe('Official dedicated API domain.')
+      expect(withSafeIcon.manifest.presets[0]?.zhEndpointHint).toBe('官方专用 API 域名。')
       expect(withSafeIcon.manifest.presets[0]?.iconSvg).toBe(safeSvg)
     }
 
@@ -168,6 +175,8 @@ describe('provider preset manifest signing and merging', () => {
         presets: [
           {
             ...SAMPLE_MANIFEST.presets[0],
+            endpointHint: 'x'.repeat(257),
+            zhEndpointHint: '   ',
             iconSvg: '<svg onload="alert(1)"><rect width="64" height="64"/></svg>',
           },
         ],
@@ -178,6 +187,8 @@ describe('provider preset manifest signing and merging', () => {
     expect(withUnsafeIcon.ok).toBe(true)
     if (withUnsafeIcon.ok) {
       expect(withUnsafeIcon.manifest.presets[0]?.iconSvg).toBeUndefined()
+      expect(withUnsafeIcon.manifest.presets[0]?.endpointHint).toBeUndefined()
+      expect(withUnsafeIcon.manifest.presets[0]?.zhEndpointHint).toBeUndefined()
     }
   })
 
@@ -913,11 +924,17 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.codecat.fun',
-      chat: 'https://api.codecat.fun/v1',
-      responses: 'https://api.codecat.fun/v1',
-      gemini: 'https://api.codecat.fun/v1beta',
+      anthropic: 'https://api.catgw.com',
+      chat: 'https://api.catgw.com/v1',
+      responses: 'https://api.catgw.com/v1',
+      gemini: 'https://api.catgw.com/v1beta',
     })
+    expect(codecat?.endpointHint).toBe(
+      'Codecat’s official API domain, separate from the main website for improved reliability.',
+    )
+    expect(codecat?.zhEndpointHint).toBe(
+      '这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。',
+    )
     expect(codecat?.models.map((m) => m.id)).toEqual([
       'claude-opus-5-5',
       'claude-sonnet-5-5',
@@ -941,6 +958,46 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
         modelsUrl: 'http://127.0.0.1:8317/v1/models',
       },
     )
+    expect(
+      deriveProtocolEndpointsFromBaseUrl(
+        'https://example.org/proxy/v1/chat/completions?api-version=2025-01-01',
+      ),
+    ).toEqual({
+      anthropic: 'https://example.org/proxy?api-version=2025-01-01',
+      chat: 'https://example.org/proxy/v1?api-version=2025-01-01',
+      responses: 'https://example.org/proxy/v1?api-version=2025-01-01',
+      modelsUrl: 'https://example.org/proxy/v1/models?api-version=2025-01-01',
+    })
+    expect(
+      inferenceEndpointUrl('https://example.org/proxy/v1?api-version=2025-01-01', 'chat'),
+    ).toBe('https://example.org/proxy/v1/chat/completions?api-version=2025-01-01')
+    expect(
+      inferenceEndpointUrl('https://example.org/proxy/v1?api-version=2025-01-01', 'responses'),
+    ).toBe('https://example.org/proxy/v1/responses?api-version=2025-01-01')
+    expect(
+      inferenceEndpointUrl('https://example.org/proxy?api-version=2025-01-01', 'anthropic'),
+    ).toBe('https://example.org/proxy/v1/messages?api-version=2025-01-01')
+    expect(
+      inferenceEndpointUrl(
+        'https://example.org/proxy/v1beta?api-version=2025-01-01',
+        'gemini',
+        'gemini-x',
+      ),
+    ).toBe(
+      'https://example.org/proxy/v1beta/models/gemini-x:generateContent?api-version=2025-01-01',
+    )
+    expect(modelsEndpointUrl('https://example.org/proxy/v1?api-version=2025-01-01', 'chat')).toBe(
+      'https://example.org/proxy/v1/models?api-version=2025-01-01',
+    )
+    expect(
+      modelsEndpointUrl('https://example.org/proxy/v1beta?api-version=2025-01-01', 'gemini'),
+    ).toBe('https://example.org/proxy/v1beta/models?api-version=2025-01-01&pageSize=1000')
+    expect(
+      validateProviderCreate({
+        name: 'Query Gateway',
+        endpoints: { chat: 'https://example.org/proxy/v1?api-version=2025-01-01' },
+      }).endpoints.chat,
+    ).toBe('https://example.org/proxy/v1?api-version=2025-01-01')
 
     const dir = await makeTempDir()
     const requests: Array<{ url: string; method: string; auth?: string }> = []
@@ -998,7 +1055,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     expect(requests.every((r) => r.auth === 'Bearer local-proxy-secret')).toBe(true)
   })
 
-  it('short-circuits remaining protocols as skipped on 401/402, keeps probing on 403, and classifies 429, 404, not_running, and partial ok', async () => {
+  it('short-circuits remaining protocols as skipped on 402, keeps probing on 401/403, and classifies 429, 404, not_running, and partial ok', async () => {
     const dir = await makeTempDir()
     const runWithStatus = async (
       responder: (url: string) => Promise<Response>,
@@ -1027,14 +1084,16 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       return { res, seenUrls }
     }
 
-    // 401 -> auth_invalid and remaining protocols skipped.
+    // 401 -> auth_invalid when every protocol rejects auth, without skipping remaining protocols.
     const r401 = await runWithStatus(async () => new Response('Unauthorized', { status: 401 }))
     expect(r401.res.outcome).toBe('auth_error')
     expect(r401.res.errorKind).toBe('auth_invalid')
     expect(
       Object.values(r401.res.protocols ?? {}).filter((p) => p.status === 'skipped').length,
-    ).toBe(2)
-    expect(r401.seenUrls.length).toBe(1)
+    ).toBe(0)
+    expect(r401.res.protocols?.anthropic?.httpStatus).toBe(401)
+    expect(r401.res.protocols?.chat?.httpStatus).toBe(401)
+    expect(r401.res.protocols?.responses?.httpStatus).toBe(401)
 
     // 403 -> auth_forbidden when every protocol denies access, without skipping remaining protocols.
     const r403 = await runWithStatus(async () => new Response('Forbidden', { status: 403 }))
@@ -3621,5 +3680,829 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     expect(outageRes.protocols?.responses?.status).toBe('error')
     expect(outageRes.protocols?.responses?.httpStatus).toBe(503)
     expect(generic503Calls).toBe(1)
+  })
+
+  it('probes shared /v1/models protocols independently and preserves verified protocol status across sync and refresh (#7754)', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 6_000_000
+    let upstreamAvailable = true
+    let upstreamModels = ['gpt-5.4']
+    const modelsCalls: Array<{ url: string; anthropicVersion?: string }> = []
+
+    const sharedLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      now: () => nowMs,
+      fetch: async (input, init) => {
+        const url = String(input)
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        if (!upstreamAvailable) {
+          throw new Error('connect ECONNREFUSED 127.0.0.1:4312')
+        }
+        if (url === 'http://127.0.0.1:4312/v1/models') {
+          modelsCalls.push({ url, anthropicVersion: headers['anthropic-version'] })
+          return new Response(JSON.stringify({ data: upstreamModels.map((id) => ({ id })) }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'http://127.0.0.1:4312/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'http://127.0.0.1:4312/v1/messages') {
+          return new Response('not found', { status: 404 })
+        }
+        if (url === 'http://127.0.0.1:4312/v1/responses') {
+          return new Response('not found', { status: 404 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await sharedLib.load()
+
+    const provider = await sharedLib.create({
+      name: 'Chat Only Shared Gateway',
+      endpoints: {
+        anthropic: 'http://127.0.0.1:4312',
+        chat: 'http://127.0.0.1:4312/v1',
+        responses: 'http://127.0.0.1:4312/v1',
+      },
+      apiKey: 'sk-shared-chat-only',
+      authKind: 'bearer',
+    })
+
+    // 1. Connection test probes each sharing protocol's inference endpoint instead of marking
+    //    `anthropic` ok from the shared `/v1/models` 200 response.
+    const tested = await sharedLib.test({ providerId: provider.id })
+    expect(tested.outcome).toBe('ok')
+    expect(tested.modelsComplete).toBe(true)
+    expect(tested.protocols?.anthropic?.status).toBe('unsupported')
+    expect(tested.protocols?.anthropic?.httpStatus).toBe(404)
+    expect(tested.protocols?.chat?.status).toBe('ok')
+    expect(tested.protocols?.responses?.status).toBe('unsupported')
+    expect(tested.protocols?.responses?.httpStatus).toBe(404)
+    expect(modelsCalls).toHaveLength(1)
+    expect(modelsCalls[0]?.anthropicVersion).toBeUndefined()
+    expect(resolveProviderRoute('claude-code', sharedLib.get(provider.id)!)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'chat',
+    })
+
+    // 2. Direct `fetchProviderModels` on a shared `/v1/models` URL does not claim `anthropic: ok`.
+    const directFetch = await fetchProviderModels({
+      endpoints: provider.endpoints,
+      authKind: 'bearer',
+      apiKey: 'sk-shared-chat-only',
+      fetch: async (input) => {
+        if (String(input) === 'http://127.0.0.1:4312/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    expect(directFetch.outcome).toBe('ok')
+    expect(directFetch.protocols?.anthropic?.status).not.toBe('ok')
+
+    // 3. `syncModels` updates models without overwriting `anthropic: unsupported` back to `ok`.
+    upstreamModels = ['gpt-5.4', 'gpt-5.5']
+    const synced = await sharedLib.syncModels(provider.id)
+    expect(synced.added.map((m) => m.id)).toEqual(['gpt-5.5'])
+    const afterSync = sharedLib.get(provider.id)!
+    expect(afterSync.status.state).toBe('connected')
+    expect(afterSync.status.protocols?.anthropic?.status).toBe('unsupported')
+    expect(afterSync.status.protocols?.chat?.status).toBe('ok')
+    expect(afterSync.status.protocols?.responses?.status).toBe('unsupported')
+    expect(resolveProviderRoute('claude-code', afterSync)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'chat',
+    })
+
+    // 4. Local outage -> recovery through `refreshModels` also preserves verified protocol results.
+    upstreamAvailable = false
+    nowMs += LOCAL_MODELS_FRESH_MS + 100
+    const outageRefresh = await sharedLib.refreshModels({ providerIds: [provider.id] })
+    expect(outageRefresh.updatedIds).toEqual([provider.id])
+    expect(sharedLib.get(provider.id)?.status.state).toBe('unreachable')
+    expect(sharedLib.get(provider.id)?.status.protocols?.anthropic?.status).toBe('unsupported')
+
+    upstreamAvailable = true
+    upstreamModels = ['gpt-5.4', 'gpt-5.5', 'gpt-5.6']
+    nowMs += LOCAL_MODELS_FRESH_MS + 100
+    const recoveredRefresh = await sharedLib.refreshModels({ providerIds: [provider.id] })
+    expect(recoveredRefresh.updatedIds).toEqual([provider.id])
+    const afterRecover = sharedLib.get(provider.id)!
+    expect(afterRecover.status.state).toBe('connected')
+    expect(afterRecover.status.protocols?.anthropic?.status).toBe('unsupported')
+    expect(afterRecover.status.protocols?.chat?.status).toBe('ok')
+    expect(afterRecover.status.protocols?.responses?.status).toBe('unsupported')
+    expect(resolveProviderRoute('claude-code', afterRecover)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'chat',
+    })
+
+    // 5. Shared `/v1/models` returning 200 when all inference routes return 404 must fail as `error`
+    //    (never `ok` or `no_models_endpoint`).
+    const modelsOnlyLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        if (String(input) === 'https://models-only-multi.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await modelsOnlyLib.load()
+    const modelsOnlyRes = await modelsOnlyLib.test({
+      endpoints: {
+        anthropic: 'https://models-only-multi.example.com',
+        chat: 'https://models-only-multi.example.com/v1',
+      },
+      apiKey: 'sk-models-only',
+      authKind: 'bearer',
+    })
+    expect(modelsOnlyRes.outcome).toBe('error')
+    expect(modelsOnlyRes.errorKind).toBe('invalid_address')
+    expect(modelsOnlyRes.models.map((m) => m.id)).toEqual(['gpt-5.4'])
+    expect(modelsOnlyRes.protocols?.anthropic?.status).toBe('unsupported')
+    expect(modelsOnlyRes.protocols?.chat?.status).toBe('unsupported')
+
+    // 6. Split endpoints where `/anthropic/v1/models` returns HTML while `/anthropic/v1/messages`
+    //    works: `syncModels` must not clobber verified `anthropic: ok` with `error`.
+    const splitLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://api.deepseek.com/anthropic/v1/models') {
+          return new Response('<html>not found</html>', { status: 200 })
+        }
+        if (url === 'https://api.deepseek.com/anthropic/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://api.deepseek.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await splitLib.load()
+    const splitProvider = await splitLib.create({
+      name: 'DeepSeek Split',
+      endpoints: {
+        anthropic: 'https://api.deepseek.com/anthropic',
+        chat: 'https://api.deepseek.com/v1',
+      },
+      apiKey: 'sk-ds-split',
+    })
+    const splitTest = await splitLib.test({ providerId: splitProvider.id })
+    expect(splitTest.outcome).toBe('ok')
+    expect(splitTest.protocols?.anthropic?.status).toBe('ok')
+    expect(splitTest.protocols?.chat?.status).toBe('ok')
+
+    await splitLib.syncModels(splitProvider.id)
+    expect(splitLib.get(splitProvider.id)?.status.protocols?.anthropic?.status).toBe('ok')
+    expect(splitLib.get(splitProvider.id)?.status.protocols?.chat?.status).toBe('ok')
+  })
+
+  it('does not short-circuit remaining protocols when first protocol returns 401 in connection test or sync (#7754)', async () => {
+    const dir = await makeTempDir()
+
+    // Case 1: Shared-base multi-protocol gateway returns 401 for Anthropic (`/v1/models` with
+    // `anthropic-version` and `/v1/messages`) while Chat (`Authorization: Bearer`) and Gemini
+    // (`x-goog-api-key`) succeed.
+    const bearerLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        if (url === 'https://bearer-gw.example.com/v1/models') {
+          if (headers['anthropic-version']) {
+            return new Response('anthropic auth rejected', { status: 401 })
+          }
+          if (headers.Authorization === 'Bearer sk-bearer-only') {
+            return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          return new Response('unauthorized', { status: 401 })
+        }
+        if (url === 'https://bearer-gw.example.com/v1/messages') {
+          return new Response('x-api-key required for anthropic', { status: 401 })
+        }
+        if (url === 'https://bearer-gw.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (url === 'https://bearer-gw.example.com/v1/responses') {
+          return new Response('not found', { status: 404 })
+        }
+        if (url === 'https://bearer-gw.example.com/v1beta/models?pageSize=1000') {
+          if (headers['x-goog-api-key'] === 'sk-bearer-only') {
+            return new Response(
+              JSON.stringify({
+                models: [
+                  {
+                    name: 'models/gemini-2.5-pro',
+                    supportedGenerationMethods: ['generateContent'],
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          return new Response('unauthorized', { status: 401 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await bearerLib.load()
+
+    const bearerProvider = await bearerLib.create({
+      name: 'Bearer Gateway',
+      endpoints: {
+        anthropic: 'https://bearer-gw.example.com',
+        chat: 'https://bearer-gw.example.com/v1',
+        responses: 'https://bearer-gw.example.com/v1',
+        gemini: 'https://bearer-gw.example.com/v1beta',
+      },
+      apiKey: 'sk-bearer-only',
+      authKind: 'bearer',
+    })
+
+    const bearerTest = await bearerLib.test({ providerId: bearerProvider.id })
+    expect(bearerTest.outcome).toBe('ok')
+    expect(bearerTest.errorKind).toBeNull()
+    expect(bearerTest.modelsComplete).toBe(true)
+    expect(bearerTest.models.map((m) => m.id)).toEqual(['gpt-5.4', 'gemini-2.5-pro'])
+    expect(bearerTest.protocols?.anthropic?.status).toBe('error')
+    expect(bearerTest.protocols?.anthropic?.httpStatus).toBe(401)
+    expect(bearerTest.protocols?.chat?.status).toBe('ok')
+    expect(bearerTest.protocols?.responses?.status).toBe('unsupported')
+    expect(bearerTest.protocols?.gemini?.status).toBe('ok')
+    expect(
+      Object.values(bearerTest.protocols ?? {}).filter((p) => p.status === 'skipped').length,
+    ).toBe(0)
+    expect(resolveProviderRoute('claude-code', bearerLib.get(bearerProvider.id)!)).toEqual({
+      kind: 'convert',
+      agentProtocol: 'anthropic',
+      upstreamProtocol: 'gemini',
+    })
+
+    // Syncing models when `anthropic` receives 401 on `/v1/models` still retries `chat` and keeps
+    // verified protocol statuses intact.
+    const bearerSync = await bearerLib.syncModels(bearerProvider.id)
+    expect(bearerSync.modelsComplete).toBe(true)
+    expect(bearerSync.upstreamCount).toBe(2)
+    expect(bearerLib.get(bearerProvider.id)?.status.protocols?.anthropic?.status).toBe('error')
+    expect(bearerLib.get(bearerProvider.id)?.status.protocols?.anthropic?.httpStatus).toBe(401)
+    expect(bearerLib.get(bearerProvider.id)?.status.protocols?.chat?.status).toBe('ok')
+    expect(bearerLib.get(bearerProvider.id)?.status.protocols?.gemini?.status).toBe('ok')
+
+    // Case 2: Split-path gateway where `anthropic` `/anthropic/v1/models` returns 401 yet
+    // `/anthropic/v1/messages` succeeds, AND another where `/anthropic/*` returns 401 everywhere
+    // while `chat` succeeds.
+    const anthropicFallbackLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://ant-fallback.example.com/anthropic/v1/models') {
+          return new Response('unauthorized', { status: 401 })
+        }
+        if (url === 'https://ant-fallback.example.com/anthropic/v1/messages') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (url === 'https://ant-fallback.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await anthropicFallbackLib.load()
+
+    const fallbackRes = await anthropicFallbackLib.test({
+      endpoints: {
+        anthropic: 'https://ant-fallback.example.com/anthropic',
+        chat: 'https://ant-fallback.example.com/v1',
+      },
+      apiKey: 'sk-ant-fallback',
+      authKind: 'x-api-key',
+    })
+    expect(fallbackRes.outcome).toBe('ok')
+    expect(fallbackRes.protocols?.anthropic?.status).toBe('ok')
+    expect(fallbackRes.protocols?.chat?.status).toBe('ok')
+
+    const splitPartial401Lib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url.startsWith('https://split-401.example.com/anthropic/')) {
+          return new Response('unauthorized', { status: 401 })
+        }
+        if (url === 'https://split-401.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await splitPartial401Lib.load()
+
+    const splitPartial401Res = await splitPartial401Lib.test({
+      endpoints: {
+        anthropic: 'https://split-401.example.com/anthropic',
+        chat: 'https://split-401.example.com/v1',
+      },
+      apiKey: 'sk-split-401',
+      authKind: 'bearer',
+    })
+    expect(splitPartial401Res.outcome).toBe('ok')
+    expect(splitPartial401Res.protocols?.anthropic?.status).toBe('error')
+    expect(splitPartial401Res.protocols?.anthropic?.httpStatus).toBe(401)
+    expect(splitPartial401Res.protocols?.chat?.status).toBe('ok')
+    expect(splitPartial401Res.models.map((m) => m.id)).toEqual(['gpt-5.4'])
+
+    // Case 3: `x-api-key` provider where Anthropic/Chat/Responses all return 401, while Gemini
+    // (`x-goog-api-key`) succeeds without being skipped.
+    const geminiOnlyLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        if (
+          url === 'https://goog-only.example.com/v1beta/models?pageSize=1000' &&
+          headers['x-goog-api-key'] === 'sk-goog-key'
+        ) {
+          return new Response(
+            JSON.stringify({
+              models: [
+                {
+                  name: 'models/gemini-3-flash-preview',
+                  supportedGenerationMethods: ['generateContent'],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response('unauthorized', { status: 401 })
+      },
+    })
+    await geminiOnlyLib.load()
+
+    const geminiRes = await geminiOnlyLib.test({
+      endpoints: {
+        anthropic: 'https://goog-only.example.com',
+        chat: 'https://goog-only.example.com/v1',
+        responses: 'https://goog-only.example.com/v1',
+        gemini: 'https://goog-only.example.com/v1beta',
+      },
+      apiKey: 'sk-goog-key',
+      authKind: 'x-api-key',
+    })
+    expect(geminiRes.outcome).toBe('ok')
+    expect(geminiRes.protocols?.anthropic?.status).toBe('error')
+    expect(geminiRes.protocols?.anthropic?.httpStatus).toBe(401)
+    expect(geminiRes.protocols?.chat?.status).toBe('error')
+    expect(geminiRes.protocols?.responses?.status).toBe('error')
+    expect(geminiRes.protocols?.gemini?.status).toBe('ok')
+    expect(
+      Object.values(geminiRes.protocols ?? {}).filter((p) => p.status === 'skipped').length,
+    ).toBe(0)
+
+    // Case 4: Single-address detection where both `/v1/models` and `/v1/messages` return 401
+    // yet `/v1/chat/completions` succeeds must not short-circuit Chat as skipped.
+    const singleBaseLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://chat-401-ant.example.com/v1/chat/completions') {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+          })
+        }
+        if (
+          url === 'https://chat-401-ant.example.com/v1/models' ||
+          url === 'https://chat-401-ant.example.com/v1/messages'
+        ) {
+          return new Response('unauthorized', { status: 401 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    await singleBaseLib.load()
+
+    const singleBaseRes = await singleBaseLib.test({
+      baseUrl: 'https://chat-401-ant.example.com',
+      apiKey: 'sk-chat-only',
+      authKind: 'bearer',
+    })
+    expect(singleBaseRes.outcome).toBe('ok')
+    expect(singleBaseRes.protocols?.anthropic?.status).toBe('error')
+    expect(singleBaseRes.protocols?.anthropic?.httpStatus).toBe(401)
+    expect(singleBaseRes.protocols?.chat?.status).toBe('ok')
+    expect(singleBaseRes.protocols?.responses?.status).toBe('unsupported')
+    expect(singleBaseRes.detectedEndpoints).toEqual({
+      chat: 'https://chat-401-ant.example.com/v1',
+    })
+  })
+
+  it('rejects text/html SPA fallback responses across single-address, per-protocol, and minimal probes (#7915)', async () => {
+    const spaHtml = '<!doctype html><html lang="en"><body><div id="root"></div></body></html>'
+
+    // 1. Single-address detection with a wrong prefix on a SPA fallback gateway must reject all
+    //    three protocols instead of reporting Connected.
+    const spaLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        new Response(spaHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+    })
+    await spaLib.load()
+
+    const singleWrong = await spaLib.test({
+      baseUrl: 'https://spa.example.com/wrongpath',
+      apiKey: 'sk-spa-test',
+      authKind: 'bearer',
+    })
+    expect(singleWrong.outcome).not.toBe('ok')
+    expect(singleWrong.errorKind).toBe('invalid_address')
+    expect(singleWrong.detectedEndpoints).toEqual({})
+    expect(singleWrong.protocols?.anthropic?.status).toBe('unsupported')
+    expect(singleWrong.protocols?.anthropic?.errorKind).toBe('invalid_address')
+    expect(singleWrong.protocols?.chat?.status).toBe('unsupported')
+    expect(singleWrong.protocols?.chat?.errorKind).toBe('invalid_address')
+    expect(singleWrong.protocols?.responses?.status).toBe('unsupported')
+    expect(singleWrong.protocols?.responses?.errorKind).toBe('invalid_address')
+    expect(singleWrong.message).toMatch(/HTML/i)
+
+    // 2. Single-address partial SPA fallback: `/v1/messages` and `/v1/chat/completions` work
+    //    while `/v1/responses` falls through to HTML SPA -> responses stays unsupported.
+    const partialSpaLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        const url = String(input)
+        if (url === 'https://partial-spa.example.com/v1/models') {
+          return new Response(
+            JSON.stringify({ data: [{ id: 'claude-sonnet-4-6' }, { id: 'gpt-5.4' }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (
+          url === 'https://partial-spa.example.com/v1/messages' ||
+          url === 'https://partial-spa.example.com/v1/chat/completions'
+        ) {
+          return new Response(JSON.stringify({ error: { message: 'missing messages' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(spaHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      },
+    })
+    await partialSpaLib.load()
+
+    const partialSpaRes = await partialSpaLib.test({
+      baseUrl: 'https://partial-spa.example.com',
+      apiKey: 'sk-partial-spa',
+      authKind: 'bearer',
+    })
+    expect(partialSpaRes.outcome).toBe('ok')
+    expect(partialSpaRes.detectedEndpoints).toEqual({
+      anthropic: 'https://partial-spa.example.com',
+      chat: 'https://partial-spa.example.com/v1',
+    })
+    expect(partialSpaRes.protocols?.responses?.status).toBe('unsupported')
+    expect(partialSpaRes.protocols?.responses?.errorKind).toBe('invalid_address')
+
+    // 3. Per-protocol & minimal_request probes reject HTML on 200 (header or body), 400, and 422,
+    //    and saved provider test status stays `error` (never `connected`).
+    const htmlVariants: Array<{
+      name: string
+      status: number
+      headers?: Record<string, string>
+      body: string
+    }> = [
+      {
+        name: '200 text/html div shell',
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: '<div id="root"></div>',
+      },
+      {
+        name: '200 text/plain doctype',
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+        body: '  <!DOCTYPE html><html><body>SPA</body></html>',
+      },
+      {
+        name: '400 text/html bad request page',
+        status: 400,
+        headers: { 'content-type': 'text/html' },
+        body: '<html><body>400 Bad Request</body></html>',
+      },
+      {
+        name: '400 text/html with auth/quota words',
+        status: 400,
+        headers: { 'content-type': 'text/html' },
+        body: '<html><body>unauthorized quota page</body></html>',
+      },
+      {
+        name: '422 xhtml',
+        status: 422,
+        headers: { 'content-type': 'application/xhtml+xml' },
+        body: '<html><body>bad route</body></html>',
+      },
+    ]
+
+    for (const variant of htmlVariants) {
+      const variantLib = new ProviderLibrary({
+        userDataPath: await makeTempDir(),
+        saveSecretKey: async () => {},
+        fetch: async () =>
+          new Response(variant.body, {
+            status: variant.status,
+            headers: variant.headers,
+          }),
+      })
+      await variantLib.load()
+
+      const saved = await variantLib.create({
+        name: variant.name,
+        endpoints: { responses: 'https://spa.example.com/wrong' },
+        apiKey: 'sk-spa-variant',
+      })
+
+      const defaultRes = await variantLib.test({ providerId: saved.id })
+      expect(defaultRes.outcome, variant.name).not.toBe('ok')
+      expect(defaultRes.errorKind, variant.name).toBe('invalid_address')
+      expect(defaultRes.protocols?.responses?.status, variant.name).toBe('unsupported')
+      expect(defaultRes.protocols?.responses?.errorKind, variant.name).toBe('invalid_address')
+      expect(variantLib.get(saved.id)?.status.state, variant.name).toBe('error')
+      expect(variantLib.get(saved.id)?.status.errorKind, variant.name).toBe('invalid_address')
+
+      const minimalRes = await variantLib.test({
+        endpoints: { responses: 'https://spa.example.com/wrong' },
+        apiKey: 'sk-spa-variant',
+        probeMode: 'minimal_request',
+      })
+      expect(minimalRes.outcome, variant.name).toBe('error')
+      expect(minimalRes.errorKind, variant.name).toBe('invalid_address')
+      expect(minimalRes.protocols?.responses?.status, variant.name).toBe('unsupported')
+      expect(minimalRes.protocols?.responses?.errorKind, variant.name).toBe('invalid_address')
+    }
+
+    // 4. HTML error pages for 502 and 401 keep their server/auth error classifications.
+    const gwErrorLib = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async (input) => {
+        if (String(input).includes('auth401')) {
+          return new Response('<html><body>401 Unauthorized</body></html>', {
+            status: 401,
+            headers: { 'content-type': 'text/html' },
+          })
+        }
+        return new Response('<html><body>502 Bad Gateway</body></html>', {
+          status: 502,
+          headers: { 'content-type': 'text/html' },
+        })
+      },
+    })
+    await gwErrorLib.load()
+
+    const r502 = await gwErrorLib.test({
+      endpoints: { responses: 'https://proxy502.example.com/v1' },
+      apiKey: 'sk-502',
+      probeMode: 'minimal_request',
+    })
+    expect(r502.outcome).toBe('error')
+    expect(r502.errorKind).toBe('error')
+    expect(r502.httpStatus).toBe(502)
+
+    const r401Html = await gwErrorLib.test({
+      endpoints: { responses: 'https://auth401.example.com/v1' },
+      apiKey: 'sk-401',
+      probeMode: 'minimal_request',
+    })
+    expect(r401Html.outcome).toBe('auth_error')
+    expect(r401Html.errorKind).toBe('auth_invalid')
+  })
+
+  it('strips trailing endpoint paths consistently for per-protocol endpoints across validation, probing, and persistence (#7915)', async () => {
+    // 1. Validation normalizes pasted operation suffixes across create, update, and test inputs.
+    const createdInput = validateProviderCreate({
+      name: 'Pasted Suffixes',
+      endpoints: {
+        anthropic: 'https://gw.example.com/v1/messages/',
+        chat: 'https://gw.example.com/v1/chat/completions/',
+        responses: 'https://gw.example.com/v1/responses',
+        gemini: 'https://gw.example.com/v1beta/models/gemini-2.5-pro:generateContent',
+      },
+    })
+    expect(createdInput.endpoints).toEqual({
+      anthropic: 'https://gw.example.com',
+      chat: 'https://gw.example.com/v1',
+      responses: 'https://gw.example.com/v1',
+      gemini: 'https://gw.example.com/v1beta',
+    })
+
+    const updatedInput = validateProviderUpdate({
+      providerId: 'pasted-suffixes',
+      patch: {
+        endpoints: {
+          anthropic: 'https://api.siliconflow.cn/v1',
+          responses: 'https://gw.example.com/responses?api-version=2025-01-01',
+        },
+      },
+    })
+    expect(updatedInput.patch.endpoints).toEqual({
+      anthropic: 'https://api.siliconflow.cn/v1',
+      responses: 'https://gw.example.com?api-version=2025-01-01',
+    })
+
+    const testInput = validateProviderTest({
+      endpoints: {
+        anthropic: 'https://gw.example.com/anthropic/messages',
+        chat: 'https://gw.example.com/v1/models',
+        responses: 'https://gw.example.com/responses',
+      },
+    })
+    expect(testInput.endpoints).toEqual({
+      anthropic: 'https://gw.example.com/anthropic',
+      chat: 'https://gw.example.com/v1',
+      responses: 'https://gw.example.com',
+    })
+
+    // 2. Direct probe URL helpers never double-append `/responses`, `/chat/completions`, `/messages`, or `/models`.
+    expect(modelsEndpointUrl('https://gw.example.com/responses', 'responses')).toBe(
+      'https://gw.example.com/v1/models',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/responses', 'responses')).toBe(
+      'https://gw.example.com/responses',
+    )
+    expect(modelsEndpointUrl('https://gw.example.com/v1/responses', 'responses')).toBe(
+      'https://gw.example.com/v1/models',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/v1/responses', 'responses')).toBe(
+      'https://gw.example.com/v1/responses',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/v1/chat/completions', 'chat')).toBe(
+      'https://gw.example.com/v1/chat/completions',
+    )
+    expect(inferenceEndpointUrl('https://gw.example.com/v1/messages', 'anthropic')).toBe(
+      'https://gw.example.com/v1/messages',
+    )
+    expect(modelsEndpointUrl('https://gw.example.com/v1beta/models', 'gemini')).toBe(
+      'https://gw.example.com/v1beta/models?pageSize=1000',
+    )
+
+    // 3. New-API SPA scenario: `GET /v1/models` and `POST /v1/responses` work while unknown paths
+    //    (including `POST /responses`) return `200 text/html`.
+    const seenRequests: Array<{ method: string; url: string }> = []
+    const dir = await makeTempDir()
+    const newApiLib = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async (input, init) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        seenRequests.push({ method, url })
+        if (method === 'GET' && url === 'https://newapi.example.com/v1/models') {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (method === 'POST' && url === 'https://newapi.example.com/v1/responses') {
+          return new Response(JSON.stringify({ error: { message: 'missing input' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response('<!doctype html><html><body>New API SPA</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      },
+    })
+    await newApiLib.load()
+
+    // Missing `/v1` (`https://newapi.example.com/responses`) strips `/responses` -> `https://newapi.example.com`,
+    // never hits `/responses/v1/models` or `/responses/responses`, and verifies `POST /responses` which rejects HTML.
+    const missingV1Provider = await newApiLib.create({
+      name: 'New API Missing v1',
+      endpoints: { responses: 'https://newapi.example.com/responses' },
+      apiKey: 'sk-newapi',
+    })
+    expect(missingV1Provider.endpoints.responses).toBe('https://newapi.example.com')
+
+    const missingV1Res = await newApiLib.test({ providerId: missingV1Provider.id })
+    expect(seenRequests.some((r) => r.url.includes('/responses/'))).toBe(false)
+    expect(seenRequests).toContainEqual({
+      method: 'POST',
+      url: 'https://newapi.example.com/responses',
+    })
+    expect(missingV1Res.outcome).toBe('error')
+    expect(missingV1Res.errorKind).toBe('invalid_address')
+    expect(missingV1Res.protocols?.responses?.status).toBe('unsupported')
+    expect(newApiLib.get(missingV1Provider.id)?.status.state).toBe('error')
+
+    // Full endpoint URL (`https://newapi.example.com/v1/responses`) normalizes to `/v1` and succeeds.
+    const fullUrlProvider = await newApiLib.create({
+      name: 'New API Full URL',
+      endpoints: { responses: 'https://newapi.example.com/v1/responses' },
+      apiKey: 'sk-newapi',
+    })
+    expect(fullUrlProvider.endpoints.responses).toBe('https://newapi.example.com/v1')
+    const fullUrlRes = await newApiLib.test({ providerId: fullUrlProvider.id })
+    expect(fullUrlRes.outcome).toBe('ok')
+    expect(fullUrlRes.protocols?.responses?.status).toBe('ok')
+    expect(newApiLib.get(fullUrlProvider.id)?.status.state).toBe('connected')
+
+    // 4. Reloading legacy persisted providers.json heals stored trailing suffixes.
+    const legacyDir = await makeTempDir()
+    const stateDir = path.join(legacyDir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(
+      path.join(stateDir, 'providers.json'),
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: 'legacy-suffix',
+            name: 'Legacy Suffix',
+            icon: 'custom',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            endpoints: {
+              anthropic: 'https://legacy.example.com/v1/messages',
+              chat: 'https://legacy.example.com/v1/chat/completions',
+              responses: 'https://legacy.example.com/v1/responses',
+            },
+            authKind: 'bearer',
+            headers: {},
+            currency: null,
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+            models: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+    )
+    const healedLib = new ProviderLibrary({
+      userDataPath: legacyDir,
+      saveSecretKey: async () => {},
+    })
+    await healedLib.load()
+    expect(healedLib.get('legacy-suffix')?.endpoints).toEqual({
+      anthropic: 'https://legacy.example.com',
+      chat: 'https://legacy.example.com/v1',
+      responses: 'https://legacy.example.com/v1',
+    })
   })
 })

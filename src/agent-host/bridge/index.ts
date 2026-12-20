@@ -18,6 +18,7 @@ export {
   ProtocolBridgeSupervisor,
   type AcquireBridgeLeaseInput,
   type BridgeHelperProcess,
+  type BridgeOriginChange,
   type BridgeTokenLease,
   type ProtocolBridgeSupervisorDeps,
   type SpawnBridgeHelper,

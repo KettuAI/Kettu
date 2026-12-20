@@ -100,8 +100,45 @@ func isLoopbackHostname(hostname string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func splitUpstreamURL(rawURL string) (base string, query string, fragment string) {
+	rest := strings.TrimSpace(rawURL)
+	if hash := strings.IndexByte(rest, '#'); hash >= 0 {
+		fragment = rest[hash:]
+		rest = rest[:hash]
+	}
+	if q := strings.IndexByte(rest, '?'); q >= 0 {
+		query = rest[q+1:]
+		rest = rest[:q]
+	}
+	return strings.TrimRight(rest, "/"), query, fragment
+}
+
+func joinUpstreamURL(base, query, extraQuery, fragment string) string {
+	var q string
+	switch {
+	case query != "" && extraQuery != "":
+		q = "?" + query + "&" + extraQuery
+	case query != "":
+		q = "?" + query
+	case extraQuery != "":
+		q = "?" + extraQuery
+	}
+	return base + q + fragment
+}
+
+func hasQueryKey(rawQuery, key string) bool {
+	if rawQuery == "" {
+		return false
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return false
+	}
+	return values.Has(key)
+}
+
 func upstreamInferenceURL(baseURL string, upstreamProtocol string, model string, stream bool) (string, error) {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	base, query, fragment := splitUpstreamURL(baseURL)
 	if base == "" {
 		return "", fmt.Errorf("missing upstream URL")
 	}
@@ -111,34 +148,38 @@ func upstreamInferenceURL(baseURL string, upstreamProtocol string, model string,
 			return "", fmt.Errorf("missing model for Gemini upstream")
 		}
 		if stream {
-			return geminiModelURL(base, model, "streamGenerateContent") + "?alt=sse", nil
+			extra := ""
+			if !hasQueryKey(query, "alt") {
+				extra = "alt=sse"
+			}
+			return joinUpstreamURL(geminiModelURL(base, model, "streamGenerateContent"), query, extra, fragment), nil
 		}
-		return geminiModelURL(base, model, "generateContent"), nil
+		return joinUpstreamURL(geminiModelURL(base, model, "generateContent"), query, "", fragment), nil
 	case "claude":
 		if strings.HasSuffix(base, "/v1/messages") || strings.HasSuffix(base, "/messages") {
-			return base, nil
+			return joinUpstreamURL(base, query, "", fragment), nil
 		}
 		if strings.HasSuffix(base, "/v1") {
-			return base + "/messages", nil
+			return joinUpstreamURL(base+"/messages", query, "", fragment), nil
 		}
-		return base + "/v1/messages", nil
+		return joinUpstreamURL(base+"/v1/messages", query, "", fragment), nil
 	case "openai":
 		if strings.HasSuffix(base, "/chat/completions") {
-			return base, nil
+			return joinUpstreamURL(base, query, "", fragment), nil
 		}
-		return base + "/chat/completions", nil
+		return joinUpstreamURL(base+"/chat/completions", query, "", fragment), nil
 	case "openai-response":
 		if strings.HasSuffix(base, "/responses") {
-			return base, nil
+			return joinUpstreamURL(base, query, "", fragment), nil
 		}
-		return base + "/responses", nil
+		return joinUpstreamURL(base+"/responses", query, "", fragment), nil
 	default:
 		return "", fmt.Errorf("unsupported upstream protocol %q", upstreamProtocol)
 	}
 }
 
 func upstreamCountTokensURL(baseURL string, upstreamProtocol string, model string) (string, bool) {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	base, query, fragment := splitUpstreamURL(baseURL)
 	if base == "" {
 		return "", false
 	}
@@ -147,49 +188,49 @@ func upstreamCountTokensURL(baseURL string, upstreamProtocol string, model strin
 		if strings.TrimSpace(model) == "" {
 			return "", false
 		}
-		return geminiModelURL(base, model, "countTokens"), true
+		return joinUpstreamURL(geminiModelURL(base, model, "countTokens"), query, "", fragment), true
 	case "claude":
 		if strings.HasSuffix(base, "/count_tokens") {
-			return base, true
+			return joinUpstreamURL(base, query, "", fragment), true
 		}
 		if strings.HasSuffix(base, "/v1/messages") || strings.HasSuffix(base, "/messages") {
-			return base + "/count_tokens", true
+			return joinUpstreamURL(base+"/count_tokens", query, "", fragment), true
 		}
 		if strings.HasSuffix(base, "/v1") {
-			return base + "/messages/count_tokens", true
+			return joinUpstreamURL(base+"/messages/count_tokens", query, "", fragment), true
 		}
-		return base + "/v1/messages/count_tokens", true
+		return joinUpstreamURL(base+"/v1/messages/count_tokens", query, "", fragment), true
 	case "openai-response":
 		if strings.HasSuffix(base, "/responses/input_tokens") {
-			return base, true
+			return joinUpstreamURL(base, query, "", fragment), true
 		}
 		if strings.HasSuffix(base, "/responses") {
-			return base + "/input_tokens", true
+			return joinUpstreamURL(base+"/input_tokens", query, "", fragment), true
 		}
-		return base + "/responses/input_tokens", true
+		return joinUpstreamURL(base+"/responses/input_tokens", query, "", fragment), true
 	default:
 		return "", false
 	}
 }
 
 func upstreamModelsURL(baseURL string, upstreamProtocol string) string {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	base, query, fragment := splitUpstreamURL(baseURL)
 	if strings.HasSuffix(base, "/models") {
-		return base
+		return joinUpstreamURL(base, query, "", fragment)
 	}
 	if upstreamProtocol == "gemini" {
-		return geminiVersionedBase(base) + "/models"
+		return joinUpstreamURL(geminiVersionedBase(base)+"/models", query, "", fragment)
 	}
 	if upstreamProtocol == "claude" {
 		if strings.HasSuffix(base, "/v1") {
-			return base + "/models"
+			return joinUpstreamURL(base+"/models", query, "", fragment)
 		}
-		return base + "/v1/models"
+		return joinUpstreamURL(base+"/v1/models", query, "", fragment)
 	}
 	if hasVersionSegment(base) {
-		return base + "/models"
+		return joinUpstreamURL(base+"/models", query, "", fragment)
 	}
-	return base + "/v1/models"
+	return joinUpstreamURL(base+"/v1/models", query, "", fragment)
 }
 
 // geminiVersionedBase appends v1beta to a Gemini base URL without a version segment, as Google's

@@ -15,8 +15,13 @@ import {
 } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import type { Env } from '../find-command'
-import { KEYLESS, unsupported } from './acp-launch-common'
+import { antigravity } from './acp-launch-antigravity'
+import { KEYLESS, trimSlashes, unsupported } from './acp-launch-common'
 import { buildConfigLaunch } from './acp-launch-configs'
+import { hermes } from './acp-launch-hermes'
+import { buildHomeLaunch } from './acp-launch-homes'
+import { buildSettingsLaunch } from './acp-launch-settings'
+import type { ProviderDaemon } from './hermes-gateway'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 
 /** What a builder needs to find the user's own folders of a harness that is given a mirror of one. */
@@ -61,12 +66,18 @@ export interface AcpProviderLaunch {
   checks?: PrivateRunCheck[]
   /** The model to select over ACP once a session opens, when the launch cannot name it. */
   acpModel?: string
+  /** A process the harness starts on its own and leaves running, which the session stops as it ends. */
+  daemon?: ProviderDaemon
 }
 
-/** The host and the path in front of an endpoint's version, which Goose joins its own paths to. */
-function hostAndPrefix(baseUrl: string): { host: string; prefix: string } {
+/** The host, path prefix, and query string that Goose joins its own paths to. */
+function hostAndPrefix(baseUrl: string): { host: string; prefix: string; search: string } {
   const url = new URL(baseUrl)
-  return { host: url.origin, prefix: url.pathname.replace(/^\/+|\/+$/g, '') }
+  return {
+    host: url.origin,
+    prefix: url.pathname.replace(/^\/+|\/+$/g, ''),
+    search: url.search,
+  }
 }
 
 function jsonString(value: string): string {
@@ -80,15 +91,29 @@ function goose(input: AcpProviderLaunchInput): AcpProviderLaunch {
   switch (input.protocol) {
     case 'chat':
     case 'responses': {
-      const { host, prefix } = hostAndPrefix(input.baseUrl)
+      const { host, prefix, search } = hostAndPrefix(input.baseUrl)
+      if (
+        search &&
+        (search.endsWith('/') ||
+          (input.protocol === 'chat' && search.toLowerCase().includes('/responses')))
+      ) {
+        throw new Error(
+          `goose cannot preserve this query string on a ${input.protocol} endpoint directly`,
+        )
+      }
       const tail = input.protocol === 'chat' ? 'chat/completions' : 'responses'
+      const joined = [prefix, tail].filter(Boolean).join('/')
+      // Goose classifies a bare `responses?...` (without leading `/` and not ending in `responses`)
+      // as non-Responses; a leading `/` preserves `contains("/responses")` while resolving identically.
+      const pathPart = input.protocol === 'responses' && !prefix && search ? `/${joined}` : joined
       return {
         env: {
           ...env,
           GOOSE_PROVIDER: 'openai',
           OPENAI_HOST: host,
           // Without a path of its own, Goose sends models named like GPT-5 to the Responses API.
-          OPENAI_BASE_PATH: [prefix, tail].filter(Boolean).join('/'),
+          // Query parameters stay on `OPENAI_BASE_PATH`, which Goose resolves via `Url::join`.
+          OPENAI_BASE_PATH: `${pathPart}${search}`,
           OPENAI_API_KEY: key,
           // Always set, so headers from the user's shell never go to this endpoint.
           OPENAI_CUSTOM_HEADERS: Object.entries(input.headers)
@@ -97,16 +122,25 @@ function goose(input: AcpProviderLaunchInput): AcpProviderLaunch {
         },
       }
     }
-    case 'anthropic':
+    case 'anthropic': {
+      // Goose joins `v1/messages` to `ANTHROPIC_HOST` with `Url::join`, which drops query strings.
+      if (new URL(input.baseUrl).search) {
+        throw new Error('goose cannot pass query parameters on an anthropic endpoint directly')
+      }
       return {
         env: {
           ...env,
           GOOSE_PROVIDER: 'anthropic',
-          ANTHROPIC_HOST: input.baseUrl.replace(/\/+$/, ''),
+          ANTHROPIC_HOST: trimSlashes(input.baseUrl),
           ANTHROPIC_API_KEY: key,
         },
       }
-    case 'gemini':
+    }
+    case 'gemini': {
+      // Goose joins `v1beta/models/...` to `GOOGLE_HOST` with `Url::join`, which drops query strings.
+      if (new URL(input.baseUrl).search) {
+        throw new Error('goose cannot pass query parameters on a gemini endpoint directly')
+      }
       return {
         env: {
           ...env,
@@ -115,6 +149,7 @@ function goose(input: AcpProviderLaunchInput): AcpProviderLaunch {
           GOOGLE_API_KEY: key,
         },
       }
+    }
   }
 }
 
@@ -295,7 +330,11 @@ export function buildAcpProviderLaunch(input: AcpProviderLaunchInput): AcpProvid
       return glm(input)
     case 'deepagents':
       return deepagents(input)
+    case 'antigravity':
+      return antigravity(input)
+    case 'hermes':
+      return hermes(input)
     default:
-      return buildConfigLaunch(input)
+      return buildConfigLaunch(input) ?? buildSettingsLaunch(input) ?? buildHomeLaunch(input)
   }
 }
