@@ -7,11 +7,13 @@ import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
+  MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_CHOICES,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   MAX_TOOLS,
+  STEP_ALLOWED_PATH_CHARS,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
   STEP_INPUT_CHOICE_CHARS,
@@ -28,6 +30,7 @@ import {
   WORKFLOW_NAME_CHARS,
   WORKFLOW_SHORT_NAME_CHARS,
   isLocalHostAlias,
+  isStepPermissionCap,
   marketToolRef,
   stepIndex,
   type HandIn,
@@ -35,6 +38,7 @@ import {
   type StepInputConfig,
   type StepMode,
   type StepOutput,
+  type StepPermissionCap,
   type TaskEnd,
   type Workflow,
   type WorkflowFormat,
@@ -236,6 +240,61 @@ function readRole(value: unknown, path: string, p: Problems): string | null {
     return null
   }
   return value
+}
+
+/** Optional step-level permission cap (`read-only` | `ask` | `accept-edits` | `auto`); never `full-access`. */
+function readStepPermission(value: unknown, path: string, p: Problems): StepPermissionCap | null {
+  if (value === undefined || value === null) return null
+  if (!isStepPermissionCap(value)) {
+    p.add(path, 'workflowFile.permissionKind')
+    return null
+  }
+  return value
+}
+
+/** Optional relative file/folder allowlist (`options.allowed_paths`), rejecting traversal or absolute roots. */
+function readAllowedPaths(value: unknown, path: string, p: Problems): string[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) {
+    p.add(path, 'workflowFile.allowedPathsList')
+    return []
+  }
+  if (value.length > MAX_STEP_ALLOWED_PATHS) {
+    p.add(path, 'workflowFile.tooManyAllowedPaths', { max: MAX_STEP_ALLOWED_PATHS })
+  }
+  const out: string[] = []
+  value.slice(0, MAX_STEP_ALLOWED_PATHS).forEach((item, index) => {
+    const at = join(path, index)
+    if (typeof item !== 'string') {
+      p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
+      return
+    }
+    const raw = item.trim()
+    if (
+      !raw ||
+      raw.length > STEP_ALLOWED_PATH_CHARS ||
+      raw.includes('\0') ||
+      /[\r\n\u2028\u2029]/u.test(raw) ||
+      raw.startsWith('/') ||
+      raw.startsWith('\\') ||
+      raw.startsWith('~') ||
+      /^[A-Za-z]:/.test(raw)
+    ) {
+      p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
+      return
+    }
+    const normalized = raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+    const segments = normalized
+      .split('/')
+      .filter((segment) => segment.length > 0 && segment !== '.')
+    if (segments.length === 0 || segments.some((segment) => segment === '..')) {
+      p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
+      return
+    }
+    const clean = normalized.endsWith('/') ? `${segments.join('/')}/` : segments.join('/')
+    if (!out.includes(clean)) out.push(clean)
+  })
+  return out
 }
 
 function singleLineText(
@@ -444,6 +503,8 @@ function readStepV2(value: unknown, index: number, p: Problems): WorkflowStep | 
   let role: string | null = null
   let host: string | null = null
   let project: string | null = null
+  let permission: StepPermissionCap | null = null
+  let allowedPaths: string[] = []
 
   const rawOptions = own(value, 'options')
   if (rawOptions !== undefined && rawOptions !== null) {
@@ -456,7 +517,16 @@ function readStepV2(value: unknown, index: number, p: Problems): WorkflowStep | 
       knownKeys(
         rawOptions,
         optPath,
-        ['review_of', 'tools', 'host', 'project', 'role', 'model_hint'],
+        [
+          'review_of',
+          'tools',
+          'host',
+          'project',
+          'role',
+          'model_hint',
+          'permission',
+          'allowed_paths',
+        ],
         p,
       )
       reviewOf = names(own(rawOptions, 'review_of'), join(optPath, 'review_of'), p)
@@ -465,6 +535,12 @@ function readStepV2(value: unknown, index: number, p: Problems): WorkflowStep | 
       hint = text(rawOptions, 'model_hint', optPath, STEP_HINT_CHARS, p, true)
       host = singleLineText(rawOptions, 'host', optPath, STEP_HOST_CHARS, p, true)
       project = singleLineText(rawOptions, 'project', optPath, STEP_PROJECT_CHARS, p, true)
+      permission = readStepPermission(own(rawOptions, 'permission'), join(optPath, 'permission'), p)
+      allowedPaths = readAllowedPaths(
+        own(rawOptions, 'allowed_paths'),
+        join(optPath, 'allowed_paths'),
+        p,
+      )
       if (project !== null && (host === null || isLocalHostAlias(host))) {
         p.add(join(optPath, 'project'), 'workflowFile.projectNeedsHost')
       }
@@ -501,6 +577,8 @@ function readStepV2(value: unknown, index: number, p: Problems): WorkflowStep | 
     ...(role === null ? {} : { role }),
     ...(host === null ? {} : { host }),
     ...(project === null ? {} : { project }),
+    ...(permission === null ? {} : { permission }),
+    ...(allowedPaths.length === 0 ? {} : { allowedPaths }),
   }
 }
 

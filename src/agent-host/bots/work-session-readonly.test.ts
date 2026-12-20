@@ -45,6 +45,7 @@ import { HostError } from '../errors'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type BotWorkPermissionSnapshot, type SessionEvents } from '../sessions'
+import { SessionTools, type SessionToolsDeps } from '../session-tools'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager, type BotSessionBridge } from './manager'
 import {
@@ -52,6 +53,7 @@ import {
   BotTools,
   botToolsForRole,
   ESCALATE_WORK_REQUEST,
+  READ_BOT_WORK,
   type BotToolsDeps,
 } from './tools'
 
@@ -1649,6 +1651,242 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       h.sessions.shutdown()
       await h.sessions.flush()
       await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('#7709: aligns read_bot_work and get_session for read-only Bot work on Claude Code, persists across reload, and clears on user takeover', async () => {
+    const h = createSessionHarness()
+    await h.sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      homeDir: tmpDir,
+      hostName: () => 'Test Mac',
+      settings: makeSettings,
+      projects: () => [{ path: projectDir, name: 'project-app', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        createMainSession: (params) => h.sessions.createBotMainSession(params),
+        createWorkSession: (params) => h.sessions.createBotWorkSession(params),
+        sendMessage: async (sid, content) => {
+          await h.sessions.queue(sid, content)
+        },
+        readLatestReply: async () => 'Checked workspace files.',
+        archiveSession: async (sid) => {
+          await h.sessions.archive(sid, true)
+        },
+        deleteSession: async (sid) => {
+          await h.sessions.delete(sid)
+        },
+        botRefOf: (sid) => h.sessions.botRefOf(sid),
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => h.sessions.summary(sid).status === 'running',
+        refreshRelease: (sid) => h.sessions.refreshSessionRelease(sid),
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+
+    try {
+      await botManager.load()
+      const bot = await botManager.create({
+        name: 'Auditor',
+        handle: 'auditor-7709',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'commands' }],
+      })
+      const mainSessionId = await botManager.ensureMainSession(bot.id)
+
+      // 1. Dispatch a read-only Bot work session on Claude Code (native mode falls back to default/Ask).
+      const dispatched = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: projectDir,
+        prompt: 'Audit repository without editing files',
+        title: 'Read-only audit',
+        mode: 'read-only',
+        source: { kind: 'main' },
+      })
+      const workSessionId = dispatched.sessionId!
+      const requestId = dispatched.id
+      expect(workSessionId).toBeTruthy()
+
+      // Raw harness mode is Claude Code's 'default' (Ask before edits), while toolPermission captures the read ceiling.
+      expect(await h.sessions.toolMode(workSessionId)).toEqual({
+        id: 'default',
+        name: 'Ask before edits',
+      })
+      expect(h.sessions.toolPermission(workSessionId)).toEqual({
+        level: 'read',
+        scopeLevel: 'read',
+        requestedMode: 'read-only',
+      })
+      expect(botManager.workPermissionForSession(null, workSessionId)).toEqual({
+        level: 'read',
+        scopeLevel: 'read',
+        requestedMode: 'read-only',
+      })
+      expect((await h.sessions.toolInspectSession(workSessionId))?.permission).toEqual({
+        level: 'read',
+        scopeLevel: 'read',
+        requestedMode: 'read-only',
+      })
+
+      // 2. read_bot_work(requestId) and get_session(workSessionId) report consistent read-only permission.
+      const botTools = new BotTools({
+        list: () => botManager.list(),
+        get: (id: string) => botManager.get(id),
+        workOf: (id: string) => botManager.workOf(id),
+        readWorkReply: async () => 'Checked workspace files.',
+        requestAccess: async () => {
+          throw new Error('unused')
+        },
+        handoff: async () => {
+          throw new Error('unused')
+        },
+        countSessions: () => 0,
+        allowAgentHandoff: () => true,
+        botIdOfSession: (sid: string) => (sid === mainSessionId ? bot.id : null),
+        sessionAgent: () => 'claude-code',
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        ask: () => null,
+        settle: () => {},
+      } as unknown as BotToolsDeps)
+
+      const sessionTools = new SessionTools({
+        info: (id: string) => h.sessions.sessionInfo(id),
+        name: () => 'Auditor',
+        lastReply: (id: string) => h.sessions.lastReply(id),
+        mode: (id: string) => h.sessions.toolMode(id),
+        permission: (id: string) => h.sessions.toolPermission(id),
+        botWorkPermission: (sessionId: string, hostId?: string | null) =>
+          botManager.workPermissionForSession(hostId ?? null, sessionId),
+        choices: (id: string) => h.sessions.toolChoices(id),
+      } as unknown as SessionToolsDeps)
+
+      const readWorkRes = await botTools.call(
+        { sessionId: mainSessionId, project: workspaceDir },
+        READ_BOT_WORK,
+        { botId: bot.id, requestId },
+      )
+      expect(readWorkRes.isError).toBeUndefined()
+      const readWorkText = readWorkRes.content
+        .map((c) => (c.type === 'text' ? c.text : ''))
+        .join('\n')
+      expect(readWorkText).toContain('level=read')
+      expect(readWorkText).toContain('scope=read')
+      expect(readWorkText).toContain('requestedMode=read-only')
+
+      const getSessionRes = await sessionTools.call(
+        { sessionId: mainSessionId, project: workspaceDir },
+        'get_session',
+        { id: workSessionId },
+      )
+      expect(getSessionRes.isError).toBeUndefined()
+      expect(getSessionRes.structuredContent).toMatchObject({
+        id: workSessionId,
+        mode: { id: 'read-only', name: 'Read-only' },
+        native_mode: { id: 'default', name: 'Ask before edits' },
+        permission: {
+          level: 'read',
+          scope_level: 'read',
+          effective_mode: 'read-only',
+          requested_mode: 'read-only',
+          enforced_by: 'kettu_ceiling',
+        },
+      })
+      const getSessionText = getSessionRes.content
+        .map((c) => (c.type === 'text' ? c.text : ''))
+        .join('\n')
+      expect(getSessionText).toContain('Read-only (read-only')
+      expect(getSessionText).toContain(
+        'Kettu Bot ceiling: level=read, scope=read, requested=read-only',
+      )
+      expect(getSessionText).toContain('native agent mode: Ask before edits / default')
+
+      // 3. Reloading SessionManager from disk preserves botWorkPermission and restores read-only routineScope.
+      h.finishPrompt()
+      await vi.waitFor(() => {
+        expect(h.sessions.summary(workSessionId).status).toBe('ready')
+      })
+      await h.sessions.flush()
+
+      const reloaded = createSessionHarness()
+      await reloaded.sessions.load()
+      expect(reloaded.sessions.toolPermission(workSessionId)).toEqual({
+        level: 'read',
+        scopeLevel: 'read',
+        requestedMode: 'read-only',
+      })
+      // Re-opening/reviving the read-only session restores routineScope=read so write permission requests
+      // are still routed through the Bot gate (never auto-approved).
+      const opened = await reloaded.sessions.open(workSessionId)
+      const acpId = opened.session.acpSessionId!
+      const writeTool: ToolEntry = {
+        kind: 'tool',
+        id: 'tool-write-after-reload',
+        title: 'Write file',
+        toolKind: 'edit',
+        status: 'pending',
+        content: [],
+        locations: [{ path: path.join(projectDir, 'README.md') }],
+        rawInput: path.join(projectDir, 'README.md'),
+        permission: null,
+        permissionResult: null,
+      }
+      const writeDecision = reloaded.targets.get(acpId)!.requestPermission(
+        {
+          toolCallId: 'call-write-after-reload',
+          toolEntryId: writeTool.id,
+          options: ALLOW_AND_DENY,
+          risk: 'safe',
+          output: { patches: [{ op: 'entry.add', entry: writeTool }], effects: [] },
+        },
+        new AbortController().signal,
+      )
+      await vi.waitFor(() => {
+        expect(reloaded.requestedWorkPerms.some((p) => p.toolEntryId === writeTool.id)).toBe(true)
+      })
+      const permReqId = reloaded.requestedWorkPerms.find(
+        (p) => p.toolEntryId === writeTool.id,
+      )!.requestId
+      await reloaded.sessions.respondFromBot(workSessionId, permReqId, {
+        optionId: 'reject-once',
+      })
+      expect(await writeDecision).toEqual({ optionId: 'reject-once' })
+
+      // 4. On a writable project-visibility bot_work session, user manually switching native mode
+      // clears botWorkPermission so get_session reports the user-chosen native mode cleanly.
+      const writable = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: projectDir,
+        prompt: 'Make an edit in project',
+        title: 'Writable work',
+        mode: 'accept-edits',
+        visibility: 'project',
+        source: { kind: 'main' },
+      })
+      const writableSessionId = writable.sessionId!
+      expect(writableSessionId).toBeTruthy()
+      expect(h.sessions.toolPermission(writableSessionId)).toEqual({
+        level: 'write',
+        scopeLevel: 'edit',
+        requestedMode: 'accept-edits',
+      })
+      h.finishPrompt()
+      await vi.waitFor(() => {
+        expect(h.sessions.summary(writableSessionId).status).toBe('ready')
+      })
+      await h.sessions.setConfigOption(writableSessionId, 'mode', 'auto')
+      expect(h.sessions.toolPermission(writableSessionId)).toBeNull()
+    } finally {
+      await botManager.dispose()
     }
   })
 })

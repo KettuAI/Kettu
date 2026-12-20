@@ -878,4 +878,127 @@ steps:
       ])
     }
   })
+
+  it('#7709: parses options.permission caps and options.allowed_paths while rejecting full-access and unsafe paths', () => {
+    const validYaml = `format: 2
+name: Scoped Audit & Docs
+steps:
+  - id: audit
+    name: Audit
+    prompt: Inspect code without changing files.
+    next: docs
+    options:
+      role: security-reviewer
+      permission: read-only
+  - id: docs
+    name: Update docs
+    prompt: Update only documentation files.
+    next: done
+    options:
+      role: tech-writer
+      permission: accept-edits
+      allowed_paths:
+        - ./docs/guide.md
+        - README.md
+        - docs\\sub\\intro.md
+`
+    const parsed = parseWorkflow(validYaml)
+    expect(parsed.problems).toEqual([])
+    expect(parsed.workflow).not.toBeNull()
+    expect(parsed.workflow!.steps[0]).toMatchObject({
+      id: 'audit',
+      role: 'security-reviewer',
+      permission: 'read-only',
+    })
+    expect(parsed.workflow!.steps[0]!.allowedPaths).toBeUndefined()
+    expect(parsed.workflow!.steps[1]).toMatchObject({
+      id: 'docs',
+      role: 'tech-writer',
+      permission: 'accept-edits',
+      allowedPaths: ['docs/guide.md', 'README.md', 'docs/sub/intro.md'],
+    })
+
+    // Round-trip through serializeWorkflowToYamlV2 and inspectWorkflowYaml preserves permission & allowed_paths.
+    const serialized = serializeWorkflowToYamlV2(parsed.workflow!)
+    const reparsed = parseWorkflow(serialized)
+    expect(reparsed.problems).toEqual([])
+    expect(reparsed.workflow!.steps[0]!.permission).toBe('read-only')
+    expect(reparsed.workflow!.steps[1]!.permission).toBe('accept-edits')
+    expect(reparsed.workflow!.steps[1]!.allowedPaths).toEqual([
+      'docs/guide.md',
+      'README.md',
+      'docs/sub/intro.md',
+    ])
+    const inspected = inspectWorkflowYaml(serialized)
+    expect(inspected.syntaxError).toBeNull()
+    expect(inspected.view!.problems).toEqual([])
+    expect(inspected.view!.steps[0]!.permission).toBe('read-only')
+    expect(inspected.view!.steps[1]!.permission).toBe('accept-edits')
+    expect(inspected.view!.steps[1]!.allowedPaths).toEqual([
+      'docs/guide.md',
+      'README.md',
+      'docs/sub/intro.md',
+    ])
+
+    // Reject full-access as a step permission cap (workflow YAML can only narrow, never grant full-access).
+    const fullAccessBad = parseWorkflow(`format: 2
+name: Bad Full Access
+steps:
+  - id: run
+    name: Run
+    prompt: Do work.
+    next: done
+    options:
+      permission: full-access
+`)
+    expect(fullAccessBad.workflow).toBeNull()
+    expect(fullAccessBad.problems.some((p) => p.at === 'steps[0].options.permission')).toBe(true)
+
+    // Reject unsafe allowed_paths (traversal, absolute POSIX/Windows paths, home dir, non-list).
+    for (const badPath of ['../secret.env', '/etc/passwd', '~/notes.md', 'C:\\Windows\\win.ini']) {
+      const bad = parseWorkflow(`format: 2
+name: Bad Paths
+steps:
+  - id: edit
+    name: Edit
+    prompt: Edit files.
+    next: done
+    options:
+      allowed_paths:
+        - "${badPath.replace(/\\/g, '\\\\')}"
+`)
+      expect(bad.workflow).toBeNull()
+      expect(bad.problems.some((p) => p.at.startsWith('steps[0].options.allowed_paths'))).toBe(true)
+    }
+
+    // Reject too many allowed_paths (> 20) and manual input step setting options.permission.
+    const manyPaths = Array.from({ length: 21 }, (_, i) => `        - file-${i}.ts`).join('\n')
+    const tooMany = parseWorkflow(`format: 2
+name: Too Many Paths
+steps:
+  - id: edit
+    name: Edit
+    prompt: Edit files.
+    next: done
+    options:
+      allowed_paths:
+${manyPaths}
+`)
+    expect(tooMany.workflow).toBeNull()
+    expect(tooMany.problems.some((p) => p.at === 'steps[0].options.allowed_paths')).toBe(true)
+
+    const inputWithOptions = parseWorkflow(`format: 2
+name: Input With Permission
+steps:
+  - id: ask
+    name: Ask
+    mode: input
+    prompt: Ask user.
+    next: done
+    options:
+      permission: read-only
+`)
+    expect(inputWithOptions.workflow).toBeNull()
+    expect(inputWithOptions.problems.length).toBeGreaterThan(0)
+  })
 })

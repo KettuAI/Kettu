@@ -3,6 +3,7 @@
 // and picks who does the next ones. Kettu checks every call; the agents never move a task.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { narrowTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import {
   DELIVERABLE_DETAIL_CHARS,
   DELIVERABLE_PATH_CHARS,
@@ -17,21 +18,29 @@ import {
   isPace,
   stepModeOf,
   stepName,
+  stepPermissionCapMode,
   stepPrefixOf,
   usableWorkflow,
   workflowShortName,
   workflowText,
   type StepDeliverable,
+  type StepPick,
+  type TaskStatus,
+  type TaskSummary,
+  type TaskView,
+  type Workflow,
   type WorkflowEntry,
   type WorkflowProblem,
   type WorkflowStep,
 } from '@shared/workflow'
-import { kettuId } from '@shared/market-community'
+import { kettuId, listingIdOf } from '@shared/market-community'
+import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
 import type { MarketCommunityService } from '../marketplace/community'
+import { samePath } from '../paths'
 import {
   DEFAULT_REPORT_TIMEOUT_MS,
   ReportAbortError,
@@ -46,6 +55,9 @@ import { SuggestionRefused, type WorkflowSuggestions } from './suggestions'
 import { PICK_TOOL, REPORT_TOOL } from './prompts'
 
 export const LIST_WORKFLOWS_TOOL = 'list_workflows'
+export const GET_WORKFLOW_TOOL = 'get_workflow'
+export const LIST_TASKS_TOOL = 'list_tasks'
+export const GET_TASK_TOOL = 'get_task'
 export const SUGGEST_WORKFLOW_TOOL = 'suggest_workflow'
 export const REVOKE_WORKFLOW_SUGGESTION_TOOL = 'revoke_workflow_suggestion'
 export const CREATE_WORKFLOW_TOOL = 'create_workflow'
@@ -53,6 +65,12 @@ export { PICK_TOOL, REPORT_TOOL }
 
 /** The tools a step's session gets, and only it. */
 export const STEP_TOOL_NAMES: readonly string[] = [REPORT_TOOL, PICK_TOOL]
+/** Read-only inspection tools for workflows and workflow tasks. */
+export const INSPECT_TOOL_NAMES: readonly string[] = [
+  GET_WORKFLOW_TOOL,
+  LIST_TASKS_TOOL,
+  GET_TASK_TOOL,
+]
 /** The tools an ordinary session gets while agents may suggest workflows. */
 export const SUGGEST_TOOL_NAMES: readonly string[] = [
   LIST_WORKFLOWS_TOOL,
@@ -61,6 +79,7 @@ export const SUGGEST_TOOL_NAMES: readonly string[] = [
 ]
 export const WORKFLOW_TOOL_NAMES: readonly string[] = [
   ...SUGGEST_TOOL_NAMES,
+  ...INSPECT_TOOL_NAMES,
   CREATE_WORKFLOW_TOOL,
   ...STEP_TOOL_NAMES,
 ]
@@ -68,6 +87,10 @@ export const WORKFLOW_TOOL_NAMES: readonly string[] = [
 const MAX_PICKS = 10
 const OUTCOME_CHARS = 60
 const ID_CHARS = 64
+const TASK_LIST_DEFAULT = 30
+const TASK_LIST_MAX = 100
+const TASK_STATUS_FILTERS = ['all', 'running', 'queued', 'done', 'dropped', 'cancelled'] as const
+type TaskStatusFilter = (typeof TASK_STATUS_FILTERS)[number]
 
 const CHECKS_SCHEMA = {
   type: 'array',
@@ -87,13 +110,97 @@ export const WORKFLOW_TOOLS: Tool[] = [
     name: LIST_WORKFLOWS_TOOL,
     title: 'List workflows',
     description:
-      "Lists usable workflows in the user's library and public workflows in the Kettu Marketplace. " +
+      "Lists usable workflows in the user's library and public workflows in the Kettu Marketplace, " +
+      'including step roles, effective permission metadata, and optional file allowlists. ' +
       'Use it to find a workflow for work that needs stages or spans several platforms or modules.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     // 它和 suggest_workflow 都不预先加载：Claude Code 每次请求都要带上预加载工具的完整 schema，
     // 而建议 workflow 只在少数回合发生。对照实测（Sonnet、Opus 共 60 次）中，按需加载时 agent
     // 读完 kettu-workflows 后照样找到并调用它们，建议率与预先加载相同，没有因缺 schema 失败的调用。
+  },
+  {
+    name: GET_WORKFLOW_TOOL,
+    title: 'Inspect a workflow',
+    description:
+      'Reads one workflow definition in read-only detail (from the user library, your session ' +
+      'drafts, or public Marketplace): limits, every step role, permission cap/pin metadata, ' +
+      'file allowlists (allowed_paths), pinned agent/model overrides, tools, and routing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflow_id: {
+          type: 'string',
+          minLength: 1,
+          maxLength: ID_CHARS,
+          description: 'Workflow id from list_workflows, create_workflow, or list_tasks.',
+        },
+      },
+      required: ['workflow_id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: LIST_TASKS_TOOL,
+    title: 'List workflow tasks',
+    description:
+      'Reads a read-only ledger of workflow tasks visible to this session or Bot — including ' +
+      'running, queued/waiting, completed, dropped, and cancelled tasks — with task permission ' +
+      'policy, step role/permission metadata, queued step counts, and duplicate-task detection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: [...TASK_STATUS_FILTERS],
+          description: 'Optional status filter (all, running, queued, done, dropped, cancelled).',
+        },
+        workflow_id: {
+          type: 'string',
+          minLength: 1,
+          maxLength: ID_CHARS,
+          description: 'Optional workflow id filter.',
+        },
+        include_archived: {
+          type: 'boolean',
+          default: false,
+          description: 'Include archived tasks (default false).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: TASK_LIST_MAX,
+          default: TASK_LIST_DEFAULT,
+          description: `Max tasks returned (default ${TASK_LIST_DEFAULT}, max ${TASK_LIST_MAX}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: GET_TASK_TOOL,
+    title: 'Inspect a workflow task',
+    description:
+      'Reads one workflow task in read-only detail (including terminated, cancelled, dropped, ' +
+      'and queued tasks): task permission policy, every step role, effective permission mode, ' +
+      'allowed_paths, active/queued/waiting rounds, deliverables, and related active/queued ' +
+      'duplicate tasks for the same workflow.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: {
+          type: 'string',
+          minLength: 1,
+          maxLength: ID_CHARS,
+          description: 'Task id from list_tasks or a workflow completion/termination receipt.',
+        },
+      },
+      required: ['task_id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
     name: SUGGEST_WORKFLOW_TOOL,
@@ -172,7 +279,9 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'optional `output` (`note` default or `document`), `prompt`, optional `input` (for `mode: input`: `{ placeholder?, allow_attachments?, required?, choices? }`), ' +
       'and routing via EITHER `next` (step id, `[step1, step2]` parallel list, `done` or `dropped`) OR ' +
       '`branches` (`[{ label, to?, end?, limit? }]`). Optional `options` holds low-frequency engineering settings: ' +
-      '`review_of`, `tools` (`mcp`, `skills`), `host`, `project`, `role`, `model_hint`. Never name an agent, harness or model.',
+      '`review_of`, `tools` (`mcp`, `skills`), `host`, `project`, `role`, `model_hint`, ' +
+      '`permission` (`read-only`, `ask`, `accept-edits`, `auto`; narrows only, never `full-access`), ' +
+      'and `allowed_paths` (relative file/folder edit allowlist). Never name an agent, harness or model.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -349,13 +458,29 @@ export interface WorkflowCallOptions {
 export interface WorkflowToolsDeps {
   library: Pick<WorkflowLibrary, 'list' | 'suggest'>
   marketplace: Pick<MarketCommunityService, 'publicWorkflows'>
-  suggestions: Pick<WorkflowSuggestions, 'suggest' | 'draft' | 'keep' | 'revoke' | 'revokeSession'>
+  suggestions: Pick<
+    WorkflowSuggestions,
+    'suggest' | 'draft' | 'keep' | 'revoke' | 'revokeSession'
+  > &
+    Partial<Pick<WorkflowSuggestions, 'inspectDraft'>>
+  /** Optional read-only task ledger access for `list_tasks` and `get_task`. */
+  tasks?: {
+    list(): TaskSummary[]
+    get(taskId: string): TaskView
+    /**
+     * Authoritative caller isolation check for workflow tasks. When omitted, defaults to tasks
+     * originated from `caller.sessionId` or matching `caller.project`.
+     */
+    canAccess?(caller: Caller, task: Pick<TaskSummary, 'id' | 'projectPath' | 'from'>): boolean
+  }
   report(sessionId: string, input: ReportInput, options?: ReportOptions): Promise<ReportResult>
   pick(sessionId: string, picks: PickInput[]): Promise<PickResult>
   /** The session works for a workflow step. */
   isStep(sessionId: string): boolean
   /** The agent of a session Kettu has. */
   agentOf(sessionId: string): AgentId | null
+  /** Host platform for path comparisons; defaults to `process.platform`. */
+  platform?: Platform
   /** Workflow 功能总开关（#2853）；未提供时默认开启。 */
   enabled?(): boolean
 }
@@ -412,9 +537,24 @@ function result(text: string, structured: Record<string, unknown>, error = false
 function workflowListing(
   workflow: Parameters<typeof workflowText>[0] & {
     steps: (Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'> &
-      Partial<Pick<WorkflowStep, 'prefix' | 'mode' | 'output' | 'interactive' | 'handIn'>>)[]
+      Partial<
+        Pick<
+          WorkflowStep,
+          | 'prefix'
+          | 'mode'
+          | 'output'
+          | 'interactive'
+          | 'handIn'
+          | 'role'
+          | 'permission'
+          | 'allowedPaths'
+          | 'host'
+          | 'project'
+        >
+      >)[]
   },
   locale: string,
+  pins?: Readonly<Record<string, StepPick>>,
 ) {
   const { name, description, when } = workflowText(workflow, locale)
   return {
@@ -422,16 +562,105 @@ function workflowListing(
     short_name: workflowShortName(workflow, locale),
     description,
     when: when ?? null,
-    steps: workflow.steps.map((step) => ({
-      id: step.id,
-      name: stepName(workflow, step.id, locale),
-      prefix: stepPrefixOf(workflow, step.id, locale),
-      mode: stepModeOf(step),
-      output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
-      by: step.by,
-      you_review: step.youReview,
-    })),
+    steps: workflow.steps.map((step) => {
+      const pin = pins?.[step.id]
+      const host = pin?.host ?? step.host ?? null
+      const project = pin?.project ?? step.project ?? null
+      return {
+        id: step.id,
+        name: stepName(workflow, step.id, locale),
+        prefix: stepPrefixOf(workflow, step.id, locale),
+        mode: stepModeOf(step),
+        output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
+        by: step.by,
+        you_review: step.youReview,
+        role: step.role ?? null,
+        permission: pin?.permissionMode ?? step.permission ?? 'inherit',
+        ...(pin?.agentId ? { pinned_agent: pin.agentId } : {}),
+        ...(step.allowedPaths && step.allowedPaths.length > 0
+          ? { allowed_paths: [...step.allowedPaths] }
+          : {}),
+        ...(host ? { host } : {}),
+        ...(project ? { project } : {}),
+      }
+    }),
   }
+}
+
+function resolveTaskPermissionSummary(policy: TaskPermissionPolicy | null | undefined) {
+  if (!policy) return null
+  return {
+    source: policy.source,
+    level: policy.level,
+    agent_id: policy.agentId ?? null,
+    mode: policy.mode ?? null,
+    read_only: policy.readOnly === true,
+    effective: policy.readOnly ? 'read-only' : (policy.level ?? policy.mode ?? 'inherit'),
+  }
+}
+
+function resolveTaskStepPermission(
+  step: WorkflowStep,
+  taskPolicy: TaskPermissionPolicy | null | undefined,
+  taskPin: StepPick | undefined,
+  workflowPin: StepPick | undefined,
+) {
+  const pinOverride =
+    taskPin?.permissionMode !== undefined
+      ? taskPin.permissionMode
+      : workflowPin?.permissionMode !== undefined
+        ? workflowPin.permissionMode
+        : null
+  const taskLevel = taskPolicy?.readOnly ? 'read-only' : (taskPolicy?.level ?? 'inherit')
+  let effective: string
+  if (pinOverride !== null) {
+    effective = pinOverride
+  } else if (step.permission) {
+    const narrowed = narrowTaskPermissionPolicy(taskPolicy ?? null, {
+      level: stepPermissionCapMode(step.permission),
+      ...(step.permission === 'read-only' ? { readOnly: true } : {}),
+    })
+    effective = narrowed?.readOnly ? 'read-only' : (narrowed?.level ?? step.permission)
+  } else {
+    effective = taskLevel
+  }
+  return {
+    task_level: taskLevel,
+    step_cap: step.permission ?? null,
+    pin_override: pinOverride,
+    effective,
+  }
+}
+
+function formatStepPin(pin: StepPick | undefined) {
+  if (!pin) return null
+  return {
+    agent: pin.agentId,
+    model: pin.model,
+    effort: pin.effort,
+    ...(pin.fast !== undefined ? { fast: pin.fast } : {}),
+    ...(pin.permissionMode !== undefined ? { permission_mode: pin.permissionMode } : {}),
+    ...(pin.host !== undefined ? { host: pin.host } : {}),
+    ...(pin.project !== undefined ? { project: pin.project } : {}),
+  }
+}
+
+function isTaskQueued(view: Pick<TaskView, 'status' | 'rounds' | 'waiting'>): boolean {
+  if (view.status !== 'running') return false
+  return view.rounds.some((round) => round.state === 'queued') || view.waiting.length > 0
+}
+
+function queuedStepIdsOf(view: Pick<TaskView, 'rounds' | 'waiting'>): string[] {
+  const ids = new Set<string>()
+  for (const round of view.rounds) {
+    if (round.state === 'queued') ids.add(round.stepId)
+  }
+  for (const waiting of view.waiting) ids.add(waiting.stepId)
+  return [...ids]
+}
+
+function isoTime(ms: number | null | undefined): string | null {
+  return typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString() : null
 }
 
 /** The files and links a report hands over, each a path or an http(s) URL. */
@@ -597,9 +826,12 @@ export class WorkflowTools {
       return WORKFLOW_TOOLS.filter((tool) => STEP_TOOL_NAMES.includes(tool.name))
     }
     if (!this.enabled) return []
+    const hasTasks = this.deps.tasks !== undefined
     return WORKFLOW_TOOLS.filter(
       (tool) =>
         tool.name === CREATE_WORKFLOW_TOOL ||
+        tool.name === GET_WORKFLOW_TOOL ||
+        (hasTasks && (tool.name === LIST_TASKS_TOOL || tool.name === GET_TASK_TOOL)) ||
         (this.suggests && SUGGEST_TOOL_NAMES.includes(tool.name)),
     )
   }
@@ -638,6 +870,12 @@ export class WorkflowTools {
       switch (name) {
         case LIST_WORKFLOWS_TOOL:
           return await this.list(input)
+        case GET_WORKFLOW_TOOL:
+          return await this.getWorkflow(caller, input)
+        case LIST_TASKS_TOOL:
+          return await this.listTasks(caller, input)
+        case GET_TASK_TOOL:
+          return await this.getTask(caller, input)
         case SUGGEST_WORKFLOW_TOOL:
           return await this.suggest(caller.sessionId, input)
         case REVOKE_WORKFLOW_SUGGESTION_TOOL:
@@ -687,7 +925,7 @@ export class WorkflowTools {
       const origin = entry.origin?.kind === 'community' ? entry.origin : null
       return {
         id: entry.id,
-        ...workflowListing(entry.workflow!, locale),
+        ...workflowListing(entry.workflow!, locale, entry.pins),
         publisher: origin?.handle ?? null,
         official: origin?.official ?? false,
         installs: origin ? (installs.get(origin.listingId) ?? null) : null,
@@ -717,6 +955,539 @@ export class WorkflowTools {
           ? 'The Kettu Marketplace workflow catalog is unavailable.'
           : ''
     return result(why ? `${why}\n${JSON.stringify(listed)}` : JSON.stringify(listed), listed)
+  }
+
+  private get platform(): Platform {
+    return this.deps.platform ?? (process.platform as Platform)
+  }
+
+  private canAccessTask(
+    caller: Caller,
+    task: Pick<TaskSummary, 'id' | 'projectPath' | 'from'>,
+  ): boolean {
+    if (this.deps.tasks?.canAccess) return this.deps.tasks.canAccess(caller, task)
+    if (task.from?.sessionId === caller.sessionId) return true
+    if (caller.project !== '' && samePath(task.projectPath, caller.project, this.platform)) {
+      return true
+    }
+    return false
+  }
+
+  private visibleTaskViews(caller: Caller): TaskView[] {
+    if (!this.deps.tasks) return []
+    const views: TaskView[] = []
+    for (const summary of this.deps.tasks.list()) {
+      if (!this.canAccessTask(caller, summary)) continue
+      try {
+        views.push(this.deps.tasks.get(summary.id))
+      } catch {
+        // Task was removed concurrently while listing; skip cleanly.
+      }
+    }
+    return views
+  }
+
+  private async getWorkflow(caller: Caller, input: unknown): Promise<CallToolResult> {
+    const o = objectOf(input, ['workflow_id'])
+    const workflowId = text(o, 'workflow_id', ID_CHARS, true)!.trim()
+    const locale = currentLocale()
+
+    type InspectableStep = Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'> &
+      Partial<Omit<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>>
+    type InspectableWorkflow = Pick<Workflow, 'name' | 'description' | 'when' | 'locales'> &
+      Partial<
+        Pick<Workflow, 'shortName' | 'sendBackLimit' | 'maxRounds' | 'maxDurationMinutes'>
+      > & {
+        steps: InspectableStep[]
+      }
+
+    const formatDetail = (params: {
+      id: string
+      workflow: InspectableWorkflow
+      source: string
+      approval: string
+      usable: boolean
+      pins?: Readonly<Record<string, StepPick>>
+      publisher?: string | null
+      official?: boolean
+      version?: string | null
+    }): CallToolResult => {
+      const { id, workflow, source, approval, usable, pins } = params
+      const { name, description, when } = workflowText(workflow, locale)
+      const steps = workflow.steps.map((step) => {
+        const pin = pins?.[step.id]
+        const stepCap = step.permission ?? null
+        const pinOverride = pin?.permissionMode ?? null
+        const effectivePerm = pinOverride ?? stepCap ?? 'inherit'
+        return {
+          id: step.id,
+          name: stepName(workflow, step.id, locale),
+          prefix: stepPrefixOf(workflow, step.id, locale),
+          mode: stepModeOf(step),
+          output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
+          by: step.by,
+          you_review: step.youReview,
+          role: step.role ?? null,
+          permission: {
+            step_cap: stepCap,
+            pin_override: pinOverride,
+            effective: effectivePerm,
+          },
+          allowed_paths: step.allowedPaths ? [...step.allowedPaths] : [],
+          pin: formatStepPin(pin),
+          host: pin?.host ?? step.host ?? null,
+          project: pin?.project ?? step.project ?? null,
+          review_of: step.reviewOf ? [...step.reviewOf] : [],
+          tools: step.tools
+            ? { mcp: [...step.tools.mcp], skills: [...step.tools.skills] }
+            : { mcp: [], skills: [] },
+          outcomes: (step.outcomes ?? []).map((outcome) => ({
+            name: outcome.name,
+            to: [...outcome.to],
+            end: outcome.end,
+            limit: outcome.limit,
+          })),
+        }
+      })
+      const detail = {
+        id,
+        name,
+        short_name: workflowShortName(workflow, locale),
+        description,
+        when: when ?? null,
+        source,
+        approval,
+        usable,
+        ...(params.publisher !== undefined ? { publisher: params.publisher } : {}),
+        ...(params.official !== undefined ? { official: params.official } : {}),
+        ...(params.version !== undefined ? { version: params.version } : {}),
+        limits: {
+          send_back: workflow.sendBackLimit ?? null,
+          max_rounds: workflow.maxRounds ?? null,
+          max_duration_minutes: workflow.maxDurationMinutes ?? null,
+        },
+        steps,
+      }
+      const stepLines = steps.map((step) => {
+        const meta = [
+          `mode=${step.mode}`,
+          `by=${step.by}`,
+          `permission=${step.permission.effective}`,
+          ...(step.role ? [`role=${step.role}`] : []),
+          ...(step.pin ? [`pinned_agent=${step.pin.agent}`] : []),
+          ...(step.allowed_paths.length > 0
+            ? [`allowed_paths=${step.allowed_paths.join(', ')}`]
+            : []),
+          ...(step.host ? [`host=${step.host}`] : []),
+        ]
+        return `- ${step.name} (${step.id}: ${meta.join(', ')})`
+      })
+      const header = `Workflow "${name}" (id: ${id}, source: ${source}, approval: ${approval}, steps: ${steps.length})`
+      const textOut = [
+        header,
+        ...(description ? [description] : []),
+        ...(stepLines.length > 0 ? ['Steps:', ...stepLines] : []),
+      ].join('\n')
+      return result(textOut, { workflow: detail })
+    }
+
+    // 1. Check the user's library (including pins and approval state).
+    const entries = await this.deps.library.list()
+    const own = entries.find((entry) => entry.id === workflowId)
+    if (own && own.workflow) {
+      const origin = own.origin?.kind === 'community' ? own.origin : null
+      return formatDetail({
+        id: own.id,
+        workflow: own.workflow,
+        source: own.source,
+        approval: own.approval,
+        usable: usableWorkflow(own),
+        pins: own.pins,
+        publisher: origin?.handle ?? null,
+        official: origin?.official ?? false,
+        version: origin?.version ?? null,
+      })
+    }
+
+    // 2. Check drafts owned by this session (or snapshotted on a task visible to this caller).
+    if (this.deps.suggestions.inspectDraft) {
+      const draft = await this.deps.suggestions.inspectDraft(caller.sessionId, workflowId)
+      if (draft) {
+        return formatDetail({
+          id: draft.id,
+          workflow: draft.workflow,
+          source: 'draft',
+          approval: 'draft',
+          usable: true,
+        })
+      }
+    }
+    const taskMatch = this.visibleTaskViews(caller).find((view) => view.workflowId === workflowId)
+    if (taskMatch) {
+      return formatDetail({
+        id: taskMatch.workflowId,
+        workflow: taskMatch.workflow,
+        source: 'task_snapshot',
+        approval: 'approved',
+        usable: true,
+        pins: taskMatch.pins,
+      })
+    }
+
+    // 3. Check public Marketplace catalog.
+    const listingId = listingIdOf(workflowId) ?? workflowId
+    const { items } = await this.deps.marketplace.publicWorkflows()
+    const marketItem = items.find(
+      (item) => item.id === listingId || kettuId(item.id) === workflowId,
+    )
+    if (marketItem?.workflow) {
+      return formatDetail({
+        id: kettuId(marketItem.id),
+        workflow: marketItem.workflow,
+        source: 'marketplace',
+        approval: 'marketplace',
+        usable: true,
+        publisher: marketItem.handle,
+        official: marketItem.official,
+        version: marketItem.version,
+      })
+    }
+
+    throw new WorkflowToolError(
+      'not_found',
+      `No workflow "${workflowId}" was found in your library, session drafts, visible tasks, or public Marketplace.`,
+    )
+  }
+
+  private async listTasks(caller: Caller, input: unknown): Promise<CallToolResult> {
+    if (!this.deps.tasks) {
+      throw new WorkflowToolError(
+        'not_allowed',
+        'Workflow task inspection is unavailable in this session.',
+      )
+    }
+    const o = objectOf(input ?? {}, ['status', 'workflow_id', 'include_archived', 'limit'])
+    let statusFilter: TaskStatusFilter = 'all'
+    if (o.status !== undefined && o.status !== null) {
+      if (
+        typeof o.status !== 'string' ||
+        !(TASK_STATUS_FILTERS as readonly string[]).includes(o.status)
+      ) {
+        throw new WorkflowToolError(
+          'invalid',
+          `status must be one of: ${TASK_STATUS_FILTERS.join(', ')}.`,
+        )
+      }
+      statusFilter = o.status as TaskStatusFilter
+    }
+    const workflowFilter = text(o, 'workflow_id', ID_CHARS, false)?.trim() || null
+    let includeArchived = false
+    if (o.include_archived !== undefined && o.include_archived !== null) {
+      if (typeof o.include_archived !== 'boolean') {
+        throw new WorkflowToolError('invalid', 'include_archived must be true or false.')
+      }
+      includeArchived = o.include_archived
+    }
+    let limit = TASK_LIST_DEFAULT
+    if (o.limit !== undefined && o.limit !== null) {
+      if (
+        typeof o.limit !== 'number' ||
+        !Number.isInteger(o.limit) ||
+        o.limit < 1 ||
+        o.limit > TASK_LIST_MAX
+      ) {
+        throw new WorkflowToolError(
+          'invalid',
+          `limit must be a whole number from 1 to ${TASK_LIST_MAX}.`,
+        )
+      }
+      limit = o.limit
+    }
+
+    const locale = currentLocale()
+    const libraryEntries = await this.deps.library.list()
+    const pinsByWorkflow = new Map(libraryEntries.map((entry) => [entry.id, entry.pins]))
+
+    const scoped = this.visibleTaskViews(caller).filter((view) => {
+      if (!includeArchived && view.archivedAt !== null) return false
+      if (workflowFilter !== null && view.workflowId !== workflowFilter) return false
+      return true
+    })
+
+    const activeByKey = new Map<string, TaskView[]>()
+    for (const view of scoped) {
+      if (view.status !== 'running' || view.archivedAt !== null) continue
+      const key = `${view.workflowId}\0${view.projectPath}`
+      const list = activeByKey.get(key)
+      if (list) list.push(view)
+      else activeByKey.set(key, [view])
+    }
+
+    const counts: Record<Exclude<TaskStatusFilter, 'all'> | 'total', number> = {
+      total: scoped.length,
+      running: 0,
+      queued: 0,
+      done: 0,
+      dropped: 0,
+      cancelled: 0,
+    }
+    for (const view of scoped) {
+      counts[view.status as TaskStatus]++
+      if (isTaskQueued(view)) counts.queued++
+    }
+
+    const filtered = scoped.filter((view) => {
+      if (statusFilter === 'all') return true
+      if (statusFilter === 'queued') return isTaskQueued(view)
+      return view.status === statusFilter
+    })
+
+    const shown = filtered.slice(0, limit)
+    const tasks = shown.map((view) => {
+      const wfPins = pinsByWorkflow.get(view.workflowId)
+      const stepSummaryById = new Map(view.steps.map((s) => [s.id, s]))
+      const queued = isTaskQueued(view)
+      const queuedSteps = queuedStepIdsOf(view)
+      const activeGroup = activeByKey.get(`${view.workflowId}\0${view.projectPath}`) ?? []
+      const duplicateActiveCount =
+        view.status === 'running' && view.archivedAt === null
+          ? Math.max(0, activeGroup.length - 1)
+          : activeGroup.length
+      return {
+        id: view.id,
+        title: view.title,
+        workflow_id: view.workflowId,
+        workflow_name: view.workflowName,
+        project_path: view.projectPath,
+        status: view.status,
+        end: view.end,
+        running: view.running,
+        queued,
+        queued_steps: queuedSteps,
+        needs_you: view.needsYou,
+        error: view.error,
+        permission: resolveTaskPermissionSummary(view.permission),
+        from_session_id: view.from?.sessionId ?? null,
+        duplicate_active_count: duplicateActiveCount,
+        archived: view.archivedAt !== null,
+        created_at: isoTime(view.createdAt),
+        updated_at: isoTime(view.updatedAt),
+        ended_at: isoTime(view.endedAt),
+        steps: view.workflow.steps.map((step) => {
+          const sum = stepSummaryById.get(step.id)
+          const perm = resolveTaskStepPermission(
+            step,
+            view.permission,
+            view.pins[step.id],
+            wfPins?.[step.id],
+          )
+          return {
+            id: step.id,
+            name: stepName(view.workflow, step.id, locale),
+            state: sum?.state ?? 'not_reached',
+            role: step.role ?? null,
+            permission: perm.effective,
+            agent:
+              sum?.agentId ?? view.pins[step.id]?.agentId ?? wfPins?.[step.id]?.agentId ?? null,
+            session_id: sum?.sessionId ?? null,
+            rounds: sum?.rounds ?? 0,
+            ...(step.allowedPaths && step.allowedPaths.length > 0
+              ? { allowed_paths: [...step.allowedPaths] }
+              : {}),
+          }
+        }),
+      }
+    })
+
+    if (tasks.length === 0) {
+      const suffix = statusFilter === 'all' ? '' : ` matching status "${statusFilter}"`
+      return result(`No visible workflow tasks${suffix}.`, { tasks: [], counts })
+    }
+
+    const lines = tasks.map((task) => {
+      const perm = task.permission?.effective ?? 'inherit'
+      const meta = [
+        `workflow=${task.workflow_id}`,
+        `status=${task.status}`,
+        `permission=${perm}`,
+        ...(task.queued ? [`queued_steps=${task.queued_steps.join(',')}`] : []),
+        ...(task.duplicate_active_count > 0
+          ? [`duplicate_active=${task.duplicate_active_count}`]
+          : []),
+        ...(task.archived ? ['archived'] : []),
+      ]
+      return `- [${task.id}] ${task.title} (${meta.join(', ')})`
+    })
+    const header =
+      `Workflow tasks (${counts.total} visible: ${counts.running} running, ${counts.queued} queued, ` +
+      `${counts.done} done, ${counts.dropped} dropped, ${counts.cancelled} cancelled):`
+    return result(`${header}\n${lines.join('\n')}`, { tasks, counts })
+  }
+
+  private async getTask(caller: Caller, input: unknown): Promise<CallToolResult> {
+    if (!this.deps.tasks) {
+      throw new WorkflowToolError(
+        'not_allowed',
+        'Workflow task inspection is unavailable in this session.',
+      )
+    }
+    const o = objectOf(input, ['task_id'])
+    const taskId = text(o, 'task_id', ID_CHARS, true)!.trim()
+    let view: TaskView
+    try {
+      view = this.deps.tasks.get(taskId)
+    } catch {
+      throw new WorkflowToolError('not_found', `Workflow task "${taskId}" was not found.`)
+    }
+    if (!this.canAccessTask(caller, view)) {
+      throw new WorkflowToolError(
+        'not_allowed',
+        `Workflow task "${taskId}" is outside the scope visible to this session.`,
+      )
+    }
+
+    const locale = currentLocale()
+    const libraryEntries = await this.deps.library.list()
+    const wfPins = libraryEntries.find((entry) => entry.id === view.workflowId)?.pins
+    const stepSummaryById = new Map(view.steps.map((step) => [step.id, step]))
+
+    const steps = view.workflow.steps.map((step) => {
+      const summary = stepSummaryById.get(step.id)
+      const taskPin = view.pins[step.id]
+      const wfPin = wfPins?.[step.id]
+      const permission = resolveTaskStepPermission(step, view.permission, taskPin, wfPin)
+      const stepRounds = view.rounds.filter((round) => round.stepId === step.id)
+      const latest = stepRounds.at(-1) ?? null
+      const effectivePin = taskPin ?? wfPin
+      return {
+        id: step.id,
+        name: stepName(view.workflow, step.id, locale),
+        prefix: stepPrefixOf(view.workflow, step.id, locale),
+        mode: stepModeOf(step),
+        output: step.output ?? (step.handIn === 'document' ? 'document' : 'note'),
+        by: step.by,
+        you_review: step.youReview,
+        state: summary?.state ?? 'not_reached',
+        role: step.role ?? null,
+        permission,
+        allowed_paths: step.allowedPaths ? [...step.allowedPaths] : [],
+        agent: latest?.by?.agentId ?? summary?.agentId ?? effectivePin?.agentId ?? null,
+        model: latest?.by?.model ?? effectivePin?.model ?? null,
+        effort: latest?.by?.effort ?? effectivePin?.effort ?? null,
+        session_id: latest?.sessionId ?? summary?.sessionId ?? null,
+        host_id: latest?.hostId ?? summary?.hostId ?? null,
+        host_name: latest?.hostName ?? summary?.hostName ?? null,
+        rounds: stepRounds.length,
+        latest_round: latest
+          ? {
+              id: latest.id,
+              n: latest.n,
+              state: latest.state,
+              outcome: latest.outcome,
+              note: latest.note,
+              stuck: latest.stuck,
+              asking: latest.asking,
+              queued_at: isoTime(latest.queuedAt),
+              started_at: isoTime(latest.startedAt),
+              ended_at: isoTime(latest.endedAt),
+            }
+          : null,
+      }
+    })
+
+    const queuedRounds = view.rounds
+      .filter((round) => round.state === 'queued')
+      .map((round) => ({
+        round_id: round.id,
+        step_id: round.stepId,
+        n: round.n,
+        agent: round.by?.agentId ?? null,
+        queued_at: isoTime(round.queuedAt),
+      }))
+    const waitingSteps = view.waiting.map((waiting) => ({
+      step_id: waiting.stepId,
+      since: isoTime(waiting.since),
+      blocked: waiting.blocked,
+      pick: waiting.pick ? { agent: waiting.pick.by.agentId, reason: waiting.pick.reason } : null,
+    }))
+    const relatedActiveTasks = this.visibleTaskViews(caller)
+      .filter(
+        (other) =>
+          other.id !== view.id &&
+          other.archivedAt === null &&
+          other.status === 'running' &&
+          other.workflowId === view.workflowId &&
+          samePath(other.projectPath, view.projectPath, this.platform),
+      )
+      .map((other) => ({
+        id: other.id,
+        title: other.title,
+        status: other.status,
+        queued: isTaskQueued(other),
+        queued_steps: queuedStepIdsOf(other),
+        created_at: isoTime(other.createdAt),
+      }))
+
+    const taskDetail = {
+      id: view.id,
+      title: view.title,
+      workflow_id: view.workflowId,
+      workflow_name: view.workflowName,
+      project_path: view.projectPath,
+      status: view.status,
+      end: view.end,
+      running: view.running,
+      queued: isTaskQueued(view),
+      needs_you: view.needsYou,
+      error: view.error,
+      branch: view.branch,
+      worktree_path: view.worktreePath,
+      from_session_id: view.from?.sessionId ?? null,
+      archived: view.archivedAt !== null,
+      created_at: isoTime(view.createdAt),
+      updated_at: isoTime(view.updatedAt),
+      ended_at: isoTime(view.endedAt),
+      permission: resolveTaskPermissionSummary(view.permission),
+      steps,
+      queued_rounds: queuedRounds,
+      waiting_steps: waitingSteps,
+      needs: view.needs,
+      deliverables: view.deliverables ?? [],
+      related_active_tasks: relatedActiveTasks,
+    }
+
+    const permLabel = taskDetail.permission
+      ? `${taskDetail.permission.effective} (${taskDetail.permission.source})`
+      : 'inherit'
+    const lines = [
+      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}, permission: ${permLabel})`,
+      'Steps:',
+      ...steps.map((step) => {
+        const meta = [
+          `state=${step.state}`,
+          `mode=${step.mode}`,
+          `permission=${step.permission.effective}`,
+          ...(step.role ? [`role=${step.role}`] : []),
+          ...(step.agent ? [`agent=${step.agent}`] : []),
+          ...(step.session_id ? [`session=${step.session_id}`] : []),
+          ...(step.allowed_paths.length > 0
+            ? [`allowed_paths=${step.allowed_paths.join(', ')}`]
+            : []),
+        ]
+        return `- ${step.name} (${step.id}: ${meta.join(', ')})`
+      }),
+    ]
+    if (queuedRounds.length > 0 || waitingSteps.length > 0) {
+      lines.push(
+        `Queued/waiting: ${queuedRounds.length} queued round(s), ${waitingSteps.length} waiting step(s).`,
+      )
+    }
+    if (relatedActiveTasks.length > 0) {
+      lines.push(
+        `Related active/queued tasks for same workflow: ${relatedActiveTasks.map((t) => `${t.id} (${t.queued ? 'queued' : t.status})`).join(', ')}.`,
+      )
+    }
+    return result(lines.join('\n'), { task: taskDetail })
   }
 
   private async suggest(sessionId: string, input: unknown): Promise<CallToolResult> {

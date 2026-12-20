@@ -40,6 +40,8 @@ export interface TaskPermissionPolicy {
   agentId?: AgentId
   /** Exact mode id captured on `agentId` (never `'plan'`). */
   mode?: string
+  /** True when narrowed to explicit read-only enforcement (e.g. step `options.permission: read-only`). */
+  readOnly?: boolean
 }
 
 /** Strategy used when the user chooses "Always allow in this session" on a permission card. */
@@ -411,6 +413,37 @@ export function resolveStepPermissionPolicy(
 }
 
 /**
+ * Narrows a task permission policy by a step-declared ceiling without ever widening beyond the
+ * task policy. When `cap` asks for a broader tier than `base`, `base` is returned unchanged.
+ */
+export function narrowTaskPermissionPolicy(
+  base: TaskPermissionPolicy | null,
+  cap: { level: WorkflowPermissionMode; readOnly?: boolean } | null,
+): TaskPermissionPolicy | null {
+  if (!cap) return base
+  if (!base || base.level === null) {
+    return {
+      source: 'explicit',
+      level: cap.level,
+      ...(cap.readOnly ? { readOnly: true } : {}),
+    }
+  }
+  const baseRank = workflowPermissionRank(base.level)
+  const capRank = workflowPermissionRank(cap.level)
+  if (capRank < baseRank) {
+    return {
+      source: 'explicit',
+      level: cap.level,
+      ...(cap.readOnly ? { readOnly: true } : {}),
+    }
+  }
+  if (capRank === baseRank && cap.readOnly && !base.readOnly) {
+    return { ...base, readOnly: true }
+  }
+  return base
+}
+
+/**
  * Computes the effective cross-harness permission level governing a workflow step session from its
  * live config and persisted task policy. Plan mode always clamps to `'ask'`.
  */
@@ -443,6 +476,7 @@ export function isTaskPermissionPolicy(value: unknown): value is TaskPermissionP
   ) {
     return false
   }
+  if (o.readOnly !== undefined && typeof o.readOnly !== 'boolean') return false
   return true
 }
 
@@ -539,6 +573,13 @@ export function resolveWorkflowStepPermission(input: {
 
   if (isRankedHarness(targetHarness)) {
     const optionId = targetOption?.id ?? modeOptionIdFor(targetAgentId)!
+    if (policy.readOnly === true) {
+      const clamped = widestAllowedRankedMode(targetHarness, 1, false, targetOption)
+      return {
+        mode: clamped ? { optionId, value: clamped } : null,
+        fullAccess: false,
+      }
+    }
     if (sourceHarness === targetHarness && policy.mode !== undefined && policy.mode !== PLAN_MODE) {
       const rank = permissionModeRank(targetHarness, policy.mode)
       if (rank !== null) {

@@ -58,7 +58,13 @@ const SHA256 = /^[0-9a-f]{64}$/
 const PARTIAL = '.partial-'
 
 type WorkflowSummary = Pick<Workflow, 'name' | 'description' | 'when' | 'locales'> & {
-  steps: Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>[]
+  steps: (Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'> &
+    Partial<
+      Pick<
+        WorkflowStep,
+        'mode' | 'output' | 'role' | 'permission' | 'allowedPaths' | 'host' | 'project'
+      >
+    >)[]
 }
 
 export type WorkflowCatalog = {
@@ -639,7 +645,35 @@ export class MarketCommunityService {
           description,
           when,
           locales,
-          steps: steps.map(({ id, name, by, youReview }) => ({ id, name, by, youReview })),
+          steps: steps.map(
+            ({
+              id,
+              name,
+              by,
+              youReview,
+              mode,
+              output,
+              role,
+              permission,
+              allowedPaths,
+              host,
+              project,
+            }) => ({
+              id,
+              name,
+              by,
+              youReview,
+              ...(mode !== undefined ? { mode } : {}),
+              ...(output !== undefined ? { output } : {}),
+              ...(role !== undefined ? { role } : {}),
+              ...(permission !== undefined ? { permission } : {}),
+              ...(allowedPaths && allowedPaths.length > 0
+                ? { allowedPaths: [...allowedPaths] }
+                : {}),
+              ...(host !== undefined ? { host } : {}),
+              ...(project !== undefined ? { project } : {}),
+            }),
+          ),
         }
       })
       .catch((error: unknown) => {

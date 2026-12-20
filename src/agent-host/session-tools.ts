@@ -36,6 +36,7 @@ import {
   type HostTargetProject,
   type RemoteAgentCatalogEntry,
   type RemoteHistoryTurn,
+  type RemoteSessionPermission,
   type RemoteToolMarkReadResult,
   type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
@@ -43,7 +44,12 @@ import {
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
+import {
+  isReadOnlyModeValue,
+  workflowPermissionForRank,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
+import type { PermissionScope } from '@shared/routines'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -123,6 +129,9 @@ export interface ToolMode {
   name: string
 }
 
+/** Effective Bot work permission ceiling enforced on a session alongside its native harness mode. */
+export type ToolSessionPermission = RemoteSessionPermission
+
 /** A session's model and effort as the tools show them; null for one it does not list. */
 export interface ToolChoices {
   model: ToolMode | null
@@ -189,6 +198,12 @@ export interface BotDispatchBridgeResult {
   errorCode?: SessionToolErrorCode
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
+  /** Effective Bot work grant level enforced on the dispatched session. */
+  level?: BotGrantLevel
+  /** Effective Bot work scope level (`read`, `edit`, or `commands`). */
+  scopeLevel?: PermissionScope['level']
+  /** Explicit narrower mode requested at dispatch time, when any. */
+  requestedMode?: string | null
 }
 
 export interface SessionToolsDeps {
@@ -334,6 +349,12 @@ export interface SessionToolsDeps {
   role(ref: string): Promise<KettuRole | null>
   /** A session's permission mode, from memory or its stored thread. */
   mode(sessionId: string): Promise<ToolMode | null>
+  /** Effective Kettu Bot work permission ceiling enforced on a local session, when any. */
+  permission?(
+    sessionId: string,
+  ): Promise<ToolSessionPermission | null> | ToolSessionPermission | null
+  /** Fallback Bot work permission lookup from the Home Host Bot ledger (local or remote session). */
+  botWorkPermission?(sessionId: string, hostId?: string | null): ToolSessionPermission | null
   /** The rank the caller's mode holds the sessions it starts to; null when Kettu cannot rank it. */
   starterRank(sessionId: string): ModeRank | null
   /**
@@ -795,6 +816,16 @@ const ROLE: Schema = {
   description: 'Role from list_agents.',
 }
 const MODE_INFO = object({ id: { type: 'string' }, name: { type: 'string' } }, ['id', 'name'])
+const PERMISSION_INFO = object(
+  {
+    level: { type: 'string', enum: [...BOT_GRANT_LEVELS] },
+    scope_level: { type: 'string', enum: ['read', 'edit', 'commands'] },
+    effective_mode: { type: 'string' },
+    requested_mode: { type: 'string' },
+    enforced_by: { type: 'string', enum: ['kettu_ceiling', 'harness_native'] },
+  },
+  ['level', 'scope_level', 'effective_mode', 'enforced_by'],
+)
 const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
 // Kept short: start_session is a core tool under a tool-declaration budget; retryOfArg checks it.
 const RETRY_OF: Schema = {
@@ -940,6 +971,8 @@ const INFO: Record<string, Schema> = {
   host_name: { type: 'string' },
   project: { type: 'string' },
   mode: MODE_INFO,
+  native_mode: MODE_INFO,
+  permission: PERMISSION_INFO,
   model: MODE_INFO,
   effort: MODE_INFO,
 }
@@ -2226,6 +2259,77 @@ function modeText(mode: ToolMode | null): string {
   return mode ? ` in ${mode.name} (${mode.id})` : ''
 }
 
+interface ResolvedToolMode {
+  mode: ToolMode | null
+  nativeMode: ToolMode | null
+  permission: {
+    level: BotGrantLevel
+    scope_level: PermissionScope['level']
+    effective_mode: string
+    requested_mode?: string
+    enforced_by: 'kettu_ceiling' | 'harness_native'
+  } | null
+  text: string
+}
+
+/**
+ * Reconciles a session's raw native harness mode with any Kettu-enforced Bot work permission
+ * ceiling so `get_session` and `read_bot_work` report a consistent effective mode and precedence.
+ */
+function resolveToolSessionPermission(
+  nativeMode: ToolMode | null,
+  permission: ToolSessionPermission | null | undefined,
+): ResolvedToolMode {
+  if (!permission) {
+    return {
+      mode: nativeMode,
+      nativeMode: null,
+      permission: null,
+      text: modeText(nativeMode),
+    }
+  }
+  const isReadOnlyCapped =
+    permission.level === 'read' && !isReadOnlyModeValue(nativeMode?.id) && nativeMode?.id !== 'plan'
+  const effectiveMode: ToolMode | null = isReadOnlyCapped
+    ? { id: 'read-only', name: 'Read-only' }
+    : nativeMode
+  const nativeModeOut = isReadOnlyCapped && nativeMode ? nativeMode : null
+  const requestedMode =
+    typeof permission.requestedMode === 'string' && permission.requestedMode.trim() !== ''
+      ? permission.requestedMode.trim()
+      : undefined
+  const enforcedBy: 'kettu_ceiling' | 'harness_native' =
+    permission.level === 'read' ||
+    isReadOnlyCapped ||
+    (permission.level !== 'full' && nativeMode?.id === 'default')
+      ? 'kettu_ceiling'
+      : 'harness_native'
+  const effectiveModeId =
+    effectiveMode?.id ?? (permission.level === 'read' ? 'read-only' : permission.level)
+  const ceilingParts = [
+    `level=${permission.level}`,
+    `scope=${permission.scopeLevel}`,
+    ...(requestedMode ? [`requested=${requestedMode}`] : []),
+  ]
+  const text = effectiveMode
+    ? nativeModeOut
+      ? ` in ${effectiveMode.name} (${effectiveMode.id}; Kettu Bot ceiling: ${ceilingParts.join(', ')}; native agent mode: ${nativeModeOut.name} / ${nativeModeOut.id})`
+      : ` in ${effectiveMode.name} (${effectiveMode.id}; Kettu Bot ceiling: ${ceilingParts.join(', ')})`
+    : ` (Kettu Bot ceiling: ${ceilingParts.join(', ')})`
+  return {
+    mode: effectiveMode,
+    nativeMode: nativeModeOut,
+    permission: {
+      level: permission.level,
+      scope_level: permission.scopeLevel,
+      effective_mode: effectiveModeId,
+      ...(requestedMode ? { requested_mode: requestedMode } : {}),
+      enforced_by: enforcedBy,
+    },
+    text,
+  }
+}
+
 function choicesText(choices: ToolChoices | undefined): string {
   if (!choices) return ''
   const { model, effort } = choices
@@ -2342,6 +2446,7 @@ function infoOf(
   choices?: ToolChoices,
   remote?: { hostId: string | null; hostName: string },
   now = Date.now(),
+  resolvedPermission?: Pick<ResolvedToolMode, 'nativeMode' | 'permission'>,
 ): Record<string, unknown> {
   const isRemote = remote !== undefined && remote.hostId !== null
   const wait = session.status === 'running' ? (session.modelWait ?? null) : null
@@ -2374,6 +2479,8 @@ function infoOf(
     ...(remote ? { host_id: remote.hostId, host_name: remote.hostName } : {}),
     ...(session.projectPath ? { project: session.projectPath } : {}),
     ...(mode ? { mode } : {}),
+    ...(resolvedPermission?.nativeMode ? { native_mode: resolvedPermission.nativeMode } : {}),
+    ...(resolvedPermission?.permission ? { permission: resolvedPermission.permission } : {}),
     ...(choices?.model ? { model: choices.model } : {}),
     ...(choices?.effort ? { effort: choices.effort } : {}),
     ...(lastReply ? { last_reply: lastReply } : {}),
@@ -3806,6 +3913,7 @@ export class SessionTools {
     let session: ToolSession
     let whole: string | null
     let current: ToolMode | null
+    let sessionPermission: ToolSessionPermission | null
     let choices: ToolChoices
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
     let selfContextUsage: SessionContextUsage | null | undefined
@@ -3830,6 +3938,11 @@ export class SessionTools {
       )
       whole = inspected.lastReply
       current = inspected.mode
+      sessionPermission =
+        inspected.permission ??
+        (session.origin === 'bot_work'
+          ? (this.deps.botWorkPermission?.(session.id, remoteHost.hostId) ?? null)
+          : null)
       choices = inspected.choices
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.callerBot(caller)
@@ -3843,6 +3956,11 @@ export class SessionTools {
       const isSelf = !caller.external && session.id === caller.sessionId
       whole = await this.deps.lastReply(session.id)
       current = await this.deps.mode(session.id)
+      sessionPermission =
+        (await this.deps.permission?.(session.id)) ??
+        (session.origin === 'bot_work'
+          ? (this.deps.botWorkPermission?.(session.id, null) ?? null)
+          : null)
       choices = await this.deps.choices(session.id)
       if (isSelf) {
         let usage: SessionUsage | null = null
@@ -3854,6 +3972,7 @@ export class SessionTools {
       }
     }
 
+    const resolvedMode = resolveToolSessionPermission(current, sessionPermission)
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
@@ -3872,7 +3991,7 @@ export class SessionTools {
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
+      `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
@@ -3900,10 +4019,11 @@ export class SessionTools {
         session,
         ownerId,
         slice && slice.text !== '' ? slice.text : null,
-        current,
+        resolvedMode.mode,
         choices,
         remoteMeta,
         now,
+        resolvedMode,
       ),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
@@ -5680,7 +5800,25 @@ export class SessionTools {
         ? ` The role ${resolvedRoleTitle} suggested ${listed(roleLeft)}, which is not available here, ` +
           'so the usual values apply.'
         : '')
-    return result(`${baseMessage}${roleNote}${worktreeNote}${replaced.textNote}`, {
+    const dispatchPermission: ToolSessionPermission | null = outcome.level
+      ? {
+          level: outcome.level,
+          scopeLevel:
+            outcome.scopeLevel ??
+            (outcome.level === 'read' ? 'read' : outcome.level === 'write' ? 'edit' : 'commands'),
+          ...(outcome.requestedMode ? { requestedMode: outcome.requestedMode } : {}),
+        }
+      : null
+    const nativeDispatchMode =
+      !isPending && outcome.sessionId && targetHost.hostId === null && this.deps.mode
+        ? await this.deps.mode(outcome.sessionId).catch(() => null)
+        : null
+    const resolvedDispatchMode = resolveToolSessionPermission(
+      nativeDispatchMode,
+      dispatchPermission,
+    )
+    const modeNote = resolvedDispatchMode.text ? ` Mode: ${resolvedDispatchMode.text}.` : ''
+    return result(`${baseMessage}${modeNote}${roleNote}${worktreeNote}${replaced.textNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
       title: dispatchTitle,
@@ -5694,6 +5832,9 @@ export class SessionTools {
       host_id: targetHost.hostId,
       host_name: outcome.targetHostName,
       project: outcome.projectPath ?? projectPath,
+      ...(resolvedDispatchMode.mode ? { mode: resolvedDispatchMode.mode } : {}),
+      ...(resolvedDispatchMode.nativeMode ? { native_mode: resolvedDispatchMode.nativeMode } : {}),
+      ...(resolvedDispatchMode.permission ? { permission: resolvedDispatchMode.permission } : {}),
       ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
       ...(worktreeForced ? { worktree_forced: true } : {}),
       ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),

@@ -19,6 +19,7 @@ import {
   normalizeAutoModelPool,
   stepIndex,
   stepModeOf,
+  stepPermissionCapMode,
   stepPrefixOf,
   workflowShortName,
   type AutoModelCandidate,
@@ -68,6 +69,7 @@ import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
   modeOptionIdFor,
+  narrowTaskPermissionPolicy,
   resolveStepPermissionPolicy,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
@@ -167,6 +169,8 @@ export interface TaskStepStart {
   task: SessionTaskRef
   /** The step's role, by its reference; its session is given the role's instructions. */
   role?: string
+  /** Optional relative file/folder allowlist constraining edits inside this step session. */
+  allowedPaths?: string[]
 }
 
 /** How a Kettu-originated prompt to a step session was handled. */
@@ -2886,6 +2890,9 @@ export class TaskEngine implements TaskSessionHooks {
               title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
               task: this.buildStepTaskRef(task, round),
               ...(step.role === undefined ? {} : { role: step.role }),
+              ...(step.allowedPaths && step.allowedPaths.length > 0
+                ? { allowedPaths: [...step.allowedPaths] }
+                : {}),
             },
           }
         },
@@ -7827,7 +7834,8 @@ export class TaskEngine implements TaskSessionHooks {
 
   /**
    * Resolves the effective permission policy for one step:
-   * task pin override > workflow pin override > task-level permission policy.
+   * task pin override > workflow pin override > task-level permission policy narrowed by any
+   * step-declared `options.permission` ceiling (which narrows only and never widens).
    */
   private stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
     const taskPin = task.pins[stepId]
@@ -7838,7 +7846,17 @@ export class TaskEngine implements TaskSessionHooks {
         : wfPin?.permissionMode !== undefined
           ? wfPin.permissionMode
           : null
-    return resolveStepPermissionPolicy(task.permission ?? null, override)
+    if (override !== null) {
+      return resolveStepPermissionPolicy(task.permission ?? null, override)
+    }
+    const step = stepOf(task.workflow, stepId)
+    if (step?.permission) {
+      return narrowTaskPermissionPolicy(task.permission ?? null, {
+        level: stepPermissionCapMode(step.permission),
+        ...(step.permission === 'read-only' ? { readOnly: true } : {}),
+      })
+    }
+    return resolveStepPermissionPolicy(task.permission ?? null, null)
   }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {

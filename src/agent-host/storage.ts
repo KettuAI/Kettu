@@ -24,7 +24,13 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
-import { isBotRequestSourceKind, isBotWorkVisibility, type BotSessionRef } from '@shared/bots'
+import {
+  isBotGrantLevel,
+  isBotRequestSourceKind,
+  isBotWorkVisibility,
+  type BotGrantLevel,
+  type BotSessionRef,
+} from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   isTaskPermissionPolicy,
@@ -586,6 +592,12 @@ export interface ProjectsFile {
 export const MAX_SESSION_PULL_REQUESTS = 20
 export const MAX_DISMISSED_REFERENCES = 200
 
+/** Enforced Bot work permission ceiling persisted on `bot_work` sessions. */
+export interface BotWorkPermissionRecord {
+  level: BotGrantLevel
+  requestedMode?: string
+}
+
 /** A role a session started as; `name` is the role's own name, `title` what the user sees. */
 export interface SessionRole {
   name: string
@@ -627,6 +639,8 @@ export interface SessionRecord {
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
+  /** Effective Bot work permission ceiling captured at dispatch time; cleared if user switches native mode. */
+  botWorkPermission?: BotWorkPermissionRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
   /** That session's change as last reported, with the user's answers its home sent back. */
@@ -1542,6 +1556,20 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
   }
 }
 
+function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermissionRecord } {
+  if (!isRecord(value) || !isBotGrantLevel(value.level)) return {}
+  const requestedMode =
+    isString(value.requestedMode) && value.requestedMode.trim() !== ''
+      ? value.requestedMode.trim()
+      : undefined
+  return {
+    botWorkPermission: {
+      level: value.level,
+      ...(requestedMode ? { requestedMode } : {}),
+    },
+  }
+}
+
 function botRefOf(value: unknown): { bot?: BotSessionRef } {
   if (
     !isRecord(value) ||
@@ -1990,6 +2018,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
       ...botRefOf(item.bot),
+      ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }

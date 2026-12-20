@@ -10729,4 +10729,130 @@ steps:
     hRemote.engine.close()
     await attachmentStore.flush()
   })
+
+  it('#7709: narrows step permission caps without widening, forwards allowed_paths to prompts/sessions, and enriches termination receipts', async () => {
+    const SCOPED_FLOW = `format: 2
+name: Scoped Audit Flow
+steps:
+  - id: audit
+    name: Audit
+    prompt: Audit the codebase read-only.
+    next: docs
+    options:
+      role: security-reviewer
+      permission: read-only
+  - id: docs
+    name: Docs
+    prompt: Update docs only.
+    next: done
+    options:
+      role: tech-writer
+      permission: auto
+      allowed_paths:
+        - docs/guide.md
+        - README.md
+`
+    const h = await harness({ workflows: { scoped: SCOPED_FLOW } })
+
+    // 1. Task started under full-access narrows step 1 (`audit`) to read-only (`ask` + `readOnly: true`)
+    //    and narrows step 2 (`docs`) to `auto` while forwarding `allowedPaths` and `## Scope constraints`.
+    const fullTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.scoped!,
+      text: 'Audit and document auth changes',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(1)
+    })
+    expect(h.created[0]).toMatchObject({
+      task: { taskId: fullTask.id, stepId: 'audit' },
+      permission: { source: 'explicit', level: 'ask', readOnly: true },
+    })
+    expect(h.created[0]!.prompt).toContain('## Scope constraints')
+    expect(h.created[0]!.prompt).toContain('read-only')
+
+    // Complete step 1 so step 2 starts with narrowed 'auto' permission and allowed_paths.
+    const auditSess1 = h.sessionOf(fullTask.id, 'audit')
+    const rep1 = await h.engine.report(auditSess1, {
+      outcome: 'Done',
+      note: 'Audit ok',
+      artifactId: null,
+    })
+    expect(rep1.accepted).toBe(true)
+    if (rep1.next?.kind === 'pick') {
+      const picked1 = await h.engine.pick(auditSess1, [
+        { step: 'docs', agent: 'claude-code', model: 'opus', effort: null, reason: 'docs' },
+      ])
+      expect(picked1.accepted).toBe(true)
+    }
+    await h.settle()
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(2)
+    })
+    expect(h.created[1]).toMatchObject({
+      task: { taskId: fullTask.id, stepId: 'docs' },
+      permission: { source: 'explicit', level: 'auto' },
+      allowedPaths: ['docs/guide.md', 'README.md'],
+    })
+    expect(h.created[1]!.prompt).toContain('## Scope constraints')
+    expect(h.created[1]!.prompt).toContain('docs/guide.md')
+    expect(h.created[1]!.prompt).toContain('README.md')
+
+    // Cancel task mid-step and verify termination receipt surfaces task permission, per-step metadata, and inspection hints.
+    await h.engine.cancel(fullTask.id)
+    const cancelledView = h.engine.get(fullTask.id)
+    expect(cancelledView.status).toBe('cancelled')
+    const receipt = formatWorkflowCompletionReport(cancelledView, [])
+    expect(receipt).toContain('Task permission: full-access (explicit).')
+    expect(receipt).toContain('Workflow steps:')
+    expect(receipt).toContain(
+      'Audit (audit: state=done, permission=read-only, role=security-reviewer',
+    )
+    expect(receipt).toContain('Docs (docs: state=')
+    expect(receipt).toContain('permission=auto, role=tech-writer')
+    expect(receipt).toContain('allowed_paths=docs/guide.md, README.md')
+    expect(receipt).toContain(`get_task(task_id: "${fullTask.id}")`)
+    expect(receipt).toContain('list_tasks()')
+
+    // 2. Task started under stricter 'ask' permission is NEVER widened by step 2's `permission: auto`.
+    const askTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.scoped!,
+      text: 'Strict ask run',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'ask',
+    })
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(3)
+    })
+    expect(h.created[2]!.permission).toEqual({ source: 'explicit', level: 'ask', readOnly: true })
+    const auditSess2 = h.sessionOf(askTask.id, 'audit')
+    const rep2 = await h.engine.report(auditSess2, {
+      outcome: 'Done',
+      note: 'Audit ok',
+      artifactId: null,
+    })
+    expect(rep2.accepted).toBe(true)
+    if (rep2.next?.kind === 'pick') {
+      const picked2 = await h.engine.pick(auditSess2, [
+        { step: 'docs', agent: 'claude-code', model: 'opus', effort: null, reason: 'docs' },
+      ])
+      expect(picked2.accepted).toBe(true)
+    }
+    await h.settle()
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(4)
+    })
+    expect(h.created[3]).toMatchObject({
+      task: { taskId: askTask.id, stepId: 'docs' },
+      permission: { source: 'explicit', level: 'ask' },
+      allowedPaths: ['docs/guide.md', 'README.md'],
+    })
+
+    h.engine.close()
+  })
 })

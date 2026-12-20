@@ -205,7 +205,9 @@ import {
 } from '../next-message'
 import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
+  GET_TASK_TOOL,
   isWorkflowToolName,
+  LIST_TASKS_TOOL,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
@@ -391,6 +393,8 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'suggest_workflow',
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
+  LIST_TASKS_TOOL,
+  GET_TASK_TOOL,
   ...STEP_TOOL_NAMES,
   'answer_work_request',
   'escalate_work_request',

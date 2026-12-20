@@ -4,7 +4,8 @@
 import type { AgentStatus, Project, SessionAttention, SessionSummary } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
-import type { BotWorkVisibility } from './bots'
+import type { BotGrantLevel, BotWorkVisibility } from './bots'
+import type { PermissionScope } from './routines'
 import type {
   ComputerScreenToolName,
   ComputerToolName,
@@ -463,11 +464,20 @@ export interface RemoteToolOption {
   name: string
 }
 
+/** Effective Bot work permission ceiling enforced on a session alongside its native harness mode. */
+export interface RemoteSessionPermission {
+  level: BotGrantLevel
+  scopeLevel: PermissionScope['level']
+  requestedMode?: string | null
+}
+
 /** One session's details and full latest reply, from `sessions.toolInspect`. */
 export interface RemoteSessionInspect {
   summary: SessionSummary
   lastReply: string | null
   mode: RemoteToolOption | null
+  /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
+  permission?: RemoteSessionPermission | null
   choices: {
     model: RemoteToolOption | null
     effort: RemoteToolOption | null

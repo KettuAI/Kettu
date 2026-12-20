@@ -3803,6 +3803,30 @@ export class BotManager {
     return this.chatSessionOfRequest(bot, request) === callerSessionId
   }
 
+  /**
+   * Returns the effective Bot work permission ceiling for `(targetHostId, sessionId)` from the
+   * Bot dispatch ledger so `get_session` stays consistent with `read_bot_work` locally and across
+   * paired hosts (including legacy persisted sessions).
+   */
+  workPermissionForSession(
+    targetHostId: string | null,
+    sessionId: string,
+  ): {
+    level: BotGrantLevel
+    scopeLevel: PermissionScope['level']
+    requestedMode?: string | null
+  } | null {
+    const request = this.findLatestRequestForSession(targetHostId, sessionId)
+    if (!request) return null
+    const level = effectiveBotRequestLevel(request)
+    const scopeLevel = level === 'full' ? request.scope.level : scopeLevelOf(level)
+    return {
+      level,
+      scopeLevel,
+      ...(request.requestedMode ? { requestedMode: request.requestedMode } : {}),
+    }
+  }
+
   /** Cancels planned limit continuations on local work sessions already superseded before startup. */
   private cancelSupersededContinuations(): void {
     if (!this.deps.sessions.cancelContinue) return

@@ -60,6 +60,7 @@ import {
 } from '@shared/bots'
 import {
   authorizedHostsFromGrants,
+  effectiveBotRequestLevel,
   grantLevelForTarget,
   grantLevelRank,
   highestGrantLevel,
@@ -2702,10 +2703,14 @@ export class BotTools {
         (this.deps.readWorkReply ? await this.deps.readWorkReply(botId, req.id) : null)
       const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
       const cut = slice !== null && slice.nextOffset !== null
+      const effectiveLevel = effectiveBotRequestLevel(req)
       const meta = [
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        `level=${effectiveLevel}`,
+        `scope=${req.scope.level}`,
+        ...(req.requestedMode ? [`requestedMode=${req.requestedMode}`] : []),
         ...attemptMeta(req),
         ...(req.sessionId ? [`session=${req.sessionId}`] : []),
         ...(req.branch ? [`branch=${req.branch}`] : []),
@@ -2753,7 +2758,13 @@ export class BotTools {
         : r.summary
           ? ` — ${r.summary.slice(0, 140)}`
           : ''
-      const meta = [`status=${r.status}`, ...attemptMeta(r)].join(', ')
+      const effectiveLevel = effectiveBotRequestLevel(r)
+      const meta = [
+        `status=${r.status}`,
+        `level=${effectiveLevel}`,
+        ...(r.requestedMode ? [`requestedMode=${r.requestedMode}`] : []),
+        ...attemptMeta(r),
+      ].join(', ')
       return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
     return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
