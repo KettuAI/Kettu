@@ -9249,4 +9249,198 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       connection.close()
     }
   })
+
+  it('tags agy skills from custom env HOME, .gemini/config/skills, .agent/skills, hidden probes, and cached resumes on ACP v1 (#7865)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-v1-agy-skills-'))
+    try {
+      const cwd = path.join(root, 'repo')
+      const home = path.join(root, 'custom-home')
+      const skillFixtures = [
+        {
+          dir: path.join(cwd, '.agent', 'skills', 'workspace-agent-skill'),
+          name: 'workspace-agent-skill',
+        },
+        {
+          dir: path.join(home, '.gemini', 'config', 'skills', 'profile-config-skill'),
+          name: 'profile-config-skill',
+        },
+        {
+          dir: path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'skills', 'builtin_helper'),
+          name: 'builtin-helper',
+        },
+      ]
+      for (const fixture of skillFixtures) {
+        await mkdir(fixture.dir, { recursive: true })
+        await writeFile(
+          path.join(fixture.dir, 'SKILL.md'),
+          `---\nname: ${fixture.name}\ndescription: Desc for ${fixture.name}\n---\nBody`,
+        )
+      }
+
+      const rawCommands = [
+        { name: 'workspace-agent-skill', description: 'workspace skill' },
+        { name: 'profile-config-skill', description: 'profile skill' },
+        { name: 'builtin-helper', description: 'builtin skill' },
+        { name: 'compact', description: 'exclusive slash command' },
+      ]
+
+      let nextId = 0
+      const fakeAgy = agent({ name: 'agy' })
+        .onRequest(methods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { close: {}, resume: {}, fork: {} },
+          },
+        }))
+        .onRequest(methods.agent.session.new, async (ctx) => {
+          const sessionId = `agy-s-${++nextId}`
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: rawCommands,
+            },
+          })
+          return { sessionId }
+        })
+        .onRequest(methods.agent.session.resume, async (ctx) => {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId: ctx.params.sessionId,
+            update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: rawCommands,
+            },
+          })
+          return {}
+        })
+        .onRequest(methods.agent.session.fork, async (ctx) => {
+          const sessionId = `agy-fork-${++nextId}`
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: rawCommands,
+            },
+          })
+          return { sessionId }
+        })
+        .onRequest(methods.agent.session.close, () => ({}))
+
+      const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        env: { HOME: home },
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+        agyTailReader: null,
+        agyCleaner: async () => {},
+      })
+      try {
+        await connection.initialize('1.0.0')
+
+        // 1. Hidden options probe session scans disk skills using hooks.env.HOME and tags commands.
+        const probe = await connection.newSession(cwd, { hidden: 'options' })
+        const probeTarget = threadTarget()
+        connection.register(probe.sessionId, probeTarget.target)
+        await vi.waitFor(() => {
+          const kinds = Object.fromEntries(
+            probeTarget.target.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          )
+          expect(kinds).toEqual({
+            'workspace-agent-skill': 'skill',
+            'profile-config-skill': 'skill',
+            'builtin-helper': 'skill',
+            compact: undefined,
+          })
+        })
+
+        // 2. Resuming a pre-registered session hits the warm cache and re-tags mid-resume commands
+        //    without emitting redundant updates once tagged.
+        const resumedId = 'agy-resumed-1'
+        const resumedBase = threadTarget()
+        const resumedSnapshots: unknown[] = []
+        const wrappedResumed: SessionTarget = {
+          ...resumedBase.target,
+          apply: (output) => {
+            for (const patch of output.patches) {
+              if (patch.op === 'session.update' && patch.changes.commands) {
+                resumedSnapshots.push(patch.changes.commands)
+              }
+            }
+            resumedBase.target.apply(output)
+          },
+        }
+        connection.register(resumedId, wrappedResumed)
+        await connection.resumeSession(resumedId, cwd)
+        expect(resumedSnapshots).toHaveLength(2)
+        expect(
+          Object.fromEntries(
+            resumedBase.target.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          ),
+        ).toEqual({
+          'workspace-agent-skill': 'skill',
+          'profile-config-skill': 'skill',
+          'builtin-helper': 'skill',
+          compact: undefined,
+        })
+
+        // 3. Hidden fork sessions also tag discovered skills.
+        const forked = await connection.forkSession(resumedId, cwd, { hidden: 'side' })
+        const forkedTarget = threadTarget()
+        connection.register(forked.sessionId, forkedTarget.target)
+        expect(
+          Object.fromEntries(
+            forkedTarget.target
+              .context()
+              .thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          ),
+        ).toEqual({
+          'workspace-agent-skill': 'skill',
+          'profile-config-skill': 'skill',
+          'builtin-helper': 'skill',
+          compact: undefined,
+        })
+      } finally {
+        connection.close()
+      }
+
+      // 4. Windows USERPROFILE in hooks.env is also honored for skill discovery.
+      const winConnection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        platform: 'win32',
+        env: { USERPROFILE: home },
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+        agyTailReader: null,
+      })
+      try {
+        await winConnection.initialize('1.0.0')
+        const opened = await winConnection.newSession(cwd)
+        const target = threadTarget()
+        winConnection.register(opened.sessionId, target.target)
+        await vi.waitFor(() => {
+          const kinds = Object.fromEntries(
+            target.target.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          )
+          expect(kinds).toEqual({
+            'workspace-agent-skill': 'skill',
+            'profile-config-skill': 'skill',
+            'builtin-helper': 'skill',
+            compact: undefined,
+          })
+        })
+      } finally {
+        winConnection.close()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
