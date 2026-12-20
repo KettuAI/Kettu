@@ -16,7 +16,7 @@ import {
 import { t } from '../i18n'
 import { insideRoot } from './details'
 import { expectOk, failureText, type Exec, type ExecResult } from './exec'
-import { parsePorcelainFiles } from './parse'
+import { foldGitPath, parsePorcelainFiles } from './parse'
 
 export const SYNC_TIMEOUT_MS = 60_000
 export const PUBLISH_TIMEOUT_MS = 120_000
@@ -150,10 +150,6 @@ const literal = (command: string, ...args: string[]): string[] => [
   ...args,
 ]
 
-function foldPath(path: string): string {
-  return path.normalize('NFD').toLowerCase()
-}
-
 // Checks whether two repository-relative paths name the exact same on-disk directory entry
 // (e.g. a case-only or Unicode-normalization alias on macOS/Windows), without treating distinct
 // hard links as the same entry or following symlinks.
@@ -218,7 +214,7 @@ function buildSelectedPaths(files: readonly ChangedFile[]): SelectedPaths {
     // that path or a case-folded alias of it.
     if (file.status === 'deleted') continue
     exact.add(file.path)
-    const key = foldPath(file.path)
+    const key = foldGitPath(file.path)
     const bucket = folded.get(key)
     if (bucket) bucket.push(file.path)
     else folded.set(key, [file.path])
@@ -232,7 +228,7 @@ async function isPathSelected(
   selected: SelectedPaths,
 ): Promise<boolean> {
   if (selected.exact.has(candidateRel)) return true
-  const aliases = selected.folded.get(foldPath(candidateRel))
+  const aliases = selected.folded.get(foldGitPath(candidateRel))
   if (!aliases) return false
   for (const candidate of aliases) {
     if (await isSameDirectoryEntry(root, candidateRel, candidate)) return true
@@ -506,19 +502,101 @@ async function inspectDeletedDiskEntry(
   return 'missing'
 }
 
-async function readStagedDeletedWithUntrackedPaths(
+// Resolves the actual on-disk spelling of an existing repository-relative path segment by segment
+// without following symlinks, so literal git status pathspecs also find case- or Unicode-alias
+// untracked files on case-insensitive filesystems.
+async function resolveExistingDiskPath(root: string, targetPath: string): Promise<string | null> {
+  const segments = targetPath.split('/')
+  let dir = root
+  const actual: string[] = []
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!
+    const targetFull = join(dir, seg)
+    let entries: string[]
+    try {
+      entries = await readdir(dir)
+    } catch {
+      return null
+    }
+    if (entries.includes(seg)) {
+      actual.push(seg)
+      dir = targetFull
+      continue
+    }
+    let targetInfo
+    try {
+      targetInfo = await lstat(targetFull, { bigint: true })
+    } catch {
+      return null
+    }
+    const folded = foldGitPath(seg)
+    let matched: string | null = null
+    for (const entry of entries) {
+      if (foldGitPath(entry) !== folded) continue
+      const candidateFull = join(dir, entry)
+      let candidateInfo
+      try {
+        candidateInfo = await lstat(candidateFull, { bigint: true })
+      } catch {
+        continue
+      }
+      if (targetInfo.ino === 0n || candidateInfo.ino === 0n) {
+        if (targetInfo.isSymbolicLink() || candidateInfo.isSymbolicLink()) continue
+        try {
+          if ((await realpath(targetFull)) !== (await realpath(candidateFull))) continue
+        } catch {
+          continue
+        }
+      } else if (targetInfo.dev !== candidateInfo.dev || targetInfo.ino !== candidateInfo.ino) {
+        continue
+      }
+      matched = entry
+      break
+    }
+    if (matched === null) return null
+    actual.push(matched)
+    dir = join(dir, matched)
+  }
+  return actual.join('/')
+}
+
+async function hasPairedUntrackedCandidate(
+  root: string,
+  deletedPath: string,
+  candidates: readonly string[] | undefined,
+): Promise<boolean> {
+  if (!candidates || candidates.length === 0) return false
+  if (candidates.includes(deletedPath)) return true
+  for (const candidate of candidates) {
+    if (await isSameDirectoryEntry(root, deletedPath, candidate)) return true
+  }
+  return false
+}
+
+async function readStagedDeletedUntrackedCandidates(
   exec: Exec,
   root: string,
   paths: readonly string[],
-): Promise<Set<string>> {
+): Promise<Map<string, string[]>> {
   const uniquePaths = [...new Set(paths)]
-  if (uniquePaths.length === 0) return new Set()
-  const result = await exec(
-    'git',
-    literal('status', '--porcelain=v2', '-z', '--untracked-files=all', '--', ...uniquePaths),
-    { cwd: root, timeoutMs: DISCARD_TIMEOUT_MS },
-  )
-  return parsePorcelainFiles(expectOk('git status', result).stdout).stagedDeletedWithUntracked
+  if (uniquePaths.length === 0) return new Map()
+  const queryPaths = new Set<string>(uniquePaths)
+  let needsFullScan = false
+  for (const targetPath of uniquePaths) {
+    const diskPath = await resolveExistingDiskPath(root, targetPath)
+    if (diskPath === null) {
+      needsFullScan = true
+      break
+    }
+    queryPaths.add(diskPath)
+    const composed = diskPath.normalize('NFC')
+    if (composed !== diskPath) queryPaths.add(composed)
+  }
+  const args = needsFullScan
+    ? ['status', '--porcelain=v2', '-z', '--untracked-files=all']
+    : literal('status', '--porcelain=v2', '-z', '--untracked-files=all', '--', ...queryPaths)
+  const result = await exec('git', args, { cwd: root, timeoutMs: DISCARD_TIMEOUT_MS })
+  return parsePorcelainFiles(expectOk('git status', result).stdout).stagedDeletedUntrackedCandidates
 }
 
 /**
@@ -552,10 +630,15 @@ async function assertDiscardRestorePathsSafe(
   if (stagedAdded.length === 0) return
 
   const unselectedStaged = new Set<string>()
+  const unselectedStagedByFolded = new Map<string, string[]>()
   const unselectedDirPrefixes = new Set<string>()
   for (const stagedPath of stagedAdded) {
     if (selected.exact.has(stagedPath)) continue
     unselectedStaged.add(stagedPath)
+    const folded = foldGitPath(stagedPath)
+    const bucket = unselectedStagedByFolded.get(folded)
+    if (bucket) bucket.push(stagedPath)
+    else unselectedStagedByFolded.set(folded, [stagedPath])
     const segments = stagedPath.split('/')
     for (let i = 0; i < segments.length - 1; i++) {
       unselectedDirPrefixes.add(segments.slice(0, i + 1).join('/'))
@@ -572,6 +655,14 @@ async function assertDiscardRestorePathsSafe(
     }
     if (unselectedDirPrefixes.has(target.targetPath)) {
       throw errors.occupied()
+    }
+    const foldedAliases = unselectedStagedByFolded.get(foldGitPath(target.targetPath))
+    if (foldedAliases) {
+      for (const stagedPath of foldedAliases) {
+        if (await isSameDirectoryEntry(root, target.targetPath, stagedPath)) {
+          throw errors.occupied()
+        }
+      }
     }
   }
 }
@@ -642,17 +733,24 @@ export interface DiscardFilesOptions {
   /**
    * Optional pre-read set of non-submodule paths that simultaneously have a staged deletion
    * (`1 D.`) in the index and an exact same-path untracked file (`?`) in the working tree.
-   * When omitted, `discardFiles` probes `git status` only for unselected deleted files whose
-   * path currently exists on disk as a non-directory.
+   * When omitted alongside `stagedDeletedUntrackedCandidates`, `discardFiles` probes `git status`
+   * only for unselected deleted files whose path currently exists on disk as a non-directory.
    */
   stagedDeletedWithUntracked?: ReadonlySet<string>
+  /**
+   * Optional pre-read map from non-submodule staged deletions (`1 D.`) to non-directory untracked
+   * paths (`?`) sharing the same case/Unicode-folded path. Non-exact entries are verified against
+   * disk before opting into staged-only restore.
+   */
+  stagedDeletedUntrackedCandidates?: ReadonlyMap<string, readonly string[]>
 }
 
 /**
  * Puts `files` back as HEAD has them, from the repository root; new files are deleted.
- * When only a staged deletion (`1 D.`) is discarded while an unselected exact same-path untracked
- * file (`?`) exists on disk, only the index entry is restored (`--staged`) so the working-tree
- * file is preserved untouched.
+ * When only a staged deletion (`1 D.`) is discarded while an unselected untracked file (`?`)
+ * occupies the same on-disk directory entry (exact path or case/Unicode alias on case-insensitive
+ * filesystems), only the index entry is restored (`--staged`) so the working-tree file is
+ * preserved untouched.
  */
 export async function discardFiles(
   exec: Exec,
@@ -712,15 +810,22 @@ export async function discardFiles(
   const restoreStagedOnly: string[] = []
   const stagedOnlyTargets: DiscardRestoreTarget[] = []
   if (stagedOnlyCandidates.length > 0) {
-    const pairedPaths =
-      options?.stagedDeletedWithUntracked ??
-      (await readStagedDeletedWithUntrackedPaths(
-        exec,
-        root,
-        stagedOnlyCandidates.map((file) => file.path),
-      ))
+    const exactPairedPaths = options?.stagedDeletedWithUntracked
+    const candidateMap =
+      options?.stagedDeletedUntrackedCandidates ??
+      (exactPairedPaths !== undefined
+        ? null
+        : await readStagedDeletedUntrackedCandidates(
+            exec,
+            root,
+            stagedOnlyCandidates.map((file) => file.path),
+          ))
     for (const file of stagedOnlyCandidates) {
-      if (pairedPaths.has(file.path)) {
+      const paired =
+        (exactPairedPaths?.has(file.path) ?? false) ||
+        (candidateMap !== null &&
+          (await hasPairedUntrackedCandidate(root, file.path, candidateMap.get(file.path))))
+      if (paired) {
         restoreStagedOnly.push(file.path)
         stagedOnlyTargets.push({ file, targetPath: file.path })
       } else {
