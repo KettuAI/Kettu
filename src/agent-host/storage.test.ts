@@ -1119,12 +1119,12 @@ describe('the host files', () => {
     }
   })
 
-  it('keeps valid persisted Antigravity suggestion routes and drops invalid values', () => {
-    for (const suggestRoute of ['marker', 'tool', 'off'] as const) {
+  it('keeps valid persisted suggestion routes and drops invalid values', () => {
+    for (const suggestRoute of ['marker', 'tool', 'fork', 'off'] as const) {
       const saved = { ...session, suggestRoute }
       expect(parseSessionsFile({ sessions: [saved] })).toEqual({ version: 1, sessions: [saved] })
     }
-    for (const suggestRoute of ['', 'fork', 42, null]) {
+    for (const suggestRoute of ['', 'unknown', 42, null]) {
       expect(parseSessionsFile({ sessions: [{ ...session, suggestRoute }] })).toEqual({
         version: 1,
         sessions: [session],

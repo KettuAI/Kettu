@@ -609,10 +609,10 @@ export interface SessionRecord {
    */
   promptPrefixSnapshot?: PromptPrefixSnapshot
   /**
-   * The next-message suggestion route pinned when this Antigravity session received its prompt
-   * instructions, so resumed sessions stay aligned with what the agent was told at start.
+   * The next-message suggestion route pinned when this session received its prompt instructions
+   * (Antigravity / Codex), so resumed sessions stay aligned with what the agent was told at start.
    */
-  suggestRoute?: 'marker' | 'tool' | 'off'
+  suggestRoute?: 'marker' | 'tool' | 'fork' | 'off'
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
    * takes the same values, so the prompt cache that run left still matches; cleared once taken.
@@ -1934,6 +1934,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...promptPrefixSnapshotOf(item.promptPrefixSnapshot),
       ...(item.suggestRoute === 'marker' ||
       item.suggestRoute === 'tool' ||
+      item.suggestRoute === 'fork' ||
       item.suggestRoute === 'off'
         ? { suggestRoute: item.suggestRoute }
         : {}),
