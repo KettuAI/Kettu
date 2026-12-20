@@ -14,7 +14,7 @@ import {
   type MatchedBotWorkSession,
 } from '@shared/bot-open-targets'
 import { toast } from '@renderer/components/ui/toast'
-import { openFileInDefaultApp, showFileInManager } from '@renderer/features/files/operations'
+import { openFileInDefaultApp, showFileInManager } from '@renderer/features/files/shell-open'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
