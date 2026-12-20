@@ -90,9 +90,10 @@ function emptyBox(placeholder: string, suggestion: string | null): Extension {
   text.className = 'cm-suggestion-text'
   text.textContent = suggestionPreviewText(suggestion)
   const key = document.createElement('kbd')
-  // Keep border inside the 18px box without upward offset so the 4-line clamp never clips it.
+  // Keep border inside the 18px box and lift 1px above align-middle's x-height midpoint so it
+  // centers optically with CJK and Latin caps while staying inside the 4-line clamp without clipping.
   key.className =
-    'cm-suggestion-key mr-0.5 ml-2 inline-flex h-4.5 min-w-4.5 flex-none items-center justify-center rounded-tile border border-default bg-card px-1.5 align-middle font-sans text-key leading-none font-medium text-secondary shadow-xs'
+    'cm-suggestion-key relative -top-px mr-0.5 ml-2 inline-flex h-4.5 min-w-4.5 flex-none items-center justify-center rounded-tile border border-default bg-card px-1.5 align-middle font-sans text-key leading-none font-medium text-secondary shadow-xs'
   key.textContent = 'Tab'
   wrap.append(text, key)
   return [suggestionOf.of(suggestion), placeholderText(wrap)]
