@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalExtensionInstance } from '@shared/browser'
 import type { BrowserExtensionUpdateStatus } from '@shared/browser-extension-updates'
 import { DEV_BROWSER_EXTENSION_ID } from '@shared/browser-host'
@@ -10,9 +10,25 @@ import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import type { AppState } from '../app-state'
 import { BrowserExtensionUpdater } from './extension-updates'
 
+const fsHooks = vi.hoisted(() => ({
+  mkdirOverride: null as ((...args: unknown[]) => Promise<string | undefined>) | null,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    mkdir: (async (...args: Parameters<typeof actual.mkdir>) => {
+      if (fsHooks.mkdirOverride) return fsHooks.mkdirOverride(...args)
+      return actual.mkdir(...args)
+    }) as typeof actual.mkdir,
+  }
+})
+
 const tempDirs: string[] = []
 
 afterEach(async () => {
+  fsHooks.mkdirOverride = null
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -50,7 +66,7 @@ function makeHarness(options?: {
   source?: SettingsFile['updates']['source']
   cloudEnabled?: boolean
   dismissed?: string | null
-  downloadsDir?: string
+  downloadsDir?: string | (() => string)
   now?: () => number
   fetch: (url: string, init?: RequestInit) => Promise<Response>
 }) {
@@ -92,7 +108,10 @@ function makeHarness(options?: {
       },
     },
     listInstances: () => instances,
-    downloadsDir: () => options?.downloadsDir ?? '/tmp/unused',
+    downloadsDir: () =>
+      typeof options?.downloadsDir === 'function'
+        ? options.downloadsDir()
+        : (options?.downloadsDir ?? '/tmp/unused'),
     revealPath: (filePath) => revealed.push(filePath),
     onChanged: (status) => emitted.push(status),
     log: (level, message) => logs.push({ level, message }),
@@ -486,5 +505,246 @@ describe('BrowserExtensionUpdater', () => {
     })
     expect(chromeHarness.updater.revealDownload()).toBe(false)
     expect(await readdir(downloadsDir)).toEqual([])
+  })
+
+  it('transitions to error on real-fs EEXIST from mkdir, unblocks performCheck, and recovers on retry (#7692)', async () => {
+    const parentDir = await mkdtemp(join(tmpdir(), 'kettu-ext-eexist-'))
+    tempDirs.push(parentDir)
+    const blockedDownloadsDir = join(parentDir, 'downloads')
+    await writeFile(blockedDownloadsDir, 'not-a-directory', 'utf8')
+
+    let releaseVersion = '0.1.3'
+    const zipV3 = makeZipBytes('edge-0.1.3')
+    const zipV4 = makeZipBytes('edge-0.1.4')
+    const requested: string[] = []
+
+    const { updater, emitted, revealed, logs } = makeHarness({
+      downloadsDir: blockedDownloadsDir,
+      fetch: async (url) => {
+        requested.push(url)
+        if (url === 'https://download.kettu.sh/browser-extension/latest.json') {
+          const zip = releaseVersion === '0.1.3' ? zipV3 : zipV4
+          return Response.json({
+            version: releaseVersion,
+            tag: `v${releaseVersion}`,
+            assets: {
+              edge: {
+                name: `kettu-browser-connector-${releaseVersion}-edge.zip`,
+                url: `https://download.kettu.sh/browser-extension/v${releaseVersion}/kettu-browser-connector-${releaseVersion}-edge.zip`,
+                sha256: sha256(zip),
+              },
+            },
+          })
+        }
+        if (url.endsWith('0.1.4-edge.zip')) {
+          return new Response(new Uint8Array(zipV4), { status: 200 })
+        }
+        return new Response(new Uint8Array(zipV3), { status: 200 })
+      },
+    })
+
+    await updater.check({ manual: true })
+    emitted.length = 0
+    requested.length = 0
+
+    const failed = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([])
+    expect(failed.download).toMatchObject({
+      state: 'error',
+      version: '0.1.3',
+      target: 'edge',
+      fileName: 'kettu-browser-connector-0.1.3-edge.zip',
+      filePath: null,
+      sha256Verified: false,
+      source: null,
+    })
+    expect(failed.download.error).toMatch(/EEXIST|already exists/i)
+    expect(updater.getStatus().download).toEqual(failed.download)
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'error'])
+    expect(emitted.at(-1)?.download.error).toBe(failed.download.error)
+    expect(logs.some((entry) => entry.level === 'warn')).toBe(true)
+
+    // Subsequent performCheck() with a newer release must reset download state instead of skipping it.
+    releaseVersion = '0.1.4'
+    const checked = await updater.check({ manual: true })
+    expect(checked.latest?.version).toBe('0.1.4')
+    expect(checked.download.state).toBe('idle')
+    expect(checked.download.error).toBeNull()
+
+    // Removing the conflicting file allows a fresh download attempt to succeed.
+    await rm(blockedDownloadsDir)
+    const recovered = await updater.downloadUpdate('edge')
+    expect(recovered.download).toEqual({
+      state: 'downloaded',
+      version: '0.1.4',
+      target: 'edge',
+      fileName: 'kettu-browser-connector-0.1.4-edge.zip',
+      filePath: join(blockedDownloadsDir, 'kettu-browser-connector-0.1.4-edge.zip'),
+      sha256Verified: true,
+      source: 'mirror',
+      error: null,
+    })
+    expect(await readFile(recovered.download.filePath!)).toEqual(zipV4)
+    expect(updater.revealDownload()).toBe(true)
+    expect(revealed).toEqual([recovered.download.filePath])
+  })
+
+  it('transitions to error on EACCES from mkdir and recovers on immediate retry (#7692)', async () => {
+    const downloadsDir = await mkdtemp(join(tmpdir(), 'kettu-ext-eacces-'))
+    tempDirs.push(downloadsDir)
+
+    const edgeZip = makeZipBytes('edge-0.1.3')
+    const edgeUrl =
+      'https://download.kettu.sh/browser-extension/v0.1.3/kettu-browser-connector-0.1.3-edge.zip'
+    const requested: string[] = []
+
+    const { updater, emitted, logs } = makeHarness({
+      downloadsDir,
+      fetch: async (url) => {
+        requested.push(url)
+        if (url === 'https://download.kettu.sh/browser-extension/latest.json') {
+          return Response.json({
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            assets: {
+              edge: {
+                name: 'kettu-browser-connector-0.1.3-edge.zip',
+                url: edgeUrl,
+                sha256: sha256(edgeZip),
+              },
+            },
+          })
+        }
+        if (url === edgeUrl) {
+          return new Response(new Uint8Array(edgeZip), { status: 200 })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    })
+
+    await updater.check({ manual: true })
+    emitted.length = 0
+    requested.length = 0
+
+    fsHooks.mkdirOverride = async () => {
+      const err = new Error(
+        `EACCES: permission denied, mkdir '${downloadsDir}'`,
+      ) as NodeJS.ErrnoException
+      err.code = 'EACCES'
+      throw err
+    }
+
+    const failed = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([])
+    expect(failed.download).toEqual({
+      state: 'error',
+      version: '0.1.3',
+      target: 'edge',
+      fileName: 'kettu-browser-connector-0.1.3-edge.zip',
+      filePath: null,
+      sha256Verified: false,
+      source: null,
+      error: `EACCES: permission denied, mkdir '${downloadsDir}'`,
+    })
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'error'])
+    expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes('EACCES'))).toBe(
+      true,
+    )
+
+    // Empty-message ErrnoException falls back to its error code (e.g. EPERM) instead of blank text.
+    fsHooks.mkdirOverride = async () => {
+      const err = new Error('') as NodeJS.ErrnoException
+      err.code = 'EPERM'
+      throw err
+    }
+    emitted.length = 0
+    const epermFailed = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([])
+    expect(epermFailed.download.state).toBe('error')
+    expect(epermFailed.download.error).toBe('EPERM')
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'error'])
+
+    // Once directory permissions are fixed, clicking retry on the same release succeeds.
+    fsHooks.mkdirOverride = null
+    emitted.length = 0
+
+    const retried = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([edgeUrl])
+    expect(retried.download).toEqual({
+      state: 'downloaded',
+      version: '0.1.3',
+      target: 'edge',
+      fileName: 'kettu-browser-connector-0.1.3-edge.zip',
+      filePath: join(downloadsDir, 'kettu-browser-connector-0.1.3-edge.zip'),
+      sha256Verified: true,
+      source: 'mirror',
+      error: null,
+    })
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'downloaded'])
+    expect(await readFile(retried.download.filePath!)).toEqual(edgeZip)
+  })
+
+  it('catches downloadsDir resolution failures and allows subsequent download retry (#7692)', async () => {
+    const validDownloadsDir = await mkdtemp(join(tmpdir(), 'kettu-ext-dir-'))
+    tempDirs.push(validDownloadsDir)
+
+    const edgeZip = makeZipBytes('edge-0.1.3')
+    const edgeUrl =
+      'https://download.kettu.sh/browser-extension/v0.1.3/kettu-browser-connector-0.1.3-edge.zip'
+    const requested: string[] = []
+    let mode: 'throw' | 'empty' | 'ok' = 'throw'
+
+    const { updater, emitted } = makeHarness({
+      downloadsDir: () => {
+        if (mode === 'throw') throw new Error("Failed to get 'downloads' path")
+        if (mode === 'empty') return '   '
+        return validDownloadsDir
+      },
+      fetch: async (url) => {
+        requested.push(url)
+        if (url === 'https://download.kettu.sh/browser-extension/latest.json') {
+          return Response.json({
+            version: '0.1.3',
+            tag: 'v0.1.3',
+            assets: {
+              edge: {
+                name: 'kettu-browser-connector-0.1.3-edge.zip',
+                url: edgeUrl,
+                sha256: sha256(edgeZip),
+              },
+            },
+          })
+        }
+        return new Response(new Uint8Array(edgeZip), { status: 200 })
+      },
+    })
+
+    await updater.check({ manual: true })
+    emitted.length = 0
+    requested.length = 0
+
+    const throwStatus = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([])
+    expect(throwStatus.download.state).toBe('error')
+    expect(throwStatus.download.error).toBe("Failed to get 'downloads' path")
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'error'])
+
+    mode = 'empty'
+    emitted.length = 0
+    const emptyStatus = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([])
+    expect(emptyStatus.download.state).toBe('error')
+    expect(emptyStatus.download.error).toBe('Downloads directory path is unavailable')
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'error'])
+
+    mode = 'ok'
+    emitted.length = 0
+    const okStatus = await updater.downloadUpdate('edge')
+    expect(requested).toEqual([edgeUrl])
+    expect(okStatus.download.state).toBe('downloaded')
+    expect(okStatus.download.filePath).toBe(
+      join(validDownloadsDir, 'kettu-browser-connector-0.1.3-edge.zip'),
+    )
+    expect(emitted.map((s) => s.download.state)).toEqual(['downloading', 'downloaded'])
   })
 })
