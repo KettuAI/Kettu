@@ -531,7 +531,9 @@ export function ThemeCard({
       <ThemeGalleryPreview image={previewImage} modes={modes} fullTheme={theme} />
       <div className="mk4-tc__b">
         <div className="mk4-tc__id">
-          <div className="mk4-tc__n">{name}</div>
+          <div className="mk4-tc__n" title={name}>
+            {name}
+          </div>
           <div className="mk4-tc__m">
             <PublisherField name={publisherName} verified={publisherVerified} size={12} />
             <span> · {modeText}</span>

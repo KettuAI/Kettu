@@ -305,7 +305,7 @@ function MarketplaceThemeGalleryCard({
         <div className="mk4-tc__b">
           <div className="mk4-tc__id">
             <div className="mk4-tc__n">
-              <span>{name}</span>
+              <span title={name}>{name}</span>
               <SummaryContrastBadge contrast={summary?.contrast} />
             </div>
             <div className="mk4-tc__m">

@@ -392,6 +392,7 @@
 .mx-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: var(--mx-gap);
 }
 @container ui-as-main (max-width: 860px) {
@@ -485,6 +486,7 @@
   color: var(--faint);
 }
 .mx-card__desc {
+  min-height: 38px;
   display: -webkit-box;
   overflow: hidden;
   -webkit-line-clamp: 2;

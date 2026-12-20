@@ -1,5 +1,5 @@
 // Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
-// column-first rows, Skills scenario page, and relevance-ranked Search results with Best matches.
+// uniform-height row grid, Skills scenario page, and relevance-ranked Search results with Best matches.
 
 import { useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import {
@@ -307,15 +307,21 @@ function EntryPresentationFrame({
           >
             {action}
           </div>
-          <div className="mk4-fc__name">{name}</div>
+          <div className="mk4-fc__name" title={name}>
+            {name}
+          </div>
           {publisher && (
             <div className="mk4-fc__meta">
               <PublisherField name={publisher} verified={verified} size={12} />
             </div>
           )}
-          {description && <p className="mk4-fc__desc">{description}</p>}
+          {description && (
+            <p className="mk4-fc__desc" title={description}>
+              {description}
+            </p>
+          )}
           {whyText && (
-            <div className="mk4-fc__why">
+            <div className="mk4-fc__why" title={whyText}>
               <Icon icon={InformationCircleIcon} size={13} />
               <span>{whyText}</span>
             </div>
@@ -330,14 +336,14 @@ function EntryPresentationFrame({
       <article className="mx-hit" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
         {tile}
         <div className="mx-hit__head">
-          <div className="mx-hit__name">
+          <div className="mx-hit__name" title={name}>
             <HighlightedText text={name} query={query} />
           </div>
           <div className="mx-hit__meta">
             <MetaLine publisher={publisher} verified={verified} kindLabel={kindLabel} />
           </div>
         </div>
-        <p className="mx-hit__desc">
+        <p className="mx-hit__desc" title={description ?? undefined}>
           {description ? <HighlightedText text={description} query={query} /> : null}
         </p>
         <div
@@ -362,11 +368,11 @@ function EntryPresentationFrame({
     >
       {tile}
       <div className="mx-drow__text">
-        <div className="mx-drow__name">
+        <div className="mx-drow__name" title={name}>
           <HighlightedText text={name} query={query} />
         </div>
         {description && (
-          <div className="mx-drow__desc">
+          <div className="mx-drow__desc" title={description}>
             <HighlightedText text={description} query={query} />
           </div>
         )}
@@ -1669,7 +1675,7 @@ export function FeaturedRow({
   )
 }
 
-/** Borderless 2-column rows filling column by column (first half left, second half right). */
+/** Borderless 2-column grid of uniform-height rows (row-by-row, 1-column on narrow viewports). */
 export function DiscoverRowColumns({
   entries,
   pending = 0,
@@ -1684,77 +1690,33 @@ export function DiscoverRowColumns({
   query?: string
 }) {
   if (entries.length === 0 && pending > 0) {
-    const split = Math.ceil(pending / 2)
     return (
       <div className="mx-rows" aria-hidden="true">
-        <div className="mx-rows__col">
-          {Array.from({ length: split }, (_, idx) => (
-            <div
-              key={idx}
-              className="mx-drow mx-drow--skeleton"
-              data-first={idx === 0 ? 'true' : undefined}
-            >
-              <Skeleton className="k-mkt-skeleton__tile" />
-              <div className="mx-drow__text">
-                <Skeleton className="k-mkt-skeleton__name" />
-                <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
-              </div>
+        {Array.from({ length: pending }, (_, idx) => (
+          <div key={idx} className="mx-drow mx-drow--skeleton">
+            <Skeleton className="k-mkt-skeleton__tile" />
+            <div className="mx-drow__text">
+              <Skeleton className="k-mkt-skeleton__name" />
+              <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
             </div>
-          ))}
-        </div>
-        <div className="mx-rows__col">
-          {Array.from({ length: pending - split }, (_, idx) => (
-            <div
-              key={idx}
-              className="mx-drow mx-drow--skeleton"
-              data-first={idx === 0 ? 'true' : undefined}
-            >
-              <Skeleton className="k-mkt-skeleton__tile" />
-              <div className="mx-drow__text">
-                <Skeleton className="k-mkt-skeleton__name" />
-                <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
-              </div>
-            </div>
-          ))}
-        </div>
+          </div>
+        ))}
       </div>
     )
   }
 
-  const split = Math.ceil(entries.length / 2)
-  const left = entries.slice(0, split)
-  const right = entries.slice(split)
-
   return (
     <div className="mx-rows">
-      <div className="mx-rows__col">
-        {left.map((entry, idx) => (
-          <DiscoverEntryItem
-            key={entry.key}
-            entry={entry}
-            tab={tab}
-            variant="row"
-            hideKind={hideKind}
-            query={query}
-            first={idx === 0}
-          />
-        ))}
-      </div>
-      {right.length > 0 && (
-        <div className="mx-rows__col">
-          {right.map((entry, idx) => (
-            <DiscoverEntryItem
-              key={entry.key}
-              entry={entry}
-              tab={tab}
-              variant="row"
-              hideKind={hideKind}
-              query={query}
-              first={idx === 0}
-            />
-          ))}
-        </div>
-      )}
+      {entries.map((entry) => (
+        <DiscoverEntryItem
+          key={entry.key}
+          entry={entry}
+          tab={tab}
+          variant="row"
+          hideKind={hideKind}
+          query={query}
+        />
+      ))}
     </div>
   )
 }

@@ -193,7 +193,12 @@ export function InstalledAvatarPackCard({
       </div>
       <div className="mx-ap-card__body">
         <div className="mx-ap-card__head">
-          <button type="button" className="mx-ap-card__title" onClick={onOpenDetail}>
+          <button
+            type="button"
+            className="mx-ap-card__title"
+            title={pack.name}
+            onClick={onOpenDetail}
+          >
             {pack.name}
           </button>
           <GetPill
@@ -203,7 +208,11 @@ export function InstalledAvatarPackCard({
             onClick={onApply}
           />
         </div>
-        {pack.description && <div className="mx-ap-card__desc">{pack.description}</div>}
+        {pack.description && (
+          <div className="mx-ap-card__desc" title={pack.description}>
+            {pack.description}
+          </div>
+        )}
         <div className="mx-ap-card__meta">
           <span>{meta}</span>
           <button
@@ -278,7 +287,11 @@ export function CommunityAvatarPackCard({
       </div>
       <div className="mx-ap-card__body">
         <div className="mx-ap-card__head">
-          <span className="mx-ap-card__title" style={{ cursor: 'default', textDecoration: 'none' }}>
+          <span
+            className="mx-ap-card__title"
+            title={item.name}
+            style={{ cursor: 'default', textDecoration: 'none' }}
+          >
             {item.name}
           </span>
           {installedPack ? (
@@ -297,7 +310,11 @@ export function CommunityAvatarPackCard({
             />
           )}
         </div>
-        {item.description && <div className="mx-ap-card__desc">{item.description}</div>}
+        {item.description && (
+          <div className="mx-ap-card__desc" title={item.description}>
+            {item.description}
+          </div>
+        )}
         <div className="mx-ap-card__meta">
           <span>
             <PublisherField
