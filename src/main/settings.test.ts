@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { resolveLocale, type Locale } from '@shared/locale'
 import {
   assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
@@ -5822,4 +5823,47 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
   })
+})
+
+describe('general.language system vs explicit preference persistence (#7357)', () => {
+  for (const systemLocale of ['zh-CN', 'en'] as const satisfies readonly Locale[]) {
+    it(`treats system and explicit ${systemLocale} as distinct preferences when OS locale is ${systemLocale}`, async () => {
+      const store = await SettingsStore.load(dir)
+      expect(store.get().general.language).toBe('system')
+      expect(resolveLocale(store.get().general.language, systemLocale)).toBe(systemLocale)
+      expect(hostSettings(store.get(), systemLocale).locale).toBe(systemLocale)
+
+      const changes: { language: string; sections: string[] }[] = []
+      store.onChange((next, changed) => {
+        changes.push({ language: next.general.language, sections: [...changed] })
+      })
+
+      // Direct switch from 'system' to explicit locale matching OS locale must persist and notify.
+      const toExplicit = store.update({ general: { language: systemLocale } })
+      expect(toExplicit.general.language).toBe(systemLocale)
+      expect(resolveLocale(toExplicit.general.language, systemLocale)).toBe(systemLocale)
+      expect(hostSettings(toExplicit, systemLocale).locale).toBe(systemLocale)
+      expect(changedSections(DEFAULT_SETTINGS, toExplicit).has('general')).toBe(true)
+      expect(changes).toHaveLength(1)
+      expect(changes[0]?.language).toBe(systemLocale)
+      expect(changes[0]?.sections).toContain('general')
+
+      await store.flush()
+      const reloadedExplicit = await SettingsStore.load(dir)
+      expect(reloadedExplicit.get().general.language).toBe(systemLocale)
+
+      // Direct switch back from explicit locale to 'system' must also persist and notify.
+      const toSystem = store.update({ general: { language: 'system' } })
+      expect(toSystem.general.language).toBe('system')
+      expect(resolveLocale(toSystem.general.language, systemLocale)).toBe(systemLocale)
+      expect(hostSettings(toSystem, systemLocale).locale).toBe(systemLocale)
+      expect(changedSections(toExplicit, toSystem).has('general')).toBe(true)
+      expect(changes).toHaveLength(2)
+      expect(changes[1]).toEqual({ language: 'system', sections: ['general'] })
+
+      await store.flush()
+      const reloadedSystem = await SettingsStore.load(dir)
+      expect(reloadedSystem.get().general.language).toBe('system')
+    })
+  }
 })

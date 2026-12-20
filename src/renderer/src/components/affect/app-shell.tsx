@@ -71,6 +71,7 @@ import {
   resolvePopoverAnchor,
 } from "../../lib/affect-popover";
 import { useBackLayer } from "@renderer/stores/back-layers";
+import { useOverlayPresence } from "@renderer/stores/overlays";
 import { ThemeRegionBackground } from "@renderer/components/theme-region-background";
 import { armStopGuard } from "@renderer/features/session/composer/stop-guard";
 import { attachGlideFill, supportsFineHover } from "@renderer/lib/glide-fill";
@@ -1563,6 +1564,7 @@ export function Popover({
   const [layerId] = useState(() => nextTopLayerId("as-popover"));
   const [place, setPlace] = useState({ side, align });
   useBackLayer(open, onClose);
+  useOverlayPresence(open, { dismissible: true });
 
   // Promote into the controlled host Top Layer while open so popovers stack cleanly above
   // inline protected surfaces and inside modals stay above their owning dialog.
