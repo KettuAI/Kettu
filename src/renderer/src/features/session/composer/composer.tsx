@@ -41,6 +41,7 @@ import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/menti
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
+import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole, SessionSummary } from '@shared/agent-host'
@@ -264,6 +265,7 @@ interface ComposerSessionSlice {
   role: SessionView['role']
   suggestion: SessionView['suggestion']
   rewound: SessionView['rewound']
+  hasOptimisticSending: boolean
   turnStartedAt: SessionView['turnStartedAt']
   subagentModel: string | undefined
   subagentCanCancel: boolean | undefined
@@ -965,8 +967,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const { sessionId } = props
   const session = useThreadsStore(
     useShallow((s): ComposerSessionSlice | null => {
-      const sess = s.replicas[sessionId]?.state?.session
+      const state = s.replicas[sessionId]?.state
+      const sess = state?.session
       if (!sess) return null
+      const lastEntryId = state.order.at(-1)
       return {
         id: sess.id,
         origin: sess.origin,
@@ -986,6 +990,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         role: sess.role ?? null,
         suggestion: sess.suggestion,
         rewound: sess.rewound,
+        hasOptimisticSending: lastEntryId !== undefined && lastEntryId.startsWith('sending-'),
         turnStartedAt: sess.turnStartedAt,
         subagentModel: sess.subagent?.model,
         subagentCanCancel: sess.subagent?.canCancel,
@@ -1857,6 +1862,27 @@ function ComposerInner({
   const [switchWork, setSwitchWork] = useState<{ items: WorkItem[]; unverified: boolean } | null>(
     null,
   )
+  const [sendingFor, setSendingFor] = useState<{ sessionId: string; count: number }>({
+    sessionId,
+    count: 0,
+  })
+  const submittingSend = sendingFor.sessionId === sessionId && sendingFor.count > 0
+  const trackSendStart = (): (() => void) => {
+    const sid = sessionId
+    setSendingFor((prev) =>
+      prev.sessionId === sid
+        ? { sessionId: sid, count: prev.count + 1 }
+        : { sessionId: sid, count: 1 },
+    )
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      setSendingFor((prev) =>
+        prev.sessionId === sid ? { sessionId: sid, count: Math.max(0, prev.count - 1) } : prev,
+      )
+    }
+  }
   const checkingSwitch = useRef(false)
   const handOver = () => {
     if (!pending || checkingSwitch.current) return
@@ -1889,6 +1915,7 @@ function ComposerInner({
     const releaseSuggestion = suppressSuggestion(sessionId)
     const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
     const language = i18n.language || undefined
+    const finishSend = trackSendStart()
     host('sessions.switchAgent', {
       sessionId,
       agentId: now.agentId,
@@ -1912,6 +1939,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         box.restore(taken)(reason)
       })
+      .finally(finishSend)
   }
 
   const captureProviderDownError = (reason: unknown): void => {
@@ -1951,6 +1979,7 @@ function ComposerInner({
       targetProvider === null && model && providerSwitch.targetModel
         ? { options: { [model.id]: providerSwitch.targetModel } }
         : {}
+    const finishSend = trackSendStart()
     host('sessions.switchAgent', {
       sessionId,
       agentId: session.agentId,
@@ -1972,6 +2001,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         box.restore(taken)(reason)
       })
+      .finally(finishSend)
   }
 
   const handleSelectProvider = (selection: ProviderModelSelection): void => {
@@ -2432,6 +2462,7 @@ function ComposerInner({
     const unshow = shown ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
     const language = i18n.language || undefined
+    const finishSend = trackSendStart()
     host('sessions.queue', {
       sessionId,
       content,
@@ -2462,6 +2493,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         box.restore(taken)(reason)
       })
+      .finally(finishSend)
   }
 
   const cancel = () => {
@@ -2899,12 +2931,17 @@ function ComposerInner({
     ? (editingSuggestion.card.workflow.locales[i18n.language]?.name ??
       editingSuggestion.card.workflow.name)
     : null
+  const rewoundTurns = visibleRewoundTurns({
+    rewound: session.rewound,
+    status,
+    sending: session.hasOptimisticSending || submittingSend,
+  })
   const promptBoxTop = useMemo(
     () => (
       <PromptBoxTop
         sessionId={sessionId}
         historyPosition={box.historyPosition}
-        rewoundTurns={session.rewound?.turns ?? null}
+        rewoundTurns={rewoundTurns}
         editingSuggestion={editingSuggestion}
         workflowName={editingWorkflowName}
         agentName={agentName}
@@ -2931,7 +2968,7 @@ function ComposerInner({
     [
       sessionId,
       box.historyPosition,
-      session.rewound?.turns,
+      rewoundTurns,
       editingSuggestion,
       editingWorkflowName,
       agentName,

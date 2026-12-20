@@ -32392,6 +32392,7 @@ export class SessionManager {
       suggestion: null,
       cacheDrop: null,
       modelWait: null,
+      ...(live.thread.session.rewound ? { rewound: null } : {}),
       ...(clearedInterrupted ? { interrupted: null } : {}),
       ...(live.thread.session.waitingBackground ? { waitingBackground: false } : {}),
     })
@@ -34324,14 +34325,13 @@ export class SessionManager {
   private async runTurn(live: Live, turn: Turn): Promise<void> {
     const expectedAgentId = live.record.agentId
     const expectedGeneration = live.handoffGeneration ?? 0
-    const isTurnStale = (): boolean =>
-      turn.ended ||
-      live.turn !== turn ||
+    const isSessionStale = (): boolean =>
       live.closing ||
       live.removing ||
       this.live.get(live.id) !== live ||
       live.record.agentId !== expectedAgentId ||
       (live.handoffGeneration ?? 0) !== expectedGeneration
+    const isTurnStale = (): boolean => turn.ended || live.turn !== turn || isSessionStale()
     const cancelledBeforePrompt = (): boolean => {
       if (isTurnStale()) return true
       if (turn.cancelRequested || live.startSignal?.aborted) {
@@ -34340,16 +34340,37 @@ export class SessionManager {
       }
       return false
     }
-    if (cancelledBeforePrompt()) return
+    const cancelledEarly = cancelledBeforePrompt()
     if (live.record.rewound) {
+      if (cancelledEarly) {
+        // The new prompt is already appended to the thread; if the session is still alive and idle
+        // (not torn down, archived, or taken over by a newer turn), still commit the pending rewind
+        // so the agent's history matches the thread instead of stranding `record.rewound`.
+        if (
+          !isSessionStale() &&
+          !this.stopped &&
+          !this.isArchived(live.record) &&
+          live.turn === null
+        ) {
+          try {
+            await this.applyRewind(live)
+          } catch {
+            this.syncPendingRewoundView(live)
+          }
+        }
+        return
+      }
       // An edit waits to be sent: the agent's session is cut there before the message goes.
       try {
         await this.applyRewind(live)
       } catch (error) {
         if (!turn.ended && live.turn === turn) this.failTurn(live, turn, error)
+        else this.syncPendingRewoundView(live)
         return
       }
       if (cancelledBeforePrompt()) return
+    } else if (cancelledEarly) {
+      return
     }
     let attempt = 0
     let prePromptEvicted = false
@@ -37728,6 +37749,7 @@ export class SessionManager {
       live.sendNext = false
       live.sendNextInterSession = false
       this.endTurn(live, turn, 'cancelled', null)
+      this.syncPendingRewoundView(live)
       this.convergeSubagentsOnProcessExit(live)
       return
     }
@@ -38081,6 +38103,7 @@ export class SessionManager {
             },
       ])
     }
+    const pendingRewound = this.pendingRewoundView(live)
     if (authRequired) {
       // A turn the agent started has no message to send again; Retry reopens the session.
       live.failure = turn.byAgent
@@ -38097,6 +38120,7 @@ export class SessionManager {
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
     } else if (closed) {
       // The agent's exit, which follows, closes the session; a send before it attaches anew.
@@ -38109,6 +38133,7 @@ export class SessionManager {
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
     } else {
       this.update(live, {
@@ -38117,6 +38142,7 @@ export class SessionManager {
         turnStartUsed: null,
         updatedAt: now,
         error: { message: mapped.message },
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
       if (
         !live.record.provider &&
@@ -38241,12 +38267,14 @@ export class SessionManager {
           },
         },
       ])
+      const pendingRewound = this.pendingRewoundView(live)
       this.update(live, {
         status: 'ready',
         turnStartedAt: null,
         turnStartUsed: null,
         updatedAt: now,
         error: { message: description },
+        ...(pendingRewound ? { rewound: pendingRewound } : {}),
       })
       this.logCancelCompleted(live, turn, 'failed')
       this.pauseQueue(live)
@@ -38321,7 +38349,12 @@ export class SessionManager {
         }
       : rawConnectLastTurn
     this.finishTurn(live, turn, null, null, connectFailure)
-    this.update(live, { turnStartedAt: null, turnStartUsed: null })
+    const pendingRewound = this.pendingRewoundView(live)
+    this.update(live, {
+      turnStartedAt: null,
+      turnStartUsed: null,
+      ...(pendingRewound ? { rewound: pendingRewound } : {}),
+    })
     this.pauseQueue(live)
     this.cancelInterSessionTimer(live)
     const failure = this.failStart(live, error, {
@@ -38821,6 +38854,22 @@ export class SessionManager {
     this.restoreRewoundState(live, rewound)
   }
 
+  private pendingRewoundView(live: Live): NonNullable<SessionView['rewound']> | null {
+    return live.record.rewound && !live.rewinding ? { turns: live.record.rewound.turns } : null
+  }
+
+  /**
+   * Re-exposes a preserved pending rewind on the session view once no turn or rewind cut is
+   * active (for example after `applyRewind` fails transiently), keeping view and record aligned.
+   */
+  private syncPendingRewoundView(live: Live): void {
+    if (!this.isLiveCurrent(live.id, live) || (live.turn && !live.turn.ended)) return
+    const expected = this.pendingRewoundView(live)
+    const current = live.thread.session.rewound ?? null
+    if (current?.turns === expected?.turns && Boolean(current) === Boolean(expected)) return
+    this.update(live, { rewound: expected })
+  }
+
   /**
    * An agent whose cut takes back the files stages it as the edit goes back, so the files go back
    * with the turns; when that fails nothing has changed.
@@ -38926,9 +38975,18 @@ export class SessionManager {
           const asideEntries = (live.setAside ?? []).map(({ entry }) => entry)
           // Cutting before the very first prompt always starts from a fresh empty session, so a
           // missing transcript (e.g. a first turn cancelled or hung before flushing) can cut cleanly.
-          const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
+          // Measure prior turns against the cut position when available so an already-cancelled
+          // follow-up prompt (with `live.turn === null`) is not miscounted as a prior turn.
+          const cutPos = live.setAside?.[0]?.pos
           const priorIds =
-            currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+            cutPos !== undefined
+              ? live.thread.order.filter((id) => (live.positions.get(id) ?? Infinity) < cutPos)
+              : (() => {
+                  const currentAt = live.turn?.entryId
+                    ? live.thread.order.indexOf(live.turn.entryId)
+                    : -1
+                  return currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+                })()
           const hasPriorTurns = priorIds.some((id) => live.thread.byId[id]?.kind === 'user')
           if (error instanceof RewindPointMissingError && !hasPriorTurns) {
             cut = { sessionId: '' }
@@ -39388,12 +39446,15 @@ export class SessionManager {
     this.syncRunningSnapshot()
     if (!live.connection || turn.promptDispatched === false) {
       // Still attaching or preparing the prompt: abort any in-flight attach and end the turn
-      // immediately so an idle adapter never receives a late prompt after Stop.
+      // immediately so an idle adapter never receives a late prompt after Stop. Leave any
+      // in-flight `applyRewind` connect untouched so the pending rewind cut still settles cleanly.
       cancelTrace.dispatchOutcome = !live.connection ? 'no_connection' : 'before_prompt'
-      const abort = live.attachAbort
-      live.attachAbort = null
-      live.attaching = null
-      if (abort && !abort.signal.aborted) abort.abort(new Error('Cancelled'))
+      if (!live.rewinding) {
+        const abort = live.attachAbort
+        live.attachAbort = null
+        live.attaching = null
+        if (abort && !abort.signal.aborted) abort.abort(new Error('Cancelled'))
+      }
       this.endTurn(live, turn, 'cancelled', null)
       return
     }
