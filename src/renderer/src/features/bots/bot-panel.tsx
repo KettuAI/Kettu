@@ -55,6 +55,7 @@ import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-si
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
+  botChatOfSession,
   botChats,
   botQueueKey,
   botRequestChatSession,
@@ -109,7 +110,6 @@ import {
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -159,6 +159,7 @@ import {
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
+import { useBotRequestSource } from './use-bot-request-source'
 
 type T = TFunction<'bots'>
 
@@ -1172,18 +1173,7 @@ function slotPlace(queued: readonly BotRequest[], request: BotRequest): number {
   return queued.filter((item) => !item.waitsFor).indexOf(request) + 1
 }
 
-function useHandoffSender(request: BotRequest): string | null {
-  const source = request.source
-  const fromBot = useSessionsStore((s) =>
-    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
-  )
-  const botName = useBotsStore((s) => (fromBot ? s.byId[fromBot]?.name : undefined))
-  if (source.kind !== 'handoff') return null
-  return botName ?? source.senderLabel ?? null
-}
-
 function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
-  const { t } = useTranslation('bots')
   const source = request.source
   const channelIcon = useBotsStore((s) => {
     if (source.kind !== 'channel' || !source.channelKey) return null
@@ -1191,15 +1181,8 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
     const list = home === null ? s.channels : (s.remoteChannels[home] ?? [])
     return list.find((channel) => channel.channelKey === source.channelKey)?.pluginIcon ?? null
   })
-  const fromBot = useSessionsStore((s) =>
-    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
-  )
-  const otherBot = useBotsStore((s) => (fromBot ? s.byId[fromBot] : undefined))
-  const routineName = useRoutinesStore((s) =>
-    source.kind === 'routine' && source.routineId ? s.byId[source.routineId]?.name : undefined,
-  )
-  if (source.kind === 'channel') {
-    const name = [source.channelTitle, source.senderLabel].filter(Boolean).join(' · ')
+  const resolved = useBotRequestSource(bot, request, 'detail')
+  if (resolved.kind === 'channel') {
     return (
       <span className="kbp-from kbp-shrink">
         {channelIcon ? (
@@ -1207,60 +1190,45 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
         ) : (
           <Glyph icon={BubbleChatIcon} size={12} />
         )}
-        <span className="truncate">{name || t('sourceShort.channel')}</span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'handoff') {
+  if (resolved.kind === 'handoff') {
     return (
       <span className="kbp-from kbp-shrink">
-        {otherBot && (
-          <BotAvatar avatar={otherBot.avatar} name={otherBot.name} botId={otherBot.id} size={14} />
+        {resolved.fromBot && (
+          <BotAvatar
+            avatar={resolved.fromBot.avatar}
+            name={resolved.fromBot.name}
+            botId={resolved.fromBot.id}
+            size={14}
+          />
         )}
-        <span className="truncate">
-          {otherBot
-            ? t('tasks.from.handoff', { name: otherBot.name })
-            : source.senderLabel
-              ? t('tasks.from.handoffSession', { title: source.senderLabel })
-              : t('tasks.from.handoffAny')}
-        </span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'routine') {
+  if (resolved.kind === 'routine') {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={Clock01Icon} size={12} />
-        <span className="truncate">
-          {(routineName ?? source.senderLabel)
-            ? t('tasks.from.routineNamed', { name: routineName ?? source.senderLabel })
-            : t('tasks.from.routine')}
-        </span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'webhook') {
+  if (resolved.kind === 'webhook') {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={WebhookIcon} size={12} />
-        <span className="truncate">{t('sourceShort.webhook')}</span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'mention') {
-    return (
-      <span className="kbp-from kbp-shrink">
-        <Glyph icon={BubbleChatIcon} size={12} />
-        <span className="truncate">{t('tasks.from.mention')}</span>
-      </span>
-    )
-  }
-  const sessionId = botRequestChatSession(bot, request)
-  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
   return (
     <span className="kbp-from kbp-shrink">
       <Glyph icon={BubbleChatIcon} size={12} />
-      <span className="truncate">{chat ? chatName(chat, t) : t('chats.main')}</span>
+      <span className="truncate">{resolved.label}</span>
     </span>
   )
 }
@@ -2399,8 +2367,9 @@ function TaskDetail({
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
-  const sessionId = botRequestChatSession(bot, request)
-  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
+  const reportSessionId = botRequestChatSession(bot, request)
+  const reportChat = botChatOfSession(bot, reportSessionId)
+  const resolvedSource = useBotRequestSource(bot, request, 'detail')
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
   const delivery = request.delivery
@@ -2414,7 +2383,7 @@ function TaskDetail({
     status === 'queued' && request.waitsFor ? s.requestsById[request.waitsFor] : undefined,
   )
   const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
-  const sender = useHandoffSender(request)
+  const sender = request.source.kind === 'handoff' ? resolvedSource.name : null
   const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
   const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
   const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
@@ -2493,11 +2462,17 @@ function TaskDetail({
 
   const minutesLeft = approvalWaiting ? approvalMinutesLeft(request, now) : null
 
+  const receivedFrom = handedIn
+    ? (sender ?? t('sourceShort.handoff'))
+    : request.source.kind === 'main'
+      ? resolvedSource.label
+      : (resolvedSource.name ?? t(`sourceShort.${request.source.kind}`))
+
   const steps: (TimelineStep & { warn?: boolean })[] = [
     {
       state: 'done',
       title: t('tasks.steps.received'),
-      detail: `${handedIn ? (sender ?? t('sourceShort.handoff')) : chat ? chatName(chat, t) : t(`sourceShort.${request.source.kind}`)} · ${clockTime(request.createdAt)}`,
+      detail: `${receivedFrom} · ${clockTime(request.createdAt)}`,
     },
   ]
   const started = request.startedAt !== null
@@ -2552,7 +2527,9 @@ function TaskDetail({
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
-              : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
+              : t('tasks.steps.deliverTo', {
+                  chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
+                }),
     })
   }
 

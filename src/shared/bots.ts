@@ -1226,11 +1226,30 @@ export function botChats(
 
 /** The chat whose session is `sessionId`, archived ones included. */
 export function botChatOfSession(
-  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
   sessionId: string | null | undefined,
 ): BotChat | null {
   if (!sessionId) return null
+  const stored = bot.chats?.find((chat) => chat.sessionId === sessionId)
+  if (stored) return { ...stored }
   return botChats(bot).find((chat) => chat.sessionId === sessionId) ?? null
+}
+
+/**
+ * The originating chat of a request for historical source labels and search (archived chats
+ * included). Only falls back to `botRequestChatSession` when the originating chat record is absent.
+ */
+export function botRequestSourceChat(
+  bot: Pick<Bot, 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'>,
+  request: Pick<BotRequest, 'source'>,
+): BotChat | null {
+  if (request.source.kind === 'handoff') return null
+  if (request.source.kind === 'main' && request.source.sessionId) {
+    const origin = botChatOfSession(bot, request.source.sessionId)
+    if (origin) return origin
+  }
+  const fallbackSessionId = botRequestChatSession(bot, request)
+  return botChatOfSession(bot, fallbackSessionId)
 }
 
 /** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */

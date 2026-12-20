@@ -259,4 +259,123 @@ describe('bot-memory-draft', () => {
       }),
     ).toBe(false)
   })
+
+  it('syncs background updates during untouched preview without marking dirty or overwriting edits (#7171)', () => {
+    const v1: BotMemoryDraftFields = {
+      title: 'Theme preference',
+      description: 'Preferred accent color',
+      body: '蓝色',
+    }
+    const v2: BotMemoryDraftFields = {
+      title: 'Theme preference',
+      description: 'Preferred accent color',
+      body: '绿色',
+    }
+    const v3: BotMemoryDraftFields = {
+      title: 'Theme preference',
+      description: 'Preferred accent color',
+      body: '黄色',
+    }
+
+    // 1. Initial load hydrates untouched preview.
+    expect(
+      shouldHydrateBotMemory({
+        entryKey: 'bot1:mem1',
+        hydratedKey: null,
+        userEdited: false,
+        found: true,
+        previousBaseline: null,
+        draft: { title: '', description: '', body: '' },
+        submitting: false,
+      }),
+    ).toBe(true)
+
+    // 2. Background update v1 -> v2 while user never edited: draft still equals v1, so it syncs.
+    expect(
+      shouldHydrateBotMemory({
+        entryKey: 'bot1:mem1',
+        hydratedKey: 'bot1:mem1',
+        userEdited: false,
+        found: true,
+        previousBaseline: v1,
+        draft: { ...v1 },
+        submitting: false,
+      }),
+    ).toBe(true)
+
+    // After syncing both draft and baseline to v2, editor stays clean and blocks spurious save.
+    expect(
+      isBotMemoryDraftDirty({
+        mode: 'edit',
+        loadedEntry: true,
+        entry: v2,
+        draft: { ...v2 },
+        isReadOnly: false,
+        degraded: false,
+      }),
+    ).toBe(false)
+    expect(
+      canSubmitBotMemory({
+        mode: 'edit',
+        loadedEntry: true,
+        entry: v2,
+        draft: { ...v2 },
+        isReadOnly: false,
+        degraded: false,
+        busy: false,
+      }),
+    ).toBe(false)
+
+    // 3. Another consecutive background update v2 -> v3 also syncs cleanly.
+    expect(
+      shouldHydrateBotMemory({
+        entryKey: 'bot1:mem1',
+        hydratedKey: 'bot1:mem1',
+        userEdited: false,
+        found: true,
+        previousBaseline: v2,
+        draft: { ...v2 },
+        submitting: false,
+      }),
+    ).toBe(true)
+
+    // 4. User edited and then reverted back to the previous baseline -> still clean, syncs cleanly.
+    expect(
+      shouldHydrateBotMemory({
+        entryKey: 'bot1:mem1',
+        hydratedKey: 'bot1:mem1',
+        userEdited: true,
+        found: true,
+        previousBaseline: v3,
+        draft: { ...v3, body: '  黄色\r\n' },
+        submitting: false,
+      }),
+    ).toBe(true)
+
+    // 5. User has active unsaved edits -> background update must NOT overwrite the draft.
+    expect(
+      shouldHydrateBotMemory({
+        entryKey: 'bot1:mem1',
+        hydratedKey: 'bot1:mem1',
+        userEdited: true,
+        found: true,
+        previousBaseline: v1,
+        draft: { ...v1, body: '红色' },
+        submitting: false,
+      }),
+    ).toBe(false)
+
+    // 6. Save in flight -> background refresh must NOT overwrite the draft.
+    expect(
+      shouldHydrateBotMemory({
+        entryKey: 'bot1:mem1',
+        hydratedKey: 'bot1:mem1',
+        userEdited: false,
+        found: true,
+        previousBaseline: v1,
+        draft: { ...v1 },
+        submitting: true,
+      }),
+    ).toBe(false)
+  })
 })

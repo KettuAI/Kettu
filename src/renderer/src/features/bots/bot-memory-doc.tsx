@@ -27,7 +27,7 @@ import {
 } from '@shared/bot-memory-draft'
 import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
 import { defaultBotMemoryDocMode, type BotMemoryDocViewMode } from '@shared/bot-open-targets'
-import { botChatOfSession, botChats, botRequestChatSession, type BotView } from '@shared/bots'
+import { botChatOfSession, botRequestSourceChat, type BotView } from '@shared/bots'
 import {
   MEMORY_BODY_CHARS,
   MEMORY_DESCRIPTION_CHARS,
@@ -158,6 +158,7 @@ export function BotMemoryDocPage({
   const defaultMode = defaultBotMemoryDocMode(target.mode)
   const [createdEntry, setCreatedEntry] = useState<MemoryEntry | null>(null)
   const targetKey = `${bot.id}:${target.mode === 'edit' ? `edit:${target.entryId}` : 'create'}`
+  const prevTargetKeyRef = useRef(targetKey)
   const [modeTargetKey, setModeTargetKey] = useState(targetKey)
   const [mode, setMode] = useState<BotMemoryDocViewMode>(() => defaultMode)
   if (modeTargetKey !== targetKey) {
@@ -165,6 +166,12 @@ export function BotMemoryDocPage({
     setMode(defaultMode)
     setCreatedEntry(null)
   }
+  useEffect(() => {
+    if (prevTargetKeyRef.current === targetKey) return
+    prevTargetKeyRef.current = targetKey
+    hydratedRef.current = target.mode === 'create' ? '__create__' : null
+    userEditedRef.current = false
+  }, [target.mode, targetKey])
   const [busy, setBusy] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -184,56 +191,6 @@ export function BotMemoryDocPage({
   }, [canAccessHost, home, memoryChanges])
 
   const entryKey = targetEntryId ? `${bot.id}:${targetEntryId}` : null
-  useEffect(() => {
-    if (!targetEntryId || !entryKey || (isExternal && !isReady)) return
-    if (!canAccessHost) return
-    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
-    if (!liveAccess.canAccessHost) return
-    let stale = false
-    hostAt(liveAccess.homeHostId, 'memory.get', { scope, id: targetEntryId })
-      .then((found) => {
-        if (stale) return
-        setEntryState({ key: entryKey, entry: found })
-        // Hydrate draft once per entry and never overwrite in-progress user input.
-        if (
-          found &&
-          shouldHydrateBotMemory({
-            entryKey,
-            hydratedKey: hydratedRef.current,
-            userEdited: userEditedRef.current,
-            found: true,
-          })
-        ) {
-          hydratedRef.current = entryKey
-          draftRef.current = {
-            title: found.title,
-            description: found.description,
-            body: found.body,
-          }
-          setTitle(found.title)
-          setDescription(found.description)
-          setBody(found.body)
-        }
-      })
-      .catch(() => {
-        if (!stale) setEntryState({ key: entryKey, entry: null })
-      })
-    return () => {
-      stale = true
-    }
-  }, [
-    bot.id,
-    canAccessHost,
-    scope,
-    home,
-    memoryChanges,
-    offlineHost,
-    targetEntryId,
-    entryKey,
-    isExternal,
-    isReady,
-  ])
-
   const fetchedEntry = entryKey !== null && entryState?.key === entryKey
   const loadedEntry = fetchedEntry || (!canAccessHost && cachedEntry !== null)
   const entry = fetchedEntry ? entryState.entry : !canAccessHost ? cachedEntry : null
@@ -248,20 +205,6 @@ export function BotMemoryDocPage({
     !canAccessHost && !degraded && ((target.mode === 'edit' && !entry) || target.mode === 'create')
   const loadingEntry =
     !offlineUnavailable && isBotMemoryLoading({ mode: target.mode, loadedEntry, degraded })
-
-  const goBack = useCallback(
-    (force = false) => {
-      const leave = () => {
-        closeBotMemoryDoc()
-        if (target.from === 'settings') {
-          openBotManage(bot.id, 'brain')
-        }
-      }
-      if (force) runWithoutUnsavedGuard(leave)
-      else guardMainNavigation(leave)
-    },
-    [bot.id, target.from],
-  )
 
   const activeEntryId = targetEntryId ?? createdEntry?.id ?? null
   const baselineEntry = target.mode === 'edit' ? entry : createdEntry
@@ -299,6 +242,87 @@ export function BotMemoryDocPage({
       degraded,
     }
   }, [effectiveMode, effectiveLoadedEntry, baselineEntry, isReadOnly, degraded])
+
+  useEffect(() => {
+    if (!targetEntryId || !entryKey || (isExternal && !isReady)) return
+    if (!canAccessHost) return
+    const liveAccess = readBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+    if (!liveAccess.canAccessHost) return
+    let stale = false
+    hostAt(liveAccess.homeHostId, 'memory.get', { scope, id: targetEntryId })
+      .then((found) => {
+        if (stale || submittingRef.current) return
+        const prevEntry = baselineRef.current.entry
+        setEntryState({ key: entryKey, entry: found })
+        // Hydrate on initial load, and sync background updates whenever the draft is still clean
+        // against the previous baseline so preview never appears dirty or writes back stale text.
+        if (
+          found &&
+          shouldHydrateBotMemory({
+            entryKey,
+            hydratedKey: hydratedRef.current,
+            userEdited: userEditedRef.current,
+            found: true,
+            previousBaseline: prevEntry,
+            draft: draftRef.current,
+            submitting: submittingRef.current,
+          })
+        ) {
+          hydratedRef.current = entryKey
+          userEditedRef.current = false
+          draftRef.current = {
+            title: found.title,
+            description: found.description,
+            body: found.body,
+          }
+          baselineRef.current = {
+            ...baselineRef.current,
+            loadedEntry: true,
+            entry: found,
+          }
+          setTitle(found.title)
+          setDescription(found.description)
+          setBody(found.body)
+        } else {
+          baselineRef.current = {
+            ...baselineRef.current,
+            loadedEntry: true,
+            entry: found,
+          }
+        }
+      })
+      .catch(() => {
+        if (!stale && !submittingRef.current) setEntryState({ key: entryKey, entry: null })
+      })
+    return () => {
+      stale = true
+    }
+  }, [
+    bot.id,
+    canAccessHost,
+    scope,
+    home,
+    memoryChanges,
+    offlineHost,
+    targetEntryId,
+    entryKey,
+    isExternal,
+    isReady,
+  ])
+
+  const goBack = useCallback(
+    (force = false) => {
+      const leave = () => {
+        closeBotMemoryDoc()
+        if (target.from === 'settings') {
+          openBotManage(bot.id, 'brain')
+        }
+      }
+      if (force) runWithoutUnsavedGuard(leave)
+      else guardMainNavigation(leave)
+    },
+    [bot.id, target.from],
+  )
 
   const isLiveDirty = useCallback(
     () => isBotMemoryDraftDirty({ ...baselineRef.current, draft: draftRef.current }),
@@ -391,6 +415,7 @@ export function BotMemoryDocPage({
         // Compare the live draft to the saved snapshot so edits typed during save are never lost.
         const stillDirty = !isBotMemoryDraftEqual(draftRef.current, savedSnapshot)
         if (!stillDirty) {
+          userEditedRef.current = false
           baselineRef.current = {
             mode: 'edit',
             loadedEntry: true,
@@ -520,15 +545,14 @@ export function BotMemoryDocPage({
   }, [canAccessHost, sourceSessionId, sourceSummary, home])
   const sourceLabel = useMemo(() => {
     if (!sourceSessionId) return null
-    const chats = botChats(bot)
-    const chat = chats.find((item) => item.sessionId === sourceSessionId)
-    if (chat) return chat.title || t('chats.untitled')
+    const chat = botChatOfSession(bot, sourceSessionId)
+    if (chat) return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
     const req = botRequests.find((item) => item.sessionId === sourceSessionId)
     if (req) {
       if (req.source.kind === 'channel' && req.source.channelTitle) return req.source.channelTitle
-      const from = botRequestChatSession(bot, req)
-      const owner = chats.find((item) => item.sessionId === from)
-      if (owner) return owner.title || t('chats.untitled')
+      const owner = botRequestSourceChat(bot, req)
+      if (owner)
+        return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
     }
     return sourceSummary?.title ?? null
   }, [bot, botRequests, sourceSessionId, sourceSummary, t])
