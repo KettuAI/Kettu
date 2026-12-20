@@ -30,7 +30,12 @@ import { platformName } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { mediumAgo } from '@renderer/lib/format'
-import { failureId, useInstallFailures, type InstallFailure } from './computer-failures'
+import {
+  failureId,
+  retryInstallFailure,
+  useInstallFailures,
+  type InstallFailure,
+} from './computer-failures'
 import { kindLabel, openThing, sourceRead, useComputerThings } from './computer-things'
 import { useRouteText } from './computer-text'
 import { HostTile } from './computers'
@@ -147,7 +152,7 @@ function Cell({
       ...label,
       cause: failure.reason ?? t('computers.needs.noReason'),
     })
-    content = warn(t('computers.matrix.failed'), aria, failure.retry)
+    content = warn(t('computers.matrix.failed'), aria, () => void retryInstallFailure(failure))
   } else if (cell.kind === 'add') {
     content = (
       <button

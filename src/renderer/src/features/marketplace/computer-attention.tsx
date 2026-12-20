@@ -9,7 +9,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { HostScopeContext, scopeOfHost } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
-import type { InstallFailure } from './computer-failures'
+import { retryInstallFailure, type InstallFailure } from './computer-failures'
 import { openThing, type ThingRead } from './computer-things'
 import type { MarketplaceT } from './installed-common'
 import { McpSignIn } from './mcp-library'
@@ -47,7 +47,7 @@ export function describeAttention(
       marker: t('marketplace:computers.needs.couldntInstall'),
       note: item.reason ?? t('marketplace:computers.needs.noReason'),
       action: failure ? (
-        <Button size="sm" variant="primary" onClick={failure.retry}>
+        <Button size="sm" variant="primary" onClick={() => void retryInstallFailure(failure)}>
           {t('marketplace:mcp.retry')}
         </Button>
       ) : null,

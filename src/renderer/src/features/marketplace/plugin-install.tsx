@@ -27,8 +27,11 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
+  buildPluginInstallRetry,
   resolveComputerChoices,
+  resolveMultiHostPluginBatchOutcome,
   shouldLandAfterPluginInstall,
+  type PluginInstallMeta,
   type PluginInstallStay,
 } from '@shared/marketplace-computers'
 import {
@@ -92,11 +95,7 @@ import { kettuPluginSubject } from './tile-art'
 import { ItemTile } from './tiles'
 
 /** What a caller knows of a plugin that its package does not say. */
-export interface PluginMeta {
-  /** The listing's publisher, for a plugin from the Kettu Marketplace. */
-  publisher?: string
-  official?: boolean
-}
+export type PluginMeta = PluginInstallMeta
 
 /** The install in progress that the consent card draws, and what it asks of its owner. */
 export interface PluginInstall {
@@ -510,8 +509,9 @@ export function PluginConsent({
   meta,
   others,
   stay,
-  retry,
   onInstalled,
+  onSettled,
+  onInFlightChange,
   onClose,
 }: {
   plan: PluginPlan
@@ -520,9 +520,11 @@ export function PluginConsent({
   others?: readonly HostScope[]
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
-  /** Starts the install again on one computer, for a failure the card leaves behind. */
-  retry?: (scope: HostScope) => void
   onInstalled?: (plugin: InstalledKettuPlugin) => void
+  /** Called once the initial inspected plan token is consumed or discarded. */
+  onSettled?: () => void
+  /** Reports whether an install request on this consent card is currently in flight. */
+  onInFlightChange?: (inFlight: boolean) => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
@@ -532,7 +534,14 @@ export function PluginConsent({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
+  const mountedRef = useRef(true)
   const stayRef = useRef(stay)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   useEffect(() => {
     stayRef.current = stay
   }, [stay])
@@ -561,9 +570,16 @@ export function PluginConsent({
         : null
   const byline = useByline(plan, meta, remoteHost)
 
+  const releaseInitialPlan = () => {
+    if (done.current) return
+    done.current = true
+    onSettled?.()
+    discardPlan(scope, plan.token)
+  }
+
   const close = () => {
     // A card closed without installing gives the held package back.
-    if (!done.current) discardPlan(scope, plan.token)
+    releaseInitialPlan()
     onClose()
   }
   // One consent for every computer picked: each reads the package again, and installs it only
@@ -582,7 +598,12 @@ export function PluginConsent({
               discardPlan(target, other.token)
               throw new Error(other.blocked ?? t('computers.sheet.packageChanged'))
             }
-            await installPlan(target, other)
+            try {
+              await installPlan(target, other)
+            } catch (installError) {
+              discardPlan(target, other.token)
+              throw installError
+            }
           }
           useInstallFailures.getState().clear(target.hostId, key)
           return { hostId: target.hostId, hostName, ok: true }
@@ -596,18 +617,32 @@ export function PluginConsent({
             meta: '',
             reason,
             at: Date.now(),
-            retry: () => retry?.(target),
+            retry: buildPluginInstallRetry({
+              source: plan.source,
+              targetHostId: target.hostId,
+              meta,
+              stay: stayRef.current,
+            }),
           })
           return { hostId: target.hostId, hostName, ok: false, error: reason }
         }
       }),
     )
-    if (!targets.some((target) => target.hostId === scope.hostId)) discardPlan(scope, plan.token)
-    if (results.every((result) => !result.ok)) {
+    const outcome = resolveMultiHostPluginBatchOutcome(scope.hostId, results)
+    if (outcome.allFailed) {
+      if (!mountedRef.current) {
+        releaseInitialPlan()
+        return
+      }
       setError(results.find((result) => result.error)?.error ?? '')
       return
     }
-    done.current = true
+    if (outcome.shouldDiscardInitialPlan) {
+      releaseInitialPlan()
+    } else {
+      done.current = true
+      onSettled?.()
+    }
     onClose()
     showBatchInstallToast(name, results)
   }
@@ -617,6 +652,7 @@ export function PluginConsent({
       return
     }
     setBusy(true)
+    onInFlightChange?.(true)
     setError(null)
     try {
       if (several && !(targets.length === 1 && targets[0]?.hostId === scope.hostId)) {
@@ -625,6 +661,8 @@ export function PluginConsent({
       }
       const plugin = await installPlan(scope, plan)
       done.current = true
+      onSettled?.()
+      useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))
       const land = shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
@@ -637,9 +675,14 @@ export function PluginConsent({
       }
       if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
-      setError(errorMessage(e))
+      if (!mountedRef.current) {
+        releaseInitialPlan()
+      } else {
+        setError(errorMessage(e))
+      }
     } finally {
-      setBusy(false)
+      onInFlightChange?.(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
   return (

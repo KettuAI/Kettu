@@ -33,7 +33,7 @@ import { setMarketplaceSubtab } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { changeServer } from './actions'
 import { describeAttention } from './computer-attention'
-import { failureId, useInstallFailures } from './computer-failures'
+import { failureId, retryInstallFailure, useInstallFailures } from './computer-failures'
 import { openThing, type ThingRead } from './computer-things'
 import { HostTile } from './computers'
 import { McpConnectionStage } from './mcp-connection-stage'
@@ -361,7 +361,7 @@ function StepContent({
               icon={<Icon icon={RefreshIcon} size={14} />}
               onClick={() => {
                 setBusy(true)
-                failure.retry()
+                void retryInstallFailure(failure)
                 window.setTimeout(() => setBusy(false), 800)
               }}
             >

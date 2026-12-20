@@ -27,7 +27,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { removeSkill, uninstallServer } from './actions'
 import { describeAttention } from './computer-attention'
-import { failureId, useInstallFailures } from './computer-failures'
+import { failureId, retryInstallFailure, useInstallFailures } from './computer-failures'
 import { useComputerThings, type ThingRead, type ThingSource } from './computer-things'
 import { useWhyText } from './computer-text'
 import { HostTile } from './computers'
@@ -390,7 +390,7 @@ export function ComputerRail({
               className="mx-iconbtn"
               aria-label={t('marketplace:computers.rail.retry', { computer: computer.name })}
               title={t('marketplace:computers.rail.retry', { computer: computer.name })}
-              onClick={failure.retry}
+              onClick={() => void retryInstallFailure(failure)}
             >
               <Icon icon={RefreshIcon} size={15} />
             </button>
