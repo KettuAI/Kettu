@@ -26,6 +26,10 @@ import type { IdentityCipher } from '../main/remote-identity'
 
 /** Short backoff delays (ms) when retrying a failed atomic write of a rotated refresh token. */
 const PERSIST_RETRY_DELAYS_MS: readonly number[] = [50, 150]
+/** Default upper bound (ms) for flushing an unpersisted rotated refresh token before CLI exit. */
+export const DEFAULT_FLUSH_TIMEOUT_MS = 3_000
+/** Escalating backoff delays (ms) used by `flush()` while retrying a pending token write. */
+const FLUSH_RETRY_DELAYS_MS: readonly number[] = [50, 150, 300, 500, 750, 1_000]
 
 class NotSignedIn extends Error {}
 
@@ -36,6 +40,8 @@ export interface DaemonSignInOptions {
   writeAccount?: (path: string, stored: StoredAccount) => Promise<void>
   /** Backoff delays (ms) when retrying a failed `writeAccount` during refresh rotation. */
   persistRetryDelaysMs?: readonly number[]
+  /** Escalating backoff delays (ms) used by `flush()` while retrying a pending token write. */
+  flushRetryDelaysMs?: readonly number[]
 }
 
 interface PendingDaemonPersist {
@@ -90,6 +96,98 @@ export class DaemonSignIn {
         return { ok: false, reason: 'signed_out' }
       }
       return { ok: false, reason: submitFailure(error) }
+    }
+  }
+
+  /**
+   * Retries persisting any rotated refresh token still held in memory before a short-lived CLI
+   * process exits. Returns `true` immediately when nothing is pending or once disk is up to date
+   * (including when another process superseded or cleared `account.json`), and `false` if disk
+   * stayed unwritable through `timeoutMs`.
+   */
+  async flush(timeoutMs: number = DEFAULT_FLUSH_TIMEOUT_MS): Promise<boolean> {
+    if (!this.pendingPersist && !this.refreshing && !this.flushingPendingPersist) return true
+    const effectiveTimeoutMs = Number.isNaN(timeoutMs) ? DEFAULT_FLUSH_TIMEOUT_MS : timeoutMs
+    const hasTimeout = Number.isFinite(effectiveTimeoutMs) && effectiveTimeoutMs > 0
+    const startedAt = this.now()
+    let cancelled = false
+    let wakeSleep: (() => void) | null = null
+    let sleepTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelSleep = (): void => {
+      if (sleepTimer !== null) {
+        clearTimeout(sleepTimer)
+        sleepTimer = null
+      }
+      const wake = wakeSleep
+      wakeSleep = null
+      wake?.()
+    }
+    const sleep = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (cancelled) {
+          resolve()
+          return
+        }
+        wakeSleep = resolve
+        sleepTimer = setTimeout(() => {
+          sleepTimer = null
+          wakeSleep = null
+          resolve()
+        }, ms)
+        sleepTimer.unref?.()
+      })
+
+    const drain = async (): Promise<boolean> => {
+      const delays = this.options.flushRetryDelaysMs ?? FLUSH_RETRY_DELAYS_MS
+      let attempt = 0
+      while (!cancelled) {
+        if (this.refreshing) {
+          await this.refreshing.catch(() => undefined)
+          if (cancelled) break
+        }
+        if (this.flushingPendingPersist) {
+          await this.flushingPendingPersist.catch(() => undefined)
+          if (cancelled) break
+        }
+        if (!this.pendingPersist) return true
+        await this.flushPendingPersist(false)
+        if (!this.pendingPersist) return true
+        if (cancelled || !hasTimeout || delays.length === 0) break
+        const delay = delays[Math.min(attempt, delays.length - 1)]!
+        if (delay <= 0 && attempt >= delays.length) break
+        const elapsed = this.now() - startedAt
+        if (elapsed < 0 || elapsed + delay >= effectiveTimeoutMs) break
+        attempt++
+        if (delay > 0) {
+          await sleep(delay)
+          if (cancelled) break
+          const elapsedAfterSleep = this.now() - startedAt
+          if (elapsedAfterSleep < 0 || elapsedAfterSleep >= effectiveTimeoutMs) break
+        }
+      }
+      return this.pendingPersist === null
+    }
+
+    if (!hasTimeout) return drain()
+
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null
+    try {
+      return await Promise.race([
+        drain(),
+        new Promise<boolean>((resolve) => {
+          deadlineTimer = setTimeout(() => {
+            deadlineTimer = null
+            cancelled = true
+            cancelSleep()
+            resolve(this.pendingPersist === null)
+          }, effectiveTimeoutMs)
+          deadlineTimer.unref?.()
+        }),
+      ])
+    } finally {
+      cancelled = true
+      cancelSleep()
+      if (deadlineTimer !== null) clearTimeout(deadlineTimer)
     }
   }
 
@@ -217,19 +315,19 @@ export class DaemonSignIn {
     })
   }
 
-  private flushPendingPersist(): Promise<void> {
+  private flushPendingPersist(warnOnError = true): Promise<void> {
     if (!this.pendingPersist) return Promise.resolve()
     if (this.flushingPendingPersist) return this.flushingPendingPersist
-    const run = withAccountRefreshLock(this.file, () => this.flushPendingPersistLocked()).finally(
-      () => {
-        if (this.flushingPendingPersist === run) this.flushingPendingPersist = null
-      },
-    )
+    const run = withAccountRefreshLock(this.file, () =>
+      this.flushPendingPersistLocked(warnOnError),
+    ).finally(() => {
+      if (this.flushingPendingPersist === run) this.flushingPendingPersist = null
+    })
     this.flushingPendingPersist = run
     return run
   }
 
-  private async flushPendingPersistLocked(): Promise<void> {
+  private async flushPendingPersistLocked(warnOnError = true): Promise<void> {
     const pending = this.pendingPersist
     if (!pending) return
     const peek = await peekAccount(this.file)
@@ -260,9 +358,11 @@ export class DaemonSignIn {
         next = { ...pending.base, ...sealed }
         pending.stored = next
       } catch (error) {
-        this.warn(
-          `Could not encrypt rotated refresh token for ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
-        )
+        if (warnOnError) {
+          this.warn(
+            `Could not encrypt rotated refresh token for ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
+          )
+        }
         return
       }
     }
@@ -270,9 +370,11 @@ export class DaemonSignIn {
       await this.writeStoredAccount(next)
       if (this.pendingPersist === pending) this.pendingPersist = null
     } catch (error) {
-      this.warn(
-        `Could not persist rotated refresh token to ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
-      )
+      if (warnOnError) {
+        this.warn(
+          `Could not persist rotated refresh token to ${this.file}; keeping rotated credentials in memory for retry: ${(error as Error).message}`,
+        )
+      }
     }
   }
 

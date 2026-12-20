@@ -109,3 +109,34 @@ export async function submitBundle(
   })
   return result.ok ? { ...result, version, system } : result
 }
+
+/**
+ * Submits a built bundle from a one-shot CLI invocation, flushing any rotated refresh token
+ * retained in memory before notifying a running daemon to reload `account.json` and exiting.
+ */
+export async function submitCliBundle(options: {
+  file: string
+  description: string
+  version: string
+  signIn: Pick<DaemonSignIn, 'submitReport' | 'flush'>
+  notifyDaemon: () => Promise<unknown>
+  warn: (message: string) => void
+  flushTimeoutMs?: number
+}): Promise<ReportSubmitResult> {
+  try {
+    return await submitBundle(options.file, options.description, options.version, options.signIn)
+  } finally {
+    const flushed = await Promise.resolve()
+      .then(() => options.signIn.flush(options.flushTimeoutMs))
+      .catch(() => false)
+    if (!flushed) {
+      options.warn(
+        'Could not save the refreshed sign-in token before exiting; if the next command signs out, run kettu login again',
+      )
+    }
+    // Submitting from the CLI may have rotated or cleared the stored refresh token; notify a
+    // running daemon after flushing so it reloads the newest token instead of reusing the
+    // superseded one.
+    await options.notifyDaemon().catch(() => null)
+  }
+}
