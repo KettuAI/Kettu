@@ -38,6 +38,8 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
+  clearTerminalOpenRequest,
+  consumeTerminalOpenRequest,
   newSessionPanel,
   panelSession,
   shownLayoutSessions,
@@ -283,7 +285,7 @@ function agentTerminalArrived(panel: string, id: string, sessionId: string): voi
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
-  toggleTerminal(panel, true)
+  toggleTerminal(panel, true, { explicit: false })
 }
 
 /**
@@ -293,7 +295,7 @@ function agentTerminalArrived(panel: string, id: string, sessionId: string): voi
 function passwordAsked(panel: string, info: TerminalInfo): void {
   const sessionId = info.owner?.sessionId ?? info.sessionId
   if (!sessionId || !isSessionShownOnScreen(sessionId)) return
-  toggleTerminal(panel, true)
+  toggleTerminal(panel, true, { explicit: false })
   showTerminal(panel, info.id)
 }
 
@@ -323,7 +325,7 @@ export function revealTerminal(id: string): void {
   const t = useTerminalsStore.getState().byId[id]
   if (!t) return
   const panel = terminalPanel(t)
-  toggleTerminal(panel, true)
+  toggleTerminal(panel, true, { explicit: false })
   showTerminal(panel, id)
 }
 
@@ -346,8 +348,12 @@ function endCreate(panel: string): void {
   else createsInFlight.delete(panel)
 }
 
-function createInFlight(panel: string): boolean {
+export function isTerminalCreating(panel: string): boolean {
   return (createsInFlight.get(panel) ?? 0) > 0
+}
+
+function createInFlight(panel: string): boolean {
+  return isTerminalCreating(panel)
 }
 
 export interface TerminalOpenState {
@@ -356,9 +362,10 @@ export interface TerminalOpenState {
 }
 
 /**
- * Whether this open of the pane was the user's. `opening` stays set for a second run of the same
- * open, and clears when the panel changes or the pane closes, so a restored or switched session
- * is not taken for one just opened.
+ * Whether this open of the pane was the user's. Consumes any explicit open request bound to
+ * `now.panel` (so switching off a retained split side panel preserves the user's open intent),
+ * keeps `opening` set for a second run of the same open, and clears when the panel changes
+ * passively or the pane closes so a restored or switched session is not taken for one just opened.
  */
 export function trackTerminalOpen(
   before: TerminalOpenState,
@@ -366,7 +373,8 @@ export function trackTerminalOpen(
   opening: boolean,
 ): { opening: boolean; explicitOpen: boolean } {
   if (!now.open) return { opening: false, explicitOpen: false }
-  const nextOpening = before.panel === now.panel ? opening || !before.open : false
+  const requested = consumeTerminalOpenRequest(now.panel)
+  const nextOpening = requested || (before.panel === now.panel ? opening || !before.open : false)
   return { opening: nextOpening, explicitOpen: nextOpening }
 }
 
@@ -566,6 +574,7 @@ async function startTerminal(
   size?: Size,
   options?: CreateTerminalOptions & { split?: boolean },
 ): Promise<TerminalInfo | null> {
+  clearTerminalOpenRequest(panel)
   beginCreate(panel)
   setError([panel], null)
   const sessionId = panelSession(panel)
@@ -739,6 +748,26 @@ export function moveTerminal(panel: string, id: string, toIndex: number): void {
     if (from === -1 || from === to) return s
     ids.splice(to, 0, ...ids.splice(from, 1))
     return { order: { ...s.order, [panel]: ids } }
+  })
+}
+
+/** Replaces stored terminal tab order for one or more panels (e.g. when docking to the bottom). */
+export function setTerminalOrders(orders: Record<string, readonly string[]>): void {
+  const entries = Object.entries(orders)
+  if (entries.length === 0) return
+  useTerminalsStore.setState((s) => {
+    let nextOrder: Record<string, string[]> | null = null
+    for (const [panel, rawIds] of entries) {
+      const ids = [...new Set(rawIds)]
+      const before = s.order[panel] ?? []
+      if (ids.length === before.length && ids.every((id, index) => id === before[index])) {
+        continue
+      }
+      nextOrder ??= { ...s.order }
+      if (ids.length > 0) nextOrder[panel] = ids
+      else delete nextOrder[panel]
+    }
+    return nextOrder ? { order: nextOrder } : s
   })
 }
 

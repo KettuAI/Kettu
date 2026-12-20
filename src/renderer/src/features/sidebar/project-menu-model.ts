@@ -4,6 +4,7 @@ import { focusedPane } from '@renderer/features/split/layout'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   createTerminal,
+  isTerminalCreating,
   loadTerminals,
   terminalsOf,
   useTerminalsStore,
@@ -185,7 +186,10 @@ export async function openProjectTerminal(projectPath: string): Promise<void> {
   toggleTerminal(draft, true)
   // Shown together with its New session, the pane leaves starting one to whoever switched.
   await loadTerminals(projectPath, draft)
-  if (terminalsOf(useTerminalsStore.getState().byId, draft).length === 0) {
+  if (
+    terminalsOf(useTerminalsStore.getState().byId, draft).length === 0 &&
+    !isTerminalCreating(draft)
+  ) {
     await createTerminal(projectPath, draft)
   }
 }
