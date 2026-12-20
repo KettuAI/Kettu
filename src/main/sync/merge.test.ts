@@ -1,8 +1,9 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SYNC_TOMBSTONE_TTL_MS } from '@shared/config-sync'
+import { writeFileAtomic } from '../json-file'
 import {
   computeSyncChecksum,
   createActiveRecord,
@@ -10,6 +11,7 @@ import {
   mergeCollectionItem,
   mergeScalarFields,
   pruneExpiredTombstones,
+  SyncBackupIndexError,
   SyncBackupStore,
   type ScalarFieldMap,
 } from './merge'
@@ -20,6 +22,22 @@ async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'kettu-sync-merge-'))
   tempDirs.push(dir)
   return dir
+}
+
+async function expectBackupIndexError(
+  promise: Promise<unknown>,
+  code: SyncBackupIndexError['code'],
+): Promise<SyncBackupIndexError> {
+  let caught: unknown
+  try {
+    await promise
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(SyncBackupIndexError)
+  const typed = caught as SyncBackupIndexError
+  expect(typed.code).toBe(code)
+  return typed
 }
 
 afterEach(async () => {
@@ -181,5 +199,415 @@ describe('sync merge engine & local backup rollback', () => {
     })
     expect(rolled.id).toBe(s2.id)
     expect(restored).toEqual({ theme: 'dark', count: 2 })
+  })
+
+  it('recovers earlier snapshots when index.json is corrupted before creating a new backup (#7570)', async () => {
+    const dir = await makeTempDir()
+    const store = new SyncBackupStore<{ theme: string; count: number }>(dir, 10)
+
+    const s1 = await store.createBackup({
+      reason: 'pre-sync-1',
+      domains: ['settings'],
+      optionalDomains: {
+        botPersonas: true,
+        routines: false,
+        sshBookmarks: false,
+        modelProviders: false,
+      },
+      itemCount: 1,
+      state: { theme: 'light', count: 1 },
+      now: 1001,
+    })
+    const s2 = await store.createBackup({
+      reason: 'pre-sync-2',
+      domains: ['settings', 'themes'],
+      itemCount: 2,
+      state: { theme: 'dark', count: 2 },
+      now: 1002,
+    })
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s2.id, s1.id])
+
+    // Simulate a damaged index while keeping both snapshot files intact on disk.
+    const indexPath = join(dir, 'index.json')
+    await writeFileAtomic(indexPath, '{')
+
+    // Listing backups while index.json is corrupt recovers both prior snapshots read-only.
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s2.id, s1.id])
+    expect(await readFile(indexPath, 'utf8')).toBe('{')
+
+    // Creating a third backup rebuilds index.json with all three snapshots instead of dropping earlier ones.
+    const s3 = await store.createBackup({
+      reason: 'pre-sync-3',
+      domains: ['mcp'],
+      itemCount: 3,
+      state: { theme: 'system', count: 3 },
+      now: 1003,
+    })
+
+    const listed = await store.listBackups()
+    expect(listed).toEqual([s3, s2, s1])
+
+    // Verify repaired index.json on disk contains all three snapshots in newest-first order.
+    const rawIndex = JSON.parse(await readFile(indexPath, 'utf8')) as {
+      version: number
+      snapshots: Array<{ id: string }>
+    }
+    expect(rawIndex.version).toBe(1)
+    expect(rawIndex.snapshots.map((s) => s.id)).toEqual([s3.id, s2.id, s1.id])
+
+    // Earlier snapshots remain readable and rollback-capable.
+    expect((await store.readBackup(s1.id))?.state).toEqual({ theme: 'light', count: 1 })
+    let rolledState: { theme: string; count: number } | null = null
+    const rolled = await store.rollback(s1.id, (state) => {
+      rolledState = state
+    })
+    expect(rolled).toEqual(s1)
+    expect(rolledState).toEqual({ theme: 'light', count: 1 })
+  })
+
+  it('applies maxBackups retention cleanly across recovered snapshots when index.json is malformed', async () => {
+    const dir = await makeTempDir()
+    const store = new SyncBackupStore<{ count: number }>(dir, 3)
+
+    const s1 = await store.createBackup({
+      reason: 'pre-sync-1',
+      domains: ['settings'],
+      itemCount: 1,
+      state: { count: 1 },
+      now: 1001,
+    })
+    const s2 = await store.createBackup({
+      reason: 'pre-sync-2',
+      domains: ['settings'],
+      itemCount: 2,
+      state: { count: 2 },
+      now: 1002,
+    })
+    const s3 = await store.createBackup({
+      reason: 'pre-sync-3',
+      domains: ['settings'],
+      itemCount: 3,
+      state: { count: 3 },
+      now: 1003,
+    })
+
+    // Corrupt index.json with invalid schema and add unrelated/corrupt side files that must stay untouched.
+    await writeFileAtomic(
+      join(dir, 'index.json'),
+      JSON.stringify({ version: 1, snapshots: [s3, { id: 'broken' }] }),
+    )
+    await writeFile(join(dir, 'notes.json'), JSON.stringify({ unrelated: true }), 'utf8')
+    await writeFile(join(dir, 'snap_999_corrupt0.json'), '{', 'utf8')
+    await writeFile(
+      join(dir, 'snap_1000_mismatch.json'),
+      JSON.stringify({ snapshot: { ...s1, id: 'snap_1000_other' }, state: { count: 0 } }),
+      'utf8',
+    )
+    await writeFile(join(dir, 'snap_1000_partial.json.tmp'), 'partial', 'utf8')
+
+    const s4 = await store.createBackup({
+      reason: 'pre-sync-4',
+      domains: ['settings'],
+      itemCount: 4,
+      state: { count: 4 },
+      now: 1004,
+    })
+
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s4.id, s3.id, s2.id])
+    expect(await store.readBackup(s1.id)).toBeNull()
+    expect((await store.readBackup(s2.id))?.state).toEqual({ count: 2 })
+    expect((await store.readBackup(s3.id))?.state).toEqual({ count: 3 })
+
+    // Unrelated and unparseable files were ignored during recovery without being deleted.
+    const files = await readdir(dir)
+    expect(files).toContain('notes.json')
+    expect(files).toContain('snap_999_corrupt0.json')
+    expect(files).toContain('snap_1000_mismatch.json')
+    expect(files).toContain('snap_1000_partial.json.tmp')
+  })
+
+  it('distinguishes first use from missing index.json with existing snapshots on disk', async () => {
+    const emptyParent = await makeTempDir()
+    const freshDir = join(emptyParent, 'not-created-yet')
+    const store = new SyncBackupStore<{ step: number }>(freshDir, 10)
+
+    // Genuine first use (missing directory) returns empty list cleanly.
+    expect(await store.listBackups()).toEqual([])
+
+    const s1 = await store.createBackup({
+      reason: 'first',
+      domains: ['settings'],
+      itemCount: 1,
+      state: { step: 1 },
+      now: 2001,
+    })
+    const s2 = await store.createBackup({
+      reason: 'second',
+      domains: ['settings'],
+      itemCount: 2,
+      state: { step: 2 },
+      now: 2002,
+    })
+
+    // Removing index.json while snapshot files remain recovers earlier snapshots instead of starting empty.
+    await rm(join(freshDir, 'index.json'))
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s2.id, s1.id])
+
+    const s3 = await store.createBackup({
+      reason: 'third',
+      domains: ['settings'],
+      itemCount: 3,
+      state: { step: 3 },
+      now: 2003,
+    })
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s3.id, s2.id, s1.id])
+  })
+
+  it('preserves index.json and surfaces an error on transient non-ENOENT index read failure even if writes would succeed', async () => {
+    const dir = await makeTempDir()
+    const indexPath = join(dir, 'index.json')
+    let failIndexReadOnce = false
+    let writeAtomicCalls = 0
+
+    const store = new SyncBackupStore<{ count: number }>(dir, 10, {
+      readFile: async (path, encoding) => {
+        if (path === indexPath && failIndexReadOnce) {
+          failIndexReadOnce = false
+          const err = new Error(
+            `EACCES: permission denied, open '${path}'`,
+          ) as NodeJS.ErrnoException
+          err.code = 'EACCES'
+          throw err
+        }
+        return readFile(path, encoding)
+      },
+      writeFileAtomic: async (path, data, mode) => {
+        writeAtomicCalls += 1
+        return writeFileAtomic(path, data, mode)
+      },
+    })
+
+    const s1 = await store.createBackup({
+      reason: 'pre-sync-1',
+      domains: ['settings'],
+      itemCount: 1,
+      state: { count: 1 },
+      now: 3001,
+    })
+    const s2 = await store.createBackup({
+      reason: 'pre-sync-2',
+      domains: ['settings'],
+      itemCount: 2,
+      state: { count: 2 },
+      now: 3002,
+    })
+    const originalIndexRaw = await readFile(indexPath, 'utf8')
+    const filesBefore = (await readdir(dir)).sort()
+    writeAtomicCalls = 0
+
+    // Transient non-ENOENT read error on createBackup must reject without writing a snapshot or replacing index.json.
+    failIndexReadOnce = true
+    await expectBackupIndexError(
+      store.createBackup({
+        reason: 'pre-sync-3',
+        domains: ['settings'],
+        itemCount: 3,
+        state: { count: 3 },
+        now: 3003,
+      }),
+      'sync_backup_index_unreadable',
+    )
+    expect(writeAtomicCalls).toBe(0)
+    expect(await readFile(indexPath, 'utf8')).toBe(originalIndexRaw)
+    expect((await readdir(dir)).sort()).toEqual(filesBefore)
+
+    // Transient non-ENOENT read error on listBackups also surfaces an error instead of returning [].
+    failIndexReadOnce = true
+    await expectBackupIndexError(store.listBackups(), 'sync_backup_index_unreadable')
+
+    // Once the transient I/O error clears, earlier snapshots are intact and new backups append cleanly.
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s2.id, s1.id])
+    const s3 = await store.createBackup({
+      reason: 'pre-sync-3',
+      domains: ['settings'],
+      itemCount: 3,
+      state: { count: 3 },
+      now: 3003,
+    })
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s3.id, s2.id, s1.id])
+  })
+
+  it('rejects real filesystem non-ENOENT errors (EISDIR) and preserves earlier snapshots', async () => {
+    const dir = await makeTempDir()
+    const store = new SyncBackupStore<{ count: number }>(dir, 10)
+
+    const s1 = await store.createBackup({
+      reason: 'pre-sync-1',
+      domains: ['settings'],
+      itemCount: 1,
+      state: { count: 1 },
+      now: 4001,
+    })
+    const indexPath = join(dir, 'index.json')
+    await rm(indexPath)
+    await mkdir(indexPath)
+
+    await expectBackupIndexError(store.listBackups(), 'sync_backup_index_unreadable')
+    await expectBackupIndexError(
+      store.createBackup({
+        reason: 'pre-sync-2',
+        domains: ['settings'],
+        itemCount: 2,
+        state: { count: 2 },
+        now: 4002,
+      }),
+      'sync_backup_index_unreadable',
+    )
+
+    // Snapshot s1 stayed intact and no orphaned s2 file was created.
+    expect((await store.readBackup(s1.id))?.state).toEqual({ count: 1 })
+    expect((await readdir(dir)).sort()).toEqual(['index.json', `${s1.id}.json`].sort())
+  })
+
+  it('aborts recovery when an existing snapshot hits a non-ENOENT I/O error while rebuilding a corrupted index', async () => {
+    const dir = await makeTempDir()
+    let failSnapshotPath: string | null = null
+
+    const store = new SyncBackupStore<{ count: number }>(dir, 10, {
+      readFile: async (path, encoding) => {
+        if (failSnapshotPath && path === failSnapshotPath) {
+          const err = new Error(`EIO: i/o error, read '${path}'`) as NodeJS.ErrnoException
+          err.code = 'EIO'
+          throw err
+        }
+        return readFile(path, encoding)
+      },
+    })
+
+    const s1 = await store.createBackup({
+      reason: 'pre-sync-1',
+      domains: ['settings'],
+      itemCount: 1,
+      state: { count: 1 },
+      now: 5001,
+    })
+    const s2 = await store.createBackup({
+      reason: 'pre-sync-2',
+      domains: ['settings'],
+      itemCount: 2,
+      state: { count: 2 },
+      now: 5002,
+    })
+
+    const indexPath = join(dir, 'index.json')
+    await writeFileAtomic(indexPath, '{')
+    failSnapshotPath = join(dir, `${s1.id}.json`)
+
+    // Must not silently skip unreadable s1.json and overwrite index.json with only [s3, s2].
+    await expectBackupIndexError(
+      store.createBackup({
+        reason: 'pre-sync-3',
+        domains: ['settings'],
+        itemCount: 3,
+        state: { count: 3 },
+        now: 5003,
+      }),
+      'sync_backup_index_unreadable',
+    )
+    expect(await readFile(indexPath, 'utf8')).toBe('{')
+
+    // Once s1.json is readable again, recovery preserves both s1 and s2.
+    failSnapshotPath = null
+    const s3 = await store.createBackup({
+      reason: 'pre-sync-3',
+      domains: ['settings'],
+      itemCount: 3,
+      state: { count: 3 },
+      now: 5003,
+    })
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s3.id, s2.id, s1.id])
+  })
+
+  it('preserves future-version index.json and surfaces an unsupported-version error', async () => {
+    const dir = await makeTempDir()
+    const store = new SyncBackupStore<{ count: number }>(dir, 10)
+    const indexPath = join(dir, 'index.json')
+    const futurePayload = JSON.stringify({ version: 2, snapshots: [] })
+    await writeFileAtomic(indexPath, futurePayload)
+
+    await expectBackupIndexError(store.listBackups(), 'sync_backup_index_unsupported_version')
+    await expectBackupIndexError(
+      store.createBackup({
+        reason: 'pre-sync',
+        domains: ['settings'],
+        itemCount: 1,
+        state: { count: 1 },
+        now: 6001,
+      }),
+      'sync_backup_index_unsupported_version',
+    )
+    expect(await readFile(indexPath, 'utf8')).toBe(futurePayload)
+  })
+
+  it('rejects index as a snapshot id, rolls back orphan snapshots on index write failure, and serializes concurrent writes', async () => {
+    const dir = await makeTempDir()
+    const indexPath = join(dir, 'index.json')
+    let failNextIndexWrite = false
+
+    const store = new SyncBackupStore<{ count: number }>(dir, 10, {
+      writeFileAtomic: async (path, data, mode) => {
+        if (path === indexPath && failNextIndexWrite) {
+          failNextIndexWrite = false
+          const err = new Error('ENOSPC: no space left on device') as NodeJS.ErrnoException
+          err.code = 'ENOSPC'
+          throw err
+        }
+        return writeFileAtomic(path, data, mode)
+      },
+    })
+
+    await expect(store.readBackup('index')).rejects.toThrow('Invalid backup snapshot id')
+    await expect(store.readBackup('INDEX')).rejects.toThrow('Invalid backup snapshot id')
+
+    const s1 = await store.createBackup({
+      reason: 'base',
+      domains: ['settings'],
+      itemCount: 1,
+      state: { count: 1 },
+      now: 7001,
+    })
+
+    // Failed index write cleans up the just-written snapshot file and preserves s1.
+    failNextIndexWrite = true
+    await expect(
+      store.createBackup({
+        reason: 'enospc',
+        domains: ['settings'],
+        itemCount: 2,
+        state: { count: 2 },
+        now: 7002,
+      }),
+    ).rejects.toThrow('ENOSPC')
+    expect((await readdir(dir)).sort()).toEqual(['index.json', `${s1.id}.json`])
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s1.id])
+
+    // Concurrent createBackup calls serialize so neither clobbers the other in index.json.
+    const [s2, s3] = await Promise.all([
+      store.createBackup({
+        reason: 'concurrent-a',
+        domains: ['settings'],
+        itemCount: 2,
+        state: { count: 2 },
+        now: 7003,
+      }),
+      store.createBackup({
+        reason: 'concurrent-b',
+        domains: ['settings'],
+        itemCount: 3,
+        state: { count: 3 },
+        now: 7004,
+      }),
+    ])
+    expect((await store.listBackups()).map((s) => s.id)).toEqual([s3.id, s2.id, s1.id])
   })
 })

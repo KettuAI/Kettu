@@ -4,9 +4,11 @@
 // - 应用远端变更前自动原子落盘最近 N 份本地增量快照，支持一键回滚还原。
 
 import { createHash, randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  isConfigSyncDomain,
   SYNC_MAX_BACKUPS,
   SYNC_TOMBSTONE_TTL_MS,
   type ConfigSyncDomain,
@@ -14,10 +16,12 @@ import {
   type SyncConflictCopy,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { writeFileAtomic } from '../json-file'
+import { describeError } from '../log'
 
 const BACKUP_FILE_MODE = 0o600
 const BACKUP_INDEX_VERSION = 1
+const SNAPSHOT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 /** 对任意 JSON 可序列化值生成确定性的规范化字符串（键按字典序稳定排序），用于校验和比对。 */
 export function canonicalJson(value: unknown): string {
@@ -411,40 +415,267 @@ export interface StoredBackupPayload<TState = unknown> {
   state: TState
 }
 
+export type SyncBackupIndexErrorCode =
+  'sync_backup_index_unreadable' | 'sync_backup_index_unsupported_version'
+
+/** Error thrown when the sync backup index cannot be read safely without risking data loss. */
+export class SyncBackupIndexError extends Error {
+  readonly code: SyncBackupIndexErrorCode
+
+  constructor(code: SyncBackupIndexErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'SyncBackupIndexError'
+    this.code = code
+  }
+}
+
+export interface SyncBackupStoreIo {
+  readFile: (path: string, encoding: 'utf8') => Promise<string>
+  readdir: (path: string) => Promise<Dirent[]>
+  writeFileAtomic: (path: string, data: string, mode?: number) => Promise<void>
+  rm: (path: string, options?: { force?: boolean }) => Promise<void>
+}
+
+const DEFAULT_BACKUP_STORE_IO: SyncBackupStoreIo = {
+  readFile: (path, encoding) => readFile(path, encoding),
+  readdir: (path) => readdir(path, { withFileTypes: true }),
+  writeFileAtomic,
+  rm: (path, options) => rm(path, options),
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function errnoCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? code : undefined
+  }
+  return undefined
+}
+
+function isValidSnapshotId(snapshotId: string): boolean {
+  // Reject 'index' (case-insensitive) so snapshot files can never alias index.json.
+  return SNAPSHOT_ID_RE.test(snapshotId) && snapshotId.toLowerCase() !== 'index'
+}
+
+function parseOptionalDomains(value: unknown): SyncOptionalDomains | null {
+  if (!isRecord(value)) return null
+  const { botPersonas, routines, sshBookmarks, modelProviders } = value
+  if (
+    typeof botPersonas !== 'boolean' ||
+    typeof routines !== 'boolean' ||
+    typeof sshBookmarks !== 'boolean' ||
+    typeof modelProviders !== 'boolean'
+  ) {
+    return null
+  }
+  return { botPersonas, routines, sshBookmarks, modelProviders }
+}
+
+function parseBackupSnapshot(value: unknown): SyncBackupSnapshot | null {
+  if (!isRecord(value)) return null
+  const { id, createdAt, reason, domains, optionalDomains, itemCount, sizeBytes } = value
+  if (typeof id !== 'string' || !isValidSnapshotId(id)) return null
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return null
+  if (typeof reason !== 'string') return null
+  if (!Array.isArray(domains) || !domains.every((d) => isConfigSyncDomain(d))) return null
+  if (typeof itemCount !== 'number' || !Number.isFinite(itemCount) || itemCount < 0) return null
+  if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) return null
+
+  let parsedOptional: SyncOptionalDomains | undefined
+  if (optionalDomains !== undefined) {
+    const normalized = parseOptionalDomains(optionalDomains)
+    if (!normalized) return null
+    parsedOptional = normalized
+  }
+
+  return {
+    id,
+    createdAt,
+    reason,
+    domains: [...new Set(domains)],
+    ...(parsedOptional ? { optionalDomains: parsedOptional } : {}),
+    itemCount,
+    sizeBytes,
+  }
+}
+
+function parseStoredBackupPayload<TState>(
+  value: unknown,
+  expectedId: string,
+): StoredBackupPayload<TState> | null {
+  if (!isRecord(value)) return null
+  if (!Object.prototype.hasOwnProperty.call(value, 'state')) return null
+  const snapshot = parseBackupSnapshot(value.snapshot)
+  if (!snapshot || snapshot.id !== expectedId) return null
+  return {
+    snapshot,
+    state: value.state as TState,
+  }
+}
+
+type ParsedIndexResult =
+  | { kind: 'ok'; snapshots: SyncBackupSnapshot[] }
+  | { kind: 'unsupported_version'; version: number }
+  | { kind: 'corrupt' }
+
+function parseIndexFile(value: unknown): ParsedIndexResult {
+  if (!isRecord(value)) return { kind: 'corrupt' }
+  if (
+    typeof value.version === 'number' &&
+    Number.isFinite(value.version) &&
+    value.version > BACKUP_INDEX_VERSION
+  ) {
+    return { kind: 'unsupported_version', version: value.version }
+  }
+  if (value.version !== BACKUP_INDEX_VERSION || !Array.isArray(value.snapshots)) {
+    return { kind: 'corrupt' }
+  }
+  const snapshots: SyncBackupSnapshot[] = []
+  const seen = new Set<string>()
+  for (const entry of value.snapshots) {
+    const parsed = parseBackupSnapshot(entry)
+    if (!parsed) return { kind: 'corrupt' }
+    if (!seen.has(parsed.id)) {
+      seen.add(parsed.id)
+      snapshots.push(parsed)
+    }
+  }
+  return { kind: 'ok', snapshots }
+}
+
 /**
  * 本地落盘前增量快照与一键回滚存储：
  * 每次把远端同步变更写入本机前先原子保存一份快照，按时间保留最近 `maxBackups` 份（默认 10 份）。
  */
 export class SyncBackupStore<TState = Record<string, unknown>> {
   private readonly indexPath: string
+  private readonly io: SyncBackupStoreIo
+  private writeQueue: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly backupDir: string,
     private readonly maxBackups = SYNC_MAX_BACKUPS,
+    io?: Partial<SyncBackupStoreIo>,
   ) {
     this.indexPath = join(backupDir, 'index.json')
+    this.io = io ? { ...DEFAULT_BACKUP_STORE_IO, ...io } : DEFAULT_BACKUP_STORE_IO
+  }
+
+  private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(task, task)
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   private snapshotPath(snapshotId: string): string {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(snapshotId)) {
+    if (!isValidSnapshotId(snapshotId)) {
       throw new Error(`Invalid backup snapshot id: ${snapshotId}`)
     }
     return join(this.backupDir, `${snapshotId}.json`)
   }
 
-  private async readIndex(): Promise<SyncBackupSnapshot[]> {
-    const read = await readJsonFile(this.indexPath)
-    if (read.kind !== 'ok') return []
-    const raw = read.value as Partial<BackupIndexFile> | null
-    if (!raw || raw.version !== BACKUP_INDEX_VERSION || !Array.isArray(raw.snapshots)) {
-      return []
+  /**
+   * Rebuilds the snapshot list from validated snapshot files in `backupDir`.
+   * Ignores corrupt or unrelated JSON files without deleting them, and aborts on any
+   * non-ENOENT I/O error so unreadable snapshots are never dropped from retention accounting.
+   */
+  private async rebuildIndexFromDisk(): Promise<SyncBackupSnapshot[]> {
+    let entries: Dirent[]
+    try {
+      entries = await this.io.readdir(this.backupDir)
+    } catch (error) {
+      if (errnoCode(error) === 'ENOENT') return []
+      throw new SyncBackupIndexError(
+        'sync_backup_index_unreadable',
+        `Could not scan sync backup directory ${this.backupDir}: ${describeError(error)}`,
+        { cause: error },
+      )
     }
-    return raw.snapshots
+
+    const recovered: SyncBackupSnapshot[] = []
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const name = entry.name
+      if (!name.endsWith('.json')) continue
+      const id = name.slice(0, -'.json'.length)
+      if (!isValidSnapshotId(id)) continue
+
+      const filePath = join(this.backupDir, name)
+      let text: string
+      try {
+        text = await this.io.readFile(filePath, 'utf8')
+      } catch (error) {
+        if (errnoCode(error) === 'ENOENT') continue
+        throw new SyncBackupIndexError(
+          'sync_backup_index_unreadable',
+          `Could not read sync backup snapshot ${filePath} while recovering index: ${describeError(error)}`,
+          { cause: error },
+        )
+      }
+
+      let raw: unknown
+      try {
+        raw = JSON.parse(text) as unknown
+      } catch {
+        continue
+      }
+      const payload = parseStoredBackupPayload<TState>(raw, id)
+      if (!payload) continue
+      recovered.push(payload.snapshot)
+    }
+
+    recovered.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+    return recovered
+  }
+
+  private async readIndex(): Promise<SyncBackupSnapshot[]> {
+    let text: string
+    try {
+      text = await this.io.readFile(this.indexPath, 'utf8')
+    } catch (error) {
+      if (errnoCode(error) === 'ENOENT') {
+        // First use (empty/absent directory) returns []; if index.json was removed while
+        // valid snapshots remain on disk, recover them instead of dropping history.
+        return this.rebuildIndexFromDisk()
+      }
+      throw new SyncBackupIndexError(
+        'sync_backup_index_unreadable',
+        `Could not read sync backup index ${this.indexPath}: ${describeError(error)}`,
+        { cause: error },
+      )
+    }
+
+    let raw: unknown
+    try {
+      raw = JSON.parse(text) as unknown
+    } catch {
+      return this.rebuildIndexFromDisk()
+    }
+
+    const parsed = parseIndexFile(raw)
+    if (parsed.kind === 'ok') return parsed.snapshots
+    if (parsed.kind === 'unsupported_version') {
+      throw new SyncBackupIndexError(
+        'sync_backup_index_unsupported_version',
+        `Sync backup index ${this.indexPath} uses unsupported version ${parsed.version}`,
+      )
+    }
+    return this.rebuildIndexFromDisk()
   }
 
   private async writeIndex(snapshots: SyncBackupSnapshot[]): Promise<void> {
     const data: BackupIndexFile = { version: BACKUP_INDEX_VERSION, snapshots }
-    await writeFileAtomic(this.indexPath, `${JSON.stringify(data, null, 2)}\n`, BACKUP_FILE_MODE)
+    await this.io.writeFileAtomic(
+      this.indexPath,
+      `${JSON.stringify(data, null, 2)}\n`,
+      BACKUP_FILE_MODE,
+    )
   }
 
   /** 创建一份新的本地增量快照，超出保留上限时自动清理最旧快照文件。 */
@@ -456,41 +687,61 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
     state: TState
     now?: number
   }): Promise<SyncBackupSnapshot> {
-    const createdAt = params.now ?? Date.now()
-    const id = `snap_${createdAt}_${randomUUID().slice(0, 8)}`
-    const bodyWithoutSize: StoredBackupPayload<TState> = {
-      snapshot: {
-        id,
-        createdAt,
-        reason: params.reason,
-        domains: [...new Set(params.domains)],
-        ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
-        itemCount: params.itemCount,
-        sizeBytes: 0,
-      },
-      state: structuredClone(params.state),
-    }
-    const serialized = `${JSON.stringify(bodyWithoutSize, null, 2)}\n`
-    const sizeBytes = Buffer.byteLength(serialized, 'utf8')
-    const snapshot: SyncBackupSnapshot = { ...bodyWithoutSize.snapshot, sizeBytes }
-    const finalPayload: StoredBackupPayload<TState> = { snapshot, state: bodyWithoutSize.state }
+    return this.enqueueWrite(async () => {
+      // Read or recover existing snapshots first so a non-ENOENT index read failure or
+      // unsupported future version rejects before writing an orphan snapshot or clobbering index.json.
+      const existing = await this.readIndex()
 
-    await writeFileAtomic(
-      this.snapshotPath(id),
-      `${JSON.stringify(finalPayload, null, 2)}\n`,
-      BACKUP_FILE_MODE,
-    )
+      const createdAt = params.now ?? Date.now()
+      const id = `snap_${createdAt}_${randomUUID().slice(0, 8)}`
+      const snapshotFile = this.snapshotPath(id)
+      const bodyWithoutSize: StoredBackupPayload<TState> = {
+        snapshot: {
+          id,
+          createdAt,
+          reason: params.reason,
+          domains: [...new Set(params.domains)],
+          ...(params.optionalDomains ? { optionalDomains: { ...params.optionalDomains } } : {}),
+          itemCount: params.itemCount,
+          sizeBytes: 0,
+        },
+        state: structuredClone(params.state),
+      }
+      const serialized = `${JSON.stringify(bodyWithoutSize, null, 2)}\n`
+      const sizeBytes = Buffer.byteLength(serialized, 'utf8')
+      const snapshot: SyncBackupSnapshot = { ...bodyWithoutSize.snapshot, sizeBytes }
+      const finalPayload: StoredBackupPayload<TState> = { snapshot, state: bodyWithoutSize.state }
 
-    const existing = await this.readIndex()
-    const updated = [snapshot, ...existing.filter((item) => item.id !== id)]
-    const kept = updated.slice(0, Math.max(1, this.maxBackups))
-    const evicted = updated.slice(kept.length)
+      await this.io.writeFileAtomic(
+        snapshotFile,
+        `${JSON.stringify(finalPayload, null, 2)}\n`,
+        BACKUP_FILE_MODE,
+      )
 
-    await this.writeIndex(kept)
-    for (const old of evicted) {
-      await rm(this.snapshotPath(old.id), { force: true }).catch(() => undefined)
-    }
-    return snapshot
+      const existedBefore = existing.some((item) => item.id === id)
+      const updated = [snapshot, ...existing.filter((item) => item.id !== id)]
+      const limit = Number.isFinite(this.maxBackups)
+        ? Math.max(1, Math.floor(this.maxBackups))
+        : this.maxBackups === Infinity
+          ? updated.length
+          : SYNC_MAX_BACKUPS
+      const kept = updated.slice(0, limit)
+      const evicted = updated.slice(kept.length)
+
+      try {
+        await this.writeIndex(kept)
+      } catch (error) {
+        if (!existedBefore) {
+          await this.io.rm(snapshotFile, { force: true }).catch(() => undefined)
+        }
+        throw error
+      }
+
+      for (const old of evicted) {
+        await this.io.rm(this.snapshotPath(old.id), { force: true }).catch(() => undefined)
+      }
+      return snapshot
+    })
   }
 
   /** 按时间倒序列出所有可用的本地回滚快照。 */
@@ -500,11 +751,25 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
 
   /** 读取指定快照中保存的完整本地状态。 */
   async readBackup(snapshotId: string): Promise<StoredBackupPayload<TState> | null> {
-    const read = await readJsonFile(this.snapshotPath(snapshotId))
-    if (read.kind !== 'ok') return null
-    const parsed = read.value as StoredBackupPayload<TState> | null
-    if (!parsed || !parsed.snapshot || parsed.snapshot.id !== snapshotId) return null
-    return parsed
+    const filePath = this.snapshotPath(snapshotId)
+    let text: string
+    try {
+      text = await this.io.readFile(filePath, 'utf8')
+    } catch (error) {
+      if (errnoCode(error) === 'ENOENT') return null
+      throw new SyncBackupIndexError(
+        'sync_backup_index_unreadable',
+        `Could not read sync backup snapshot ${filePath}: ${describeError(error)}`,
+        { cause: error },
+      )
+    }
+    let raw: unknown
+    try {
+      raw = JSON.parse(text) as unknown
+    } catch {
+      return null
+    }
+    return parseStoredBackupPayload<TState>(raw, snapshotId)
   }
 
   /**

@@ -1442,7 +1442,14 @@ export class ConfigSyncManager {
   /** 查询同步引擎当前状态摘要。 */
   async getStatus(): Promise<SyncStatusSummary> {
     await this.ensureLoaded()
-    const backups = await this.backupStore.listBackups()
+    let backupCount = 0
+    let backupError: string | null = null
+    try {
+      const backups = await this.backupStore.listBackups()
+      backupCount = backups.length
+    } catch (error) {
+      backupError = error instanceof Error ? error.message : String(error)
+    }
     return {
       state: this.runState,
       backendId: this.options.backend.id,
@@ -1454,10 +1461,10 @@ export class ConfigSyncManager {
       quotaBytes: this.state.quotaBytes,
       pendingApprovals: this.gate.listPending().length,
       unresolvedConflicts: this.state.conflicts.filter((c) => !c.resolved).length,
-      backupCount: backups.length,
+      backupCount,
       enabledDomains: [...this.enabledDomains],
       optionalDomains: { ...this.optionalDomains },
-      error: this.lastError,
+      error: this.lastError ?? backupError,
     }
   }
 
