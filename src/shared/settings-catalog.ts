@@ -904,6 +904,18 @@ const ENTRIES = {
     access: 'change',
     ...flag('cloud', 'enabled', (file) => file.cloud.enabled),
   },
+  'general.marketplace-catalog': {
+    section: 'account',
+    row: 'marketplace-catalog',
+    group: 'general.groups.cloud',
+    name: 'general.marketplaceCatalog.name',
+    description: 'general.marketplaceCatalog.description',
+    keywords: 'general.marketplaceCatalog.keywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => ctx.desktop && !ctx.cloud,
+    ...flag('cloud', 'marketplaceCatalog', (file) => file.cloud.marketplaceCatalog),
+  },
   'general.other-connections': {
     section: 'account',
     row: 'other-connections',

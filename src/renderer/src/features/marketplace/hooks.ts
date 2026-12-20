@@ -26,7 +26,7 @@ import { useNativePlugins } from './native-plugin-hooks'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import {
   catalogEntry,
@@ -108,11 +108,11 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const { entries: workflows } = useHostWorkflows(scope.hostId)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const locale = currentLocale()
 
   const includeLocalNative = scope.hostId === null && !isWeb
-  const includeLocalThemes = scope.hostId === null && !cloudOff
+  const includeLocalThemes = scope.hostId === null && !catalogOff
 
   return useMemo(() => {
     const installedThemes = includeLocalThemes

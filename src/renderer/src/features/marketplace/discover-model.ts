@@ -516,16 +516,18 @@ function interleaveBuckets(buckets: readonly DiscoverEntry[][]): DiscoverEntry[]
 export function buildDiscoverAllSections(
   src: DiscoverSources,
   locale: string = currentLocale(),
+  options?: { omitFeatured?: boolean },
 ): DiscoverSectionModel[] {
+  const omitFeatured = options?.omitFeatured === true
   const installedWorkflows = installedWorkflowByListing(src.workflows)
   const allCommunityPage = src.communityPages[communityScopeKey({})]
   const allCommunityItems = (allCommunityPage?.items ?? [])
     .filter((item) => item.kind !== 'plugin' && item.kind !== 'avatar-pack')
     .map((item) => withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)))
   const communityPending =
-    !allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading)
+    !omitFeatured && (!allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading))
 
-  const featured = buildFeatured(src, locale, installedWorkflows)
+  const featured = omitFeatured ? [] : buildFeatured(src, locale, installedWorkflows)
   const featuredKeys = new Set(featured.map((entry) => entry.key))
 
   interface GroupBuckets {
@@ -592,7 +594,10 @@ export function buildDiscoverAllSections(
 
   const sections: DiscoverSectionModel[] = []
 
-  if (featured.length > 0 || src.catalogPending || src.skillsPending || communityPending) {
+  if (
+    !omitFeatured &&
+    (featured.length > 0 || src.catalogPending || src.skillsPending || communityPending)
+  ) {
     sections.push({
       id: 'featured',
       titleKey: 'redesign.sections.featured',

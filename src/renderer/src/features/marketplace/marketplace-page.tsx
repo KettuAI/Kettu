@@ -21,7 +21,7 @@ import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { isWeb } from '@renderer/lib/platform'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
-import { signIn, useAccountStore } from '@renderer/stores/account'
+import { useAccountStore } from '@renderer/stores/account'
 import {
   HostScopeContext,
   loadHostThemes,
@@ -325,13 +325,20 @@ function MarketplaceShell({
     [item, tab, useMarketplaceStore],
   )
 
-  const handleSignIn = useCallback(() => {
-    if (scope.hostId === null && !cloudOff) {
-      void signIn()
+  const handlePublishFromRail = useCallback(() => {
+    if (cloudOff) return
+    if (signedIn) {
+      openPublishSheet()
     } else {
       handleSelectTab('published')
     }
-  }, [scope.hostId, cloudOff, handleSelectTab])
+  }, [cloudOff, signedIn, handleSelectTab])
+
+  useEffect(() => {
+    if (cloudOff && tab === 'published' && item === null) {
+      setMarketplaceTab('all')
+    }
+  }, [cloudOff, tab, item])
 
   const prefetchInstalled = useCallback(() => {
     void loadInstalledView()
@@ -459,15 +466,14 @@ function MarketplaceShell({
     searchQuery: query,
     onSearchChange: handleSearchChange,
     onSelectTab: handleSelectTab,
-    onPublish: () => openPublishSheet(),
-    onSignIn: handleSignIn,
-    signedIn,
+    onPublish: handlePublishFromRail,
+    showPublishing: !cloudOff,
     disabled: singleHostAway,
     importCount: addController.importCount,
     installedNeeds,
     installedCount,
     updatesReady,
-    listingsNeeds,
+    listingsNeeds: signedIn ? listingsNeeds : 0,
     onAddGithub: addController.openAddGithub,
     onAddLocal: addController.openAddLocal,
     onAddMcp: () => addController.openAddMcp(''),
@@ -536,7 +542,7 @@ function MarketplaceShell({
                   back={() => handleSelectTab('all')}
                 />
               </Suspense>
-            ) : tab === 'published' ? (
+            ) : tab === 'published' && !cloudOff ? (
               <Suspense fallback={null}>
                 <YourListingsPage key={scope.hostId ?? 'local'} />
               </Suspense>

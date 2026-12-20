@@ -712,7 +712,7 @@ export class WorkflowTools {
     const listed = { library, marketplace, marketplace_status: status }
     const why =
       status === 'signed_out'
-        ? 'Sign in to the Kettu Marketplace on this host to list its workflows.'
+        ? 'Kettu’s Marketplace catalog is turned off on this host.'
         : status === 'unavailable'
           ? 'The Kettu Marketplace workflow catalog is unavailable.'
           : ''

@@ -56,7 +56,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -380,7 +380,7 @@ function HostInstalledView({
   const { entries: allWorkflows, loaded: workflowsLoaded } = useWorkflows()
   const localThemesState = useThemesStore((s) => s.state)
   const hostThemes = useInstalledThemesForHost(scope.hostId)
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const installedThemes = scope.hostId === null ? localThemesState.installed : hostThemes
   const failedTheme = scope.hostId === null ? localThemesState.failed : null
 
@@ -425,7 +425,7 @@ function HostInstalledView({
         workflows: allWorkflows,
         workflowUpdateRisks,
         themes: installedThemes,
-        cloudOff,
+        cloudOff: catalogOff,
         themeReason,
       }),
     [
@@ -437,7 +437,7 @@ function HostInstalledView({
       allWorkflows,
       workflowUpdateRisks,
       installedThemes,
-      cloudOff,
+      catalogOff,
       communityInstalled,
       scope,
       locale,
@@ -1815,6 +1815,7 @@ function RemoteInstalledThemesSection({
   const themeReason = useReason()
   const standings = communityInstalled?.standings
 
+  const catalogOff = useMarketplaceCatalogOffHere()
   const filtered = useMemo(() => {
     const q = query.trim()
     return themes.filter((item) => {
@@ -1854,9 +1855,10 @@ function RemoteInstalledThemesSection({
       <div className="mk4-themes mk4-themes--installed">
         {filtered.map((item) => {
           const listingId = item.marketplace?.listingId
-          const updateVer = listingId
-            ? updateFor(standings?.[listingId], item.marketplace?.version ?? null)
-            : null
+          const updateVer =
+            !catalogOff && listingId
+              ? updateFor(standings?.[listingId], item.marketplace?.version ?? null)
+              : null
           const publisherVerified = item.marketplace?.official === true
           const publisherName = item.plugin
             ? item.plugin.title

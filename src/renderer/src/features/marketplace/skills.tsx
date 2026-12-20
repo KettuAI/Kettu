@@ -37,7 +37,10 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { bytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
@@ -860,11 +863,13 @@ export function KeptSkillControls({
   const scope = useHostScope()
   const agentName = useAgentName()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
-  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const canPublish =
+    !isWeb && !cloudOff && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
   const stateLabel = !skill.on
     ? t('itemPage.state.off')
     : skill.agents === 'all'
@@ -880,7 +885,7 @@ export function KeptSkillControls({
         scope,
         skill,
         name: displayTitle(skill.name),
-        cloudOff,
+        cloudOff: catalogOff,
       })
     } finally {
       setCheckingUpdates(false)

@@ -234,13 +234,18 @@
       "keywords": "kettu cloud account sign in relay anywhere push notifications web app sharing publish reports local self-hosted offline",
       "signedIn": "Signed in as {{email}}.",
       "signedOut": "Not signed in.",
-      "off": "Off. Nothing goes to Kettu’s servers: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
+      "off": "Off. Nothing goes to Kettu’s servers but what you allow below: devices reach this computer over your own network, and artifacts publish to your own Cloudflare.",
       "offTitle": "Turn off Kettu cloud?",
       "offBody": "Everything on this computer keeps working.",
       "offSignOut": "You’ll be signed out of {{email}} on this computer.",
       "offDevices": "Your devices reach this computer only over your own network: Wi-Fi, Tailscale or SSH.",
       "offSharing": "New artifacts stop publishing to Kettu. Pages you already published stay online until you unpublish them at kettu.sh.",
       "offConfirm": "Turn off"
+    },
+    "marketplaceCatalog": {
+      "name": "Marketplace catalog",
+      "description": "Browse and install what’s published on Kettu, with no account. Requests carry no account and no id for this computer. Turn it off and the Marketplace lists only GitHub and the MCP Registry.",
+      "keywords": "marketplace catalog local mode anonymous public read-only browse install workflows themes avatar packs"
     },
     "others": {
       "name": "Other connections",

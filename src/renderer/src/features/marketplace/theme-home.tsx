@@ -90,7 +90,10 @@ import {
 } from '@renderer/features/settings/theme-colors'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
@@ -231,6 +234,7 @@ function ThemeHomeInner({
   const locale = i18n.language
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const reason = useReason()
   const [resolvingPublish, setResolvingPublish] = useState(false)
   const appearance = useSettingsStore((s) => s.settings.appearance)
@@ -777,7 +781,7 @@ function ThemeHomeInner({
   // Marketplace update check
   const standings = communityInstalled?.standings
   const updateVer =
-    baseInstalled?.marketplace && !cloudOff
+    baseInstalled?.marketplace && !catalogOff
       ? updateFor(
           standings?.[baseInstalled.marketplace.listingId],
           baseInstalled.marketplace.version,
@@ -892,7 +896,7 @@ function ThemeHomeInner({
           listingId: baseInstalled.marketplace.listingId,
           installedVersion: baseInstalled.marketplace.version,
           name: themeName,
-          cloudOff,
+          cloudOff: catalogOff,
         })
       } finally {
         setCheckingUpdates(false)
@@ -904,7 +908,7 @@ function ThemeHomeInner({
         .getState()
         .plugins?.find((item) => item.id === baseInstalled.plugin!.id)
       if (owner && owner.source.kind !== 'local') {
-        if (owner.source.kind === 'kettu' && cloudOff) {
+        if (owner.source.kind === 'kettu' && catalogOff) {
           toast(t('marketplace:updates.cloudOff'), undefined, { tone: 'warning' })
           return
         }
@@ -1058,17 +1062,19 @@ function ThemeHomeInner({
               {t('marketplace:themes.home.resetDefaults')}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={resolvingPublish}
-            icon={<Icon icon={Upload01Icon} size={14} />}
-            onClick={() => void handleHeaderPublish()}
-          >
-            {isLocalTheme && !isTweaked
-              ? t('marketplace:themes.home.publishToMarket')
-              : t('marketplace:themes.home.exportAndPublish')}
-          </Button>
+          {!cloudOff && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={resolvingPublish}
+              icon={<Icon icon={Upload01Icon} size={14} />}
+              onClick={() => void handleHeaderPublish()}
+            >
+              {isLocalTheme && !isTweaked
+                ? t('marketplace:themes.home.publishToMarket')
+                : t('marketplace:themes.home.exportAndPublish')}
+            </Button>
+          )}
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"

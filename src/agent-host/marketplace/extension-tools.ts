@@ -535,7 +535,7 @@ function communityTrust(
 function formatThemeInstallError(code: string): string {
   switch (code) {
     case 'cloud-off':
-      return 'Kettu cloud services are turned off, so Marketplace themes cannot be downloaded.'
+      return 'Kettu’s Marketplace catalog is turned off in Local mode, so Marketplace themes cannot be downloaded.'
     case 'signed-out':
       return 'Sign in to a Kettu account to install this Marketplace theme.'
     case 'not-found':

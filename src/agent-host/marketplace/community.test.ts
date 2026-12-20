@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   MarketAccount,
   MarketCall,
@@ -1136,6 +1136,57 @@ steps:
       }))
       expect(() => checkFileList(many, 'theme')).not.toThrow()
       expect(() => checkFileList(many, 'skill')).toThrow()
+    })
+
+    it('gates directory, publicWorkflows, installed, and listing on catalogEnabled and drops caches on clearCache', async () => {
+      let enabled = false
+      const sample = listing()
+      const call = vi.fn(async (req: MarketCall) => {
+        if (req.kind === 'directory') return { items: [sample], next: null }
+        if (req.kind === 'listing') return sample
+        if (req.kind === 'standings')
+          return { [sample.id]: { state: 'listed', current: '1.0.0', versions: ['1.0.0'] } }
+        throw new Error(`unexpected ${req.kind}`)
+      })
+      const service = new MarketCommunityService({
+        userDataPath: root,
+        log: () => {},
+        account: () => null,
+        catalogEnabled: () => enabled,
+        call: call as never,
+        kept: () => [sample.id],
+        installWorkflow: vi.fn(),
+      })
+
+      // Catalog off: returns empty / signed_out without issuing any network call.
+      expect(await service.directory({})).toEqual({
+        signedIn: false,
+        items: [],
+        next: null,
+        yours: [],
+        error: null,
+      })
+      expect(await service.publicWorkflows()).toEqual({ status: 'signed_out', items: [] })
+      expect(await service.installed()).toEqual({ plugins: [], standings: {} })
+      await expect(service.listing(sample.id)).rejects.toThrow()
+      expect(call).not.toHaveBeenCalled()
+
+      // Catalog turned on: queries succeed anonymously and cache results.
+      enabled = true
+      const loaded = await service.directory({})
+      expect(loaded.items).toHaveLength(1)
+      expect(await service.installed()).toMatchObject({
+        standings: { [sample.id]: { state: 'listed', current: '1.0.0' } },
+      })
+      expect(call).toHaveBeenCalled()
+
+      // Turning catalog back off + clearing cache drops previously cached results immediately.
+      enabled = false
+      service.clearCache()
+      call.mockClear()
+      expect((await service.directory({})).items).toEqual([])
+      expect(await service.installed()).toEqual({ plugins: [], standings: {} })
+      expect(call).not.toHaveBeenCalled()
     })
   })
 })

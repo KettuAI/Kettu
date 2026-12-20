@@ -24,7 +24,10 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -224,6 +227,7 @@ export function PluginControls({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const publishedStore = usePublishedStore()
   const published = publishedStore((s) => s.published)
   const [removing, setRemoving] = useState(false)
@@ -240,7 +244,7 @@ export function PluginControls({
       )),
   )
   const handleCheckUpdates = () => {
-    if (plugin.source.kind === 'kettu' && cloudOff) {
+    if (plugin.source.kind === 'kettu' && catalogOff) {
       toast(t('updates.cloudOff'), undefined, { tone: 'warning' })
       return
     }
@@ -252,7 +256,7 @@ export function PluginControls({
   return (
     <>
       <PluginStateMark plugin={plugin} />
-      {localPath && !isWeb && (
+      {localPath && !isWeb && !cloudOff && (
         <Button
           size="sm"
           variant={isPublished ? 'secondary' : 'primary'}

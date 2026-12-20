@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AccountNetworkError, type AccountFetch } from './account-api'
-import { guardKettuFetch, isKettuServiceUrl } from './kettu-hosts'
+import { guardKettuFetch, isKettuServiceUrl, isPublicMarketplaceRequest } from './kettu-hosts'
 
 describe("Kettu's service hosts", () => {
   it('names the domains and every subdomain of them', () => {
@@ -86,5 +86,131 @@ describe('the fetch guard', () => {
     cloud = false
     await expect(guarded('https://www.kettu.sh/api/v1/me', {})).rejects.toThrow()
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps accountFetch (without publicMarketplace) closed even for public Marketplace URLs in Local mode', async () => {
+    const fetch = answered()
+    const accountFetch = guardKettuFetch(fetch, () => false, ['https://www.kettu.sh'])
+    await expect(
+      accountFetch('https://www.kettu.sh/api/v1/marketplace/directory', { method: 'GET' }),
+    ).rejects.toBeInstanceOf(AccountNetworkError)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('allows only anonymous read-only public Marketplace calls in Local mode when publicMarketplace is on', async () => {
+    let catalogOn = false
+    const fetch = answered()
+    const guarded = guardKettuFetch(fetch, () => false, ['https://www.kettu.sh'], {
+      publicMarketplace: () => catalogOn,
+    })
+
+    const publicRequests: Array<[string, RequestInit]> = [
+      [
+        'https://www.kettu.sh/api/v1/marketplace/directory?kind=workflow&sort=popular',
+        { method: 'GET', headers: { accept: 'application/json' } },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23',
+        { method: 'GET', headers: { accept: 'application/json' } },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/standings',
+        {
+          method: 'POST',
+          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          body: '{"ids":["abcdefgh23"]}',
+        },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0',
+        { method: 'GET' },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/files/docs/a%20b.md',
+        { method: 'GET' },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/icon',
+        { method: 'GET', headers: { accept: 'image/png' } },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/preview',
+        { method: 'GET' },
+      ],
+      ['https://www.kettu.sh/api/v1/marketplace/icons/a.png', { method: 'GET' }],
+    ]
+
+    // With catalog off in Local mode, even public Marketplace calls are blocked.
+    for (const [url, init] of publicRequests) {
+      await expect(guarded(url, init), `off: ${url}`).rejects.toBeInstanceOf(AccountNetworkError)
+    }
+    expect(fetch).not.toHaveBeenCalled()
+
+    // With catalog on in Local mode, all 6 public read-only calls pass with credentials omitted.
+    catalogOn = true
+    for (const [url, init] of publicRequests) {
+      await guarded(url, init)
+    }
+    expect(fetch).toHaveBeenCalledTimes(publicRequests.length)
+    for (const [, init] of fetch.mock.calls) {
+      expect(init.credentials).toBe('omit')
+      expect(init.redirect).toBe('error')
+    }
+
+    // Everything else to Kettu's services stays blocked even while publicMarketplace is on.
+    fetch.mockClear()
+    const blockedRequests: Array<[string, RequestInit]> = [
+      ['https://www.kettu.sh/api/v1/marketplace/publisher', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/publisher', { method: 'PUT' }],
+      ['https://www.kettu.sh/api/v1/marketplace/mine', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/versions', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23', { method: 'PATCH' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23', { method: 'DELETE' }],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/withdraw',
+        { method: 'POST' },
+      ],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/installs', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/reports', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/directory', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/standings', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/me', { method: 'GET' }],
+      ['https://www.kettu.sh/api/oauth/token', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/shares', { method: 'POST' }],
+      ['https://relay.kettu.sh/api/v1/marketplace/directory', { method: 'GET' }],
+      ['https://push.kettu.sh/api/v1/marketplace/directory', { method: 'GET' }],
+      ['https://x.kettu.page/api/v1/marketplace/directory', { method: 'GET' }],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/files/..%2Fsecret',
+        { method: 'GET' },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/files/../../me',
+        { method: 'GET' },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/directory',
+        { method: 'GET', headers: { authorization: 'Bearer tok' } },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/directory',
+        { method: 'GET', headers: { cookie: 'sid=1' } },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/directory',
+        { method: 'GET', headers: { 'x-kettu-device-id': 'dev-1' } },
+      ],
+      [
+        'https://www.kettu.sh/api/v1/marketplace/directory',
+        { method: 'GET', credentials: 'include' },
+      ],
+    ]
+    for (const [url, init] of blockedRequests) {
+      expect(isPublicMarketplaceRequest(url, init, ['https://www.kettu.sh']), url).toBe(false)
+      await expect(guarded(url, init), `blocked: ${url}`).rejects.toBeInstanceOf(
+        AccountNetworkError,
+      )
+    }
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

@@ -676,7 +676,7 @@ export class HostAdmin {
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
-    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
+    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true, marketplaceCatalog: false }
     if (!this.deps.computerStatus) delete part.computerUse
     if (this.deps.remoteDesktopSupported === false) delete part.remoteDesktop
     return part

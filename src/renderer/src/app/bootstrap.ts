@@ -40,6 +40,9 @@ import {
 } from '@renderer/lib/page-visibility'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { toast } from '@renderer/components/ui/toast'
+import { identityOf } from '@renderer/features/account/model'
+import { i18n } from '@renderer/lib/i18n'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -894,8 +897,20 @@ export function bootstrap(): Promise<unknown> {
     clearArtifactViewerState(hidden)
   })
   let seenAccountId: string | null | undefined = undefined
+  let seenAccountState: string | null = null
   useAccountStore.subscribe((state) => {
     if (state.status === null) return
+    const prevState = seenAccountState
+    seenAccountState = state.status.state
+    if (prevState === 'signing-in' && state.status.state === 'signed-in') {
+      const hidden = useSettingsStore.getState().settings.privacy.hideAccount
+      const displayName = hidden ? '•'.repeat(8) : identityOf(state.status).name
+      if (displayName) {
+        toast(i18n.t('sidebar:account.signedInToast', { name: displayName }), undefined, {
+          tone: 'success',
+        })
+      }
+    }
     const next = state.status.state === 'signed-in' ? state.status.account.id : null
     if (seenAccountId === undefined) {
       seenAccountId = next

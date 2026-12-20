@@ -1,19 +1,19 @@
 // Marketplace › Your listings: who publishes, how the listings are doing, what needs the
 // publisher, and the listings themselves by who can see them. Publishing starts here too.
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowRight01Icon,
   ArrowUpRight01Icon,
-  GitBranchIcon,
+  CheckListIcon,
+  Folder01Icon,
+  Globe02Icon,
   InformationCircleIcon,
   LockIcon,
   Message01Icon,
-  Shield01Icon,
   Upload01Icon,
   Upload04Icon,
-  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -24,24 +24,36 @@ import {
   type MineVersion,
   type PublishDraft,
 } from '@shared/market-publish'
+import { displayTitle } from '@shared/marketplace'
+import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { identityOf, type Identity } from '@renderer/features/account/model'
 import { bytes, count } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAccountStore } from '@renderer/stores/account'
+import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
+import { formatShortCalendarDate } from './installed-skills-model'
+import { ThemeStackTile } from './installed-themes'
 import { MarketPageHead, MarketRailToggleButton } from './market-rail'
+import { itemKey } from './model'
 import { MarketAway } from './parts'
+import { useInstalledPlugins } from './plugin-hooks'
+import { isPluginItem, pluginTitle } from './plugin-model'
 import { ListingDialogs, type ListingDialog } from './publish-dialogs'
-import { openPublishReview, openPublishSheet } from './publish-flow'
+import { openPublishFolder, openPublishReview, openPublishSheet } from './publish-flow'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
 import { KETTU_ITEM, publishedItem } from './published-keys'
 import { askAgent, folderShown, harnessName, isHarness, listingSubject } from './published-model'
 import { PublishedSignedOut, PublishedSkeleton, ReadFailed } from './published'
+import { kettuPluginSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
+import { useWorkflows } from './workflow-actions'
+import { workflowName } from './workflow-model'
 import './publish-flow.css'
 
 function monthYear(at: string): string {
@@ -413,14 +425,17 @@ function Group({
 
 export function YourListingsPage() {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
+  const localAccountState = useAccountStore((s) => s.status?.state ?? null)
   const store = usePublishedStore()
   const account = store((s) => s.account)
   const published = store((s) => s.published)
   const error = store((s) => s.error)
 
+  const reloadAccountKey = hostId === null ? localAccountState : null
   useEffect(() => {
     void store.getState().loadAccount()
-  }, [store])
+  }, [store, reloadAccountKey])
   useEffect(() => {
     if (account) void store.getState().load()
   }, [store, account])
@@ -430,7 +445,10 @@ export function YourListingsPage() {
       <MarketAway>
         {account === null ? (
           <>
-            <MarketPageHead title={t('redesign.you.yourListings')} />
+            <MarketPageHead
+              title={t('redesign.you.yourListings')}
+              subtitle={t('yourListings.signedOutSubtitle')}
+            />
             <PublishedSignedOut />
           </>
         ) : !published ? (
@@ -446,11 +464,155 @@ export function YourListingsPage() {
   )
 }
 
+function parentFolderOf(filePath: string): string {
+  const sep = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+  return sep > 0 ? filePath.slice(0, sep) : filePath
+}
+
+interface LocalPublishCandidate {
+  key: string
+  tile: ReactNode
+  name: string
+  subtitle: string
+  onPublish: () => void
+}
+
+function useLocalPublishCandidates(): LocalPublishCandidate[] {
+  const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const keptSkills = scope.useSettingsStore((s) => s.settings.marketplace.skills)
+  const skillUsage = scope.useMarketplaceStore((s) => s.skillUsage)
+  const { entries: workflows } = useWorkflows()
+  const installedPlugins = useInstalledPlugins()
+  const themesState = useThemesStore((s) => s.state)
+  const [now] = useState(() => Date.now())
+  const locale = i18n.language
+
+  return useMemo(() => {
+    if (isWeb) return []
+    const items: LocalPublishCandidate[] = []
+
+    for (const skill of keptSkills) {
+      if (isPluginItem(skill.id) || skill.source !== 'local' || !skill.origin) continue
+      const lastUsedAt = skillUsage?.usage[skill.id]?.lastUsedAt ?? null
+      const usedPart =
+        lastUsedAt !== null
+          ? t('yourListings.usedAt', {
+              when: formatShortCalendarDate(
+                lastUsedAt,
+                now,
+                locale,
+                t('yourListings.todayLower'),
+                t('yourListings.yesterdayLower'),
+              ),
+            })
+          : null
+      items.push({
+        key: `skill:${skill.id}`,
+        tile: <ItemTile subject={skillSubject(skill.name)} />,
+        name: displayTitle(skill.name),
+        subtitle: [t('yourListings.kindSkill'), t('yourListings.youMadeIt'), usedPart]
+          .filter(Boolean)
+          .join(' · '),
+        onPublish: () => openPublishFolder({ path: skill.origin, draftId: null }),
+      })
+    }
+
+    if (scope.hostId === null) {
+      for (const theme of themesState.installed) {
+        if (theme.plugin || theme.marketplace || theme.github) continue
+        items.push({
+          key: `theme:${theme.id}`,
+          tile: <ThemeStackTile theme={theme.theme} />,
+          name: theme.theme.name,
+          subtitle: `${t('yourListings.kindTheme')} · ${t('yourListings.madeInThemeHome')}`,
+          onPublish: () => {
+            void scope
+              .request('market.localThemes', undefined)
+              .then(({ themes }) => {
+                const found = themes.find((entry) => entry.id === theme.id)
+                if (found?.path) {
+                  openPublishFolder({ path: found.path, draftId: null })
+                } else {
+                  openMarketplace({
+                    item: itemKey({ kind: 'theme', id: theme.id }),
+                    tab: 'published',
+                  })
+                }
+              })
+              .catch(() => {
+                openMarketplace({
+                  item: itemKey({ kind: 'theme', id: theme.id }),
+                  tab: 'published',
+                })
+              })
+          },
+        })
+      }
+    }
+
+    for (const entry of workflows) {
+      if (
+        entry.source === LEGACY_OFFICIAL ||
+        !entry.file ||
+        entry.origin?.kind === 'community' ||
+        entry.origin?.kind === 'plugin' ||
+        entry.origin?.kind === 'github'
+      ) {
+        continue
+      }
+      const name = workflowName(entry, locale)
+      const stepCount = entry.workflow?.steps.length ?? 0
+      items.push({
+        key: `workflow:${entry.id}`,
+        tile: <ItemTile subject={workflowSubject(entry)} />,
+        name,
+        subtitle: [
+          t('yourListings.kindWorkflow'),
+          stepCount > 0 ? t('installedView.workflowSteps', { count: stepCount }) : null,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        onPublish: () => openPublishFolder({ path: parentFolderOf(entry.file!), draftId: null }),
+      })
+    }
+
+    for (const plugin of installedPlugins ?? []) {
+      if (plugin.source.kind !== 'local') continue
+      const name = pluginTitle(plugin.contents, locale)
+      const localPath = plugin.source.path
+      items.push({
+        key: `plugin:${plugin.id}`,
+        tile: <ItemTile subject={kettuPluginSubject({ name })} />,
+        name,
+        subtitle: `${t('yourListings.kindPlugin')} · ${t('yourListings.youMadeIt')}`,
+        onPublish: () => openPublishFolder({ path: localPath, draftId: null }),
+      })
+    }
+
+    return items
+  }, [
+    keptSkills,
+    skillUsage,
+    workflows,
+    installedPlugins,
+    themesState.installed,
+    scope,
+    now,
+    locale,
+    t,
+  ])
+}
+
 function Listings({ published, error }: { published: MarketPublished; error: string | null }) {
   const { t } = useTranslation('marketplace')
+  const { hostId } = useHostScope()
   const store = usePublishedStore()
   const [editing, setEditing] = useState<ListingDialog | null>(null)
   const identity = useIdentity(published.account!)
+  const signedInAt = useAccountStore((s) => s.signedInAt)
+  const justSignedIn = hostId === null && signedInAt !== null
+  const localCandidates = useLocalPublishCandidates()
   const mine = published.mine
   const listings = mine?.listings ?? []
   const drafts = published.drafts
@@ -490,205 +652,276 @@ function Listings({ published, error }: { published: MarketPublished; error: str
         <ReadFailed error={(published.error ?? error)!} store={store} quiet />
       )}
 
-      <header className="pf-yl__head">
-        <div className="pf-yl__title">
-          <div className="mk4-head__title-row">
-            <MarketRailToggleButton />
-            <h1 className="ui-as-page-title">{t('redesign.you.yourListings')}</h1>
-          </div>
-          <p className="pf-yl__by">
-            {publisher ? (
-              <>
-                <span className="pf-yl__who">
-                  <span className="mx-av" data-size="sm" aria-hidden="true">
-                    {identity.avatar ? (
-                      <img src={identity.avatar} alt="" draggable={false} />
-                    ) : (
-                      identity.initial || publisher.handle.charAt(0).toUpperCase()
-                    )}
-                  </span>
-                  <b>@{publisher.handle}</b>
-                </span>
-                {publisher.since && (
-                  <>
-                    <span className="pf-yl__sep" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>{t('published.me.since', { date: monthYear(publisher.since) })}</span>
-                  </>
-                )}
-                <span className="pf-yl__sep" aria-hidden="true">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  className="pf-link pf-link--under"
-                  onClick={() => setEditing({ kind: 'profile', handle: publisher.handle })}
-                >
-                  {t('published.me.editProfile')}
-                </button>
-              </>
-            ) : (
-              <span>{t('publishFlow.listings.noHandle')}</span>
-            )}
-          </p>
-        </div>
-        {mine !== null && !empty && (
-          <div className="pf-yl__act">
-            <Button
-              size="md"
-              variant="secondary"
-              icon={<Icon icon={Message01Icon} size={15} />}
-              onClick={ask}
-            >
-              {t('publishFlow.listings.ask')}
-            </Button>
-            <Button
-              size="md"
-              variant="primary"
-              icon={<Icon icon={Upload01Icon} size={15} />}
-              onClick={() => openPublishSheet()}
-            >
-              {t('published.publish')}
-            </Button>
-          </div>
-        )}
-      </header>
-
-      {mine === null ? null : empty ? (
-        <div className="pf-empty">
-          <span className="mx-av" data-size="lg" data-tone="plain" aria-hidden="true">
-            <Icon icon={Upload04Icon} size={22} />
-          </span>
-          <h2>{t('published.empty.title')}</h2>
-          <p>{t('publishFlow.listings.empty.text')}</p>
-          <div className="pf-empty__acts">
-            <Button
-              size="md"
-              variant="primary"
-              icon={<Icon icon={Upload01Icon} size={15} />}
-              onClick={() => openPublishSheet()}
-            >
-              {t('published.publish')}
-            </Button>
-            <Button
-              size="md"
-              variant="secondary"
-              icon={<Icon icon={Message01Icon} size={15} />}
-              onClick={ask}
-            >
-              {t('publishFlow.listings.ask')}
-            </Button>
-          </div>
-          <div className="pf-empty__cards">
-            {[
-              {
-                icon: UserMultiple02Icon,
-                title: t('publishFlow.listings.empty.who'),
-                line: t('publishFlow.listings.empty.whoLine'),
-              },
-              {
-                icon: Shield01Icon,
-                title: t('publishFlow.listings.empty.checked'),
-                line: t('publishFlow.listings.empty.checkedLine'),
-              },
-              {
-                icon: GitBranchIcon,
-                title: t('publishFlow.listings.empty.versions'),
-                line: t('publishFlow.listings.empty.versionsLine'),
-              },
-            ].map((card) => (
-              <div key={card.title}>
-                <Icon icon={card.icon} size={17} />
-                <b>{card.title}</b>
-                <small>{card.line}</small>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : (
+      {mine !== null && empty ? (
         <>
-          <div className="pf-stats">
-            <Stat label={t('redesign.you.listings')}>{count(listings.length)}</Stat>
-            <Stat label={t('publishFlow.listings.installsTotal')}>{count(installs)}</Stat>
-            <Stat
-              label={t('published.me.week')}
-              end={<Spark values={weekBars} label={t('publishFlow.listings.weekBars')} />}
-            >
-              +{count(week)}
-            </Stat>
-            {storage && storage.limit > 0 && (
-              <Stat
-                label={t('publishFlow.listings.storage')}
-                below={
-                  <span className="pf-meter" aria-hidden="true">
-                    <i
-                      style={{
-                        width: `${Math.max(2, Math.min(100, (storage.bytes / storage.limit) * 100))}%`,
-                      }}
-                    />
-                  </span>
-                }
+          <MarketPageHead
+            title={t('redesign.you.yourListings')}
+            end={
+              <Button
+                size="md"
+                variant="primary"
+                icon={<Icon icon={Upload01Icon} size={15} />}
+                onClick={() => openPublishSheet()}
               >
-                {bytes(storage.bytes)}{' '}
-                <span>{t('publishFlow.listings.storageOf', { limit: bytes(storage.limit) })}</span>
-              </Stat>
+                {t('published.publish')}
+              </Button>
+            }
+          />
+          <div className="mk4-prof">
+            <span className="mk4-prof__av" aria-hidden="true">
+              {identity.avatar ? (
+                <img src={identity.avatar} alt="" draggable={false} />
+              ) : (
+                identity.initial || publisher?.handle.charAt(0).toUpperCase() || '?'
+              )}
+            </span>
+            <span>
+              {[
+                identity.name,
+                publisher ? `@${publisher.handle}` : null,
+                justSignedIn
+                  ? t('yourListings.signedInJustNow')
+                  : publisher?.since
+                    ? t('published.me.since', { date: monthYear(publisher.since) })
+                    : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            {publisher && (
+              <button
+                type="button"
+                className="mk4-prof__link"
+                onClick={() => setEditing({ kind: 'profile', handle: publisher.handle })}
+              >
+                {t('published.me.editProfile')}
+              </button>
             )}
           </div>
 
-          {needs > 0 && (
-            <section className="pf-yl__sec">
-              <div className="pf-h" data-tone="attention">
-                <h2>
-                  {t('published.needs.title')} <span>{needs}</span>
-                </h2>
+          {localCandidates.length > 0 ? (
+            <section className="mk4-made-sec">
+              <div className="mk4-gh">
+                <h2>{t('yourListings.madeOnThisComputer')}</h2>
+                <span className="mk4-gh__n">{localCandidates.length}</span>
+                <span className="mk4-gh__end">{t('yourListings.notPublishedYet')}</span>
               </div>
-              <div className="pf-lgrid">
-                {refusedVersions.map(({ listing, version }) => (
-                  <RefusedVersionCard
-                    key={`${listing.id}@${version.version}`}
-                    listing={listing}
-                    version={version}
-                    originPath={published.origins[listing.id]?.path ?? null}
-                  />
+              <div className="mk4-card">
+                {localCandidates.map((item) => (
+                  <div key={item.key} className="mk4-r">
+                    {item.tile}
+                    <div className="mk4-r__body">
+                      <div className="mk4-r__n">{item.name}</div>
+                      <div className="mk4-r__s">{item.subtitle}</div>
+                    </div>
+                    <div className="mk4-r__end">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<Icon icon={Upload04Icon} size={14} />}
+                        onClick={item.onPublish}
+                      >
+                        {t('published.publish')}
+                      </Button>
+                    </div>
+                  </div>
                 ))}
-                {drafts.map((draft) => (
-                  <DraftCard
-                    key={draft.id}
-                    draft={draft}
-                    listing={listings.find((listing) => listing.id === draft.listingId) ?? null}
-                  />
+              </div>
+            </section>
+          ) : (
+            <section className="mk4-steps-sec">
+              <div className="mk4-gh">
+                <h2>{t('yourListings.howTitle')}</h2>
+              </div>
+              <div className="mk4-steps">
+                {[
+                  {
+                    icon: Folder01Icon,
+                    title: t('yourListings.step1Title'),
+                    body: t('yourListings.step1Body'),
+                  },
+                  {
+                    icon: CheckListIcon,
+                    title: t('yourListings.step2Title'),
+                    body: t('yourListings.step2Body'),
+                  },
+                  {
+                    icon: Globe02Icon,
+                    title: t('yourListings.step3Title'),
+                    body: t('yourListings.step3Body'),
+                  },
+                ].map((step) => (
+                  <div key={step.title} className="mk4-step">
+                    <span className="mk4-step__ic" aria-hidden="true">
+                      <Icon icon={step.icon} size={15} />
+                    </span>
+                    <b>{step.title}</b>
+                    <p>{step.body}</p>
+                  </div>
                 ))}
               </div>
             </section>
           )}
 
-          {everyone.length > 0 && (
-            <Group
-              title={t('published.visibility.public')}
-              total={everyone.length}
-              caption={t('publishFlow.listings.everyoneCaption')}
-            >
-              {everyone.map((listing) => card(listing, true))}
-            </Group>
-          )}
-          {onlyMe.length > 0 && (
-            <Group
-              title={t('published.visibility.private')}
-              total={onlyMe.length}
-              caption={t('publishFlow.listings.onlyMeCaption')}
-            >
-              {onlyMe.map((listing) => card(listing, false))}
-            </Group>
-          )}
-          {unlisted.length > 0 && (
-            <Group
-              title={t('published.visibility.unlisted')}
-              total={unlisted.length}
-              caption={t('publishFlow.listings.unlistedCaption')}
-            >
-              {unlisted.map((listing) => card(listing, true))}
-            </Group>
+          <p className="mk4-note">
+            <Icon icon={InformationCircleIcon} size={13} />
+            <span>{t('yourListings.anythingElseNote')}</span>
+          </p>
+        </>
+      ) : (
+        <>
+          <header className="pf-yl__head">
+            <div className="pf-yl__title">
+              <div className="mk4-head__title-row">
+                <MarketRailToggleButton />
+                <h1 className="ui-as-page-title">{t('redesign.you.yourListings')}</h1>
+              </div>
+              <p className="pf-yl__by">
+                {publisher ? (
+                  <>
+                    <span className="pf-yl__who">
+                      <span className="mx-av" data-size="sm" aria-hidden="true">
+                        {identity.avatar ? (
+                          <img src={identity.avatar} alt="" draggable={false} />
+                        ) : (
+                          identity.initial || publisher.handle.charAt(0).toUpperCase()
+                        )}
+                      </span>
+                      <b>@{publisher.handle}</b>
+                    </span>
+                    {publisher.since && (
+                      <>
+                        <span className="pf-yl__sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span>{t('published.me.since', { date: monthYear(publisher.since) })}</span>
+                      </>
+                    )}
+                    <span className="pf-yl__sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      className="pf-link pf-link--under"
+                      onClick={() => setEditing({ kind: 'profile', handle: publisher.handle })}
+                    >
+                      {t('published.me.editProfile')}
+                    </button>
+                  </>
+                ) : (
+                  <span>{t('publishFlow.listings.noHandle')}</span>
+                )}
+              </p>
+            </div>
+            {mine !== null && (
+              <div className="pf-yl__act">
+                <Button
+                  size="md"
+                  variant="secondary"
+                  icon={<Icon icon={Message01Icon} size={15} />}
+                  onClick={ask}
+                >
+                  {t('publishFlow.listings.ask')}
+                </Button>
+                <Button
+                  size="md"
+                  variant="primary"
+                  icon={<Icon icon={Upload01Icon} size={15} />}
+                  onClick={() => openPublishSheet()}
+                >
+                  {t('published.publish')}
+                </Button>
+              </div>
+            )}
+          </header>
+
+          {mine === null ? null : (
+            <>
+              <div className="pf-stats">
+                <Stat label={t('redesign.you.listings')}>{count(listings.length)}</Stat>
+                <Stat label={t('publishFlow.listings.installsTotal')}>{count(installs)}</Stat>
+                <Stat
+                  label={t('published.me.week')}
+                  end={<Spark values={weekBars} label={t('publishFlow.listings.weekBars')} />}
+                >
+                  +{count(week)}
+                </Stat>
+                {storage && storage.limit > 0 && (
+                  <Stat
+                    label={t('publishFlow.listings.storage')}
+                    below={
+                      <span className="pf-meter" aria-hidden="true">
+                        <i
+                          style={{
+                            width: `${Math.max(2, Math.min(100, (storage.bytes / storage.limit) * 100))}%`,
+                          }}
+                        />
+                      </span>
+                    }
+                  >
+                    {bytes(storage.bytes)}{' '}
+                    <span>
+                      {t('publishFlow.listings.storageOf', { limit: bytes(storage.limit) })}
+                    </span>
+                  </Stat>
+                )}
+              </div>
+
+              {needs > 0 && (
+                <section className="pf-yl__sec">
+                  <div className="pf-h" data-tone="attention">
+                    <h2>
+                      {t('published.needs.title')} <span>{needs}</span>
+                    </h2>
+                  </div>
+                  <div className="pf-lgrid">
+                    {refusedVersions.map(({ listing, version }) => (
+                      <RefusedVersionCard
+                        key={`${listing.id}@${version.version}`}
+                        listing={listing}
+                        version={version}
+                        originPath={published.origins[listing.id]?.path ?? null}
+                      />
+                    ))}
+                    {drafts.map((draft) => (
+                      <DraftCard
+                        key={draft.id}
+                        draft={draft}
+                        listing={listings.find((listing) => listing.id === draft.listingId) ?? null}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {everyone.length > 0 && (
+                <Group
+                  title={t('published.visibility.public')}
+                  total={everyone.length}
+                  caption={t('publishFlow.listings.everyoneCaption')}
+                >
+                  {everyone.map((listing) => card(listing, true))}
+                </Group>
+              )}
+              {onlyMe.length > 0 && (
+                <Group
+                  title={t('published.visibility.private')}
+                  total={onlyMe.length}
+                  caption={t('publishFlow.listings.onlyMeCaption')}
+                >
+                  {onlyMe.map((listing) => card(listing, false))}
+                </Group>
+              )}
+              {unlisted.length > 0 && (
+                <Group
+                  title={t('published.visibility.unlisted')}
+                  total={unlisted.length}
+                  caption={t('publishFlow.listings.unlistedCaption')}
+                >
+                  {unlisted.map((listing) => card(listing, true))}
+                </Group>
+              )}
+            </>
           )}
         </>
       )}

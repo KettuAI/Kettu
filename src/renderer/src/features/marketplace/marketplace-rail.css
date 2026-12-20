@@ -294,36 +294,6 @@
   color: var(--attention);
 }
 
-.mk4-rail__foot {
-  flex: none;
-  margin-top: auto;
-  padding-top: 12px;
-}
-
-.mk4-signin {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--card);
-  box-shadow: var(--card-shadow);
-}
-
-.mk4-signin b {
-  font-size: var(--ui-size);
-  line-height: 18px;
-  font-weight: var(--weight-medium);
-  color: var(--ink);
-}
-
-.mk4-signin p {
-  margin: 0;
-  font-size: var(--text-small);
-  line-height: 17px;
-  color: var(--muted);
-}
-
 /* ── Compact icon rail (900 px .. 1319 px) ────────────────────────────── */
 .mk4-rail[data-compact] {
   width: 56px;
@@ -418,16 +388,6 @@
   padding: 0 4px;
   margin: 0;
   font-size: 10px;
-}
-
-.mk4-rail[data-compact] .mk4-rail__foot {
-  display: flex;
-  justify-content: center;
-  width: 100%;
-}
-
-.mk4-rail[data-compact] .mk4-rail__foot .mk4-railbtn {
-  margin-bottom: 0;
 }
 
 /* Search popover launched from the compact 56px rail (rendered in a top-layer portal) */
@@ -1654,5 +1614,271 @@
 @container ui-as-main (max-width: 480px) {
   .mk4-themes--installed {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── One account: Kettu account card and How publishing works steps ───── */
+.mk4-acct-sec {
+  margin-top: 22px;
+}
+
+.mk4-acct {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 10px;
+  padding: 14px 14px 14px 16px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.mk4-acct__av {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--segment-track);
+  color: var(--text-secondary);
+}
+
+.mk4-acct[data-signing] .mk4-acct__av {
+  color: var(--control-on);
+}
+
+.mk4-acct__body {
+  min-width: 0;
+}
+
+.mk4-acct__body b {
+  display: block;
+  font-size: calc(13.5px * var(--type-scale-small));
+  line-height: 19px;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+
+.mk4-acct__body small {
+  display: block;
+  margin-top: 2px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mk4-acct__end {
+  display: inline-flex;
+  flex: none;
+  gap: 8px;
+}
+
+.mk4-spin {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  border: 1.8px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: mk4-spin 0.8s linear infinite;
+}
+
+@keyframes mk4-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mk4-steps-sec {
+  margin-top: 26px;
+}
+
+.mk4-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mk4-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.mk4-step__ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  background: var(--segment-track);
+  color: var(--text-secondary);
+}
+
+.mk4-step b {
+  font-size: var(--ui-size);
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+
+.mk4-step p {
+  margin: 0;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 18px;
+  color: var(--thread-muted);
+}
+
+.mk4-acct-error {
+  margin: 8px 4px 0;
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--danger);
+}
+
+/* Your listings signed-in profile strip & Made on this computer rows */
+.mk4-prof {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: var(--ui-size);
+  line-height: 19px;
+  color: var(--text-secondary);
+}
+
+.mk4-prof__av {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--segment-track);
+  color: var(--fill-ink);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+}
+
+.mk4-prof__av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mk4-prof__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--control-on);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mk4-prof__link:hover {
+  text-decoration: underline;
+}
+
+.mk4-prof__link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.mk4-made-sec {
+  margin-top: 22px;
+}
+
+/* ── Local mode: public catalog card on Discover & catalog-only kind pages ── */
+.mk4-catalog-wrap {
+  margin-top: 20px;
+}
+
+.mk4-catalog {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 12px;
+  row-gap: 10px;
+  padding: 14px 14px 14px 16px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+
+.mk4-catalog__ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--segment-track);
+  color: var(--text-secondary);
+}
+
+.mk4-catalog__b {
+  min-width: 0;
+}
+
+.mk4-catalog__b b {
+  display: block;
+  font-size: calc(13.5px * var(--type-scale-small));
+  line-height: 19px;
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
+}
+
+.mk4-catalog__b p {
+  margin: 3px 0 0;
+  max-width: 560px;
+  font-size: calc(12.5px * var(--type-scale-small));
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.mk4-catalog__b small {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.mk4-catalog__b small svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.mk4-catalog__end {
+  align-self: center;
+  flex: none;
+}
+
+@container ui-as-main (max-width: 620px) {
+  .mk4-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mk4-acct,
+  .mk4-catalog {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+
+  .mk4-acct__end,
+  .mk4-catalog__end {
+    grid-column: 2;
+    justify-self: start;
   }
 }

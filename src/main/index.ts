@@ -68,6 +68,7 @@ import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
   DEFAULT_INBOX_DIR_NAME,
+  marketplaceCatalogEnabled,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
   stepZoom,
@@ -511,6 +512,7 @@ async function start(): Promise<void> {
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
   // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
   const cloudOn = (): boolean => settings.get().cloud.enabled
+  const marketCatalogOn = (): boolean => marketplaceCatalogEnabled(settings.get().cloud)
   let accountBase = ACCOUNT_URL
   try {
     accountBase = accountBaseUrl(process.env)
@@ -528,6 +530,19 @@ async function start(): Promise<void> {
     cloudOn,
     [accountBase],
   )
+  // Anonymous public Marketplace catalog reads stay isolated from `accountSession` so Local-mode
+  // catalog calls carry no account cookies, cache, or account-fetch access.
+  const marketPublicSession = session.fromPartition('kettu-marketplace-public', { cache: false })
+  let marketPublicProxy = marketPublicSession.setProxy(sessionProxy(settings.get().proxy))
+  const marketPublicFetch = guardKettuFetch(
+    async (url, init) => {
+      await marketPublicProxy
+      return marketPublicSession.fetch(url, init) as unknown as Promise<Response>
+    },
+    cloudOn,
+    [accountBase],
+    { publicMarketplace: marketCatalogOn },
+  )
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
@@ -537,12 +552,13 @@ async function start(): Promise<void> {
     runMarketCall(call, {
       base: accountBase,
       fetch: accountFetch,
+      anonymousFetch: marketPublicFetch,
       withToken: (run) =>
-        accountRef
+        cloudOn() && accountRef
           ? accountRef.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
           : Promise.reject(new NotSignedIn()),
       signedOut: (error) => error instanceof NotSignedIn,
-      allowAnonymous: () => cloudOn(),
+      allowAnonymous: marketCatalogOn,
     })
   // Made once sharing and the updater are, before remote access starts and a device can ask.
   let hostAdmin: HostAdmin | null = null
@@ -602,8 +618,8 @@ async function start(): Promise<void> {
       pluginFile: pluginThemesFile,
       market: {
         call: callMarket,
-        cloudEnabled: cloudOn,
-        signedIn: () => accountRef?.status().state === 'signed-in',
+        cloudEnabled: marketCatalogOn,
+        signedIn: () => cloudOn() && accountRef?.status().state === 'signed-in',
       },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
@@ -3302,6 +3318,7 @@ async function start(): Promise<void> {
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
       accountProxy = applySessionProxy(accountSession)
+      marketPublicProxy = applySessionProxy(marketPublicSession)
       // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()

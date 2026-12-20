@@ -1,20 +1,19 @@
-// Where publishing starts from anywhere in the Marketplace: the Add menu, the account menu, Your
-// listings, a listing's New version. It opens the Publish sheet, or the review page of a folder or
-// archive that is already known. Signed out, it asks to sign in first.
+// Where publishing starts from anywhere in the Marketplace: the rail's Publish item, Your
+// listings, a listing's New version, or Publish on a local item. Signed in, it opens the Publish
+// sheet or the review page of a known folder/archive; signed out with Kettu cloud on, it opens
+// Your listings so sign-in happens in one place.
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { startReviewFailureMessage } from '@shared/market-publish-flow'
 import { toast } from '@renderer/components/ui/toast'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
-import { signIn } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { homeShort } from './model'
 import { openPublishReview, reviewPlan, useSheetRequest, type PublishSource } from './publish-flow'
 import { useCanPublishNow } from './published-hooks'
-import { SignInToPublishDialog } from './sign-in-to-publish'
 
 const PublishSheet = lazy(() =>
   import('./publish-sheet').then((module) => ({ default: module.PublishSheet })),
@@ -65,42 +64,26 @@ function StartReview({ source, onStarted }: { source: PublishSource; onStarted: 
   return null
 }
 
-/** The sheet or the review of a source while it is asked for, or the sign-in before it. */
+/** The sheet or the review of a source while it is asked for; signed out routes to Your listings. */
 export function PublishSheetHost() {
   const { open, asked, github, source } = useSheetRequest()
-  const { hostId } = useHostScope()
   const cloudOff = useCloudOffHere()
   const canPublish = useCanPublishNow()
-  // The asking that went to sign in; the publish follows by itself once the account is there.
-  const [signingIn, setSigningIn] = useState<number | null>(null)
   const close = useCallback(() => {
     useSheetRequest.setState({ open: false, source: null })
-    setSigningIn(null)
   }, [])
 
-  if (!open) return null
-  if (canPublish) {
-    if (source) return <StartReview key={asked} source={source} onStarted={close} />
-    return (
-      <Suspense fallback={null}>
-        <PublishSheet key={asked} github={github} onClose={close} />
-      </Suspense>
-    )
-  }
-  if (signingIn === asked) return null
+  useEffect(() => {
+    if (!open || canPublish) return
+    close()
+    if (!cloudOff) openMarketplace({ tab: 'published' })
+  }, [open, canPublish, cloudOff, close])
+
+  if (!open || !canPublish) return null
+  if (source) return <StartReview key={asked} source={source} onStarted={close} />
   return (
-    <SignInToPublishDialog
-      open
-      onOpenChange={(next) => !next && close()}
-      onSignIn={() => {
-        if (hostId === null && !cloudOff) {
-          setSigningIn(asked)
-          void signIn()
-          return
-        }
-        close()
-        openMarketplace({ tab: 'published' })
-      }}
-    />
+    <Suspense fallback={null}>
+      <PublishSheet key={asked} github={github} onClose={close} />
+    </Suspense>
   )
 }

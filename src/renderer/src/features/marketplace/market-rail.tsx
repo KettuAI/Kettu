@@ -11,7 +11,6 @@ import {
   Folder01Icon,
   Github01Icon,
   Layers01Icon,
-  Login02Icon,
   Menu01Icon,
   PackageIcon,
   PaintBoardIcon,
@@ -27,7 +26,6 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { BrandIcon } from '@renderer/components/brand'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import {
@@ -377,8 +375,7 @@ export interface MarketRailProps {
   onSearchChange: (next: string) => void
   onSelectTab: (tab: MarketplaceTab) => void
   onPublish: () => void
-  onSignIn: () => void
-  signedIn: boolean
+  showPublishing: boolean
   disabled: boolean
   importCount: number
   installedNeeds: number
@@ -405,8 +402,7 @@ export function MarketRail({
   onSearchChange,
   onSelectTab,
   onPublish,
-  onSignIn,
-  signedIn,
+  showPublishing,
   disabled,
   importCount,
   installedNeeds,
@@ -698,7 +694,7 @@ export function MarketRail({
               <RailRow key={row.id} row={row} compact={compact} />
             ))}
           </div>
-          {signedIn && (
+          {showPublishing && (
             <div className="mk4-group">
               {publishingRows.map((row) => (
                 <RailRow key={row.id} row={row} compact={compact} />
@@ -707,47 +703,6 @@ export function MarketRail({
           )}
         </div>
       </div>
-
-      {!signedIn &&
-        (compact ? (
-          <div className="mk4-rail__foot">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    className="mk4-railbtn app-region-no-drag"
-                    aria-label={t('redesign.account.signIn')}
-                    onClick={onSignIn}
-                  >
-                    <Icon icon={Login02Icon} size={16} />
-                  </button>
-                }
-              />
-              <TooltipContent side="right" sideOffset={8}>
-                {t('redesign.account.signIn')}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        ) : (
-          <div className="mk4-rail__foot">
-            <div className="mk4-signin">
-              <b>{t('rail.signInCardTitle')}</b>
-              <p>{t('rail.signInCardBody')}</p>
-              <Button
-                size="md"
-                variant="secondary"
-                className="w-full"
-                onClick={() => {
-                  onCloseOverlay?.()
-                  onSignIn()
-                }}
-              >
-                {t('redesign.account.signIn')}
-              </Button>
-            </div>
-          </div>
-        ))}
     </nav>
   )
 

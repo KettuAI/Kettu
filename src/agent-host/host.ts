@@ -2218,6 +2218,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       log,
       account: () => this.marketAccount,
+      catalogEnabled: () => this.settings.marketplaceCatalog !== false,
       call: (call) => this.marketCall(call),
       kept: () => [
         ...[...this.settings.marketplace.skills, ...this.settings.marketplace.mcp].flatMap(
@@ -5437,6 +5438,9 @@ export class AgentHost {
     this.settings = next
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
+    }
+    if ((previous.marketplaceCatalog !== false) !== (next.marketplaceCatalog !== false)) {
+      this.marketCommunity.clearCache()
     }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })

@@ -16,6 +16,7 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
       ? []
       : ['account', 'plan', 'devices', 'storage', 'points', 'subscription', 'account-footer']),
     'cloud',
+    'marketplace-catalog',
     'other-connections',
   ],
   general: ['confirm-quit', 'background', 'open-at-login'],
