@@ -209,7 +209,7 @@ export interface GuidePromptOptions {
  * 注入 Agent 系统提示词的引导段：
  * - 支持内置 Skill 的 Agent 按开启的 `kettu-*` 技能名引导（同步剔除被组关闭或单关的 Skill）；
  * - 不加载 Skill 的 Agent 按开启的 `read_kettu_guide` 主题引导；
- * - 关闭 `browser` 组或单关 `browser_navigate` 时自动省略末尾的网页预览强制句；
+ * - 关闭 `browser` 组或单关 `browser_navigate` 时自动省略末尾的网页预览验证建议句；
  * - 所有工具或网关后工具已清空时，同步省略多余的 MCP 服务器 / `call_kettu_tool` / `list_skills` 引导句。
  */
 export function guidePrompt(
@@ -284,9 +284,11 @@ export function guidePrompt(
     isGuideGroupEnabled('browser', flags) &&
     !flags.browserNavigateOff &&
     !disabledTools?.has('browser_navigate')
-      ? 'After you change a web page or web app, even a small change, start its dev server if none ' +
-        "runs and open the page in Kettu's browser with browser_navigate before you finish: check " +
-        'it rather than report that you did not.'
+      ? 'When a web page or web app change affects visible UI rendering or user interaction, ' +
+        "starting its dev server if needed and checking it in Kettu's browser with browser_navigate " +
+        'is recommended (skip this for trivial or non-visual edits). Project instructions (such as ' +
+        'AGENTS.md) and user preferences always take precedence when they specify a different ' +
+        'verification workflow.'
       : ''
   const diagrams =
     'Kettu draws mermaid and svg code blocks in replies as diagrams: draw a flowchart or any other ' +
@@ -472,7 +474,7 @@ export function serviceInstructions(
             : ''
     return (
       "Browser: browser_* opens and checks web apps, local dev servers or requested pages in Kettu's " +
-      `visible browser${navOn ? '; after changing a page, check it unasked' : ''}.${tail}${topicSuffix('browser')}`
+      `visible browser${navOn ? '; use on demand for visible UI or interaction changes, deferring to AGENTS.md or user preferences' : ''}.${tail}${topicSuffix('browser')}`
     )
   }
   const terminalLine = (): string => {

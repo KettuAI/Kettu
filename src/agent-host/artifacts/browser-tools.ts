@@ -395,7 +395,8 @@ export const BROWSER_TOOLS: Tool[] = [
     description:
       'Opens a URL in the session browser (built-in or connected desktop browser) and returns a ' +
       'snapshot, reusing your active tab. Local dev servers (localhost, 127.0.0.1, [::1], ' +
-      '*.localhost, *.test) open at once; other sites ask once. Check changed web pages here, keep ' +
+      '*.localhost, *.test) open at once; other sites ask once. Use on demand to verify visible ' +
+      'UI or interaction changes (deferring to project AGENTS.md or user preferences), keep ' +
       'user-facing tabs open, and close temporary check tabs with browser_tabs (action: "close").',
     inputSchema: object(
       {
