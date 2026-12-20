@@ -234,6 +234,8 @@ export interface SessionToolsDeps {
       repositories?: string[]
       /** Optional explicit base branch/ref for the new worktree. */
       baseBranch?: string
+      /** Start an independent top-level session with no parent/startedBy or report link. */
+      detach?: boolean
       /** 外部 MCP 发起时的来源展示名。 */
       externalTitle?: string
     },
@@ -370,6 +372,12 @@ export interface SessionToolsDeps {
   ): Promise<string | null>
   /** Whether `callerId` is a personal owner-direct `bot_main` conversation (not external channel/webhook/work). */
   isOwnerDirectBot?(sessionId: string): boolean
+  /**
+   * Whether `sessionId` is currently running a turn initiated directly by a human user prompt in a
+   * regular user session (never unattended, delegated, inter-session, report, routine, task,
+   * external channel, or Bot turns). Fail-closed when omitted.
+   */
+  isDirectUserTurn?(sessionId: string): boolean
   /** Toggles a local `bot_work` session's visibility (`bot_private` ↔ `project`) in place. */
   setBotWorkVisibility?(sessionId: string, visibility: BotWorkVisibility): void
   /** The Bot's name and avatar, which head its message in the user's session. */
@@ -786,6 +794,12 @@ const REPORT: Schema = {
   type: 'boolean',
   default: true,
   description: 'Report back on turn end.',
+}
+// Kept short: start_session is a core tool under a tool-declaration budget; detachArg checks it.
+const DETACH: Schema = {
+  type: 'boolean',
+  default: false,
+  description: 'Independent top-level session; no parent/report link (user turns only).',
 }
 const NOW: Schema = {
   type: 'boolean',
@@ -1225,6 +1239,7 @@ export const SESSION_TOOLS: Tool[] = [
         mode: MODE,
         role: ROLE,
         report: REPORT,
+        detach: DETACH,
         replaces: REPLACES,
         retry_of: RETRY_OF,
         after: AFTER,
@@ -1238,6 +1253,7 @@ export const SESSION_TOOLS: Tool[] = [
         object(
           {
             ...INFO,
+            detached: { type: 'boolean' },
             mode_lowered: { type: 'boolean' },
             worktree_forced: { type: 'boolean' },
             held: { type: 'boolean' },
@@ -1376,6 +1392,12 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
 // retry_of、after 与 visibility 只对 Bot 派发的工作生效，其他会话传了也会被拒绝；Claude Code 每次请求都发送
 // start_session 的完整 schema，所以已知不是 Bot 的会话不再声明这些参数，调用时照常校验。
 const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set(['retry_of', 'after', 'visibility'])
+const USER_ONLY_START_ARGS: ReadonlySet<string> = new Set(['detach'])
+const DERIVED_START_OMITTED_ARGS: ReadonlySet<string> = new Set([
+  ...BOT_ONLY_START_ARGS,
+  'report',
+  'replaces',
+])
 const BOT_MAIN_ONLY_TOOLS: ReadonlySet<string> = new Set(['set_session_visibility'])
 
 const START_OUTSIDE_BOTS: Tool = (() => {
@@ -1388,13 +1410,70 @@ const START_OUTSIDE_BOTS: Tool = (() => {
   return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
 })()
 
-/** The self-management tools a started (leaf) sub-session may use. */
+const START_FOR_BOTS: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(
+      ([key]) => !USER_ONLY_START_ARGS.has(key),
+    ),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
+const START_NON_USER_AUTOMATED: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(
+      ([key]) => !BOT_ONLY_START_ARGS.has(key) && !USER_ONLY_START_ARGS.has(key),
+    ),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
+const START_DETACHED_ONLY: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {})
+      .filter(([key]) => !DERIVED_START_OMITTED_ARGS.has(key))
+      .map(([key, schema]) =>
+        key === 'detach'
+          ? [
+              key,
+              {
+                type: 'boolean',
+                description:
+                  'Must be true here: creates an independent top-level session with no parent/report link (user turns only).',
+              },
+            ]
+          : [key, schema],
+      ),
+  )
+  return {
+    ...tool,
+    description:
+      'Starts an independent top-level session (requires detach: true on a direct user-prompt turn; no parent/report link).',
+    inputSchema: { ...tool.inputSchema, properties, required: ['prompt', 'detach'] },
+  }
+})()
+
+/** The self-management tools a non-user leaf derived sub-session may use. */
 const CHILD_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_session',
   HISTORY_TOOL,
   'rename_session',
   'archive_session',
   'list_sessions',
+])
+
+/**
+ * Session tools exposed to a derived user session: self-management plus read-only target/agent
+ * lookup and detached-only `start_session` (enforced on direct user-prompt turns only).
+ */
+const DERIVED_USER_SESSION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...CHILD_SESSION_TOOL_NAMES,
+  LIST_TARGETS_TOOL,
+  'list_agents',
+  'start_session',
 ])
 
 export function isSessionToolName(name: string): boolean {
@@ -1405,11 +1484,19 @@ export function isSessionToolName(name: string): boolean {
 export function sessionToolsForRole(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
+  isSubsession?: boolean
   routineAllowSubsessions?: boolean
   isBotRoutine?: boolean
 }): Tool[] {
-  const { origin, isDerived, routineAllowSubsessions, isBotRoutine } = params
-  // Leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
+  const { origin, isDerived, isSubsession, routineAllowSubsessions, isBotRoutine } = params
+  // Derived user sessions keep depth-1 child dispatch closed, exposing self-management, read-only
+  // target/agent lookup, and detached-only `start_session` (enforced on direct user turns only).
+  if (isDerived && origin === 'user') {
+    return SESSION_TOOLS.filter((tool) => DERIVED_USER_SESSION_TOOL_NAMES.has(tool.name)).map(
+      (tool) => (tool.name === 'start_session' ? START_DETACHED_ONLY : tool),
+    )
+  }
+  // Other leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return SESSION_TOOLS.filter((tool) => CHILD_SESSION_TOOL_NAMES.has(tool.name))
   }
@@ -1421,15 +1508,27 @@ export function sessionToolsForRole(params: {
   }
   const botRoutineDispatch =
     origin === 'routine' && routineAllowSubsessions === true && isBotRoutine === true
-  // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
+  if (origin === 'user') {
+    const startTool = isSubsession === true ? START_DETACHED_ONLY : START_OUTSIDE_BOTS
+    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
+      tool.name === 'start_session' ? startTool : tool,
+    )
+  }
+  // Non-user automated roles (workflow steps, non-Bot routines, subagents) never use `detach`.
   if (origin !== null && origin !== 'bot_main' && origin !== 'bot_work' && !botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
-      tool.name === 'start_session' ? START_OUTSIDE_BOTS : tool,
+      tool.name === 'start_session' ? START_NON_USER_AUTOMATED : tool,
     )
   }
   if (origin === 'bot_work' || botRoutineDispatch) {
-    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name))
+    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
+      tool.name === 'start_session' ? START_FOR_BOTS : tool,
+    )
   }
+  if (origin === 'bot_main') {
+    return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? START_FOR_BOTS : tool))
+  }
+  // 来源未知时（如共享目录授权或 Marketplace 页面）保留完整声明。
   return SESSION_TOOLS
 }
 
@@ -1440,9 +1539,20 @@ export function sessionToolsForRole(params: {
 export function sessionRoleRestrictionNote(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
+  isSubsession?: boolean
   routineAllowSubsessions?: boolean
 }): string | null {
-  const { origin, isDerived, routineAllowSubsessions } = params
+  const { origin, isDerived, isSubsession, routineAllowSubsessions } = params
+  if (isDerived && origin === 'user') {
+    return (
+      'Session scope: this session was started by another session (max nesting depth is 1), so ' +
+      'nested child dispatch and coordination tools (`send_message`, `stop_session`, ' +
+      '`archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) are ' +
+      'intentionally unavailable here. Only during a direct human user-prompt turn may you call ' +
+      '`start_session` with `detach: true` to create an independent top-level session with no ' +
+      'parent or report link.'
+    )
+  }
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
@@ -1450,6 +1560,14 @@ export function sessionRoleRestrictionNote(params: {
       '`stop_session`, `archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) ' +
       'are intentionally unavailable here; only self-management session tools (`get_session`, ' +
       '`read_session_history`, `list_sessions`, `rename_session`, `archive_session`) are exposed.'
+    )
+  }
+  if (origin === 'user' && isSubsession === true) {
+    return (
+      'Session scope: this is a child sub-session (max nesting depth is 1), so nested child ' +
+      'dispatch is unavailable. Only during a direct human user-prompt turn may you call ' +
+      '`start_session` with `detach: true` to create an independent top-level session with no ' +
+      'parent or report link.'
     )
   }
   if (origin === 'routine' && routineAllowSubsessions !== true) {
@@ -1852,6 +1970,13 @@ function report(o: Args): boolean {
   const value = o.report
   if (value === undefined || value === null) return true
   if (typeof value !== 'boolean') throw invalid('report must be true or false.')
+  return value
+}
+
+function detachArg(o: Args): boolean {
+  const value = o.detach
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalid('detach must be true or false.')
   return value
 }
 
@@ -2462,6 +2587,7 @@ export class SessionTools {
             'mode',
             'role',
             'report',
+            'detach',
             'replaces',
             'retry_of',
             'after',
@@ -4655,8 +4781,11 @@ export class SessionTools {
       serviceTier: option(o, 'service_tier'),
     }
     const rawWantedMode = mode(o)
-    // 外部 MCP 无法接收 Kettu 内部回合完成回调，始终关闭 report 并指引外部按需查询。
-    const reported = external ? false : report(o)
+    const detach = detachArg(o)
+    const explicitReport = o.report === undefined || o.report === null ? undefined : report(o)
+    // External MCP callers cannot receive turn-end reports, and detached top-level sessions never
+    // report back to a parent; always disable reporting for both.
+    const reported = external || detach ? false : (explicitReport ?? true)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
     const explicitWorktreeFalse = o.worktree === false
@@ -4667,6 +4796,20 @@ export class SessionTools {
     const after = afterArg(o)
     const visibility = visibilityArg(o)
     const replaces = replacesArg(o)
+
+    if (detach && explicitReport === true) {
+      throw invalid(
+        'detach: true cannot be combined with report: true; detached top-level sessions never report back.',
+      )
+    }
+    if (detach && replaces) {
+      throw invalid('detach: true cannot be combined with replaces.')
+    }
+    if (detach && external) {
+      throw notAllowed(
+        'detach: true is only allowed during a direct user prompt inside a Kettu user session, not external MCP clients.',
+      )
+    }
 
     const callerInfo = external ? null : this.deps.info(caller.sessionId)
     if (!external && !callerInfo) throw notFound(caller.sessionId)
@@ -4692,6 +4835,21 @@ export class SessionTools {
       this.deps.botFolderWork?.(caller.sessionId) === true
         ? this.deps.botIdOfSession(caller.sessionId)
         : null
+
+    if (detach) {
+      const callerOrigin = callerInfo?.origin ?? 'user'
+      if (callerOrigin !== 'user' || botMainId !== null || botFolderId !== null) {
+        throw notAllowed(
+          'detach: true is only available in regular user sessions during a direct user-prompt turn, not Bot conversations, Bot work sessions, routines, or automated tasks.',
+        )
+      }
+      if (this.deps.isDirectUserTurn?.(caller.sessionId) !== true) {
+        throw notAllowed(
+          'start_session with detach: true is only allowed during a turn started directly by a human user prompt, not an unattended, delegated, inter-session, or automated turn.',
+        )
+      }
+    }
+
     const remoteHost = await this.resolveRemoteHost(
       hostArg(o),
       botMainId === null && botFolderId === null,
@@ -4751,8 +4909,11 @@ export class SessionTools {
     }
     const effectiveWorktree = useWorktree || repositories !== undefined || baseBranch !== undefined
 
-    // A started session may not start another, which rules out loops across hosts; a Bot work
-    // session (or Bot-bound Routine in a project) may start only a local sub-session in that project.
+    // A started or child session may not spawn nested sub-sessions (max depth is 1), which rules
+    // out loops across hosts; only a regular user session on a direct human user-prompt turn may
+    // pass `detach: true` to create an independent top-level session with no parent/report chain.
+    // A Bot work session (or Bot-bound Routine in a project) may start only a local sub-session
+    // in that project.
     const isProjectBotRoutine =
       callerInfo?.origin === 'routine' &&
       this.deps.botIdOfSession?.(caller.sessionId) !== null &&
@@ -4764,24 +4925,32 @@ export class SessionTools {
           "A Bot work session in a project may only start a local sub-session inside that project; only work in the Bot's own folder may start work in another project or computer.",
         )
       }
-    } else if (callerInfo && callerInfo.startedBy !== null) {
+    } else if (
+      !detach &&
+      callerInfo &&
+      (callerInfo.startedBy !== null || callerInfo.parentId !== null)
+    ) {
+      const isUserChild = callerInfo.origin === undefined || callerInfo.origin === 'user'
       throw new SessionToolError(
         'not_allowed',
-        'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
+        isUserChild
+          ? 'A child or derived session cannot start nested sub-sessions (max depth is 1). During a direct user-prompt turn, pass detach: true to start an independent top-level session instead.'
+          : 'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
       )
     }
 
-    // Check optional working concurrency and unarchived child limits.
+    // Check optional working concurrency and unarchived child limits (detached top-level sessions
+    // are not owned child sessions of the caller and bypass per-parent child limits).
     // Idle owned children named in `replaces` will be archived right after the replacement starts,
     // so exclude them from the pre-flight unarchived count only when they are actually eligible.
     const replaceableLocalIds = new Set<string>()
-    if (replaces && replaces.length > 0) {
+    if (!detach && replaces && replaces.length > 0) {
       for (const targetId of replaces) {
         const check = await this.checkOwnedIdleChildLocal(caller, ownerId, targetId)
         if (check.ok) replaceableLocalIds.add(check.session.id)
       }
     }
-    const startSlot = await this.reserveStartSlot(ownerId, replaceableLocalIds)
+    const startSlot = detach ? null : await this.reserveStartSlot(ownerId, replaceableLocalIds)
 
     if (remoteHost && remoteHost.hostId) {
       try {
@@ -4797,11 +4966,14 @@ export class SessionTools {
           ...(repositories ? { repositories } : {}),
           ...(baseBranch !== undefined ? { baseBranch } : {}),
           ...(replaces ? { replaces } : {}),
+          ...(detach ? { detach: true } : {}),
           report: reported,
-          onStarted: () => this.releaseChildSlot(startSlot),
+          onStarted: () => {
+            if (startSlot) this.releaseChildSlot(startSlot)
+          },
         })
       } finally {
-        this.releaseChildSlot(startSlot)
+        if (startSlot) this.releaseChildSlot(startSlot)
       }
     }
 
@@ -4943,6 +5115,7 @@ export class SessionTools {
           ...(effectiveWorktree ? { worktree: true } : {}),
           ...(repositories ? { repositories } : {}),
           ...(baseBranch !== undefined ? { baseBranch } : {}),
+          ...(detach ? { detach: true } : {}),
           ...(caller.external ? { externalTitle: caller.external.label } : {}),
           options,
           report: reported,
@@ -4959,7 +5132,7 @@ export class SessionTools {
         throw error
       }
     } finally {
-      this.releaseChildSlot(startSlot)
+      if (startSlot) this.releaseChildSlot(startSlot)
     }
     const session = this.deps.info(started)
     if (!session) throw notFound(started)
@@ -4972,7 +5145,7 @@ export class SessionTools {
     const held = this.deps.held(started)
     const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
     return result(
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
+      `Started ${detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
         (role && left.length > 0
           ? ` The role ${role.title} suggested ${listed(left)}, which is not available here, ` +
@@ -4982,12 +5155,15 @@ export class SessionTools {
         (held
           ? ' Kettu could not set every value it starts with, so its first message waits for ' +
             'the user in that session, and no report comes until they send it.'
-          : external
-            ? ' Use get_session or read_session_history to check progress and read the reply.'
-            : '') +
+          : detach
+            ? ' It runs as an independent top-level session with no parent or report link.'
+            : external
+              ? ' Use get_session or read_session_history to check progress and read the reply.'
+              : '') +
         replaced.textNote,
       {
         ...infoOf(session, ownerId, undefined, current, choices),
+        ...(detach ? { detached: true } : {}),
         ...(lowered ? { mode_lowered: true } : {}),
         ...(held ? { held: true } : {}),
         ...(role ? { role: role.title } : {}),
@@ -5387,6 +5563,7 @@ export class SessionTools {
       repositories?: string[]
       baseBranch?: string
       replaces?: string[]
+      detach?: boolean
       report: boolean
       onStarted?: () => void
     },
@@ -5514,15 +5691,17 @@ export class SessionTools {
         resolvedMode = { id: effective, name: modeLabel(targetHarness, effective).name }
         remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, effective) ?? 1)
       }
-    } else if (rankedTarget && starter !== null) {
+    } else if (rankedTarget && (starter !== null || params.detach)) {
       const inherited = inheritedMode(targetHarness, remoteCeiling, {
         allowFullAccess: allowRemoteFull,
       })
-      options.mode = inherited
-      resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+      if (starter !== null) {
+        options.mode = inherited
+        resolvedMode = { id: inherited, name: modeLabel(targetHarness, inherited).name }
+      }
       remotePermissionMode = workflowPermissionForRank(modeRank(targetHarness, inherited) ?? 1)
     } else if (!rankedTarget) {
-      if (starter !== null || harnessOf(chosenAgent.id) === 'pi') {
+      if (starter !== null || harnessOf(chosenAgent.id) === 'pi' || params.detach) {
         remotePermissionMode = workflowPermissionForRank(unrankedCap)
       }
     }
@@ -5550,6 +5729,7 @@ export class SessionTools {
         worktree: params.worktree,
         ...(params.repositories ? { repositories: params.repositories } : {}),
         ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
+        ...(params.detach ? { detach: true } : {}),
         report: params.report,
       })
       this.noteStartSuccess(remoteFailureKey)
@@ -5560,7 +5740,7 @@ export class SessionTools {
       mapHostError(error, { host: remoteHost })
     }
 
-    const session = summaryToToolSession(created, true, ownerId)
+    const session = summaryToToolSession(created, !params.detach, ownerId)
     const effectiveProjectName =
       resolvedProject.path === null || created.scratch
         ? null
@@ -5579,17 +5759,20 @@ export class SessionTools {
       remoteHost,
     )
     const text =
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
+      `Started ${params.detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}${worktreeText(session)}. ` +
-      (external
-        ? 'Use get_session or read_session_history to check progress and read the reply.'
-        : 'Kettu will report back when its turn ends; do not poll in a loop.') +
+      (params.detach
+        ? 'It runs as an independent top-level session with no parent or report link.'
+        : external
+          ? 'Use get_session or read_session_history to check progress and read the reply.'
+          : 'Kettu will report back when its turn ends; do not poll in a loop.') +
       replaced.textNote
     return result(text, {
       ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
         hostName: remoteHost.name,
       }),
+      ...(params.detach ? { detached: true } : {}),
       ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
       ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
     })

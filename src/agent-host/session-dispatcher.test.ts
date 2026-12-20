@@ -1556,4 +1556,57 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
       stopReason: null,
     })
   })
+
+  it('creates an independent remote top-level session without remoteStartedBy, ledger tracking, delegation cards, or completion reports when detach: true (#7787)', async () => {
+    const createRequests: HostBridgeCall[] = []
+    const env = await createDispatcher({
+      bridge: async (req) => {
+        if (req.kind === 'create_session') {
+          createRequests.push(req)
+          return {
+            ok: true,
+            data: makeSummary('running', 1000, 'end_turn', { id: 'remote-detached-1' }),
+          }
+        }
+        throw new Error(`Unexpected bridge call ${req.kind}`)
+      },
+    })
+
+    const started = await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin-1',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: '/srv/app',
+      targetProjectName: 'App',
+      agentId: 'codex',
+      agentName: 'Codex',
+      prompt: 'Standalone remote task',
+      title: 'Standalone Remote',
+      detach: true,
+      report: true,
+    })
+
+    expect(started.summary.id).toBe('remote-detached-1')
+    expect(started.delegationId).toBe('')
+    expect(createRequests).toHaveLength(1)
+    const req = createRequests[0]!
+    expect(req.kind).toBe('create_session')
+    if (req.kind === 'create_session') {
+      expect(req.params.remoteStartedBy).toBeUndefined()
+      expect(req.params.from).toMatchObject({
+        sessionId: 'origin-1',
+        report: false,
+      })
+    }
+
+    // No dispatch ledger tracking, ownership link, or delegation card is recorded.
+    expect(env.dispatcher.isRemoteStartedBy('origin-1', 'host-b', 'remote-detached-1')).toBe(false)
+    expect(env.dispatcher.remoteStartedCandidates('origin-1')).toEqual([])
+    expect(env.delegations).toHaveLength(0)
+
+    // Completing the remote session never emits a report or wakes origin-1.
+    env.emitSummary(makeSummary('ready', 2000, 'end_turn', { id: 'remote-detached-1' }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(env.reports).toHaveLength(0)
+    expect(env.delegations).toHaveLength(0)
+  })
 })
