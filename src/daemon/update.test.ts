@@ -381,6 +381,12 @@ describe('kettu update', () => {
 
     expect(installedVersions(installed)).toBe(expected)
     expect(installedVersions(`${installed}${path.sep}`)).toBe(expected)
+    // macOS installs into a stable real directory `<versions>/current/daemon`.
+    expect(
+      installedVersions(
+        path.join('/Users/alice', '.local', 'share', 'kettu', 'versions', 'current', 'daemon'),
+      ),
+    ).toBe(path.join('/Users/alice', '.local', 'share', 'kettu', 'versions'))
     expect(
       installedVersions(path.join('/home/me', '.local', 'share', 'kettu', 'versions', 'daemon')),
     ).toBeNull()

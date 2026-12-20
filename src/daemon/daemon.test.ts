@@ -279,6 +279,45 @@ describe('createDaemonStorageCleanup (#7610)', () => {
     expect(await exists(prevVersionFile)).toBe(true)
   })
 
+  it('resolves versions and cleans aged .install.* leftovers for stable macOS versions/current/daemon layouts', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-storage-current-'))
+    tempDirs.push(root)
+    const dataPath = path.join(root, 'data')
+    const versionsDir = path.join(root, 'versions')
+    const bundleDir = path.join(versionsDir, 'current', 'daemon')
+    const prevVersionFile = path.join(versionsDir, '0.1.85', 'daemon', 'index.js')
+    const agedInstallDir = path.join(versionsDir, '.install.macold')
+    const agedPayload = 'stale-macos-install-payload'
+    const fakeNow = 1_700_000_000_000
+    const twoHoursAgo = new Date(fakeNow - 2 * 60 * 60 * 1000)
+
+    await mkdir(dataPath, { recursive: true })
+    await mkdir(bundleDir, { recursive: true })
+    await mkdir(path.dirname(prevVersionFile), { recursive: true })
+    await mkdir(agedInstallDir, { recursive: true })
+    await writeFile(prevVersionFile, 'keep-previous-version', 'utf8')
+    await writeFile(path.join(agedInstallDir, 'daemon.js'), agedPayload, 'utf8')
+    await utimes(agedInstallDir, twoHoursAgo, twoHoursAgo)
+
+    const cleanup = createDaemonStorageCleanup({
+      dataPath,
+      version: '0.1.86',
+      bundleDir,
+      logsDir: () => null,
+      daemonTmpDir: null,
+      now: () => fakeNow,
+      isUpdateBusy: () => false,
+      rebuildSearchIndex: async () => undefined,
+    })
+
+    const cleanResult = await cleanup.clean(['staleUpdates'])
+    expect(cleanResult.freedBytes).toBe(Buffer.byteLength(agedPayload, 'utf8'))
+    expect(cleanResult.removedFiles).toBe(1)
+    expect(await exists(agedInstallDir)).toBe(false)
+    expect(await exists(bundleDir)).toBe(true)
+    expect(await exists(prevVersionFile)).toBe(true)
+  })
+
   it('safely skips .install.* scanning and cleanup for non-installed daemon layouts', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-daemon-storage-noninstalled-'))
     tempDirs.push(root)
