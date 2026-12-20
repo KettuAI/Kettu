@@ -237,6 +237,7 @@ import {
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
+import { withAutomaticNavigation } from './navigation-context'
 import { followWindowTitle } from './window-title'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
@@ -679,26 +680,28 @@ function finishLaunch(): void {
       )
     },
   })
-  if (target?.kind === 'layout') {
-    for (const pane of allPanes(target.layout)) {
-      const view = pane.view
-      const hostId = view.kind === 'session' ? hostOfPath(view.projectPath) : null
-      if (view.kind === 'session' && hostId !== null && !byId[view.sessionId]) {
-        learnSessionHosts(hostId, [view.sessionId])
-        waitingSessions.add(view.sessionId)
+  withAutomaticNavigation(() => {
+    if (target?.kind === 'layout') {
+      for (const pane of allPanes(target.layout)) {
+        const view = pane.view
+        const hostId = view.kind === 'session' ? hostOfPath(view.projectPath) : null
+        if (view.kind === 'session' && hostId !== null && !byId[view.sessionId]) {
+          learnSessionHosts(hostId, [view.sessionId])
+          waitingSessions.add(view.sessionId)
+        }
       }
+      restoreLayout(target.layout)
+    } else if (target?.kind === 'session') {
+      resetLayout(target.summary.projectPath, null)
+      openSession(target.summary.id, target.summary.projectPath)
+    } else if (target) {
+      // New session alone, with the target host's default agent, in the selected project.
+      const selectedProject = useViewStore.getState().projectPath
+      const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
+      resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
     }
-    restoreLayout(target.layout)
-  } else if (target?.kind === 'session') {
-    resetLayout(target.summary.projectPath, null)
-    openSession(target.summary.id, target.summary.projectPath)
-  } else if (target) {
-    // New session alone, with the target host's default agent, in the selected project.
-    const selectedProject = useViewStore.getState().projectPath
-    const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
-    resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
-  }
-  if (over) openArtifact(over.id, over.history ? { history: true } : {})
+    if (over) openArtifact(over.id, over.history ? { history: true } : {})
+  })
 }
 
 const frontSessions = new FrontSessionsTracker()

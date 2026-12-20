@@ -16,6 +16,8 @@ interface TasksStore {
   hosts: Record<string, string | null>
   /** This computer's list was read. */
   loaded: boolean
+  /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
+  remoteSettled: Record<string, true>
   error: string | null
   /** Reads the tasks of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
@@ -89,6 +91,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   views: {},
   hosts: {},
   loaded: false,
+  remoteSettled: {},
   error: null,
   async load(hostId = null) {
     try {
@@ -109,10 +112,24 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         }
         return hostId === null
           ? { summaries, hosts, loaded: true, error: null }
-          : { summaries, hosts }
+          : {
+              summaries,
+              hosts,
+              remoteSettled: state.remoteSettled[hostId]
+                ? state.remoteSettled
+                : { ...state.remoteSettled, [hostId]: true },
+            }
       })
     } catch (error) {
-      if (hostId === null) set({ loaded: true, error: errorMessage(error) })
+      if (hostId === null) {
+        set({ loaded: true, error: errorMessage(error) })
+      } else {
+        set((state) =>
+          state.remoteSettled[hostId]
+            ? state
+            : { remoteSettled: { ...state.remoteSettled, [hostId]: true } },
+        )
+      }
     }
   },
   async read(taskId) {
@@ -168,7 +185,10 @@ export function tasksHostClosed(hostId: string): void {
       delete views[id]
       delete hosts[id]
     }
-    return { summaries, views, hosts }
+    if (!(hostId in state.remoteSettled)) return { summaries, views, hosts }
+    const remoteSettled = { ...state.remoteSettled }
+    delete remoteSettled[hostId]
+    return { summaries, views, hosts, remoteSettled }
   })
 }
 
