@@ -70,6 +70,7 @@ import {
   deriveLegacyTargetsFromAuthorizedHosts,
   filterAuthorizedTargets,
   inferBotFolderPlatform,
+  isAbsoluteBotFolderPath,
   isBotAuthorizedHost,
   isBotWebhookAuthMode,
   normalizeBotAvatar,
@@ -7282,12 +7283,42 @@ export class BotManager {
 
   /**
    * A path on this computer as its projects hold it, through symlinks such as macOS's `/tmp`.
-   * Another computer's path, or one that does not exist, stays as given.
+   * Walks up to the nearest existing ancestor when the leaf does not exist so symlinked parents
+   * (including symlink escapes) are still exposed. Another computer's path stays as given.
    */
   private async canonicalTarget(targetHostId: string | null, projectPath: string): Promise<string> {
     const typed = projectPath.trim()
     if (targetHostId !== null) return typed
-    return canonicalizePath(typed, this.deps.platform, realpath).catch(() => typed)
+    // Resolve raw `..` segments through OS realpath first so a symlink followed by `..` cannot
+    // collapse lexically before symlink resolution.
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(typed)) {
+      try {
+        const real = await realpath(typed)
+        return await canonicalizePath(real, this.deps.platform, async (value) => value)
+      } catch {
+        // Fall through to ancestor walk below.
+      }
+    }
+    try {
+      return await canonicalizePath(typed, this.deps.platform, realpath)
+    } catch {
+      const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+      if (!isAbsoluteBotFolderPath(typed, this.deps.platform)) return typed
+      let cur = p.resolve(typed)
+      const tail: string[] = []
+      while (true) {
+        const parent = p.dirname(cur)
+        if (parent === cur) return typed
+        tail.unshift(p.basename(cur))
+        cur = parent
+        try {
+          const realParent = await canonicalizePath(cur, this.deps.platform, realpath)
+          return p.join(realParent, ...tail)
+        } catch {
+          // Keep walking up until an existing ancestor resolves.
+        }
+      }
+    }
   }
 
   /** The path as typed and, when it differs, as this computer resolves it. */
@@ -7297,9 +7328,48 @@ export class BotManager {
     return canonical === typed ? [typed] : [canonical, typed]
   }
 
+  /** Returns local root paths that may authorize a resolved `extra_folder` target on this host. */
+  private localExtraFolderAuthorizingRoots(
+    bot: Bot,
+    authorized: Extract<AuthorizedBotTargetResult, { ok: true }>,
+    grants?: readonly BotTemporaryGrant[],
+  ): string[] {
+    const roots: string[] = []
+    if (authorized.inheritedProjectPath) {
+      roots.push(authorized.inheritedProjectPath)
+    }
+    if (authorized.folderAccess !== undefined || !authorized.inheritedProjectPath) {
+      for (const grant of bot.grants) {
+        if (grant.kind === 'folder' && grant.hostId === null) roots.push(grant.path)
+      }
+      for (const once of grants ?? []) {
+        if (once.hostId === null && once.folderPaths?.length) {
+          roots.push(...once.folderPaths)
+        }
+      }
+    }
+    return roots
+  }
+
+  /** Whether a canonical local target path is contained within the canonical realpath of any root. */
+  private async isCanonicalPathContainedInRoots(
+    canonicalTargetPath: string,
+    roots: readonly string[],
+    platform: Platform,
+  ): Promise<boolean> {
+    for (const root of roots) {
+      const canonicalRoot = await this.canonicalTarget(null, root)
+      if (isBotPathEqualOrInside(canonicalTargetPath, canonicalRoot, platform)) {
+        return true
+      }
+    }
+    return false
+  }
+
   /**
    * Checks a target through symlinks first, as registered projects are kept, then as typed, as an
-   * older grant may hold it; a refusal names the resolved path.
+   * older grant may hold it; verifies canonical/realpath containment for local extra folders and
+   * inherited project subdirectories so symlinks cannot escape an authorized root.
    */
   private async authorizeTarget(
     bot: Bot,
@@ -7308,6 +7378,8 @@ export class BotManager {
     allTargets: readonly BotHostTarget[],
     grants?: readonly BotTemporaryGrant[],
   ): Promise<AuthorizedBotTargetResult> {
+    const rawTyped = projectPath.trim()
+    const rawHasTraversal = /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawTyped)
     const [first, ...rest] = await this.targetPaths(targetHostId, projectPath)
     const verdict = resolveAuthorizedTarget(
       targetPolicy(bot),
@@ -7316,7 +7388,34 @@ export class BotManager {
       allTargets,
       grants,
     )
-    if (verdict.ok) return verdict
+    if (verdict.ok) {
+      if (rawHasTraversal && verdict.source === 'extra_folder' && verdict.inheritedProjectPath) {
+        return {
+          ok: false,
+          code: 'invalid_path',
+          reason: `Project subdirectory "${rawTyped}" must not contain ".." traversal segments.`,
+          host: verdict.host,
+        }
+      }
+      if (verdict.source === 'extra_folder' && targetHostId === null) {
+        const roots = this.localExtraFolderAuthorizingRoots(bot, verdict, grants)
+        const contained = await this.isCanonicalPathContainedInRoots(
+          first!,
+          roots,
+          verdict.host.platform,
+        )
+        if (!contained) {
+          return {
+            ok: false,
+            code: 'dangerous_path',
+            reason: `Path "${rawTyped}" resolves outside the authorized root via symlink.`,
+            host: verdict.host,
+          }
+        }
+      }
+      return verdict
+    }
+    let symlinkEscapeHost: BotHostTarget | null = null
     for (const candidate of rest) {
       const typed = resolveAuthorizedTarget(
         targetPolicy(bot),
@@ -7327,28 +7426,73 @@ export class BotManager {
       )
       if (!typed.ok) continue
       if (typed.source === 'extra_folder' && targetHostId === null) {
-        // Prevent symlink escapes out of a granted folder while still allowing legitimate
-        // symlinked granted folders and their subdirectories.
-        const grantedFolders: string[] = []
-        for (const grant of bot.grants) {
-          if (grant.kind === 'folder' && grant.hostId === null) grantedFolders.push(grant.path)
+        // Prevent symlink escapes out of a granted folder or authorized project while still
+        // allowing legitimate symlinked roots and their subdirectories.
+        const roots = this.localExtraFolderAuthorizingRoots(bot, typed, grants)
+        const contained = await this.isCanonicalPathContainedInRoots(
+          first!,
+          roots,
+          typed.host.platform,
+        )
+        if (!contained) {
+          symlinkEscapeHost = typed.host
+          continue
         }
-        for (const once of grants ?? []) {
-          if (once.hostId === null && once.folderPaths?.length) {
-            grantedFolders.push(...once.folderPaths)
-          }
-        }
-        let contained = false
-        for (const root of grantedFolders) {
-          const canonicalRoot = await this.canonicalTarget(null, root)
-          if (isBotPathEqualOrInside(first!, canonicalRoot, typed.host.platform)) {
-            contained = true
-            break
-          }
-        }
-        if (!contained) continue
       }
       return typed
+    }
+    if (symlinkEscapeHost) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: `Path "${projectPath.trim()}" resolves outside the authorized root via symlink.`,
+        host: symlinkEscapeHost,
+      }
+    }
+    // On this computer, if an already-canonical path (e.g. /private/var/...) is checked against a
+    // local project or folder stored under a symlinked parent (/var/...), remap after verifying
+    // canonical containment so queued/retried dispatches stay authorized.
+    if (targetHostId === null) {
+      const localHost = allTargets.find((host) => host.hostId === null)
+      if (localHost) {
+        const candidateRoots = new Set<string>()
+        for (const proj of localHost.projects) candidateRoots.add(proj.path)
+        for (const grant of bot.grants) {
+          if ((grant.kind === 'project' || grant.kind === 'folder') && grant.hostId === null) {
+            candidateRoots.add(grant.path)
+          }
+        }
+        for (const once of grants ?? []) {
+          if (once.hostId !== null) continue
+          for (const p of once.projectPaths) candidateRoots.add(p)
+          for (const p of once.folderPaths ?? []) candidateRoots.add(p)
+        }
+        const platform = localHost.platform
+        const firstNorm = normalizeBotProjectPath(first!, platform)
+        for (const rawRoot of candidateRoots) {
+          const canonicalRoot = await this.canonicalTarget(null, rawRoot)
+          const canonicalRootNorm = normalizeBotProjectPath(canonicalRoot, platform)
+          const rawRootNorm = normalizeBotProjectPath(rawRoot, platform)
+          if (!canonicalRootNorm || canonicalRootNorm === rawRootNorm) continue
+          if (!isBotPathEqualOrInside(first!, canonicalRoot, platform)) continue
+          const suffix = firstNorm.slice(canonicalRootNorm.length)
+          const remapped = suffix ? `${rawRoot.replace(/[\\/]+$/, '')}${suffix}` : rawRoot
+          const remappedVerdict = resolveAuthorizedTarget(
+            targetPolicy(bot),
+            null,
+            remapped,
+            allTargets,
+            grants,
+          )
+          if (!remappedVerdict.ok) continue
+          if (remappedVerdict.source === 'extra_folder') {
+            const roots = this.localExtraFolderAuthorizingRoots(bot, remappedVerdict, grants)
+            const contained = await this.isCanonicalPathContainedInRoots(first!, roots, platform)
+            if (!contained) continue
+          }
+          return remappedVerdict
+        }
+      }
     }
     return verdict
   }
@@ -7394,12 +7538,25 @@ export class BotManager {
       level !== null && grantLevelRank(level) >= grantLevelRank(wanted)
 
     if (params.folder) {
-      const had = grantLevelForTarget(
-        bot.grants,
-        grants,
-        { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
-        host.platform,
-      )
+      const auth = await this.authorizeTarget(bot, host.hostId, params.folder.path, [host], grants)
+      if (!auth.ok && auth.code === 'dangerous_path') {
+        return { kind: 'denied', reason: auth.reason }
+      }
+      const had = auth.ok
+        ? grantLevelForTarget(
+            bot.grants,
+            grants,
+            {
+              hostId: host.hostId,
+              path: auth.project.path,
+              source: auth.source,
+              ...(auth.inheritedProjectPath
+                ? { inheritedProjectPath: auth.inheritedProjectPath }
+                : {}),
+            },
+            host.platform,
+          )
+        : null
       if (enough(had)) {
         return { kind: 'already_authorized', host, projects: [params.folder], level: had! }
       }
@@ -7551,15 +7708,34 @@ export class BotManager {
 
     // 显式指定了未注册路径时，整机授权并不覆盖普通文件夹；若目标为安全存在的普通文件夹则走文件夹授权卡片
     if (cleanReq && !matchedRequested && (host.hostId === null || host.online)) {
+      const preAuth = await this.authorizeTarget(bot, host.hostId, cleanReq, [host], grants)
+      if (!preAuth.ok && preAuth.code === 'dangerous_path') {
+        return { kind: 'denied', reason: preAuth.reason }
+      }
       const folderCheck = await this.checkFolder({ hostId: host.hostId, path: cleanReq })
       if (folderCheck.ok) {
         const checkedFolder = { path: folderCheck.path, name: folderCheck.name }
-        const had = grantLevelForTarget(
-          bot.grants,
-          grants,
-          { hostId: host.hostId, path: checkedFolder.path, source: 'extra_folder' },
-          host.platform,
-        )
+        const folderAuth = preAuth.ok
+          ? preAuth
+          : await this.authorizeTarget(bot, host.hostId, checkedFolder.path, [host], grants)
+        if (!folderAuth.ok && folderAuth.code === 'dangerous_path') {
+          return { kind: 'denied', reason: folderAuth.reason }
+        }
+        const had = folderAuth.ok
+          ? grantLevelForTarget(
+              bot.grants,
+              grants,
+              {
+                hostId: host.hostId,
+                path: folderAuth.project.path,
+                source: folderAuth.source,
+                ...(folderAuth.inheritedProjectPath
+                  ? { inheritedProjectPath: folderAuth.inheritedProjectPath }
+                  : {}),
+              },
+              host.platform,
+            )
+          : null
         if (enough(had)) {
           return { kind: 'already_authorized', host, projects: [checkedFolder], level: had! }
         }
@@ -8816,11 +8992,27 @@ export class BotManager {
     }
   }
 
-  /** Enforces symlink-safe realpath checks on local extra folders right before dispatch (TOCTOU guard). */
-  private async assertLocalExtraFolderSafeAtDispatch(folderPath: string): Promise<string> {
+  /** Enforces symlink-safe realpath and containment checks on local extra folders right before dispatch (TOCTOU guard). */
+  private async assertLocalExtraFolderSafeAtDispatch(
+    folderPath: string,
+    authorizingRoots?: readonly string[],
+  ): Promise<string> {
     const check = await this.checkFolder({ hostId: null, path: folderPath })
     if (!check.ok) {
       throw new HostError('forbidden', check.reason)
+    }
+    if (authorizingRoots && authorizingRoots.length > 0) {
+      const contained = await this.isCanonicalPathContainedInRoots(
+        check.path,
+        authorizingRoots,
+        this.deps.platform,
+      )
+      if (!contained) {
+        throw new HostError(
+          'forbidden',
+          `Path "${folderPath}" resolves outside the authorized root via symlink.`,
+        )
+      }
     }
     return check.path
   }
@@ -10421,24 +10613,57 @@ export class BotManager {
     return this.folderRequestOf(sessionId) !== undefined
   }
 
-  /** The level a grant card from work in the Bot's own folder asks for: no wider than that work. */
+  /**
+   * The level a grant card from work in the Bot's own folder asks for: no wider than that work.
+   * Owner-initiated folder work (including owner-origin `handoff_to_bot`) preserves its caller cap
+   * when Strict permissions is off; routine, external, and Strict-permissions callers stay capped
+   * at `commands`.
+   */
   folderDispatchLevel(sessionId: string): BotGrantLevel {
     const folder = this.folderRequestOf(sessionId)
-    return minGrantLevel('commands', folder ? effectiveBotRequestLevel(folder) : 'read')
+    if (!folder) return 'read'
+    const folderLevel = effectiveBotRequestLevel(folder)
+    const strict = this.deps.settings().strictPermissions === true
+    if (strict || this.isRequestFromOutside(folder)) {
+      return minGrantLevel('commands', folderLevel)
+    }
+    if (folder.source.kind === 'routine' || folder.handoffOrigin === 'routine') {
+      return minGrantLevel('commands', folderLevel)
+    }
+    if (folder.source.kind === 'handoff') {
+      const handoff = this.handoffOfSource(folder.source)
+      if (handoff?.origin === 'owner') {
+        return minGrantLevel(folderLevel, handoff.callerLevel)
+      }
+      return minGrantLevel('commands', folderLevel)
+    }
+    if (isOwnerBotSource(folder.source.kind)) {
+      return folderLevel
+    }
+    return minGrantLevel('commands', folderLevel)
   }
 
   /**
-   * The level a grant card from a chat asks for: at most read-write + commands, and no wider than
-   * the chat's own level.
+   * The level a grant card from a chat asks for: no wider than the chat's own level or active
+   * entry ceiling. Owner chats and owner-origin `@Bot` handoffs preserve their caller cap when
+   * Strict permissions is off; routine, external, and Strict-permissions callers stay capped at
+   * `commands`.
    */
   mainDispatchLevel(botId: string, sessionId?: string): BotGrantLevel {
     const bot = this.bots.get(botId)
     if (!bot) return 'read'
-    const fromMain = sessionId === undefined || sessionId === bot.mainSessionId
-    return minGrantLevel(
-      minGrantLevel('commands', entryCeiling(this.entryOf(bot, undefined, fromMain))),
-      this.chatLevelOf(bot, sessionId),
-    )
+    const source: BotRequestSource | undefined = sessionId ? { kind: 'main', sessionId } : undefined
+    const fromMainChat = this.isMainChatSource(bot, source)
+    const entry = this.entryOf(bot, source, fromMainChat)
+    const ceiling = entryCeiling(entry)
+    const chatLevel = this.workspaceBaseLevel(bot, sessionId)
+    const isOwnerOrigin =
+      entry.kind === 'owner' || (entry.kind === 'handoff' && entry.origin === 'owner')
+    const strict = this.deps.settings().strictPermissions === true
+    if (isOwnerOrigin && !strict) {
+      return minGrantLevel(ceiling, chatLevel)
+    }
+    return minGrantLevel('commands', ceiling, chatLevel)
   }
 
   /** The Bot's name and avatar, which head the message it writes into the user's session. */
@@ -10571,12 +10796,19 @@ export class BotManager {
     if (fromMain) {
       const slot = this.activeMainTurn(bot.id)
       const handoff = slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
-      if (handoff?.callerLevel) return { kind: 'handoff', callerLevel: handoff.callerLevel }
+      if (handoff?.callerLevel) {
+        return { kind: 'handoff', callerLevel: handoff.callerLevel, origin: handoff.origin }
+      }
       return { kind: 'owner' }
     }
     if (!source || isOwnerBotSource(source.kind)) return { kind: 'owner' }
     if (source.kind === 'handoff') {
-      return { kind: 'handoff', callerLevel: this.handoffOfSource(source)?.callerLevel ?? 'read' }
+      const handoff = this.handoffOfSource(source)
+      return {
+        kind: 'handoff',
+        callerLevel: handoff?.callerLevel ?? 'read',
+        ...(handoff?.origin ? { origin: handoff.origin } : {}),
+      }
     }
     if (source.kind === 'webhook') {
       const hook = bot.webhooks?.find((item) => item.id === source.webhookId)
@@ -10805,15 +11037,15 @@ export class BotManager {
     )
     if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
     const isExtraFolder = authorized.source === 'extra_folder'
-    const folderAccess: BotFolderAccess | undefined = isExtraFolder
-      ? (authorized.folderAccess ?? 'read')
-      : undefined
     const hostInfo = authorized.host
     const targetHostName = hostInfo.name
     const targetPlatform: Platform = hostInfo.platform
     let projectPath = authorized.project.path
     if (isExtraFolder && targetHostId === null) {
-      projectPath = await this.assertLocalExtraFolderSafeAtDispatch(projectPath)
+      projectPath = await this.assertLocalExtraFolderSafeAtDispatch(
+        projectPath,
+        this.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
+      )
     }
     const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
@@ -10823,9 +11055,23 @@ export class BotManager {
       grantLevelForTarget(
         freshBot.grants,
         temporary,
-        { hostId: targetHostId, path: authorized.project.path, source: authorized.source },
+        {
+          hostId: targetHostId,
+          path: authorized.project.path,
+          source: authorized.source,
+          ...(authorized.inheritedProjectPath
+            ? { inheritedProjectPath: authorized.inheritedProjectPath }
+            : {}),
+        },
         targetPlatform,
       ) ?? 'read'
+    const folderAccess: BotFolderAccess | undefined = isExtraFolder
+      ? authorized.inheritedProjectPath
+        ? granted === 'read'
+          ? 'read'
+          : 'write'
+        : (authorized.folderAccess ?? (granted === 'read' ? 'read' : 'write'))
+      : undefined
     const entry = this.entryOf(freshBot, source, fromMainChat)
     const callerLevel = this.ownerCallerLevel(entry, source, parent, callerSessionId)
     const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
@@ -11382,6 +11628,7 @@ export class BotManager {
               hostId: request.targetHostId,
               projectMode: 'selected_projects' as const,
               projectPaths: [request.projectPath],
+              ...(request.extraFolder ? { folderPaths: [request.projectPath] } : {}),
               level: request.level ?? 'read',
             },
           ]
@@ -11393,14 +11640,26 @@ export class BotManager {
   private capRequestLevel(
     bot: Bot,
     request: BotRequest,
-    target: { host: BotHostTarget; project: { path: string }; source: BotGrantTarget['source'] },
+    target: {
+      host: BotHostTarget
+      project: { path: string }
+      source: BotGrantTarget['source']
+      inheritedProjectPath?: string
+    },
     temporary: readonly BotTemporaryGrant[],
   ): void {
     const granted =
       grantLevelForTarget(
         bot.grants,
         temporary,
-        { hostId: request.targetHostId, path: target.project.path, source: target.source },
+        {
+          hostId: request.targetHostId,
+          path: target.project.path,
+          source: target.source,
+          ...(target.inheritedProjectPath
+            ? { inheritedProjectPath: target.inheritedProjectPath }
+            : {}),
+        },
         target.host.platform,
       ) ?? 'read'
     let effectiveGrant = granted
@@ -12188,8 +12447,8 @@ export class BotManager {
     const { targets: allTargets, remoteOk } = await this.discoverAllTargetsWithStatus()
     const freshBot = this.bots.get(bot.id) ?? bot
     const temporary = this.requestTemporaryGrants(freshBot, request)
-    const verdict = resolveAuthorizedTarget(
-      targetPolicy(freshBot),
+    const verdict = await this.authorizeTarget(
+      freshBot,
       request.targetHostId,
       request.projectPath,
       allTargets,
@@ -12212,12 +12471,7 @@ export class BotManager {
       }
       throw new HostError('forbidden', verdict.reason)
     }
-    const authorized = {
-      host: verdict.host,
-      project: verdict.project,
-      source: verdict.source,
-      folderAccess: verdict.folderAccess,
-    }
+    const authorized = verdict
     if (request.targetHostId !== null && !authorized.host.online) {
       if (!options.keepWaiting) {
         throw new HostError('conflict', `${request.targetHostName} is still offline.`)
@@ -12232,19 +12486,26 @@ export class BotManager {
     }
     request.projectPath =
       authorized.source === 'extra_folder' && request.targetHostId === null
-        ? await this.assertLocalExtraFolderSafeAtDispatch(authorized.project.path)
+        ? await this.assertLocalExtraFolderSafeAtDispatch(
+            authorized.project.path,
+            this.localExtraFolderAuthorizingRoots(freshBot, authorized, temporary),
+          )
         : authorized.project.path
     request.projectName = authorized.project.name
     request.targetHostName = authorized.host.name
     request.targetPlatform = authorized.host.platform
+    this.capRequestLevel(freshBot, request, authorized, temporary)
     if (authorized.source === 'extra_folder') {
       request.extraFolder = true
-      request.folderAccess = authorized.folderAccess ?? 'read'
+      request.folderAccess = authorized.inheritedProjectPath
+        ? (request.level ?? 'read') === 'read'
+          ? 'read'
+          : 'write'
+        : (authorized.folderAccess ?? ((request.level ?? 'read') === 'read' ? 'read' : 'write'))
     } else {
       delete request.extraFolder
       delete request.folderAccess
     }
-    this.capRequestLevel(freshBot, request, authorized, temporary)
     const ahead = this.writerAhead(request)
     if (ahead) this.waitBehind(request, ahead, true)
     if (ahead || !this.hasConcurrencySlot(bot)) {
@@ -13772,10 +14033,18 @@ export class BotManager {
     if (routine.projectPath === null) {
       workspaceDir = await this.storage.ensureWorkspace(bot.id)
     } else {
-      const candidates = await this.targetPaths(null, routine.projectPath)
+      const [canonical, ...rest] = await this.targetPaths(null, routine.projectPath)
+      const candidates = [canonical!, ...rest]
       let level: BotGrantLevel | null = null
       let folder: BotGrantLevel | null = null
-      for (const candidate of candidates) {
+      const localGrantRoots: string[] = []
+      for (const grant of bot.grants) {
+        if ((grant.kind === 'folder' || grant.kind === 'project') && grant.hostId === null) {
+          localGrantRoots.push(grant.path)
+        }
+      }
+      for (let idx = 0; idx < candidates.length; idx++) {
+        const candidate = candidates[idx]!
         const projLevel = grantLevelForTarget(
           bot.grants,
           [],
@@ -13791,11 +14060,25 @@ export class BotManager {
           { hostId: null, path: candidate, source: 'extra_folder' },
           this.deps.platform,
         )
-        if (
-          folderLevel &&
-          (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
-        ) {
-          folder = folderLevel
+        if (folderLevel) {
+          const contained =
+            idx === 0 ||
+            (await this.isCanonicalPathContainedInRoots(
+              canonical!,
+              localGrantRoots,
+              this.deps.platform,
+            ))
+          const safety = checkBotExtraFolderSafety(canonical!, this.deps.platform, {
+            homeDir: this.deps.homeDir,
+            userDataPath: this.deps.userDataPath,
+          })
+          if (
+            contained &&
+            safety.ok &&
+            (folder === null || grantLevelRank(folderLevel) > grantLevelRank(folder))
+          ) {
+            folder = folderLevel
+          }
         }
       }
       const best =
@@ -18981,8 +19264,8 @@ export class BotManager {
         continue
       }
       const temporary = this.requestTemporaryGrants(freshBot, next)
-      const verdict = resolveAuthorizedTarget(
-        targetPolicy(freshBot),
+      const verdict = await this.authorizeTarget(
+        freshBot,
         next.targetHostId,
         next.projectPath,
         allTargets,
@@ -19018,7 +19301,10 @@ export class BotManager {
       if (verdict.source === 'extra_folder') {
         if (next.targetHostId === null) {
           try {
-            next.projectPath = await this.assertLocalExtraFolderSafeAtDispatch(verdict.project.path)
+            next.projectPath = await this.assertLocalExtraFolderSafeAtDispatch(
+              verdict.project.path,
+              this.localExtraFolderAuthorizingRoots(freshBot, verdict, temporary),
+            )
           } catch (error) {
             if (this.disposed) return
             next.status = 'failed'
@@ -19037,14 +19323,19 @@ export class BotManager {
         } else {
           next.projectPath = verdict.project.path
         }
+        this.capRequestLevel(freshBot, next, verdict, temporary)
         next.extraFolder = true
-        next.folderAccess = verdict.folderAccess ?? 'read'
+        next.folderAccess = verdict.inheritedProjectPath
+          ? (next.level ?? 'read') === 'read'
+            ? 'read'
+            : 'write'
+          : (verdict.folderAccess ?? ((next.level ?? 'read') === 'read' ? 'read' : 'write'))
       } else {
         next.projectPath = verdict.project.path
+        this.capRequestLevel(freshBot, next, verdict, temporary)
         delete next.extraFolder
         delete next.folderAccess
       }
-      this.capRequestLevel(freshBot, next, verdict, temporary)
       next.projectName = verdict.project.name
       const ahead = this.writerAhead(next)
       if (ahead) {

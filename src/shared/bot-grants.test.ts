@@ -822,3 +822,276 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
     expect(botWorkExecutionLevel('codex', undefined, [modeOption('workspace-write')])).toBe('write')
   })
 })
+
+describe('Authorized project subdirectory inheritance (#7777)', () => {
+  const localHost: BotHostTarget = {
+    hostId: null,
+    name: 'My Mac',
+    platform: 'darwin',
+    online: true,
+    self: true,
+    projects: [
+      { path: '/Users/dev/contribute', name: 'contribute' },
+      { path: '/Users/dev/contribute/private-proj', name: 'private-proj' },
+    ],
+    agents: [{ id: 'antigravity', name: 'Antigravity', ready: true, mcp: true }],
+    load: { cpuPct: null, memPct: null, workingSessions: 0 },
+  }
+  const winHost: BotHostTarget = {
+    hostId: 'host-win',
+    name: 'Windows Box',
+    platform: 'win32',
+    online: true,
+    self: false,
+    projects: [{ path: 'C:\\work\\contribute', name: 'contribute' }],
+    agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+    load: { cpuPct: null, memPct: null, workingSessions: 0 },
+  }
+
+  it('resolves subdirectories strictly inside authorized projects and blocks traversal, sibling prefixes, secrets, and unauthorized child projects', () => {
+    const selectedHosts: BotAuthorizedHost[] = [
+      {
+        hostId: null,
+        projectMode: 'selected_projects',
+        projects: [{ path: '/Users/dev/contribute', name: 'contribute' }],
+      },
+      {
+        hostId: 'host-win',
+        projectMode: 'selected_projects',
+        projects: [{ path: 'C:\\work\\contribute', name: 'contribute' }],
+      },
+    ]
+
+    // Subdirectory inside selected authorized project inherits via extra_folder with inheritedProjectPath.
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        null,
+        '/Users/dev/contribute/Pearl',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({
+      ok: true,
+      source: 'extra_folder',
+      project: { path: '/Users/dev/contribute/Pearl', name: 'Pearl' },
+      inheritedProjectPath: '/Users/dev/contribute',
+    })
+
+    // Deeply nested subdirectory and Windows case-insensitive subdirectory also inherit cleanly.
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        'host-win',
+        'c:\\WORK\\contribute\\Pearl\\packages\\core',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({
+      ok: true,
+      source: 'extra_folder',
+      project: { path: 'c:\\WORK\\contribute\\Pearl\\packages\\core', name: 'core' },
+      inheritedProjectPath: 'C:\\work\\contribute',
+    })
+
+    // Sibling prefix collision never inherits.
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        null,
+        '/Users/dev/contribute-other',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({ ok: false, code: 'project_unregistered' })
+
+    // Path traversal escaping or containing raw `..` segments never inherits.
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        null,
+        '/Users/dev/contribute/../secret',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({ ok: false, code: 'project_unregistered' })
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        null,
+        '/Users/dev/contribute/sub/../Pearl',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({ ok: false, code: 'invalid_path' })
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        'host-win',
+        'C:\\work\\contribute\\..\\secret',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({ ok: false, code: 'project_unregistered' })
+
+    // Sensitive/internal subdirectories inside an authorized project are blocked as dangerous_path.
+    for (const secretPath of [
+      '/Users/dev/contribute/.git',
+      '/Users/dev/contribute/Pearl/.git',
+      '/Users/dev/contribute/Pearl/.ssh',
+      '/Users/dev/contribute/.env',
+    ]) {
+      expect(
+        resolveAuthorizedTarget({ authorizedHosts: selectedHosts }, null, secretPath, [
+          localHost,
+          winHost,
+        ]),
+      ).toMatchObject({ ok: false, code: 'dangerous_path' })
+    }
+
+    // Independently registered unauthorized child project and its subdirectories cannot inherit from outer project.
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        null,
+        '/Users/dev/contribute/private-proj',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({
+      ok: false,
+      code: 'project_unauthorized',
+      matchedRegisteredProject: {
+        path: '/Users/dev/contribute/private-proj',
+        name: 'private-proj',
+      },
+    })
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: selectedHosts },
+        null,
+        '/Users/dev/contribute/private-proj/src',
+        [localHost, winHost],
+      ),
+    ).toMatchObject({
+      ok: false,
+      code: 'project_unauthorized',
+      matchedRegisteredProject: {
+        path: '/Users/dev/contribute/private-proj',
+        name: 'private-proj',
+      },
+    })
+
+    // Computer (all_projects) authorization covers subdirectories of registered projects, never arbitrary folders.
+    const allProjectsHosts: BotAuthorizedHost[] = [
+      { hostId: null, projectMode: 'all_projects', projects: [] },
+    ]
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: allProjectsHosts },
+        null,
+        '/Users/dev/contribute/Pearl',
+        [localHost],
+      ),
+    ).toMatchObject({
+      ok: true,
+      source: 'extra_folder',
+      inheritedProjectPath: '/Users/dev/contribute',
+    })
+    expect(
+      resolveAuthorizedTarget({ authorizedHosts: allProjectsHosts }, null, '/Users/dev/unrelated', [
+        localHost,
+      ]),
+    ).toMatchObject({ ok: false, code: 'project_unregistered' })
+  })
+
+  it('computes grantLevelForTarget for inherited project subdirectories while isolating computer grants and narrower child projects', () => {
+    const projectOnlyGrants: BotGrant[] = [
+      { kind: 'project', hostId: null, path: '/Users/dev/contribute', level: 'full' },
+      { kind: 'project', hostId: null, path: '/Users/dev/contribute/private-proj', level: 'read' },
+    ]
+    expect(
+      grantLevelForTarget(
+        projectOnlyGrants,
+        [],
+        {
+          hostId: null,
+          path: '/Users/dev/contribute/Pearl',
+          source: 'extra_folder',
+          inheritedProjectPath: '/Users/dev/contribute',
+        },
+        'darwin',
+      ),
+    ).toBe('full')
+    // Without inheritedProjectPath, project grant still covers strict subdirectories, never sibling prefixes or traversals.
+    expect(
+      grantLevelForTarget(
+        projectOnlyGrants,
+        [],
+        { hostId: null, path: '/Users/dev/contribute/Pearl', source: 'extra_folder' },
+        'darwin',
+      ),
+    ).toBe('full')
+    expect(
+      grantLevelForTarget(
+        projectOnlyGrants,
+        [],
+        { hostId: null, path: '/Users/dev/contribute-other', source: 'extra_folder' },
+        'darwin',
+      ),
+    ).toBeNull()
+    expect(
+      grantLevelForTarget(
+        projectOnlyGrants,
+        [],
+        { hostId: null, path: '/Users/dev/contribute/../secret', source: 'extra_folder' },
+        'darwin',
+      ),
+    ).toBeNull()
+    // Narrower separately registered child project keeps its own 'read' level instead of inheriting outer 'full'.
+    expect(
+      grantLevelForTarget(
+        projectOnlyGrants,
+        [],
+        {
+          hostId: null,
+          path: '/Users/dev/contribute/private-proj/src',
+          source: 'extra_folder',
+          inheritedProjectPath: '/Users/dev/contribute/private-proj',
+        },
+        'darwin',
+      ),
+    ).toBe('read')
+
+    // Computer grant applies to extra_folder ONLY when a valid enclosing inheritedProjectPath is provided.
+    const computerOnlyGrants: BotGrant[] = [{ kind: 'computer', hostId: null, level: 'full' }]
+    expect(
+      grantLevelForTarget(
+        computerOnlyGrants,
+        [],
+        {
+          hostId: null,
+          path: '/Users/dev/contribute/Pearl',
+          source: 'extra_folder',
+          inheritedProjectPath: '/Users/dev/contribute',
+        },
+        'darwin',
+      ),
+    ).toBe('full')
+    // Mismatched inheritedProjectPath (target not inside it) is ignored.
+    expect(
+      grantLevelForTarget(
+        computerOnlyGrants,
+        [],
+        {
+          hostId: null,
+          path: '/Users/dev/outside',
+          source: 'extra_folder',
+          inheritedProjectPath: '/Users/dev/contribute',
+        },
+        'darwin',
+      ),
+    ).toBeNull()
+    expect(
+      grantLevelForTarget(
+        computerOnlyGrants,
+        [],
+        { hostId: null, path: '/Users/dev/outside', source: 'extra_folder' },
+        'darwin',
+      ),
+    ).toBeNull()
+  })
+})
