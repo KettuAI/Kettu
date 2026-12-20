@@ -1832,7 +1832,9 @@ function botDraft(value: unknown): BotDraft {
   const name = string(o, 'name', BOT_NAME_CHARS)
   const handle = string(o, 'handle', 32).toLowerCase()
   if (!isBotHandle(handle)) {
-    throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _')
+    throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _', {
+      reason: 'invalid_handle',
+    })
   }
   const description =
     o.description === undefined ? undefined : boundedText(o, 'description', BOT_DESCRIPTION_CHARS)
@@ -1960,7 +1962,9 @@ function botChanges(value: unknown): BotChanges {
   if (o.handle !== undefined) {
     const handle = string(o, 'handle', 32).toLowerCase()
     if (!isBotHandle(handle)) {
-      throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _')
+      throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _', {
+        reason: 'invalid_handle',
+      })
     }
     changes.handle = handle
   }

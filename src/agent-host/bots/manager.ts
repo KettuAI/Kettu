@@ -6825,7 +6825,10 @@ export class BotManager {
       throw new HostError('conflict', `Bot "${parsed.name}" already lives on this computer.`)
     }
     if ([...this.bots.values()].some((b) => b.handle === parsed.handle)) {
-      throw new HostError('conflict', `Another Bot here already uses @${parsed.handle}.`)
+      throw new HostError('conflict', `Another Bot here already uses @${parsed.handle}.`, {
+        reason: 'handle_taken' satisfies BotChangeFailReason,
+        handle: parsed.handle,
+      })
     }
     const hostOf = (hostId: string | null): string | null =>
       hostId === bundle.toHostId ? null : hostId === null ? fromHostId : hostId
