@@ -2,13 +2,7 @@
 // an inline detail/edit page with recent run history, and a streamlined creation page that
 // defaults to inheriting the Bot's agent, model, effort, workspace, grants, and guardrails.
 
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -29,6 +23,7 @@ import {
   botRoutineWorkspaceValue,
 } from '@shared/bot-routine-workspace'
 import type { BotView } from '@shared/bots'
+import { activeRoutineEditingError, displayedRoutineFields } from '@shared/routine-editing-draft'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
@@ -101,7 +96,11 @@ import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { hostTimeZoneOf, useRoutinesStore } from '@renderer/stores/routines'
+import {
+  acquireRoutineDraftSaver,
+  hostTimeZoneOf,
+  useRoutinesStore,
+} from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage, openSession } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './channel-entries'
@@ -110,10 +109,6 @@ const SCOPE_LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'comm
 
 function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
-}
-
-function blurOnEnter(event: ReactKeyboardEvent<HTMLInputElement>) {
-  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
 }
 
 /** Whether a Bot-bound routine currently follows its Bot's agent/model/effort rather than an explicit override. */
@@ -683,15 +678,16 @@ function BotRoutineBody({
   onBack: () => void
 }) {
   const { t } = useTranslation('bots')
-  const [nameDraft, setNameDraft] = useState<string | null>(null)
-  const [promptDraft, setPromptDraft] = useState<string | null>(null)
+  const [saver] = useState(() => acquireRoutineDraftSaver(routine.id))
+  const draftState = useSyncExternalStore(saver.subscribe, saver.getState)
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const [openingRun, setOpeningRun] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [trimming, setTrimming] = useState<KeptRunSessions | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const name = nameDraft ?? routine.name
-  const prompt = promptDraft ?? routine.prompt
+  const [pageError, setPageError] = useState<string | null>(null)
+  const nameCancelled = useRef(false)
+  const { name, prompt } = displayedRoutineFields(draftState, routine)
+  const error = activeRoutineEditingError(draftState) ?? pageError
   const routineAgentSummary = useRoutineAgentSummary(routine, home)
   const followingBot = isFollowingBotAgent(bot, routine)
   const workspaces = useMemo(
@@ -709,42 +705,51 @@ function BotRoutineBody({
   const timeLimitCapped =
     bot.limits.timeLimitMinutes !== null && routine.timeLimitMinutes > bot.limits.timeLimitMinutes
 
+  // Keep external editingDrafts reconciled with live saved routine fields when the host updates.
+  useEffect(() => {
+    saver.syncDraft()
+  }, [saver, routine.name, routine.prompt])
+
+  const setNonDraftError = (message: string | null) => {
+    saver.clearErrors()
+    setPageError(message)
+  }
+
   const save = (changes: RoutineChanges) => {
-    setError(null)
-    return useRoutinesStore
+    setNonDraftError(null)
+    useRoutinesStore
       .getState()
       .update(routine.id, changes)
-      .then(
-        () => true,
-        (failure: unknown) => {
-          setError(errorMessage(failure))
-          return false
-        },
-      )
+      .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
   }
 
   const saveName = () => {
-    const next = name.trim()
-    if (!next || next === routine.name) return setNameDraft(null)
-    void save({ name: next }).then(() => setNameDraft(null))
+    if (nameCancelled.current) {
+      nameCancelled.current = false
+      setPageError(null)
+      void saver.cancelName()
+      return
+    }
+    if (saver.getState().name.draft !== null) setPageError(null)
+    void saver.commit('name')
   }
 
   const savePrompt = () => {
-    if (!prompt.trim() || prompt === routine.prompt) return setPromptDraft(null)
-    void save({ prompt }).then(() => setPromptDraft(null))
+    if (saver.getState().prompt.draft !== null) setPageError(null)
+    void saver.commit('prompt')
   }
 
   const runNow = () => {
-    setError(null)
+    setNonDraftError(null)
     void useRoutinesStore
       .getState()
       .runNow(routine.id)
-      .catch((failure: unknown) => setError(errorMessage(failure)))
+      .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
   }
 
   const openRun = () => {
     if (!activeRun?.sessionId || openingRun) return
-    setError(null)
+    setNonDraftError(null)
     setOpeningRun(true)
     closeBotManage()
     openActiveRun(routine)
@@ -754,20 +759,20 @@ function BotRoutineBody({
 
   const stopRun = () => {
     if (!activeRun || stopping) return
-    setError(null)
+    setNonDraftError(null)
     setStoppingRunId(activeRun.id)
     void useRoutinesStore
       .getState()
       .cancelRun(routine.id, activeRun.id)
       .catch((failure: unknown) => {
         setStoppingRunId(null)
-        setError(errorMessage(failure))
+        setNonDraftError(errorMessage(failure))
       })
   }
 
   const saveKept = (keptRunSessions: KeptRunSessions) => {
     if (keptRunSessions < routine.sessions) setTrimming(keptRunSessions)
-    else void save({ keptRunSessions })
+    else save({ keptRunSessions })
   }
 
   const entries = useMemo(() => runEntries(runsState?.items ?? []), [runsState?.items])
@@ -788,9 +793,18 @@ function BotRoutineBody({
             spellCheck={false}
             autoComplete="off"
             aria-label={t('manage.routineName')}
-            onChange={(e) => setNameDraft(e.target.value)}
+            onChange={(e) => saver.edit('name', e.target.value)}
             onBlur={saveName}
-            onKeyDown={blurOnEnter}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.currentTarget.blur()
+              } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                nameCancelled.current = true
+                event.currentTarget.blur()
+              }
+            }}
           />
         }
         actions={
@@ -831,7 +845,7 @@ function BotRoutineBody({
                 { name: routine.name },
               )}
               checked={routine.enabled}
-              onChange={(enabled) => void save({ enabled })}
+              onChange={(enabled) => save({ enabled })}
             />
           </span>
         }
@@ -881,7 +895,7 @@ function BotRoutineBody({
               className="kbn-role__text"
               value={prompt}
               aria-label={t('manage.routinePrompt')}
-              onChange={(e) => setPromptDraft(e.target.value)}
+              onChange={(e) => saver.edit('prompt', e.target.value)}
               onBlur={savePrompt}
             />
             <div className="kbn-role__foot">
@@ -904,7 +918,7 @@ function BotRoutineBody({
             saved={routine.trigger.schedule}
             done={routine.state === 'done'}
             {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
-            onSchedule={(schedule) => void save({ trigger: { kind: 'schedule', schedule } })}
+            onSchedule={(schedule) => save({ trigger: { kind: 'schedule', schedule } })}
           />
         </section>
 
@@ -930,7 +944,7 @@ function BotRoutineBody({
                 <Fact>{routineAgentSummary}</Fact>
                 <SetButton
                   onClick={() =>
-                    void save({
+                    save({
                       agentId: bot.agentId,
                       options: [],
                       inheritBotAgent: true,
@@ -959,7 +973,7 @@ function BotRoutineBody({
                 { value: '', label: t('manage.routineWorkspaceOwn', { name: bot.name }) },
                 ...workspaces.map((item) => ({ value: item.path, label: item.name })),
               ]}
-              onChange={(next) => void save({ projectPath: next === '' ? null : next })}
+              onChange={(next) => save({ projectPath: next === '' ? null : next })}
             />
           </PlainRow>
           <PlainRow
@@ -974,14 +988,14 @@ function BotRoutineBody({
                 value: level,
                 label: tr(`permission.level.${level}.name`),
               }))}
-              onChange={(level) => void save({ scope: { ...routine.scope, level } })}
+              onChange={(level) => save({ scope: { ...routine.scope, level } })}
             />
           </PlainRow>
           <PlainRow name={t('manage.routineWeb')} line={t('manage.routineWebHint')}>
             <SettingSwitch
               label={t('manage.routineWeb')}
               checked={routine.scope.web}
-              onChange={(web) => void save({ scope: { ...routine.scope, web } })}
+              onChange={(web) => save({ scope: { ...routine.scope, web } })}
             />
           </PlainRow>
           <PlainRow
@@ -991,7 +1005,7 @@ function BotRoutineBody({
             <SettingSwitch
               label={t('manage.routineAllowSubsessions')}
               checked={routine.allowSubsessions === true}
-              onChange={(allowSubsessions) => void save({ allowSubsessions })}
+              onChange={(allowSubsessions) => save({ allowSubsessions })}
             />
           </PlainRow>
           <PlainRow
@@ -1013,7 +1027,7 @@ function BotRoutineBody({
                 value: String(minutes) as `${TimeLimitMinutes}`,
                 label: minutesLabel(minutes),
               }))}
-              onChange={(next) => void save({ timeLimitMinutes: Number(next) as TimeLimitMinutes })}
+              onChange={(next) => save({ timeLimitMinutes: Number(next) as TimeLimitMinutes })}
             />
           </PlainRow>
           <PlainRow name={t('manage.routineKeptRuns')} line={t('manage.routineKeptRunsHint')}>
@@ -1114,7 +1128,7 @@ function BotRoutineBody({
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => {
-                  void save({ keptRunSessions: trimming })
+                  save({ keptRunSessions: trimming })
                   setTrimming(null)
                 }}
               >
