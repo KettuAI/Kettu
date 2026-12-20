@@ -1,6 +1,7 @@
 // Debounced, serialized persistence controller for canvas Tweak parameters.
 // Flushes pending changes on page switch, panel collapse, unmount, or pagehide so edits inside
-// the debounce window are never dropped, while preserving resting failed drafts without auto-retry.
+// the debounce window are never dropped, while preserving resting failed drafts without auto-retry
+// and scoping Undo writes to the current frame's file so other frames are never reverted.
 
 import type { ParamValue } from './artifact-params'
 
@@ -10,6 +11,7 @@ export type ParamValues = Record<string, ParamValue>
 export const TWEAK_PARAMS_SAVE_MS = 1000
 
 const MAX_TRACKED_ARTIFACTS = 64
+const MAX_UNDO_CONFLICT_RETRIES = 2
 
 export interface TweakSaveRequest {
   id: string
@@ -18,9 +20,17 @@ export interface TweakSaveRequest {
   values: ParamValues
 }
 
+export interface TweakUndoResult {
+  version: number
+  /** True when the undo write landed on the host after a newer user edit superseded it locally. */
+  superseded?: boolean
+}
+
 export interface TweakFrameListener {
   onWrote: (made: number, base: number) => void
+  onUndone?: (made: number, values: ParamValues) => void
   onFailed: (reason: unknown, failedValues: ParamValues | null, failedBase: number | null) => void
+  isIdle?: () => boolean
 }
 
 export interface TweakSessionOptions {
@@ -35,6 +45,7 @@ export interface TweakSessionOptions {
   isConflict?: (reason: unknown) => boolean
   onPending: () => void
   onWrote: (made: number, base: number) => void
+  onUndone?: (made: number, values: ParamValues) => void
   onFailed: (reason: unknown) => void
   onKeepUnsaved: (values: ParamValues, baseVersion: number, reason: unknown) => void
   onDropUnsaved: () => void
@@ -43,22 +54,59 @@ export interface TweakSessionOptions {
 export interface TweakSession {
   /** Updates the latest viewer version observed by this card. */
   setVersion(version: number): void
+  /** Updates the handler invoked when a background undo for this frame completes. */
+  setOnUndone(handler: ((made: number, values: ParamValues) => void) | null): void
   /** Records parameter changes and resets the save debounce timer. */
   change(next: Readonly<ParamValues>): void
   /** Flushes any pending changes immediately (cancelling the debounce timer). */
-  flush(): Promise<void>
+  flush(): Promise<boolean>
   /** Flushes only when the user has scheduled edits waiting in the debounce window. */
-  flushIfScheduled(): Promise<void>
+  flushIfScheduled(): Promise<boolean>
   /** Retries writing pending/kept failed values immediately. */
-  retry(): Promise<void>
+  retry(): Promise<boolean>
   /** Cancels pending timers and clears unsent values (used by Undo). */
   cancel(): void
+  /**
+   * Cancels pending edits for this frame and writes `baseline` back via `save` (`setParams`) on
+   * this frame's `path` against the latest known version, without reverting other frames.
+   */
+  undo(baseline: Readonly<ParamValues>): Promise<TweakUndoResult | null>
   /** Records a successful Undo restore version so follow-up saves use the new head version. */
   noteRestored(made: number, baseline: Readonly<ParamValues>): void
   /** Attaches frame-level listeners for in-flight writes (safe under React StrictMode re-runs). */
   attach(): void
   /** Flushes scheduled debounced edits and detaches listeners on unmount. */
   dispose(): void
+}
+
+function retryableUndoConflictVersion(
+  reason: unknown,
+  attemptedBase: number,
+  path: string,
+  isConflict?: (reason: unknown) => boolean,
+): number | null {
+  if (!isConflict?.(reason)) return null
+  if (typeof reason !== 'object' || reason === null || !('data' in reason)) return null
+  const data = (reason as { data?: unknown }).data
+  if (typeof data !== 'object' || data === null) return null
+  const state = data as {
+    version?: unknown
+    deleted?: unknown
+    changed?: unknown
+    held?: unknown
+  }
+  if (state.deleted === true) return null
+  if (Array.isArray(state.held) && state.held.length > 0) return null
+  if (
+    typeof state.version !== 'number' ||
+    !Number.isSafeInteger(state.version) ||
+    state.version <= attemptedBase
+  ) {
+    return null
+  }
+  // Never silently overwrite concurrent edits made to this frame's own file.
+  if (Array.isArray(state.changed) && state.changed.includes(path)) return null
+  return state.version
 }
 
 interface ArtifactState {
@@ -138,6 +186,7 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       isConflict,
       onPending,
       onWrote,
+      onUndone,
       onFailed,
       onKeepUnsaved,
       onDropUnsaved,
@@ -145,16 +194,20 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
 
     const artifact = stateOf(artifactId)
     let currentVersion = options.version
+    let onUndoneHandler = onUndone ?? null
     let pending: ParamValues = options.keptValues ? { ...options.keptValues } : {}
     let keptBase: number | null = options.keptBaseVersion ?? null
     let timer: ReturnType<typeof setTimeout> | undefined
     // True only after `change()` schedules a debounced save; false for untouched resting kept drafts.
     let scheduled = false
     let epoch = 0
+    // Incremented on any local edit, cancel, or undo so in-flight undos detect superseding changes.
+    let editSeq = 0
     let attached = false
 
     const listener: TweakFrameListener = {
       onWrote: (made, base) => onWrote(made, base),
+      onUndone: (made, values) => onUndoneHandler?.(made, values),
       onFailed: (reason, failedValues, failedBase) => {
         if (failedValues) {
           pending = { ...failedValues, ...pending }
@@ -164,6 +217,7 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
         }
         onFailed(reason)
       },
+      isIdle: () => editSeq === 0 && !scheduled && Object.keys(pending).length === 0,
     }
 
     function attach(): void {
@@ -214,6 +268,22 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       onFailed(reason)
     }
 
+    function notifyOtherUndone(made: number, values: ParamValues): void {
+      const set = artifact.listeners.get(frameKey)
+      if (!set || set.size === 0) return
+      for (const l of set) {
+        if (l !== listener && l.isIdle?.() !== false) l.onUndone?.(made, { ...values })
+      }
+    }
+
+    function notifyOtherUndoFailed(reason: unknown): void {
+      const set = artifact.listeners.get(frameKey)
+      if (!set || set.size === 0) return
+      for (const l of set) {
+        if (l !== listener && l.isIdle?.() !== false) l.onFailed(reason, null, null)
+      }
+    }
+
     function clearTimer(): void {
       if (timer !== undefined) {
         clearTimeout(timer)
@@ -229,25 +299,29 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       }
     }
 
-    function flush(): Promise<void> {
+    function setOnUndone(handler: ((made: number, values: ParamValues) => void) | null): void {
+      onUndoneHandler = handler
+    }
+
+    function flush(): Promise<boolean> {
       clearTimer()
       scheduled = false
-      if (Object.keys(pending).length === 0) return Promise.resolve()
+      if (Object.keys(pending).length === 0) return Promise.resolve(true)
 
       const taskId = ++nextTaskId
       const taskEpoch = epoch
       // Record synchronously so an immediate remount sees the flushed values before the microtask runs.
       artifact.inFlightTasks.set(taskId, { frameKey, values: { ...pending } })
 
-      const run = artifact.queue.then(async () => {
+      const run = artifact.queue.then(async (): Promise<boolean> => {
         if (taskEpoch !== epoch) {
           artifact.inFlightTasks.delete(taskId)
-          return
+          return false
         }
         const send = { ...pending }
         if (Object.keys(send).length === 0) {
           artifact.inFlightTasks.delete(taskId)
-          return
+          return true
         }
         artifact.inFlightTasks.set(taskId, { frameKey, values: send })
         const base = keptBase ?? Math.max(currentVersion, artifact.lastWroteVersion)
@@ -272,7 +346,9 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
             }
             onDropUnsaved()
             notifyWrote(made, base)
+            return Object.keys(pending).length === 0
           }
+          return false
         } catch (reason: unknown) {
           if (taskEpoch === epoch) {
             const conflict = Boolean(isConflict?.(reason))
@@ -283,24 +359,29 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
             onKeepUnsaved(snapshot, base, reason)
             notifyFailed(reason, snapshot, conflict ? null : base)
           }
+          return false
         } finally {
           artifact.inFlightTasks.delete(taskId)
         }
       })
 
-      artifact.queue = run.catch(() => {})
+      artifact.queue = run.then(
+        () => {},
+        () => {},
+      )
       return run
     }
 
-    function flushIfScheduled(): Promise<void> {
+    function flushIfScheduled(): Promise<boolean> {
       if (!scheduled) {
         clearTimer()
-        return Promise.resolve()
+        return Promise.resolve(true)
       }
       return flush()
     }
 
     function change(next: Readonly<ParamValues>): void {
+      editSeq++
       pending = { ...pending, ...next }
       scheduled = true
       onPending()
@@ -311,17 +392,85 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       }, delayMs)
     }
 
-    function retry(): Promise<void> {
+    function retry(): Promise<boolean> {
       return flush()
     }
 
     function cancel(): void {
       epoch++
+      editSeq++
       clearTimer()
       scheduled = false
       pending = {}
       keptBase = null
       onDropUnsaved()
+    }
+
+    function undo(baseline: Readonly<ParamValues>): Promise<TweakUndoResult | null> {
+      const target: ParamValues = { ...baseline }
+      if (Object.keys(target).length === 0) return Promise.resolve(null)
+
+      epoch++
+      const mySeq = ++editSeq
+      clearTimer()
+      scheduled = false
+      pending = {}
+      keptBase = null
+      onDropUnsaved()
+
+      const taskId = ++nextTaskId
+      // Record synchronously so an immediate remount sees the restoring values before the microtask runs.
+      artifact.inFlightTasks.set(taskId, { frameKey, values: { ...target } })
+
+      const run = artifact.queue.then(async (): Promise<TweakUndoResult | null> => {
+        if (mySeq !== editSeq) {
+          artifact.inFlightTasks.delete(taskId)
+          return null
+        }
+        let base = Math.max(currentVersion, artifact.lastWroteVersion)
+        try {
+          let made: number
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const res = await save({
+                id: artifactId,
+                baseVersion: base,
+                path,
+                values: { ...target },
+              })
+              made = res.version
+              break
+            } catch (reason: unknown) {
+              if (mySeq !== editSeq) return null
+              const retryBase =
+                attempt < MAX_UNDO_CONFLICT_RETRIES
+                  ? retryableUndoConflictVersion(reason, base, path, isConflict)
+                  : null
+              if (retryBase === null) throw reason
+              base = retryBase
+            }
+          }
+          artifact.lastWroteVersion = Math.max(artifact.lastWroteVersion, made)
+          const prevCommitted = artifact.committed.get(frameKey)
+          if (!prevCommitted || made >= prevCommitted.version) {
+            artifact.committed.set(frameKey, { version: made, values: { ...target } })
+          }
+          notifyOtherUndone(made, target)
+          return mySeq === editSeq ? { version: made } : { version: made, superseded: true }
+        } catch (reason: unknown) {
+          if (mySeq !== editSeq) return null
+          notifyOtherUndoFailed(reason)
+          throw reason
+        } finally {
+          artifact.inFlightTasks.delete(taskId)
+        }
+      })
+
+      artifact.queue = run.then(
+        () => {},
+        () => {},
+      )
+      return run
     }
 
     function noteRestored(made: number, baseline: Readonly<ParamValues>): void {
@@ -336,11 +485,13 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
 
     return {
       setVersion,
+      setOnUndone,
       change,
       flush,
       flushIfScheduled,
       retry,
       cancel,
+      undo,
       noteRestored,
       attach,
       dispose,

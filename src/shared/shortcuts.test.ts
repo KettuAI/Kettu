@@ -2,15 +2,24 @@ import { describe, expect, it } from 'vitest'
 import { resolveShownBotChatSession, type Bot } from './bots'
 import { defaultStopShortcut } from './computer-use'
 import {
+  CUSTOMIZABLE_SHORTCUTS,
+  buildShortcutList,
   canTriggerFindInSession,
+  eventToShortcut,
   findAllShortcutConflicts,
   findShortcutConflict,
   findToggleWindowConflict,
+  historyShortcutsForPlatform,
   isValidToggleWindowShortcut,
+  matchesShortcutEvent,
+  resolveShortcut,
   sanitizeToggleWindowShortcut,
   toElectronAccelerator,
+  tryResetShortcutOverride,
+  validateCustomShortcut,
   validateGlobalShortcut,
   type BotFindInSessionContext,
+  type CustomShortcutOverrides,
   type FindInSessionContext,
 } from './shortcuts'
 
@@ -448,5 +457,542 @@ describe('find-in-session (Mod+F) routing for session and Bot workbench views (#
       'bot-sess-1',
     )
     expect(resolveShownBotChatSession(undefined, { 'bot-1': 'main' })).toBeNull()
+  })
+})
+
+describe('numpad and primary-row digit shortcut recording and matching (#8072)', () => {
+  const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const
+
+  it('records and matches Numpad0-Numpad9 with NumLock on across Windows and Linux', () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      for (const digit of DIGITS) {
+        const numpadEvent = {
+          key: digit,
+          code: `Numpad${digit}`,
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+        }
+        const recorded = eventToShortcut(numpadEvent, platform)
+        expect(recorded).toEqual({ kind: 'shortcut', shortcut: `Mod+Alt+${digit}` })
+        if (recorded.kind !== 'shortcut') continue
+
+        expect(validateCustomShortcut(recorded.shortcut, platform)).toMatchObject({
+          ok: true,
+          normalized: `Mod+Alt+${digit}`,
+        })
+
+        // The recorded numpad press and the matching primary-row digit press both trigger.
+        expect(matchesShortcutEvent(numpadEvent, recorded.shortcut, platform)).toBe(true)
+        expect(
+          matchesShortcutEvent(
+            { ...numpadEvent, code: `Digit${digit}` },
+            recorded.shortcut,
+            platform,
+          ),
+        ).toBe(true)
+
+        // Different digits and mismatched modifiers must not trigger.
+        const otherDigit = String((Number(digit) + 1) % 10)
+        expect(
+          matchesShortcutEvent(
+            { ...numpadEvent, key: otherDigit, code: `Numpad${otherDigit}` },
+            recorded.shortcut,
+            platform,
+          ),
+        ).toBe(false)
+        expect(
+          matchesShortcutEvent({ ...numpadEvent, altKey: false }, recorded.shortcut, platform),
+        ).toBe(false)
+        expect(
+          matchesShortcutEvent({ ...numpadEvent, shiftKey: true }, recorded.shortcut, platform),
+        ).toBe(false)
+      }
+    }
+  })
+
+  it('records and matches Numpad0-Numpad9 on macOS alongside primary-row digits', () => {
+    for (const digit of DIGITS) {
+      const ctrlEvent = {
+        key: digit,
+        code: `Numpad${digit}`,
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+      }
+      const recordedCtrl = eventToShortcut(ctrlEvent, 'darwin')
+      expect(recordedCtrl).toEqual({ kind: 'shortcut', shortcut: `Ctrl+${digit}` })
+      expect(validateCustomShortcut(`Ctrl+${digit}`, 'darwin')).toMatchObject({
+        ok: true,
+        normalized: `Ctrl+${digit}`,
+      })
+      expect(matchesShortcutEvent(ctrlEvent, `Ctrl+${digit}`, 'darwin')).toBe(true)
+      expect(
+        matchesShortcutEvent({ ...ctrlEvent, code: `Digit${digit}` }, `Ctrl+${digit}`, 'darwin'),
+      ).toBe(true)
+      // Cmd and Ctrl remain distinct on macOS.
+      expect(matchesShortcutEvent(ctrlEvent, `Mod+${digit}`, 'darwin')).toBe(false)
+      expect(
+        matchesShortcutEvent(
+          { ...ctrlEvent, ctrlKey: false, metaKey: true },
+          `Ctrl+${digit}`,
+          'darwin',
+        ),
+      ).toBe(false)
+
+      // Cmd+Alt, Alt, and Ctrl+Shift numpad combos also record and match on macOS.
+      const cmdAltEvent = {
+        key: digit,
+        code: `Numpad${digit}`,
+        metaKey: true,
+        altKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      }
+      expect(eventToShortcut(cmdAltEvent, 'darwin')).toEqual({
+        kind: 'shortcut',
+        shortcut: `Mod+Alt+${digit}`,
+      })
+      expect(matchesShortcutEvent(cmdAltEvent, `Mod+Alt+${digit}`, 'darwin')).toBe(true)
+
+      const ctrlShiftEvent = {
+        key: digit,
+        code: `Numpad${digit}`,
+        ctrlKey: true,
+        shiftKey: true,
+        altKey: false,
+        metaKey: false,
+      }
+      expect(eventToShortcut(ctrlShiftEvent, 'darwin')).toEqual({
+        kind: 'shortcut',
+        shortcut: `Ctrl+Shift+${digit}`,
+      })
+      expect(matchesShortcutEvent(ctrlShiftEvent, `Ctrl+Shift+${digit}`, 'darwin')).toBe(true)
+    }
+  })
+
+  it('does not falsely match digit shortcuts when NumLock is off on Windows/Linux', () => {
+    const navCases: ReadonlyArray<{ digit: string; eventKey: string; canonicalNav: string }> = [
+      { digit: '1', eventKey: 'End', canonicalNav: 'End' },
+      { digit: '2', eventKey: 'ArrowDown', canonicalNav: 'Down' },
+      { digit: '3', eventKey: 'PageDown', canonicalNav: 'PageDown' },
+      { digit: '4', eventKey: 'ArrowLeft', canonicalNav: 'Left' },
+      { digit: '6', eventKey: 'ArrowRight', canonicalNav: 'Right' },
+      { digit: '7', eventKey: 'Home', canonicalNav: 'Home' },
+      { digit: '8', eventKey: 'ArrowUp', canonicalNav: 'Up' },
+      { digit: '9', eventKey: 'PageUp', canonicalNav: 'PageUp' },
+    ]
+
+    for (const platform of ['win32', 'linux'] as const) {
+      for (const { digit, eventKey, canonicalNav } of navCases) {
+        const navEvent = {
+          key: eventKey,
+          code: `Numpad${digit}`,
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+        }
+        // NumLock-off navigation presses must never trigger digit shortcuts.
+        expect(matchesShortcutEvent(navEvent, `Mod+Alt+${digit}`, platform)).toBe(false)
+        expect(matchesShortcutEvent({ ...navEvent, altKey: false }, `Mod+${digit}`, platform)).toBe(
+          false,
+        )
+
+        // Recording and matching agree on the navigation key, including with Alt held.
+        const recordedNav = eventToShortcut(navEvent, platform)
+        expect(recordedNav).toEqual({ kind: 'shortcut', shortcut: `Mod+Alt+${canonicalNav}` })
+        expect(matchesShortcutEvent(navEvent, `Mod+Alt+${canonicalNav}`, platform)).toBe(true)
+        // Turning NumLock back on stops matching the navigation binding.
+        expect(
+          matchesShortcutEvent({ ...navEvent, key: digit }, `Mod+Alt+${canonicalNav}`, platform),
+        ).toBe(false)
+      }
+
+      // Unsupported NumLock-off keys (Insert on Numpad0, Clear/Unidentified on Numpad5) never match digits.
+      for (const unsupported of [
+        { digit: '0', key: 'Insert' },
+        { digit: '5', key: 'Clear' },
+        { digit: '5', key: 'Unidentified' },
+      ]) {
+        const event = {
+          key: unsupported.key,
+          code: `Numpad${unsupported.digit}`,
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+        }
+        expect(eventToShortcut(event, platform)).toEqual({ kind: 'unsupported' })
+        expect(matchesShortcutEvent(event, `Mod+Alt+${unsupported.digit}`, platform)).toBe(false)
+      }
+
+      // A mismatched numpad code/key pair is rejected symmetrically by recording and matching.
+      const mismatched = {
+        key: '8',
+        code: 'Numpad7',
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: false,
+        metaKey: false,
+      }
+      expect(eventToShortcut(mismatched, platform)).toEqual({ kind: 'unsupported' })
+      expect(matchesShortcutEvent(mismatched, 'Mod+Alt+7', platform)).toBe(false)
+      expect(matchesShortcutEvent(mismatched, 'Mod+Alt+8', platform)).toBe(false)
+    }
+  })
+
+  it('preserves physical Digit0-Digit9 matching across Shift, Option, non-US layouts, and code-less events', () => {
+    const shiftedDigit7 = {
+      key: '&',
+      code: 'Digit7',
+      ctrlKey: true,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+    }
+    expect(eventToShortcut(shiftedDigit7, 'win32')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Mod+Shift+7',
+    })
+    expect(matchesShortcutEvent(shiftedDigit7, 'Mod+Shift+7', 'win32')).toBe(true)
+
+    // macOS Option+Digit7 emits a non-digit character, but physical Digit7 still normalizes to '7'.
+    const macOptionDigit7 = {
+      key: '\u00b6',
+      code: 'Digit7',
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      metaKey: false,
+    }
+    expect(eventToShortcut(macOptionDigit7, 'darwin')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Alt+7',
+    })
+    expect(matchesShortcutEvent(macOptionDigit7, 'Alt+7', 'darwin')).toBe(true)
+
+    // French AZERTY top-row Digit7 emits accented character without Shift, still matching Digit7.
+    const azertyDigit7 = {
+      key: '\u00e8',
+      code: 'Digit7',
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+    }
+    expect(eventToShortcut(azertyDigit7, 'linux')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Mod+Alt+7',
+    })
+    expect(matchesShortcutEvent(azertyDigit7, 'Mod+Alt+7', 'linux')).toBe(true)
+
+    // Synthetic events without a physical code still fall back to event.key.
+    const codelessDigit7 = { key: '7', ctrlKey: true, altKey: true }
+    expect(eventToShortcut(codelessDigit7, 'win32')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Mod+Alt+7',
+    })
+    expect(matchesShortcutEvent(codelessDigit7, 'Mod+Alt+7', 'win32')).toBe(true)
+  })
+})
+
+describe('single-row shortcut reset conflict detection (#8071)', () => {
+  it('blocks resetting an action whose default is occupied by another rebound shortcut', () => {
+    const overrides: CustomShortcutOverrides = {
+      searchSessions: 'Mod+Shift+K',
+      toggleSidebar: 'Mod+K',
+    }
+    const snapshot = { ...overrides }
+
+    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+      for (const desktop of [true, false]) {
+        const blocked = tryResetShortcutOverride(overrides, 'searchSessions', platform, {
+          desktop,
+        })
+        expect(blocked).toEqual({
+          ok: false,
+          conflict: {
+            kind: 'custom',
+            actionId: 'toggleSidebar',
+            binding: 'Mod+K',
+          },
+        })
+        // Blocked reset leaves existing overrides untouched.
+        expect(overrides).toEqual(snapshot)
+
+        // Resetting toggleSidebar back to its free default Mod+B succeeds.
+        const freed = tryResetShortcutOverride(overrides, 'toggleSidebar', platform, { desktop })
+        expect(freed).toEqual({
+          ok: true,
+          overrides: { searchSessions: 'Mod+Shift+K' },
+        })
+        if (!freed.ok) continue
+
+        // Once Mod+K is free again, resetting searchSessions succeeds cleanly.
+        expect(
+          tryResetShortcutOverride(freed.overrides, 'searchSessions', platform, { desktop }),
+        ).toEqual({
+          ok: true,
+          overrides: {},
+        })
+      }
+    }
+  })
+
+  it('blocks both sides when two actions have swapped default shortcuts', () => {
+    const swapped: CustomShortcutOverrides = {
+      searchSessions: 'Mod+B',
+      toggleSidebar: 'Mod+K',
+    }
+
+    expect(tryResetShortcutOverride(swapped, 'searchSessions', 'win32', { desktop: true })).toEqual(
+      {
+        ok: false,
+        conflict: { kind: 'custom', actionId: 'toggleSidebar', binding: 'Mod+K' },
+      },
+    )
+    expect(tryResetShortcutOverride(swapped, 'toggleSidebar', 'win32', { desktop: true })).toEqual({
+      ok: false,
+      conflict: { kind: 'custom', actionId: 'searchSessions', binding: 'Mod+B' },
+    })
+  })
+
+  it('respects platform Mod/Ctrl equivalence when checking reset conflicts', () => {
+    // toggleTerminal defaults to Ctrl+`, which collides with Mod+` on Windows/Linux but not macOS.
+    const terminalOverrides: CustomShortcutOverrides = {
+      toggleTerminal: 'Mod+Shift+T',
+      searchSessions: 'Mod+`',
+    }
+    for (const platform of ['win32', 'linux'] as const) {
+      expect(
+        tryResetShortcutOverride(terminalOverrides, 'toggleTerminal', platform, { desktop: true }),
+      ).toEqual({
+        ok: false,
+        conflict: { kind: 'custom', actionId: 'searchSessions', binding: 'Mod+`' },
+      })
+    }
+    expect(
+      tryResetShortcutOverride(terminalOverrides, 'toggleTerminal', 'darwin', { desktop: true }),
+    ).toEqual({
+      ok: true,
+      overrides: { searchSessions: 'Mod+`' },
+    })
+
+    // Hand-edited Ctrl+K on toggleSidebar collides with Mod+K (searchSessions default) on Windows/Linux.
+    const ctrlKOverrides: CustomShortcutOverrides = {
+      searchSessions: 'Mod+Shift+K',
+      toggleSidebar: 'Ctrl+K',
+    }
+    expect(
+      tryResetShortcutOverride(ctrlKOverrides, 'searchSessions', 'win32', { desktop: true }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'custom', actionId: 'toggleSidebar', binding: 'Ctrl+K' },
+    })
+    expect(
+      tryResetShortcutOverride(ctrlKOverrides, 'searchSessions', 'darwin', { desktop: true }),
+    ).toEqual({
+      ok: true,
+      overrides: { toggleSidebar: 'Ctrl+K' },
+    })
+  })
+
+  it('respects desktop context for desktopOnly shortcuts, toggleWindow, and stopShortcut', () => {
+    // Desktop-only openProject occupying Mod+K blocks reset on Desktop, but not on Web.
+    const desktopOnlyOverrides: CustomShortcutOverrides = {
+      searchSessions: 'Mod+Shift+K',
+      openProject: 'Mod+K',
+    }
+    expect(
+      tryResetShortcutOverride(desktopOnlyOverrides, 'searchSessions', 'win32', { desktop: true }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'custom', actionId: 'openProject', binding: 'Mod+K' },
+    })
+    expect(
+      tryResetShortcutOverride(desktopOnlyOverrides, 'searchSessions', 'win32', { desktop: false }),
+    ).toEqual({
+      ok: true,
+      overrides: { openProject: 'Mod+K' },
+    })
+
+    // Resetting desktop-only openProject back to Mod+O is blocked on Desktop if searchSessions took Mod+O.
+    const openProjectOverrides: CustomShortcutOverrides = {
+      openProject: 'Mod+Shift+O',
+      searchSessions: 'Mod+O',
+    }
+    expect(
+      tryResetShortcutOverride(openProjectOverrides, 'openProject', 'win32', { desktop: true }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'custom', actionId: 'searchSessions', binding: 'Mod+O' },
+    })
+
+    // Global toggleWindow shortcut blocks reset on Desktop, but is ignored on Web.
+    const singleOverride: CustomShortcutOverrides = { searchSessions: 'Mod+Shift+K' }
+    expect(
+      tryResetShortcutOverride(singleOverride, 'searchSessions', 'darwin', {
+        desktop: true,
+        toggleWindowShortcut: 'Mod+K',
+      }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'toggle-window', binding: 'Mod+K' },
+    })
+    expect(
+      tryResetShortcutOverride(singleOverride, 'searchSessions', 'darwin', {
+        desktop: false,
+        toggleWindowShortcut: 'Mod+K',
+      }),
+    ).toEqual({
+      ok: true,
+      overrides: {},
+    })
+
+    // Computer use stopShortcut blocks reset on Desktop, but is ignored on Web.
+    expect(
+      tryResetShortcutOverride(singleOverride, 'searchSessions', 'darwin', {
+        desktop: true,
+        stopShortcut: 'Command+K',
+      }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'stop-shortcut', binding: 'Mod+K' },
+    })
+    expect(
+      tryResetShortcutOverride(singleOverride, 'searchSessions', 'win32', {
+        desktop: true,
+        stopShortcut: 'Control+K',
+      }),
+    ).toEqual({
+      ok: false,
+      conflict: { kind: 'stop-shortcut', binding: 'Ctrl+K' },
+    })
+    expect(
+      tryResetShortcutOverride(singleOverride, 'searchSessions', 'win32', {
+        desktop: false,
+        stopShortcut: 'Control+K',
+      }),
+    ).toEqual({
+      ok: true,
+      overrides: {},
+    })
+  })
+
+  it('preserves unrelated overrides when a non-conflicting single-row reset succeeds', () => {
+    const overrides: CustomShortcutOverrides = {
+      searchSessions: 'Mod+Shift+K',
+      toggleSidebar: 'Mod+Shift+B',
+      settings: 'Mod+Shift+,',
+    }
+    expect(
+      tryResetShortcutOverride(overrides, 'searchSessions', 'win32', { desktop: true }),
+    ).toEqual({
+      ok: true,
+      overrides: {
+        toggleSidebar: 'Mod+Shift+B',
+        settings: 'Mod+Shift+,',
+      },
+    })
+  })
+})
+
+describe('shortcut list desktopOnly filtering (#8073)', () => {
+  it('omits openProject on Web so rebinding searchSessions to Mod+O produces no duplicate row', () => {
+    const overrides: CustomShortcutOverrides = { searchSessions: 'Mod+O' }
+
+    // On Web, Mod+O is free because openProject is desktop-only.
+    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+      expect(
+        findShortcutConflict('searchSessions', 'Mod+O', {}, platform, { desktop: false }),
+      ).toBeNull()
+
+      const webList = buildShortcutList({
+        sendKey: 'enter',
+        desktop: false,
+        overrides,
+        historyShortcuts: historyShortcutsForPlatform(platform),
+      })
+      expect(webList.some((row) => row.action === 'openProject')).toBe(false)
+      expect(webList.filter((row) => row.keys === 'Mod+O')).toEqual([
+        { group: 'general', action: 'searchSessions', keys: 'Mod+O' },
+      ])
+    }
+  })
+
+  it('matches CUSTOMIZABLE_SHORTCUTS desktopOnly metadata on Web and Desktop', () => {
+    const overrides: CustomShortcutOverrides = {
+      searchSessions: 'Mod+Shift+K',
+      openProject: 'Mod+Shift+O',
+      toggleAlwaysOnTop: 'Alt+Shift+P',
+    }
+    const desktopList = buildShortcutList({
+      sendKey: 'enter',
+      runningSend: 'queue',
+      desktop: true,
+      overrides,
+      toggleWindow: 'Alt+Space',
+    })
+    const webList = buildShortcutList({
+      sendKey: 'enter',
+      runningSend: 'queue',
+      desktop: false,
+      overrides,
+      toggleWindow: 'Alt+Space',
+    })
+
+    const desktopActions = new Map(desktopList.map((item) => [item.action, item]))
+    const webActions = new Map(webList.map((item) => [item.action, item]))
+
+    // Desktop includes every customizable shortcut plus desktop-only quit and toggleWindow.
+    for (const def of CUSTOMIZABLE_SHORTCUTS) {
+      expect(desktopActions.get(def.id)).toEqual({
+        group: def.group,
+        action: def.id,
+        keys: resolveShortcut(def.id, overrides),
+      })
+    }
+    expect(desktopActions.get('quit')).toEqual({
+      group: 'general',
+      action: 'quit',
+      keys: 'Mod+Q',
+    })
+    expect(desktopActions.get('toggleWindow')).toEqual({
+      group: 'general',
+      action: 'toggleWindow',
+      keys: 'Alt+Space',
+    })
+
+    // Web omits every desktopOnly customizable shortcut (openProject, toggleAlwaysOnTop, etc.),
+    // plus desktop-only quit and toggleWindow, while keeping every cross-client shortcut.
+    const desktopOnlyDefs = CUSTOMIZABLE_SHORTCUTS.filter((def) => def.desktopOnly)
+    expect(desktopOnlyDefs.map((def) => def.id)).toEqual(['openProject', 'toggleAlwaysOnTop'])
+    for (const def of desktopOnlyDefs) {
+      expect(webActions.has(def.id)).toBe(false)
+    }
+    expect(webActions.has('quit')).toBe(false)
+    expect(webActions.has('toggleWindow')).toBe(false)
+
+    for (const def of CUSTOMIZABLE_SHORTCUTS.filter((item) => !item.desktopOnly)) {
+      expect(webActions.get(def.id)).toEqual({
+        group: def.group,
+        action: def.id,
+        keys: resolveShortcut(def.id, overrides),
+      })
+    }
+  })
+
+  it('defaults to desktop mode and reflects composer sendKey and runningSend settings', () => {
+    const defaultDesktop = buildShortcutList({ sendKey: 'mod-enter', runningSend: 'steer' })
+    expect(defaultDesktop.some((row) => row.action === 'openProject')).toBe(true)
+    expect(defaultDesktop.some((row) => row.action === 'toggleAlwaysOnTop')).toBe(true)
+    expect(defaultDesktop.some((row) => row.action === 'quit')).toBe(true)
+    expect(defaultDesktop.some((row) => row.action === 'toggleWindow')).toBe(false)
+    expect(defaultDesktop.find((row) => row.action === 'send')?.keys).toBe('Mod+Enter')
+    expect(defaultDesktop.find((row) => row.action === 'queue')?.keys).toBe('Mod+Shift+Enter')
+    expect(defaultDesktop.find((row) => row.action === 'newLine')?.keys).toBe('Enter')
   })
 })

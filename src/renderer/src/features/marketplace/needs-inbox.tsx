@@ -452,13 +452,16 @@ function NeedsInboxDrawerPanel() {
   const highlightedId =
     currentHighlightKey !== null && expiredHighlightKey !== currentHighlightKey ? focusId : null
 
+  const activeCategoryCounts =
+    mode === 'computer' ? data.occurrenceCategoryCounts : data.categoryCounts
+
   // Auto-reset type filter when the selected category drops to 0.
   useEffect(() => {
     if (!open || category === 'all') return
-    if (data.categoryCounts[category] === 0) {
+    if (activeCategoryCounts[category] === 0) {
       setCategory('all')
     }
-  }, [open, category, data.categoryCounts, setCategory])
+  }, [open, category, activeCategoryCounts, setCategory])
 
   // Scroll to and tint the focused row for 2 s when opened from toast "Go to it".
   useEffect(() => {
@@ -887,10 +890,10 @@ function NeedsInboxDrawerPanel() {
                   onClick={() => setCategory('all')}
                 >
                   <span>{t('marketplace:inbox.filter.all')}</span>
-                  <small>{data.categoryCounts.all}</small>
+                  <small>{activeCategoryCounts.all}</small>
                 </button>
                 {FILTER_CATEGORIES.map((cat) => {
-                  const count = data.categoryCounts[cat]
+                  const count = activeCategoryCounts[cat]
                   if (count === 0) return null
                   return (
                     <button

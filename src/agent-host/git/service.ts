@@ -2105,11 +2105,16 @@ export function createGitService(
     status: GitStatus,
     targets: readonly ChangeTarget[],
     options?: { lineCounts?: boolean },
-  ): Promise<{ files: ChangedFile[]; stagedDeletedWithUntracked: Set<string> }> {
+  ): Promise<{
+    files: ChangedFile[]
+    stagedDeletedWithUntracked: Set<string>
+    stagedDeletedUntrackedCandidates: Map<string, string[]>
+  }> {
     const {
       files: changes,
       submodules,
       stagedDeletedWithUntracked,
+      stagedDeletedUntrackedCandidates,
     } = await readChanges(exec, status.projectPath, status.head.oid === null, {
       limit: null,
       lineCounts: options?.lineCounts ?? false,
@@ -2117,6 +2122,7 @@ export function createGitService(
     return {
       files: resolveChangeTargets(changes, submodules, targets),
       stagedDeletedWithUntracked,
+      stagedDeletedUntrackedCandidates,
     }
   }
 
@@ -2536,8 +2542,12 @@ export function createGitService(
     discardChanges(projectPath, targets) {
       return exclusive(projectPath, async (status) => {
         const root = checkWorkingTree(status)
-        const { files, stagedDeletedWithUntracked } = await selectChanges(status, targets)
-        return discardFiles(exec, root, files, { stagedDeletedWithUntracked })
+        const { files, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates } =
+          await selectChanges(status, targets)
+        return discardFiles(exec, root, files, {
+          stagedDeletedWithUntracked,
+          stagedDeletedUntrackedCandidates,
+        })
       })
     },
 

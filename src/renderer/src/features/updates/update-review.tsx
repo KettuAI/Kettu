@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { RELEASES_URL } from '@shared/updates'
+import { RELEASES_URL, resolveAppNoticeReleaseNotesTarget } from '@shared/updates'
 import { Button } from '@renderer/components/ui/button'
 import { PopoverTitle } from '@renderer/components/ui/popover'
 import { RingSpinner } from '@renderer/components/ui/spinner'
@@ -56,21 +56,18 @@ export function UpdateReview({ items, batch }: { items: UpdateItem[]; batch: Bat
           <button
             type="button"
             onClick={() =>
-              openReleaseNotes({
-                version: latest,
-                fromVersion:
-                  app?.notice.kind === 'updated'
-                    ? app.notice.from
-                    : app && current && current !== latest
-                      ? current
-                      : null,
-                context:
-                  app?.notice.kind === 'ready'
-                    ? 'pending'
-                    : app?.notice.kind === 'updated'
-                      ? 'updated'
-                      : 'about',
-              })
+              openReleaseNotes(
+                app
+                  ? resolveAppNoticeReleaseNotesTarget({
+                      notice: app.notice,
+                      currentVersion: current ?? null,
+                    })
+                  : {
+                      version: latest,
+                      fromVersion: null,
+                      context: 'about',
+                    },
+              )
             }
             className="cursor-pointer rounded-xs border-0 bg-transparent p-0 text-small text-tertiary outline-none hover:text-secondary focus-visible:focus-ring"
           >

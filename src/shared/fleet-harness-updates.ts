@@ -1026,9 +1026,16 @@ export interface MultiHostHarnessQueueState {
   installing: string[]
 }
 
+export interface MultiHostHarnessRunControl {
+  /** Monotonic token uniquely identifying this queue run attempt. */
+  readonly runId: number
+  /** Returns true while this run is still the active, uncancelled run on its host. */
+  isActive(): boolean
+}
+
 export interface MultiHostHarnessQueueDeps {
   /** Runs one update on its target host; resolves once done, failed, or cancelled. */
-  run(target: FleetHarnessTarget): Promise<void>
+  run(target: FleetHarnessTarget, control: MultiHostHarnessRunControl): Promise<void>
   /** Running session count for `(hostId, harnessOf(agentId))`. */
   busy(hostId: string | null, agentId: AgentId): number
   /** Whether the target host is currently online (defaults to true). */
@@ -1044,6 +1051,7 @@ interface HostBucket {
   waiting: AgentId[]
   queued: AgentId[]
   installing: AgentId | null
+  activeRunId: number | null
   forced: Set<AgentId>
 }
 
@@ -1057,6 +1065,11 @@ interface HostBucket {
  */
 export class MultiHostHarnessQueue {
   private readonly buckets = new Map<string, HostBucket>()
+  private readonly hostGenerations = new Map<string, number>()
+  private readonly targetGenerations = new Map<string, number>()
+  private globalGeneration = 0
+  private nextGeneration = 0
+  private nextRunId = 0
   private unwatch: (() => void) | null = null
 
   constructor(private readonly deps: MultiHostHarnessQueueDeps) {}
@@ -1065,7 +1078,14 @@ export class MultiHostHarnessQueue {
     const key = fleetHarnessHostKey(hostId)
     let bucket = this.buckets.get(key)
     if (!bucket) {
-      bucket = { hostId, waiting: [], queued: [], installing: null, forced: new Set() }
+      bucket = {
+        hostId,
+        waiting: [],
+        queued: [],
+        installing: null,
+        activeRunId: null,
+        forced: new Set(),
+      }
       this.buckets.set(key, bucket)
     }
     return bucket
@@ -1073,6 +1093,46 @@ export class MultiHostHarnessQueue {
 
   private online(hostId: string | null): boolean {
     return this.deps.isOnline ? this.deps.isOnline(hostId) : true
+  }
+
+  private bumpAllGeneration(): void {
+    this.globalGeneration = ++this.nextGeneration
+    this.hostGenerations.clear()
+    this.targetGenerations.clear()
+  }
+
+  private bumpHostGeneration(hostKey: string): void {
+    this.hostGenerations.set(hostKey, ++this.nextGeneration)
+    const prefix = `${hostKey}\0`
+    for (const key of [...this.targetGenerations.keys()]) {
+      if (key.startsWith(prefix)) this.targetGenerations.delete(key)
+    }
+  }
+
+  private bumpTargetGeneration(hostId: string | null, agentId: AgentId): void {
+    const targetKey = fleetHarnessKey(hostId, harnessOf(agentId))
+    this.targetGenerations.set(targetKey, ++this.nextGeneration)
+  }
+
+  /** Monotonic cancellation version for `(hostId, harnessOf(agentId))`. */
+  cancellationVersion(hostId: string | null, agentId: AgentId): number {
+    const hostKey = fleetHarnessHostKey(hostId)
+    const targetKey = fleetHarnessKey(hostId, harnessOf(agentId))
+    return Math.max(
+      this.globalGeneration,
+      this.hostGenerations.get(hostKey) ?? 0,
+      this.targetGenerations.get(targetKey) ?? 0,
+    )
+  }
+
+  /** Whether `(hostId, harnessOf(agentId))` is currently tracked as the active run on `hostId`. */
+  isInstalling(hostId: string | null, agentId: AgentId): boolean {
+    const bucket = this.buckets.get(fleetHarnessHostKey(hostId))
+    return (
+      bucket !== undefined &&
+      bucket.installing !== null &&
+      harnessOf(bucket.installing) === harnessOf(agentId)
+    )
   }
 
   /** Requests updates for one or more `(hostId, agentId)` targets. */
@@ -1086,7 +1146,12 @@ export class MultiHostHarnessQueue {
       if (!this.online(target.hostId)) continue
 
       const bucket = this.bucketOf(target.hostId)
-      if (target.agentId === bucket.installing) continue
+      if (
+        bucket.installing !== null &&
+        harnessOf(bucket.installing) === harnessOf(target.agentId)
+      ) {
+        continue
+      }
       bucket.waiting = bucket.waiting.filter((id) => id !== target.agentId)
       if (now) bucket.forced.add(target.agentId)
       if (!now && this.deps.busy(target.hostId, target.agentId) > 0) {
@@ -1106,12 +1171,16 @@ export class MultiHostHarnessQueue {
   check(): void {
     const hostsToDrain: string[] = []
     let changed = false
-    for (const [hostKey, bucket] of this.buckets) {
+    for (const [hostKey, bucket] of [...this.buckets]) {
       if (bucket.waiting.length === 0) continue
       if (!this.online(bucket.hostId)) {
+        this.bumpHostGeneration(hostKey)
+        bucket.installing = null
+        bucket.activeRunId = null
         bucket.waiting = []
         bucket.queued = []
         bucket.forced.clear()
+        this.prune(hostKey)
         changed = true
         continue
       }
@@ -1132,8 +1201,12 @@ export class MultiHostHarnessQueue {
   }
 
   /** Puts a target back into waiting (e.g. when a pre-flight remote session probe finds busy work). */
-  holdWaiting(hostId: string | null, agentId: AgentId): void {
+  holdWaiting(hostId: string | null, agentId: AgentId, runId?: number): void {
     if (!this.online(hostId)) return
+    if (runId !== undefined) {
+      const active = this.buckets.get(fleetHarnessHostKey(hostId))
+      if (!active || active.activeRunId !== runId || active.installing !== agentId) return
+    }
     const bucket = this.bucketOf(hostId)
     bucket.queued = bucket.queued.filter((id) => id !== agentId)
     bucket.forced.delete(agentId)
@@ -1141,22 +1214,132 @@ export class MultiHostHarnessQueue {
     this.emit()
   }
 
-  /** Removes a single target from waiting and queued lists. */
-  forget(hostId: string | null, agentId: AgentId): void {
-    const bucket = this.buckets.get(fleetHarnessHostKey(hostId))
-    if (!bucket) return
-    bucket.waiting = bucket.waiting.filter((id) => id !== agentId)
-    bucket.queued = bucket.queued.filter((id) => id !== agentId)
-    bucket.forced.delete(agentId)
-    this.prune(fleetHarnessHostKey(hostId))
+  /**
+   * Stops a target `(hostId, agentId)` update: invalidates its active run if installing, clears
+   * its installing/waiting state, and drops items queued behind it on `hostId`.
+   * Returns all composite keys removed from the queue.
+   */
+  stop(hostId: string | null, agentId: AgentId): string[] {
+    const hostKey = fleetHarnessHostKey(hostId)
+    const targetHarness = harnessOf(agentId)
+    this.bumpTargetGeneration(hostId, agentId)
+    const bucket = this.buckets.get(hostKey)
+    if (!bucket) return []
+
+    const removed = new Set<string>()
+    const cancelledInstalling =
+      bucket.installing !== null && harnessOf(bucket.installing) === targetHarness
+    if (cancelledInstalling && bucket.installing !== null) {
+      removed.add(fleetHarnessKey(hostId, bucket.installing))
+      bucket.installing = null
+      bucket.activeRunId = null
+    }
+
+    const nextWaiting: AgentId[] = []
+    for (const id of bucket.waiting) {
+      if (harnessOf(id) === targetHarness) {
+        removed.add(fleetHarnessKey(hostId, id))
+      } else {
+        nextWaiting.push(id)
+      }
+    }
+    bucket.waiting = nextWaiting
+
+    if (cancelledInstalling || bucket.installing === null) {
+      for (const id of bucket.queued) {
+        removed.add(fleetHarnessKey(hostId, id))
+        this.bumpTargetGeneration(hostId, id)
+      }
+      bucket.queued = []
+      bucket.forced.clear()
+    } else {
+      const nextQueued: AgentId[] = []
+      for (const id of bucket.queued) {
+        if (harnessOf(id) === targetHarness) {
+          removed.add(fleetHarnessKey(hostId, id))
+          bucket.forced.delete(id)
+        } else {
+          nextQueued.push(id)
+        }
+      }
+      bucket.queued = nextQueued
+    }
+
+    this.prune(hostKey)
     this.emit()
+    return [...removed]
   }
 
-  /** Drops queued and waiting updates for a remote host that went offline. */
-  dropHost(hostId: string): void {
+  /**
+   * Cancels all installing, waiting, and queued updates for one host when `hostId` is given,
+   * or across all hosts when omitted. Returns all composite keys removed from the queue.
+   */
+  cancel(hostId?: string | null): string[] {
+    const removed = new Set<string>()
+    const cancelBucket = (hostKey: string, bucket: HostBucket): void => {
+      if (bucket.installing !== null) {
+        removed.add(fleetHarnessKey(bucket.hostId, bucket.installing))
+        bucket.installing = null
+        bucket.activeRunId = null
+      }
+      for (const id of bucket.waiting) removed.add(fleetHarnessKey(bucket.hostId, id))
+      for (const id of bucket.queued) removed.add(fleetHarnessKey(bucket.hostId, id))
+      bucket.waiting = []
+      bucket.queued = []
+      bucket.forced.clear()
+      this.prune(hostKey)
+    }
+
+    if (hostId !== undefined) {
+      const hostKey = fleetHarnessHostKey(hostId)
+      this.bumpHostGeneration(hostKey)
+      const bucket = this.buckets.get(hostKey)
+      if (!bucket) return []
+      cancelBucket(hostKey, bucket)
+      this.emit()
+      return [...removed]
+    }
+
+    this.bumpAllGeneration()
+    for (const [hostKey, bucket] of [...this.buckets]) {
+      cancelBucket(hostKey, bucket)
+    }
+    this.emit()
+    return [...removed]
+  }
+
+  /** Removes a single target from waiting, queued, and active installing state. */
+  forget(hostId: string | null, agentId: AgentId): void {
     const hostKey = fleetHarnessHostKey(hostId)
+    const targetHarness = harnessOf(agentId)
+    this.bumpTargetGeneration(hostId, agentId)
     const bucket = this.buckets.get(hostKey)
     if (!bucket) return
+    const cancelledInstalling =
+      bucket.installing !== null && harnessOf(bucket.installing) === targetHarness
+    if (cancelledInstalling) {
+      bucket.installing = null
+      bucket.activeRunId = null
+    }
+    bucket.waiting = bucket.waiting.filter((id) => harnessOf(id) !== targetHarness)
+    bucket.queued = bucket.queued.filter((id) => harnessOf(id) !== targetHarness)
+    for (const id of [...bucket.forced]) {
+      if (harnessOf(id) === targetHarness) bucket.forced.delete(id)
+    }
+    const shouldDrain = cancelledInstalling && bucket.queued.length > 0
+    this.prune(hostKey)
+    this.emit()
+    if (shouldDrain) void this.drain(hostKey)
+  }
+
+  /** Drops installing, queued, and waiting updates for a remote host that went offline. */
+  dropHost(hostId: string): void {
+    const hostKey = fleetHarnessHostKey(hostId)
+    this.bumpHostGeneration(hostKey)
+    const bucket = this.buckets.get(hostKey)
+    if (!bucket) return
+    bucket.installing = null
+    bucket.activeRunId = null
     bucket.waiting = []
     bucket.queued = []
     bucket.forced.clear()
@@ -1170,6 +1353,7 @@ export class MultiHostHarnessQueue {
       const hostKey = fleetHarnessHostKey(hostId)
       const bucket = this.buckets.get(hostKey)
       if (!bucket) return
+      for (const id of bucket.queued) this.bumpTargetGeneration(hostId, id)
       bucket.queued = []
       bucket.forced.clear()
       this.prune(hostKey)
@@ -1177,6 +1361,7 @@ export class MultiHostHarnessQueue {
       return
     }
     for (const [hostKey, bucket] of [...this.buckets]) {
+      for (const id of bucket.queued) this.bumpTargetGeneration(bucket.hostId, id)
       bucket.queued = []
       bucket.forced.clear()
       this.prune(hostKey)
@@ -1225,6 +1410,7 @@ export class MultiHostHarnessQueue {
     if (!bucket || bucket.installing) return
     for (let next = bucket.queued.shift(); next; next = bucket.queued.shift()) {
       if (!this.online(bucket.hostId)) {
+        this.bumpHostGeneration(hostKey)
         bucket.queued = []
         bucket.waiting = []
         bucket.forced.clear()
@@ -1239,20 +1425,35 @@ export class MultiHostHarnessQueue {
         continue
       }
       bucket.forced.delete(next)
+      const runId = ++this.nextRunId
       bucket.installing = next
+      bucket.activeRunId = runId
       this.emit()
+      const isCurrent = (): boolean =>
+        this.buckets.get(hostKey) === bucket &&
+        bucket.activeRunId === runId &&
+        bucket.installing === next
       try {
-        await this.deps.run({ hostId: bucket.hostId, agentId: next })
+        await this.deps.run(
+          { hostId: bucket.hostId, agentId: next },
+          { runId, isActive: isCurrent },
+        )
       } catch (error) {
-        console.warn(`Could not update ${next} on ${hostKey}`, error)
-      } finally {
-        bucket.installing = null
-        this.prune(hostKey)
-        this.emit()
+        if (isCurrent()) {
+          console.warn(`Could not update ${next} on ${hostKey}`, error)
+        }
       }
+      // A stopped or superseded run must not clear newer state or drain queued items on this host.
+      if (!isCurrent()) return
+      bucket.installing = null
+      bucket.activeRunId = null
+      this.prune(hostKey)
+      this.emit()
     }
-    this.prune(hostKey)
-    this.emit()
+    if (this.buckets.get(hostKey) === bucket && bucket.installing === null) {
+      this.prune(hostKey)
+      this.emit()
+    }
   }
 }
 
@@ -1344,4 +1545,52 @@ export function collectCancellableHarnessTargets(
   }
 
   return targets
+}
+
+export interface FleetHarnessNowTarget {
+  key: string
+  hostId: string | null
+  hostName: string | null
+  agentId: AgentId
+  name: string
+}
+
+/** Extracts the confirmation dialog target for a waiting harness update row. */
+export function fleetHarnessNowTargetOf(
+  item: Pick<FleetHarnessItem, 'key' | 'hostId' | 'hostName' | 'isSelf' | 'agentId' | 'name'>,
+): FleetHarnessNowTarget {
+  return {
+    key: item.key,
+    hostId: item.hostId,
+    hostName: item.isSelf || item.hostId === null ? null : item.hostName,
+    agentId: item.agentId,
+    name: item.name,
+  }
+}
+
+/**
+ * Keeps an open "Now" confirmation bound to a still-waiting harness row, returning `null` once
+ * the item leaves `waiting` (e.g., sessions finished naturally, user chose "Don't wait", or the
+ * remote host disconnected). Preserves the `pending` reference when unchanged.
+ */
+export function resolveActiveWaitingHarnessTarget(
+  items: readonly Pick<
+    FleetHarnessItem,
+    'key' | 'hostId' | 'hostName' | 'isSelf' | 'agentId' | 'name' | 'phase'
+  >[],
+  pending: FleetHarnessNowTarget | null,
+): FleetHarnessNowTarget | null {
+  if (!pending) return null
+  const live = items.find((item) => item.key === pending.key && item.phase === 'waiting')
+  if (!live) return null
+  const nextHostName = live.isSelf || live.hostId === null ? null : live.hostName
+  if (
+    pending.hostId === live.hostId &&
+    pending.hostName === nextHostName &&
+    pending.agentId === live.agentId &&
+    pending.name === live.name
+  ) {
+    return pending
+  }
+  return fleetHarnessNowTargetOf(live)
 }

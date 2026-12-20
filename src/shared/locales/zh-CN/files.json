@@ -63,6 +63,7 @@
     "searching": "正在搜索…",
     "noLine": "没有包含“{{query}}”的行。",
     "partialSearchError": "部分目录无法搜索。",
+    "searchIncomplete": "部分文件未被搜索，结果可能不完整。",
     "truncated_other": "仅显示前 {{count}} 行。"
   },
   "change": {
@@ -135,8 +136,15 @@
     "revert": "撤销改动",
     "save": "保存",
     "changedOnDisk": "这个文件在磁盘上被改动了。",
+    "changedOnDiskBinary": "这个文件在磁盘上变成了二进制文件。",
+    "changedOnDiskTooLarge": "这个文件在磁盘上被改动且超过了读取上限。",
+    "changedOnDiskUnverifiable": "这个文件在磁盘上被改动，当前主机无法校验其版本以直接覆盖。请重新载入，或将当前修改另存为副本。",
+    "changedOnDiskBinaryUnverifiable": "这个文件在磁盘上变成了二进制文件，当前主机无法校验其版本以直接覆盖。请重新载入，或将当前修改另存为副本。",
+    "changedOnDiskTooLargeUnverifiable": "这个文件在磁盘上超过了读取上限，当前主机无法校验其版本以直接覆盖。请重新载入，或将当前修改另存为副本。",
     "reload": "重新载入",
     "keepMine": "保留我的",
+    "saveCopy": "另存副本",
+    "saveCopyTooMany": "此文件夹中已存在过多副本。",
     "saveFailed": "无法保存：{{message}}",
     "readOnly": "只读：这个文件不是有效的 UTF-8，保存可能改变它的字节。",
     "agentFile": "只读：这是 {{agent}} 为这个会话保存的文件，不属于项目。"
@@ -245,7 +253,12 @@
     "failed": "无法显示此更改",
     "binaryDescription": "不显示二进制文件的更改。",
     "tooLargeTitle": "文件太大，无法比较",
-    "tooLargeDescription": "此更改有一侧超过 1 MB。",
+    "tooLargeDescription": "此更改有一侧超过 1 MB，且无法生成局部差异预览。",
+    "tooLargeDiffTitle": "改动过大，无法比较",
+    "tooLargeDiffDescription": "本次改动超过 256 KB 预览上限。",
+    "tooLargeLongLinesTitle": "包含超长单行，无法比较",
+    "tooLargeLongLinesDescription": "此更改包含超过 4,000 字符的超长单行（如压缩文件）。",
+    "partialPatchNotice": "文件超过 1 MB，仅展示变更片段。",
     "sameTitle": "没有可显示的更改",
     "sameDescription": "此文件两侧的内容现在相同。",
     "mentionLine": "提及第 {{line}} 行",
@@ -499,6 +512,9 @@
     "selectHint": "点击左侧文件查看或编辑内容，点击文件夹进入下级目录。",
     "saved": "已保存文件",
     "copiedPath": "已复制路径",
-    "confirmDelete": "确定要删除“{{name}}”吗？"
+    "movedToTrash": "已把「{{name}}」移到 {{host}} 的废纸篓",
+    "deletePermanentTitle": "删除「{{name}}」？",
+    "deletePermanentDescription": "会从 {{host}} 上永久删除，不经过废纸篓。",
+    "deletePermanentAction": "永久删除"
   }
 }

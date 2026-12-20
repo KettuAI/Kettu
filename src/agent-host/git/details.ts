@@ -4,7 +4,7 @@
 import { constants } from 'node:fs'
 import { lstat, open, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { CommitDetails, FileDiff, LogCommit } from '@shared/git'
+import type { CommitDetails, FileDiff, FileDiffTooLargeReason, LogCommit } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { LocalizedError } from '../localized-error'
 import { pathKey } from '../paths'
@@ -21,9 +21,16 @@ import {
 
 /** A side of a diff larger than this is not sent. */
 export const DIFF_SIDE_LIMIT = 1024 * 1024
+/** Maximum UTF-8 byte size accepted for a bounded fallback unified patch on >1 MB files. */
+export const DIFF_PATCH_MAX_BYTES = 256 * 1024
+/** Maximum content length of any single hunk line in a bounded fallback patch (filters minified files). */
+export const DIFF_PATCH_MAX_LINE_CHARS = 4_000
+const DIFF_PATCH_MAX_BUFFER = DIFF_PATCH_MAX_BYTES + 4096
 const BINARY_SNIFF = 8 * 1024
 const CHANGES_LIMIT = 500
 const LOG_LIMIT = 20
+const DIFF_HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m
+const DIFF_SECTION_HEADER_RE = /^diff --git /gm
 
 function git(exec: Exec, cwd: string, args: string[]): Promise<ExecResult> {
   return exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS })
@@ -82,9 +89,8 @@ export async function readChanges(
       ? null
       : git(exec, cwd, ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--']),
   ])
-  const { files, submodules, stagedDeletedWithUntracked } = parsePorcelainFiles(
-    expectOk('git status', status).stdout,
-  )
+  const { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates } =
+    parsePorcelainFiles(expectOk('git status', status).stdout)
   const listed = limit === null ? files : files.slice(0, limit)
   return {
     files: numbers
@@ -92,6 +98,7 @@ export async function readChanges(
       : listed,
     submodules,
     stagedDeletedWithUntracked,
+    stagedDeletedUntrackedCandidates,
   }
 }
 
@@ -116,14 +123,14 @@ export async function readIncoming(exec: Exec, cwd: string, ref: string): Promis
   }))
 }
 
-type Side = { text: string | null; binary: boolean; tooLarge: boolean }
-const MISSING: Side = { text: null, binary: false, tooLarge: false }
+type Side = { present: boolean; text: string | null; binary: boolean; tooLarge: boolean }
+const MISSING: Side = { present: false, text: null, binary: false, tooLarge: false }
 
 function textSide(text: string, size: number): Side {
-  if (size > DIFF_SIDE_LIMIT) return { text: null, binary: false, tooLarge: true }
+  if (size > DIFF_SIDE_LIMIT) return { present: true, text: null, binary: false, tooLarge: true }
   if (text.slice(0, BINARY_SNIFF).includes('\0'))
-    return { text: null, binary: true, tooLarge: false }
-  return { text, binary: false, tooLarge: false }
+    return { present: true, text: null, binary: true, tooLarge: false }
+  return { present: true, text, binary: false, tooLarge: false }
 }
 
 // A blob that does not exist at `rev`, or a non-blob object such as a directory's `tree` or a
@@ -147,7 +154,7 @@ async function blobSide(
   const rawSize = size.stdout.trim()
   const bytes = rawSize === '' ? Number.NaN : Number(rawSize)
   if (!Number.isFinite(bytes) || bytes < 0) return MISSING
-  if (bytes > DIFF_SIDE_LIMIT) return { text: null, binary: false, tooLarge: true }
+  if (bytes > DIFF_SIDE_LIMIT) return { present: true, text: null, binary: false, tooLarge: true }
   const blob = expectOk(
     'git cat-file',
     checkout
@@ -198,18 +205,128 @@ async function diskSide(root: string, path: string): Promise<Side> {
   } catch {
     return MISSING
   }
-  if (info.isSymbolicLink()) return { text: await readlink(file), binary: false, tooLarge: false }
+  if (info.isSymbolicLink())
+    return { present: true, text: await readlink(file), binary: false, tooLarge: false }
   if (!info.isFile()) return MISSING
-  if (info.size > DIFF_SIDE_LIMIT) return { text: null, binary: false, tooLarge: true }
   // Opened without following a link, in case one replaced the file since it was looked at.
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
+    if (info.size > DIFF_SIDE_LIMIT) {
+      // Sniff only the leading 8 KB so >1 MB working-tree binaries are still classified as binary.
+      const probe = Buffer.alloc(BINARY_SNIFF)
+      const { bytesRead } = await handle.read(probe, 0, BINARY_SNIFF, 0)
+      if (probe.subarray(0, bytesRead).includes(0)) {
+        return { present: true, text: null, binary: true, tooLarge: false }
+      }
+      return { present: true, text: null, binary: false, tooLarge: true }
+    }
     const buffer = Buffer.alloc(info.size)
     const { bytesRead } = await handle.read(buffer, 0, info.size, 0)
     return textSide(buffer.subarray(0, bytesRead).toString('utf8'), bytesRead)
   } finally {
     await handle.close()
   }
+}
+
+type BoundedPatchResult =
+  | { kind: 'patch'; patch: string }
+  | { kind: 'binary' }
+  | { kind: 'rejected'; reason: Exclude<FileDiffTooLargeReason, 'file-too-large'> }
+  | { kind: 'unavailable' }
+
+function isBinaryGitDiff(output: string): boolean {
+  if (output.includes('\0')) return true
+  const lines = output.split('\n')
+  for (const raw of lines) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    if (line.startsWith('@@ ')) return false
+    if (
+      line === 'GIT binary patch' ||
+      (line.startsWith('Binary files ') && line.endsWith(' differ'))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasLongPatchLine(output: string, maxLineChars = DIFF_PATCH_MAX_LINE_CHARS): boolean {
+  let inHunk = false
+  let start = 0
+  while (start < output.length) {
+    let end = output.indexOf('\n', start)
+    if (end === -1) end = output.length
+    const lineEnd = end > start && output.charCodeAt(end - 1) === 13 ? end - 1 : end
+    const lineLen = lineEnd - start
+    if (output.startsWith('diff --git ', start)) {
+      inHunk = false
+    } else if (output.startsWith('@@ ', start)) {
+      const closing = output.indexOf(' @@', start + 3)
+      if (closing > start && closing < lineEnd) {
+        inHunk = true
+      }
+    } else if (inHunk && lineLen > 0) {
+      const prefix = output.charCodeAt(start)
+      // Check '+', '-', and ' ' hunk content lines, excluding the 1-char unified diff marker.
+      if ((prefix === 43 || prefix === 45 || prefix === 32) && lineLen - 1 > maxLineChars) {
+        return true
+      }
+    }
+    start = end + 1
+  }
+  return false
+}
+
+async function readBoundedPatch(
+  exec: Exec,
+  root: string,
+  path: string,
+  oldPath: string | null,
+  ref: string | null,
+): Promise<BoundedPatchResult> {
+  const renamed = oldPath !== null && oldPath !== path
+  const args = [
+    '-c',
+    'core.quotepath=false',
+    '--literal-pathspecs',
+    'diff',
+    '--no-ext-diff',
+    '--no-color',
+    '--no-textconv',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+    ...(renamed ? ['-C'] : []),
+    '-U3',
+    ...(ref === null ? ['HEAD'] : [`${ref}^`, ref]),
+    '--',
+    ...(renamed ? [oldPath, path] : [path]),
+  ]
+  const result = await exec('git', args, {
+    cwd: root,
+    timeoutMs: GIT_TIMEOUT_MS,
+    maxBuffer: DIFF_PATCH_MAX_BUFFER,
+    env: { GIT_LFS_SKIP_SMUDGE: '1' },
+  })
+  if (result.failure === 'max-buffer') {
+    if (isBinaryGitDiff(result.stdout)) return { kind: 'binary' }
+    if (hasLongPatchLine(result.stdout)) return { kind: 'rejected', reason: 'long-lines' }
+    return { kind: 'rejected', reason: 'diff-too-large' }
+  }
+  if (result.failure !== null || result.code !== 0) return { kind: 'unavailable' }
+
+  const patch = result.stdout
+  if (patch === '') return { kind: 'unavailable' }
+  if (isBinaryGitDiff(patch)) return { kind: 'binary' }
+  if (Buffer.byteLength(patch, 'utf8') > DIFF_PATCH_MAX_BYTES) {
+    if (hasLongPatchLine(patch)) return { kind: 'rejected', reason: 'long-lines' }
+    return { kind: 'rejected', reason: 'diff-too-large' }
+  }
+  const sections = patch.match(DIFF_SECTION_HEADER_RE)
+  if (!sections || sections.length !== 1 || !DIFF_HUNK_HEADER_RE.test(patch)) {
+    return { kind: 'unavailable' }
+  }
+  if (hasLongPatchLine(patch)) return { kind: 'rejected', reason: 'long-lines' }
+  return { kind: 'patch', patch }
 }
 
 /**
@@ -235,11 +352,39 @@ export async function readFileDiff(
       : blobSide(exec, root, `${ref}^`, before),
     ref === null ? diskSide(root, path) : blobSide(exec, root, ref, path),
   ])
+  const binary = oldSide.binary || newSide.binary
+  const tooLarge = !binary && (oldSide.tooLarge || newSide.tooLarge)
+  if (tooLarge && oldSide.present && newSide.present) {
+    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref)
+    if (fallback.kind === 'binary') {
+      return { path, oldText: null, newText: null, binary: true, tooLarge: false }
+    }
+    if (fallback.kind === 'patch') {
+      return {
+        path,
+        oldText: null,
+        newText: null,
+        binary: false,
+        tooLarge: true,
+        patch: fallback.patch,
+      }
+    }
+    if (fallback.kind === 'rejected') {
+      return {
+        path,
+        oldText: null,
+        newText: null,
+        binary: false,
+        tooLarge: true,
+        tooLargeReason: fallback.reason,
+      }
+    }
+  }
   return {
     path,
-    oldText: oldSide.text,
-    newText: newSide.text,
-    binary: oldSide.binary || newSide.binary,
-    tooLarge: oldSide.tooLarge || newSide.tooLarge,
+    oldText: tooLarge ? null : oldSide.text,
+    newText: tooLarge ? null : newSide.text,
+    binary,
+    tooLarge,
   }
 }

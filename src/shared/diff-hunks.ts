@@ -651,8 +651,8 @@ function splitHunkLinesWithEol(text: string, atEnd: boolean): string[] {
   return lines
 }
 
-/** 将文件路径格式化为 `@pierre/diffs` `parsePatchFiles` 严格兼容的 git diff 路径（含必要时的 C-quoting）。 */
-function formatGitDiffPath(side: 'a' | 'b', rawPath: string): string {
+/** Formats a file path as a git diff path (with C-quoting when needed) compatible with `@pierre/diffs` `parsePatchFiles`. */
+export function formatGitDiffPath(side: 'a' | 'b', rawPath: string): string {
   const safePath = rawPath.length > 0 ? rawPath : 'file'
   const prefixed = `${side}/${safePath}`
   if (!NEEDS_GIT_QUOTE_RE.test(safePath)) {

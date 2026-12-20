@@ -318,4 +318,52 @@ describe('auto-compact YAML config preservation', () => {
 
     freshConnection.close()
   })
+
+  it('omits synthetic Magpie gateway aliases from Claude Code auto-compact rows (#7242)', async () => {
+    const file = path.join(dir, 'settings.json')
+    await writeFile(
+      file,
+      JSON.stringify({
+        autoCompactWindow: 200_000,
+        modelSettings: {
+          'claude-sonnet-5-5': { autoCompactWindow: 400_000 },
+          'group/ds-auto': { autoCompactWindow: 160_000 },
+          'mythos-magpie-4311473857': { autoCompactWindow: 160_000 },
+          'anthropic/magpie-6893172139': { autoCompactWindow: 160_000 },
+          'claude-magpie-1234567890': { autoCompactWindow: 160_000 },
+          'magpie-1234567890.anthropic.claude-opus-5-5': { autoCompactWindow: 160_000 },
+        },
+      }),
+      'utf8',
+    )
+
+    const result = await readAutoCompact({
+      harness: 'claude-code',
+      file,
+      version: '2.1.330',
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: 'sonnet',
+          choices: [
+            { value: 'sonnet', name: 'Sonnet 5.5', modelId: 'claude-sonnet-5-5' },
+            {
+              value: 'mythos-magpie-4311473857',
+              name: 'Proxy Alias',
+              modelId: 'mythos-magpie-4311473857',
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(result.all).toBe(200_000)
+    expect(result.models).toEqual([
+      { model: 'claude-sonnet-5-5', name: 'Sonnet 5.5', value: 400_000, other: null },
+      { model: 'group/ds-auto', name: null, value: 160_000, other: null },
+    ])
+  })
 })

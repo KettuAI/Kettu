@@ -4,6 +4,7 @@
 
 import type { Text } from '@codemirror/state'
 import { QUOTE_LIMIT, quoteBlock } from '@renderer/features/session/entries/quote-block'
+import { rootFileDisplayPath } from './multi-root'
 
 export interface FilePassage {
   /** The first and last line it covers, from 1; null for a passage of rendered Markdown. */
@@ -14,6 +15,8 @@ export interface FilePassage {
 }
 
 export interface FileReviewPayload {
+  projectPath?: string
+  root?: string
   path: string
   startLine: number
   endLine: number
@@ -194,7 +197,7 @@ export function formatFileReviewsPrompt(
   return reviews
     .map((item) => {
       const quoted = fileQuote(
-        item.path,
+        rootFileDisplayPath(item.root, item.path, item.projectPath),
         { lines: [item.startLine, item.endLine], text: item.text },
         limit,
       )

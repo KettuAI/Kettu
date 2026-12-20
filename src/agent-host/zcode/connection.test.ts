@@ -1,8 +1,8 @@
 // ZCodeConnection 协议连接生命周期、托管 OAuth、多轮 --resume、图片附件与未登录错误映射测试。
 
-import type { ChildProcess } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -10,7 +10,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { ZCODE } from '../agents/zcode'
-import { AgentRequestError, type ConnectionHooks, type SessionTarget } from '../connection'
+import {
+  AgentRequestError,
+  type ConnectionHooks,
+  type McpServer,
+  type PermissionAnswer,
+  type PermissionRequest,
+  type SessionTarget,
+} from '../connection'
 import type { HostedSpawn, HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperContext } from '../session-updates'
 import { ZCODE_OAUTH_ZAI } from './auth'
@@ -18,6 +25,7 @@ import { ZCodeConnection } from './connection'
 import {
   ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
   ZCODE_CREDENTIAL_KEYS,
+  ZCODE_DATA_BASE_DIR_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   zcodeCredentialsFile,
 } from './credentials'
@@ -805,5 +813,502 @@ describe('ZCodeConnection', () => {
     await conn2.prompt(opened.sessionId, [{ type: 'text', text: 'after delete' }])
     expect(calls[1]?.args).not.toContain('--resume')
     conn2.close()
+  })
+
+  it('gates MCP capabilities by ZCode CLI version (0.16.9+ enabled, older disabled)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    await mkdir(home, { recursive: true })
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+    const noopSpawn: HostedSpawn = () => mockChild(({ close }) => close(0))
+
+    const modern = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      cliVersion: '0.18.4',
+      spawn: noopSpawn,
+    })
+    const modernInit = await modern.initialize()
+    expect(modernInit.capabilities).toMatchObject({
+      mcpHttp: true,
+      mcpSse: true,
+      mcpStdio: true,
+    })
+    modern.close()
+
+    const legacy = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      cliVersion: '0.15.0',
+      spawn: noopSpawn,
+    })
+    const legacyInit = await legacy.initialize()
+    expect(legacyInit.capabilities).toMatchObject({
+      mcpHttp: false,
+      mcpSse: false,
+      mcpStdio: false,
+    })
+    legacy.close()
+  })
+
+  it('injects HTTP MCP Bearer config into an isolated session dir, refreshes on resume, redacts secrets, and cleans up on close', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const kettuDir = path.join(root, 'kettu-ext')
+    await mkdir(path.join(home, '.zcode', 'cli'), { recursive: true })
+    const globalConfigFile = path.join(home, '.zcode', 'cli', 'config.json')
+    const globalConfigRaw = `${JSON.stringify({ ui: { locale: 'en-US' } }, null, 2)}\n`
+    await writeFile(globalConfigFile, globalConfigRaw, 'utf8')
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    const token1 = 'kettu-secret-bearer-token-111111'
+    const token2 = 'kettu-secret-bearer-token-222222'
+    const calls: HostedSpawnOptions[] = []
+    const seenConfigs: Record<string, unknown>[] = []
+    let failWithToken = false
+
+    const spawn: HostedSpawn = (opts) => {
+      calls.push(opts)
+      const sessionHome = opts.env.HOME!
+      return mockChild(({ stdout, stderr, close }) => {
+        void (async () => {
+          const cfgText = await readFile(
+            path.join(sessionHome, '.zcode', 'cli', 'config.json'),
+            'utf8',
+          )
+          seenConfigs.push(JSON.parse(cfgText) as Record<string, unknown>)
+          if (failWithToken) {
+            stderr.write(`MCP request failed with Authorization: Bearer ${token2}\n`)
+            close(1)
+            return
+          }
+          stdout.write(
+            `${JSON.stringify({ type: 'result', sessionId: 'z-mcp-1', response: 'ok' })}\n`,
+          )
+          close(0)
+        })()
+      }, opts.signal)
+    }
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: 'darwin',
+      kettuDir,
+      cliVersion: '0.18.4',
+      spawn,
+    })
+    await conn.initialize()
+
+    const kettuMcp = (token: string): McpServer => ({
+      type: 'http',
+      name: 'kettu',
+      url: 'http://127.0.0.1:45123/mcp',
+      headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+      autoAllow: ['read_kettu_guide', 'list_targets'],
+      secret: true,
+    })
+
+    const opened = await conn.newSession('/repo', { mcpServers: [kettuMcp(token1)] })
+    const { target } = createTarget()
+    conn.register(opened.sessionId, target)
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: 'List targets' }])
+
+    // 1. Runs in build mode (never forces yolo), pins ZCODE_DATA_BASE_DIR, and isolates HOME.
+    const firstCall = calls[0]!
+    expect(firstCall.args).toContain('--mode')
+    expect(firstCall.args[firstCall.args.indexOf('--mode') + 1]).toBe('build')
+    expect(firstCall.env.HOME).not.toBe(home)
+    expect(firstCall.env[ZCODE_DATA_BASE_DIR_VAR]).toBe(home)
+    expect(JSON.stringify(firstCall.args)).not.toContain(token1)
+    expect(Object.values(firstCall.env).join('\n')).not.toContain(token1)
+
+    // 2. Isolated config.json has Bearer auth, autoAllow, real storage paths, and global file is untouched.
+    const isolatedHome = firstCall.env.HOME!
+    const cfg1 = seenConfigs[0] as {
+      features: { mcp: boolean }
+      mcp: { servers: { kettu: { type: string; url: string; headers: Record<string, string> } } }
+      permission: { allowedTools: string[] }
+      storage: { dir: string; sessionDbPath: string }
+    }
+    expect(cfg1.features.mcp).toBe(true)
+    expect(cfg1.mcp.servers.kettu).toEqual({
+      type: 'http',
+      url: 'http://127.0.0.1:45123/mcp',
+      headers: { Authorization: `Bearer ${token1}` },
+      enabled: true,
+    })
+    expect(cfg1.permission.allowedTools).toEqual([
+      'mcp__kettu__read_kettu_guide',
+      'mcp__kettu__list_targets',
+    ])
+    expect(cfg1.storage.sessionDbPath).toBe(path.join(home, '.zcode', 'cli', 'db', 'db.sqlite'))
+    expect(await readFile(globalConfigFile, 'utf8')).toBe(globalConfigRaw)
+
+    // 3. Reattaching with a rotated Bearer token refreshes the isolated config and redacts errors.
+    await conn.resumeSession(opened.sessionId, '/repo', { mcpServers: [kettuMcp(token2)] })
+    failWithToken = true
+    await expect(
+      conn.prompt(opened.sessionId, [{ type: 'text', text: 'Trigger error' }]),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof AgentRequestError && !err.message.includes(token2),
+    )
+    const cfg2 = seenConfigs[1] as {
+      mcp: { servers: { kettu: { headers: Record<string, string> } } }
+    }
+    expect(cfg2.mcp.servers.kettu.headers.Authorization).toBe(`Bearer ${token2}`)
+
+    // 4. Closing the session deletes the isolated config directory completely.
+    await conn.closeSession(opened.sessionId)
+    expect(await stat(isolatedHome).catch(() => null)).toBeNull()
+    conn.close()
+  })
+
+  it('bridges PreToolUse approvals in build mode through target.requestPermission without forcing yolo', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const kettuDir = path.join(root, 'kettu-ext')
+    await mkdir(home, { recursive: true })
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    const hookDecisions: unknown[] = []
+    let isolatedHomeDir = ''
+
+    const spawn: HostedSpawn = (opts) => {
+      isolatedHomeDir = opts.env.HOME!
+      return mockChild(({ stdout, close }) => {
+        void (async () => {
+          const cfg = JSON.parse(
+            await readFile(path.join(isolatedHomeDir, '.zcode', 'cli', 'config.json'), 'utf8'),
+          ) as {
+            hooks: {
+              enabled: boolean
+              events: { PreToolUse: { hooks: { command: string; args?: string[] }[] }[] }
+            }
+          }
+          expect(cfg.hooks.enabled).toBe(true)
+          const hook = cfg.hooks.events.PreToolUse[0]!.hooks[0]!
+
+          const invokeHook = (payload: unknown): Promise<unknown> =>
+            new Promise((resolve, reject) => {
+              const proc = execFile(hook.command, hook.args ?? [], (error, out, err) => {
+                if (error) {
+                  reject(new Error(err || error.message))
+                  return
+                }
+                resolve(JSON.parse(out))
+              })
+              proc.stdin?.end(JSON.stringify(payload))
+            })
+
+          // Single-use approval succeeds first time, then second call prompts again and denies.
+          hookDecisions.push(
+            await invokeHook({
+              hookEventName: 'PreToolUse',
+              mode: 'build',
+              toolName: 'mcp__kettu__start_session',
+              toolCallId: 'tool-1',
+              toolInput: { prompt: 'Run task' },
+              riskLevel: 'medium',
+              sideEffectScope: 'network',
+            }),
+          )
+          hookDecisions.push(
+            await invokeHook({
+              hookEventName: 'PreToolUse',
+              mode: 'build',
+              toolName: 'mcp__kettu__start_session',
+              toolCallId: 'tool-2',
+              toolInput: { prompt: 'Run task again' },
+              riskLevel: 'medium',
+              sideEffectScope: 'network',
+            }),
+          )
+          stdout.write(
+            `${JSON.stringify({ type: 'result', sessionId: 'z-perm-1', response: 'done' })}\n`,
+          )
+          close(0)
+        })()
+      }, opts.signal)
+    }
+
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      kettuDir,
+      cliVersion: '0.18.4',
+      nodeRuntime: { command: process.execPath, env: {} },
+      spawn,
+    })
+    await conn.initialize()
+
+    const opened = await conn.newSession('/repo', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:45123/mcp',
+          headers: [{ name: 'Authorization', value: 'Bearer bridge-secret-token' }],
+          autoAllow: ['list_targets'],
+          secret: true,
+        },
+      ],
+    })
+
+    const prompted: PermissionRequest[] = []
+    const answers: PermissionAnswer[] = [{ optionId: 'allow' }, { optionId: 'reject', note: 'No' }]
+    const { target } = createTarget()
+    target.requestPermission = async (req) => {
+      prompted.push(req)
+      return answers.shift() ?? 'cancelled'
+    }
+    conn.register(opened.sessionId, target)
+
+    const result = await conn.prompt(opened.sessionId, [{ type: 'text', text: 'Start work' }])
+    expect(result.stopReason).toBe('end_turn')
+    expect(prompted).toHaveLength(2)
+    expect(prompted[0]?.mcpTool).toEqual({
+      server: 'kettu',
+      tool: 'start_session',
+      rawInput: { prompt: 'Run task' },
+    })
+    expect(hookDecisions[0]).toMatchObject({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+    })
+    expect(hookDecisions[1]).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'No',
+      },
+    })
+
+    await conn.closeSession(opened.sessionId)
+    expect(await stat(isolatedHomeDir).catch(() => null)).toBeNull()
+    conn.close()
+  })
+
+  it('enforces stepAllowedPaths across yolo/edit PreToolUse bridge hooks and clamps legacy CLI modes (#8166, #8168)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const kettuDir = path.join(root, 'kettu-ext')
+    const repo = path.join(root, 'repo')
+    await mkdir(home, { recursive: true })
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'readme.md'), '# docs\n')
+    await writeFile(path.join(repo, 'src', 'outside.ts'), 'export const x = 1\n')
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    const hookDecisions: unknown[] = []
+    const spawnCalls: HostedSpawnOptions[] = []
+    const spawn: HostedSpawn = (opts) => {
+      spawnCalls.push(opts)
+      const modeArg = opts.args[opts.args.indexOf('--mode') + 1] ?? 'build'
+      const sessionHome = opts.env.HOME!
+      return mockChild(({ stdout, close }) => {
+        void (async () => {
+          const cfgPath = path.join(sessionHome, '.zcode', 'cli', 'config.json')
+          const cfgText = await readFile(cfgPath, 'utf8').catch(() => null)
+          if (cfgText) {
+            const cfg = JSON.parse(cfgText) as {
+              hooks?: {
+                events?: { PreToolUse?: { hooks: { command: string; args?: string[] }[] }[] }
+              }
+            }
+            const hook = cfg.hooks?.events?.PreToolUse?.[0]?.hooks[0]
+            if (hook) {
+              const invokeHook = (payload: unknown): Promise<unknown> =>
+                new Promise((resolve, reject) => {
+                  const proc = execFile(hook.command, hook.args ?? [], (error, out, err) => {
+                    if (error) {
+                      reject(new Error(err || error.message))
+                      return
+                    }
+                    resolve(JSON.parse(out))
+                  })
+                  proc.stdin?.end(JSON.stringify(payload))
+                })
+              hookDecisions.push(
+                await invokeHook({
+                  hookEventName: 'PreToolUse',
+                  mode: modeArg,
+                  toolName: 'Edit',
+                  toolCallId: `in-${modeArg}`,
+                  toolInput: { file_path: 'docs/readme.md' },
+                  riskLevel: 'medium',
+                  sideEffectScope: 'workspace',
+                }),
+              )
+              hookDecisions.push(
+                await invokeHook({
+                  hookEventName: 'PreToolUse',
+                  mode: modeArg,
+                  toolName: 'Edit',
+                  toolCallId: `out-${modeArg}`,
+                  toolInput: { file_path: 'src/outside.ts' },
+                  riskLevel: 'medium',
+                  sideEffectScope: 'workspace',
+                }),
+              )
+            }
+          }
+          stdout.write(
+            `${JSON.stringify({ type: 'result', sessionId: 'z-step-1', response: 'done' })}\n`,
+          )
+          close(0)
+        })()
+      }, opts.signal)
+    }
+
+    // 1. Modern ZCode CLI with PreToolUse bridge keeps yolo/edit modes and gates out-of-scope edits.
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      kettuDir,
+      cliVersion: '0.18.4',
+      nodeRuntime: { command: process.execPath, env: {} },
+      spawn,
+    })
+    await conn.initialize()
+    const opened = await conn.newSession(repo, {
+      fullAccess: true,
+      stepAllowedPaths: ['docs/'],
+    })
+    const prompted: PermissionRequest[] = []
+    const answers: PermissionAnswer[] = [
+      { optionId: 'reject', note: 'Denied' },
+      { optionId: 'allow' },
+    ]
+    const { target } = createTarget()
+    target.requestPermission = async (req) => {
+      prompted.push(req)
+      return answers.shift() ?? 'cancelled'
+    }
+    conn.register(opened.sessionId, target)
+
+    // Turn 1 in yolo mode: in-scope Edit passes natively ({}), out-of-scope Edit prompts and denies.
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: 'Work in yolo' }])
+    expect(spawnCalls[0]!.args[spawnCalls[0]!.args.indexOf('--mode') + 1]).toBe('yolo')
+    expect(hookDecisions[0]).toEqual({})
+    expect(hookDecisions[1]).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'Denied',
+      },
+    })
+    expect(prompted).toHaveLength(1)
+
+    // Turn 2 after switching to edit mode: in-scope passes ({}), out-of-scope prompts and allows once.
+    await conn.setConfigOption(opened.sessionId, 'mode', 'edit')
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: 'Work in edit' }])
+    expect(spawnCalls[1]!.args[spawnCalls[1]!.args.indexOf('--mode') + 1]).toBe('edit')
+    expect(hookDecisions[2]).toEqual({})
+    expect(hookDecisions[3]).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        permissionDecisionReason: 'Allowed once by user',
+      },
+    })
+    expect(prompted).toHaveLength(2)
+    await conn.closeSession(opened.sessionId)
+    conn.close()
+
+    // 2. Legacy ZCode CLI without PreToolUse hook clamps yolo/edit to build when stepAllowedPaths is set.
+    const legacy = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      kettuDir,
+      cliVersion: '0.15.0',
+      spawn,
+    })
+    await legacy.initialize()
+    const legacyOpened = await legacy.newSession(repo, {
+      fullAccess: true,
+      stepAllowedPaths: ['docs/'],
+    })
+    await legacy.prompt(legacyOpened.sessionId, [{ type: 'text', text: 'Legacy turn' }])
+    expect(spawnCalls[2]!.args[spawnCalls[2]!.args.indexOf('--mode') + 1]).toBe('build')
+    legacy.close()
   })
 })

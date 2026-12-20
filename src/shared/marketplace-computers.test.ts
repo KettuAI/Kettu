@@ -11,6 +11,7 @@ import {
   computeOnOtherComputers,
   countMatrix,
   countUpdates,
+  createPluginRetryQueue,
   createPluginRetryRegistry,
   createThingAskQueue,
   defaultPickedIds,
@@ -18,6 +19,7 @@ import {
   endThingAskBatch,
   enqueueThingAsk,
   executePluginInspect,
+  expandPluginInstallRetryTargets,
   filterCompareGroups,
   filterRailComputers,
   findOtherComputerOnlyMatches,
@@ -954,6 +956,184 @@ describe('Multi-host plugin failure retry and plan token lifecycle', () => {
       otherHostIds: ['box', null],
       meta: { publisher: 'acme', official: true },
     })
+  })
+
+  it('expands grouped plugin retry targets in order while deduplicating repeated host ids', () => {
+    const source = { kind: 'kettu' as const, id: 'acme/helper' }
+    const expanded = expandPluginInstallRetryTargets({
+      kind: 'plugin',
+      source,
+      targetHostId: 'mini',
+      otherHostIds: ['mini', 'box', 'box', null, null, 'mini'],
+      meta: { publisher: 'acme', official: true },
+      stay: false,
+    })
+
+    expect(expanded).toEqual([
+      { source, hostId: 'mini', meta: { publisher: 'acme', official: true }, stay: false },
+      { source, hostId: 'box', meta: { publisher: 'acme', official: true }, stay: false },
+      { source, hostId: null, meta: { publisher: 'acme', official: true }, stay: false },
+    ])
+
+    const single = expandPluginInstallRetryTargets(
+      buildPluginInstallRetry({ source, targetHostId: null }),
+    )
+    expect(single).toEqual([{ source, hostId: null, meta: {} }])
+    expect('stay' in single[0]!).toBe(false)
+  })
+
+  it('dispatches grouped multi-host plugin retries sequentially for every failed computer without dropping otherHostIds', async () => {
+    const registry = createPluginRetryRegistry()
+    const source = { kind: 'kettu' as const, id: 'acme/helper' }
+    const combined = combinePluginInstallRetries([
+      buildPluginInstallRetry({
+        source,
+        targetHostId: 'mini',
+        meta: { publisher: 'acme', official: true },
+      }),
+      buildPluginInstallRetry({
+        source,
+        targetHostId: 'box',
+        meta: { publisher: 'acme', official: true },
+      }),
+      buildPluginInstallRetry({
+        source,
+        targetHostId: null,
+        meta: { publisher: 'acme', official: true },
+      }),
+    ])!
+
+    const opened: {
+      hostId: string | null
+      stayWhileOpen: boolean
+      landWhenFinished: () => boolean
+      close: () => void
+    }[] = []
+
+    const queue = createPluginRetryQueue((target, { stay, onClose }) => {
+      opened.push({
+        hostId: target.hostId,
+        stayWhileOpen: stay(),
+        landWhenFinished: () => shouldLandAfterPluginInstall(stay),
+        close: onClose,
+      })
+      return true
+    })
+    const unregister = registry.register((retry) => queue.enqueue(retry))
+
+    // Grouped dispatch opens the first failed computer immediately and keeps the rest queued.
+    expect(await registry.dispatch(combined)).toBe(true)
+    expect(opened.map((entry) => entry.hostId)).toEqual(['mini'])
+    expect(opened[0]!.stayWhileOpen).toBe(true)
+    expect(opened[0]!.landWhenFinished()).toBe(false)
+
+    // Duplicate retry for hosts already active/queued is ignored without opening duplicates.
+    expect(
+      await registry.dispatch({
+        kind: 'plugin',
+        source,
+        targetHostId: 'mini',
+        otherHostIds: ['box', null],
+        meta: { publisher: 'acme', official: true },
+      }),
+    ).toBe(false)
+    expect(opened).toHaveLength(1)
+
+    // Closing computer 1 advances to computer 2 (still stays because computer 3 remains queued).
+    opened[0]!.close()
+    await Promise.resolve()
+    expect(opened.map((entry) => entry.hostId)).toEqual(['mini', 'box'])
+    expect(opened[1]!.stayWhileOpen).toBe(true)
+    expect(opened[1]!.landWhenFinished()).toBe(false)
+
+    // Closing computer 2 advances to computer 3 (final host: respects retry.stay -> allowed to land).
+    opened[1]!.close()
+    await Promise.resolve()
+    expect(opened.map((entry) => entry.hostId)).toEqual(['mini', 'box', null])
+    expect(opened[2]!.stayWhileOpen).toBe(false)
+    expect(opened[2]!.landWhenFinished()).toBe(true)
+
+    // Closing computer 3 drains the queue; later retries for the same host can run again.
+    opened[2]!.close()
+    await Promise.resolve()
+    expect(await registry.dispatch(buildPluginInstallRetry({ source, targetHostId: 'mini' }))).toBe(
+      true,
+    )
+    expect(opened.map((entry) => entry.hostId)).toEqual(['mini', 'box', null, 'mini'])
+
+    unregister()
+    queue.dispose()
+  })
+
+  it('deduplicates repeated hosts inside a grouped retry, continues past failed inspections, appends concurrent hosts, and stops on dispose', async () => {
+    const source = { kind: 'kettu' as const, id: 'acme/helper' }
+    const inspected: (string | null)[] = []
+    const activeClosers = new Map<string | null, () => void>()
+    const failInspect = new Set<string | null>(['mini'])
+
+    const queue = createPluginRetryQueue(async (target, { onClose }) => {
+      inspected.push(target.hostId)
+      if (failInspect.has(target.hostId)) return false
+      activeClosers.set(target.hostId, onClose)
+      return true
+    })
+
+    // First host ('mini') fails inspect; queue automatically continues to 'box' and deduplicates
+    // duplicate 'mini', 'box', and null entries in otherHostIds.
+    expect(
+      await queue.enqueue({
+        kind: 'plugin',
+        source,
+        targetHostId: 'mini',
+        otherHostIds: ['mini', 'box', 'box', null, null],
+        meta: {},
+        stay: true,
+      }),
+    ).toBe(true)
+    expect(inspected).toEqual(['mini', 'box'])
+    expect(activeClosers.has('box')).toBe(true)
+
+    // Appending a new computer ('studio') while 'box' is open keeps 'box' open and dedupes null.
+    expect(
+      await queue.enqueue({
+        kind: 'plugin',
+        source,
+        targetHostId: null,
+        otherHostIds: ['studio', 'box'],
+        meta: {},
+      }),
+    ).toBe(true)
+
+    // Closing 'box' advances to local (null), not duplicating it.
+    activeClosers.get('box')!()
+    await Promise.resolve()
+    expect(inspected).toEqual(['mini', 'box', null])
+
+    // Disposing on unmount prevents 'studio' from starting even if null closes afterwards.
+    queue.dispose()
+    activeClosers.get(null)!()
+    await Promise.resolve()
+    expect(inspected).toEqual(['mini', 'box', null])
+    expect(await queue.enqueue(buildPluginInstallRetry({ source, targetHostId: 'studio' }))).toBe(
+      false,
+    )
+
+    // If every computer in a grouped retry fails inspection, enqueue resolves false after trying all.
+    const triedAll: (string | null)[] = []
+    const allFailQueue = createPluginRetryQueue(async (target) => {
+      triedAll.push(target.hostId)
+      return false
+    })
+    expect(
+      await allFailQueue.enqueue({
+        kind: 'plugin',
+        source,
+        targetHostId: 'mini',
+        otherHostIds: ['box', null],
+        meta: {},
+      }),
+    ).toBe(false)
+    expect(triedAll).toEqual(['mini', 'box', null])
   })
 })
 

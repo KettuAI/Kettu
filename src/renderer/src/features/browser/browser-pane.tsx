@@ -78,6 +78,8 @@ import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
+import { CertErrorBar, CertExceptionBadge } from './cert-error-bar'
+import { JavaScriptDialogBar } from './dialog-bar'
 import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
@@ -636,7 +638,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     readOnly,
     maximized,
     state?.notice,
+    state?.certException,
     state?.originRequest,
+    state?.dialog,
     state?.selected,
     state?.viewport,
   ])
@@ -722,8 +726,10 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const agentOwnsSelected = isAgentOwnedBrowserTab(state)
   const noticeBlocksAnnotate =
     state?.notice?.kind === 'load-failed' ||
+    state?.notice?.kind === 'cert-error' ||
     state?.notice?.kind === 'crashed' ||
     state?.notice?.kind === 'unresponsive'
+  const certWarning = Boolean(state?.certException || state?.notice?.kind === 'cert-error')
   const canAnnotate =
     !!sessionId &&
     !readOnly &&
@@ -847,11 +853,28 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 ref={address}
                 url={url}
                 readOnly={readOnly}
+                certWarning={certWarning}
                 onNavigate={navigate}
                 trailing={
-                  readOnly ? undefined : (
-                    <SignInChip url={url} sessionId={sessionId} hidden={agentOwnsSelected} />
-                  )
+                  <>
+                    {state.certException && (
+                      <CertExceptionBadge
+                        exception={state.certException}
+                        readOnly={readOnly}
+                        onRevoke={() => {
+                          if (!sessionId || readOnly) return
+                          void window.kettu.browser
+                            .revokeCertException(sessionId, state.certException!.origin)
+                            .catch((error: unknown) =>
+                              console.error('Could not revoke certificate exception', error),
+                            )
+                        }}
+                      />
+                    )}
+                    {!readOnly && (
+                      <SignInChip url={url} sessionId={sessionId} hidden={agentOwnsSelected} />
+                    )}
+                  </>
                 }
               />
               {!readOnly && (
@@ -954,8 +977,49 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                 }
               />
             )}
-            {state.notice && (
-              <Notice notice={state.notice} sessionId={sessionId} readOnly={readOnly} />
+            {!readOnly && sessionId && state.dialog && (
+              <JavaScriptDialogBar
+                key={state.dialog.id}
+                dialog={state.dialog}
+                onAnswer={(accept, promptText) => {
+                  const dialogId = state.dialog!.id
+                  void window.kettu.browser
+                    .answerDialog(sessionId, dialogId, accept, promptText ?? null)
+                    .catch((error: unknown) =>
+                      console.error('Could not answer browser dialog', error),
+                    )
+                  requestAnimationFrame(() => {
+                    void window.kettu.browser.focusPage(sessionId).catch(() => {})
+                  })
+                }}
+              />
+            )}
+            {state.notice?.kind === 'cert-error' && (
+              <CertErrorBar
+                key={state.notice.error.id}
+                certError={state.notice.error}
+                readOnly={readOnly}
+                disabled={agentOwnsSelected || !sessionId}
+                onRetry={() => sessionId && void window.kettu.browser.reload(sessionId)}
+                onProceed={async () => {
+                  if (!sessionId || readOnly || state.notice?.kind !== 'cert-error') return
+                  await window.kettu.browser
+                    .acceptCertError(sessionId, state.notice.error.id)
+                    .catch((error: unknown) =>
+                      console.error('Could not accept certificate exception', error),
+                    )
+                }}
+                onLayoutChange={frameChanged}
+              />
+            )}
+            {state.notice && state.notice.kind !== 'cert-error' && (
+              <Notice
+                notice={state.notice}
+                sessionId={sessionId}
+                readOnly={readOnly}
+                agentOwnsSelected={agentOwnsSelected}
+                onNavigate={navigate}
+              />
             )}
             <ResizablePanelGroup
               orientation="vertical"
@@ -1347,15 +1411,23 @@ function Notice({
   notice,
   sessionId,
   readOnly,
+  agentOwnsSelected,
+  onNavigate,
 }: {
-  notice: BrowserNotice
+  notice: Exclude<BrowserNotice, { kind: 'cert-error' }>
   sessionId: string | null
   readOnly: boolean
+  agentOwnsSelected: boolean
+  onNavigate: (url: string) => void
 }) {
   const { t } = useTranslation('browser')
   const open = () => {
     if (sessionId) void window.kettu.browser.openExternal(sessionId)
   }
+  const httpFallbackUrl =
+    notice.kind === 'load-failed' && !readOnly && !agentOwnsSelected && sessionId
+      ? notice.httpFallbackUrl
+      : undefined
   return (
     <div role="status" className="kp-origin" data-answered="" data-denied="">
       <span className="kp-origin__text">
@@ -1372,13 +1444,25 @@ function Notice({
         </button>
       )}
       {!readOnly && notice.kind !== 'download-blocked' && sessionId && (
-        <button
-          type="button"
-          onClick={() => void window.kettu.browser.reload(sessionId)}
-          className="kp-link"
-        >
-          {notice.kind === 'load-failed' ? t('actions.tryAgain') : t('actions.reload')}
-        </button>
+        <span className="kp-notice__acts">
+          {httpFallbackUrl && (
+            <button
+              type="button"
+              onClick={() => onNavigate(httpFallbackUrl)}
+              data-browser-http-fallback=""
+              className="kp-link"
+            >
+              {t('notice.openWithHttp')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void window.kettu.browser.reload(sessionId)}
+            className="kp-link"
+          >
+            {notice.kind === 'load-failed' ? t('actions.tryAgain') : t('actions.reload')}
+          </button>
+        </span>
       )}
     </div>
   )

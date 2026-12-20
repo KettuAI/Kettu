@@ -3,24 +3,46 @@
 import { useMemo, type RefObject } from 'react'
 import { DIFFS_TAG_NAME, parseDiffFromFile, type FileDiffMetadata } from '@pierre/diffs'
 import { customCodeLanguageFromFilePath } from '@shared/code-language'
+import type { DiffTabView } from '@shared/inline-diff-model'
+import { parseUnifiedFileDiff } from '@renderer/features/session/markdown/structured-diff'
 
-/** A file's change, parsed once for the diff to draw and the footer to count its hunks. */
-export function useParsedDiff(
+export interface ParsedDiffTab {
+  fileDiff: FileDiffMetadata
+  partialPatch: boolean
+}
+
+/**
+ * Parses a classified Diff tab view into `@pierre/diffs` metadata, preferring bounded patches
+ * when the backend supplied one for a > 1 MB file.
+ */
+export function useParsedDiffTab(
   path: string,
-  oldText: string | null,
-  newText: string,
-): FileDiffMetadata {
+  oldPath: string | null,
+  tabView: DiffTabView,
+): ParsedDiffTab | null {
   return useMemo(() => {
-    const lang = customCodeLanguageFromFilePath(path)
-    return parseDiffFromFile(
-      oldText === null ? null : { name: path, contents: oldText, ...(lang ? { lang } : {}) },
-      {
-        name: path,
-        contents: newText,
-        ...(lang ? { lang } : {}),
-      },
-    )
-  }, [path, oldText, newText])
+    if (tabView.kind === 'patch') {
+      const fileDiff = parseUnifiedFileDiff(path, tabView.patch, oldPath)
+      return fileDiff ? { fileDiff, partialPatch: true } : null
+    }
+    if (tabView.kind === 'full') {
+      const lang = customCodeLanguageFromFilePath(path)
+      return {
+        fileDiff: parseDiffFromFile(
+          tabView.oldText === null
+            ? null
+            : { name: path, contents: tabView.oldText, ...(lang ? { lang } : {}) },
+          {
+            name: path,
+            contents: tabView.newText,
+            ...(lang ? { lang } : {}),
+          },
+        ),
+        partialPatch: false,
+      }
+    }
+    return null
+  }, [path, oldPath, tabView])
 }
 
 /**

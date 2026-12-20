@@ -18,6 +18,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
 import { commitFiles, discardFiles, resolveChangeTargets } from './operations'
+import { parsePorcelainFiles } from './parse'
 import { createGitService } from './service'
 
 const ENV = {
@@ -978,8 +979,10 @@ describe('discarding deleted files with path occupancy conflicts (#7529)', () =>
 
   it('guards case-folded directory, file, and ancestor collisions on case-insensitive filesystems', async () => {
     const fixture = await createRepoFixture({
+      '.gitignore': 'ign.txt\n',
       a: 'orig-a\n',
       'foo.txt': 'orig-foo\n',
+      'ign.txt': 'orig-ign\n',
       'dir/item': 'orig-item\n',
     })
     cleanups.push(() => fixture.cleanup())
@@ -1008,17 +1011,32 @@ describe('discarding deleted files with path occupancy conflicts (#7529)', () =>
     await service.discardChanges(fixture.repo, ['a', 'A/local', 'A/sub'])
     expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('orig-a\n')
 
-    // Deleted `foo.txt` replaced by uppercase untracked file `FOO.txt`.
+    // Deleted `foo.txt` replaced by uppercase untracked file `FOO.txt`: discarding only `foo.txt`
+    // restores the index entry while preserving `FOO.txt`, and discarding both restores HEAD.
     gitSync(fixture.repo, 'rm', '-q', 'foo.txt')
     await writeFile(path.join(fixture.repo, 'FOO.txt'), 'upper-file\n')
 
-    await expect(service.discardChanges(fixture.repo, ['foo.txt'])).rejects.toThrow(
-      /Cannot discard foo\.txt alone.*foo\.txt/i,
-    )
+    await service.discardChanges(fixture.repo, ['foo.txt'])
     expect(await readFile(path.join(fixture.repo, 'FOO.txt'), 'utf8')).toBe('upper-file\n')
+    expect(gitShow(fixture.repo, ':foo.txt')).toBe('orig-foo')
+    expect(gitShortStatus(fixture.repo)).toBe(' M foo.txt')
 
+    gitSync(fixture.repo, 'rm', '-q', '-f', 'foo.txt')
+    await writeFile(path.join(fixture.repo, 'FOO.txt'), 'upper-file\n')
     await service.discardChanges(fixture.repo, ['foo.txt', 'FOO.txt'])
     expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('orig-foo\n')
+
+    // Deleted `ign.txt` replaced by uppercase ignored file `IGN.txt` is still blocked.
+    gitSync(fixture.repo, 'rm', '-q', 'ign.txt')
+    await writeFile(path.join(fixture.repo, 'IGN.txt'), 'upper-ignored\n')
+
+    await expect(service.discardChanges(fixture.repo, ['ign.txt'])).rejects.toThrow(
+      /Cannot discard ign\.txt alone.*ign\.txt/i,
+    )
+    expect(await readFile(path.join(fixture.repo, 'IGN.txt'), 'utf8')).toBe('upper-ignored\n')
+    await rm(path.join(fixture.repo, 'IGN.txt'))
+    await service.discardChanges(fixture.repo, ['ign.txt'])
+    expect(await readFile(path.join(fixture.repo, 'ign.txt'), 'utf8')).toBe('orig-ign\n')
 
     // Deleted `foo.txt` replaced by uppercase staged file `FOO.txt`.
     gitSync(fixture.repo, 'rm', '-q', 'foo.txt')
@@ -1393,6 +1411,327 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
         { path: 'a', status: 'untracked' },
       ]),
     ).toEqual(sampleChanges)
+  })
+})
+
+describe('staged deletion with case-only untracked replacement (#8106)', () => {
+  const cleanups: (() => Promise<void>)[] = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it('indexes exact and case/Unicode-folded untracked candidates in parsePorcelainFiles', () => {
+    const hash = '1111111111111111111111111111111111111111'
+    const zero = '0000000000000000000000000000000000000000'
+    const output = [
+      `1 D. N... 100644 000000 000000 ${hash} ${zero} Exact.txt`,
+      `1 D. N... 100644 000000 000000 ${hash} ${zero} Foo.txt`,
+      `1 D. N... 100644 000000 000000 ${hash} ${zero} Dir/Sub/Bar.txt`,
+      `1 D. N... 100644 000000 000000 ${hash} ${zero} \u00c4.txt`,
+      `1 D. N... 100644 000000 000000 ${hash} ${zero} caf\u00e9.txt`,
+      `1 D. S... 160000 000000 000000 ${hash} ${zero} SubMod`,
+      `1 .D N... 100644 100644 000000 ${hash} ${hash} Unstaged.txt`,
+      `1 D. N... 100644 000000 000000 ${hash} ${zero} NestedRepo`,
+      '? Exact.txt',
+      '? exact.txt',
+      '? foo.txt',
+      '? dir/sub/bar.txt',
+      '? \u00e4.txt',
+      '? cafe\u0301.txt',
+      '? submod',
+      '? unstaged.txt',
+      '? nestedrepo/',
+      '',
+    ].join('\0')
+
+    const parsed = parsePorcelainFiles(output)
+    expect([...parsed.stagedDeletedWithUntracked]).toEqual(['Exact.txt'])
+    expect(parsed.stagedDeletedUntrackedCandidates).toEqual(
+      new Map([
+        ['Exact.txt', ['Exact.txt', 'exact.txt']],
+        ['Foo.txt', ['foo.txt']],
+        ['Dir/Sub/Bar.txt', ['dir/sub/bar.txt']],
+        ['\u00c4.txt', ['\u00e4.txt']],
+        ['caf\u00e9.txt', ['cafe\u0301.txt']],
+      ]),
+    )
+    expect(parsed.stagedDeletedUntrackedCandidates.has('SubMod')).toBe(false)
+    expect(parsed.stagedDeletedUntrackedCandidates.has('Unstaged.txt')).toBe(false)
+    expect(parsed.stagedDeletedUntrackedCandidates.has('NestedRepo')).toBe(false)
+  })
+
+  it('restores only the index when discarding a staged deletion paired with a case-only untracked file on case-insensitive filesystems', async () => {
+    const fixture = await createRepoFixture({
+      'Foo.txt': 'original\n',
+      'other.txt': 'other-orig\n',
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    if (!(await isCaseInsensitiveDir(fixture.repo))) return
+
+    gitSync(fixture.repo, 'rm', '-q', 'Foo.txt')
+    await writeFile(path.join(fixture.repo, 'foo.txt'), 'new-lower\n')
+    await writeFile(path.join(fixture.repo, 'other.txt'), 'other-mod\n')
+
+    expect(gitShortStatus(fixture.repo)).toBe('D  Foo.txt\n M other.txt\n?? foo.txt')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    // Single-row discard of `{ path: 'Foo.txt', status: 'deleted' }` unstages the deletion and
+    // preserves `foo.txt` (both content and disk spelling) untouched.
+    fixture.calls.length = 0
+    await service.discardChanges(fixture.repo, [{ path: 'Foo.txt', status: 'deleted' }])
+
+    const writeCalls = fixture.calls.filter(
+      (call) =>
+        call.file === 'git' &&
+        call.args.some((arg) => arg === 'rm' || arg === 'restore' || arg === 'clean'),
+    )
+    expect(writeCalls).toEqual([
+      {
+        file: 'git',
+        args: ['--literal-pathspecs', 'restore', '--source=HEAD', '--staged', '--', 'Foo.txt'],
+      },
+    ])
+    expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('new-lower\n')
+    expect(await readdir(fixture.repo)).toContain('foo.txt')
+    expect(gitShow(fixture.repo, ':Foo.txt')).toBe('original')
+    expect(gitShortStatus(fixture.repo)).toBe(' M Foo.txt\n M other.txt')
+
+    // Replaying the stale `{ path: 'Foo.txt', status: 'deleted' }` selection refuses cleanly.
+    await expect(
+      service.discardChanges(fixture.repo, [{ path: 'Foo.txt', status: 'deleted' }]),
+    ).rejects.toThrow(/changed state/i)
+    expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('new-lower\n')
+
+    // Direct `discardFiles` callers (probing git status without pre-read options) and mixed
+    // batches with full restores also preserve `foo.txt` while restoring `other.txt`.
+    gitSync(fixture.repo, 'rm', '-q', '-f', 'Foo.txt')
+    await writeFile(path.join(fixture.repo, 'foo.txt'), 'direct-lower\n')
+
+    await discardFiles(fixture.exec, fixture.repo, [
+      { path: 'Foo.txt', oldPath: null, status: 'deleted', insertions: null, deletions: null },
+      { path: 'other.txt', oldPath: null, status: 'modified', insertions: null, deletions: null },
+    ])
+    expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('direct-lower\n')
+    expect(await readdir(fixture.repo)).toContain('foo.txt')
+    expect(gitShow(fixture.repo, ':Foo.txt')).toBe('original')
+    expect(await readFile(path.join(fixture.repo, 'other.txt'), 'utf8')).toBe('other-orig\n')
+    expect(gitShortStatus(fixture.repo)).toBe(' M Foo.txt')
+
+    // Discarding only `{ path: 'foo.txt', status: 'untracked' }` deletes `foo.txt` and keeps `D  Foo.txt`.
+    gitSync(fixture.repo, 'rm', '-q', '-f', 'Foo.txt')
+    await writeFile(path.join(fixture.repo, 'foo.txt'), 'drop-me\n')
+    await service.discardChanges(fixture.repo, [{ path: 'foo.txt', status: 'untracked' }])
+    await expect(lstat(path.join(fixture.repo, 'foo.txt'))).rejects.toThrow()
+    expect(gitShortStatus(fixture.repo)).toBe('D  Foo.txt')
+
+    // Selecting both `{ path: 'Foo.txt', status: 'deleted' }` and `{ path: 'foo.txt', status: 'untracked' }`
+    // in either order restores `Foo.txt` from HEAD in both index and working tree.
+    for (const order of [
+      [
+        { path: 'Foo.txt', status: 'deleted' as const },
+        { path: 'foo.txt', status: 'untracked' as const },
+      ],
+      [
+        { path: 'foo.txt', status: 'untracked' as const },
+        { path: 'Foo.txt', status: 'deleted' as const },
+      ],
+    ]) {
+      gitSync(fixture.repo, 'rm', '-q', '-f', '--ignore-unmatch', 'Foo.txt')
+      await writeFile(path.join(fixture.repo, 'foo.txt'), 'replace-both\n')
+      await service.discardChanges(fixture.repo, order)
+      expect(await readFile(path.join(fixture.repo, 'Foo.txt'), 'utf8')).toBe('original\n')
+      expect(gitShortStatus(fixture.repo)).toBe('')
+    }
+  })
+
+  it('handles nested glob-like paths, non-ASCII case, symlinks, >500-entry status lists, and index collisions on case-insensitive filesystems', async () => {
+    const probeFixture = await createRepoFixture({ 'Foo.txt': 'orig\n' })
+    cleanups.push(() => probeFixture.cleanup())
+    if (!(await isCaseInsensitiveDir(probeFixture.repo))) return
+
+    // 1. Nested directory case change with glob metacharacters and non-ASCII case difference,
+    // exercised through both `service.discardChanges` and direct `discardFiles`.
+    const nestedOrig = 'Dir/Sub/a [1]*?.txt'
+    const nestedLower = 'dir/sub/A [1]*?.txt'
+    const nonAsciiOrig = '\u00c4.txt'
+    const nonAsciiLower = '\u00e4.txt'
+    const nestedFixture = await createRepoFixture({
+      [nestedOrig]: 'nested-orig\n',
+      [nonAsciiOrig]: 'umlaut-orig\n',
+    })
+    cleanups.push(() => nestedFixture.cleanup())
+
+    gitSync(nestedFixture.repo, 'rm', '-q', '--', nestedOrig, nonAsciiOrig)
+    await mkdir(path.join(nestedFixture.repo, 'dir', 'sub'), { recursive: true })
+    await writeFile(path.join(nestedFixture.repo, ...nestedLower.split('/')), 'nested-new\n')
+    await writeFile(path.join(nestedFixture.repo, nonAsciiLower), 'umlaut-new\n')
+
+    const nestedService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: nestedFixture.exec },
+    )
+    cleanups.push(() => nestedService.dispose())
+
+    await nestedService.discardChanges(nestedFixture.repo, [
+      { path: nestedOrig, status: 'deleted' },
+    ])
+    expect(await readFile(path.join(nestedFixture.repo, ...nestedLower.split('/')), 'utf8')).toBe(
+      'nested-new\n',
+    )
+    expect(gitShow(nestedFixture.repo, `:${nestedOrig}`)).toBe('nested-orig')
+
+    // Direct `discardFiles` without pre-read options resolves actual disk spelling for non-ASCII case.
+    await discardFiles(nestedFixture.exec, nestedFixture.repo, [
+      { path: nonAsciiOrig, oldPath: null, status: 'deleted', insertions: null, deletions: null },
+    ])
+    expect(await readFile(path.join(nestedFixture.repo, nonAsciiLower), 'utf8')).toBe(
+      'umlaut-new\n',
+    )
+    expect(gitShow(nestedFixture.repo, `:${nonAsciiOrig}`)).toBe('umlaut-orig')
+
+    // 2. Case-only symlink replacement pointing to an external directory is preserved untouched.
+    const extRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-8106-ext-')))
+    cleanups.push(() => rm(extRoot, { recursive: true, force: true }))
+    await writeFile(path.join(extRoot, 'keep'), 'external-data\n')
+
+    const linkFixture = await createRepoFixture({ 'Link.txt': 'orig-link\n' })
+    cleanups.push(() => linkFixture.cleanup())
+    gitSync(linkFixture.repo, 'rm', '-q', 'Link.txt')
+    await symlink(extRoot, path.join(linkFixture.repo, 'link.txt'))
+
+    const linkService = createGitService({ env: ENV, log: () => {} }, { exec: linkFixture.exec })
+    cleanups.push(() => linkService.dispose())
+
+    await linkService.discardChanges(linkFixture.repo, [{ path: 'Link.txt', status: 'deleted' }])
+    expect((await lstat(path.join(linkFixture.repo, 'link.txt'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(linkFixture.repo, 'link.txt'))).toBe(extRoot)
+    expect(await readFile(path.join(extRoot, 'keep'), 'utf8')).toBe('external-data\n')
+    expect(gitShow(linkFixture.repo, ':Link.txt')).toBe('orig-link')
+    expect(gitShortStatus(linkFixture.repo)).toBe(' T Link.txt')
+
+    // 3. Index-only D/F conflict (`1 AD Foo/staged`) still blocks staged-only restore of `Foo`
+    // even when disk holds case-only untracked `foo`.
+    const dfFixture = await createRepoFixture({ Foo: 'original\n' })
+    cleanups.push(() => dfFixture.cleanup())
+    gitSync(dfFixture.repo, 'rm', '-q', 'Foo')
+    await mkdir(path.join(dfFixture.repo, 'Foo'))
+    await writeFile(path.join(dfFixture.repo, 'Foo', 'staged'), 'index-only\n')
+    gitSync(dfFixture.repo, 'add', 'Foo/staged')
+    await rm(path.join(dfFixture.repo, 'Foo'), { recursive: true })
+    await writeFile(path.join(dfFixture.repo, 'foo'), 'lower-file\n')
+
+    const dfService = createGitService({ env: ENV, log: () => {} }, { exec: dfFixture.exec })
+    cleanups.push(() => dfService.dispose())
+
+    await expect(
+      dfService.discardChanges(dfFixture.repo, [{ path: 'Foo', status: 'deleted' }]),
+    ).rejects.toThrow(/Cannot discard Foo alone.*Foo/i)
+    expect(await readFile(path.join(dfFixture.repo, 'foo'), 'utf8')).toBe('lower-file\n')
+    expect(gitShow(dfFixture.repo, ':Foo/staged')).toBe('index-only')
+
+    // 4. With `core.ignorecase=false`, an unselected staged alias (`1 A. FOO.txt`) alongside an
+    // untracked alias (`? foo.txt`) is still blocked so the index never ends up with dual cases.
+    const dualCaseFixture = await createRepoFixture({ 'Foo.txt': 'original\n' })
+    cleanups.push(() => dualCaseFixture.cleanup())
+    gitSync(dualCaseFixture.repo, 'config', 'core.ignorecase', 'false')
+    gitSync(dualCaseFixture.repo, 'rm', '-q', 'Foo.txt')
+    await writeFile(path.join(dualCaseFixture.repo, 'FOO.txt'), 'staged-upper\n')
+    gitSync(dualCaseFixture.repo, 'add', 'FOO.txt')
+    await rm(path.join(dualCaseFixture.repo, 'FOO.txt'))
+    await writeFile(path.join(dualCaseFixture.repo, 'foo.txt'), 'untracked-lower\n')
+
+    const dualCaseService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: dualCaseFixture.exec },
+    )
+    cleanups.push(() => dualCaseService.dispose())
+
+    await expect(
+      dualCaseService.discardChanges(dualCaseFixture.repo, [
+        { path: 'Foo.txt', status: 'deleted' },
+      ]),
+    ).rejects.toThrow(/Cannot discard Foo\.txt alone.*Foo\.txt/i)
+    expect(await readFile(path.join(dualCaseFixture.repo, 'foo.txt'), 'utf8')).toBe(
+      'untracked-lower\n',
+    )
+    expect(gitShow(dualCaseFixture.repo, ':FOO.txt')).toBe('staged-upper')
+    expect(gitShow(dualCaseFixture.repo, ':Foo.txt')).toBeNull()
+
+    // 5. Past the 500-entry UI `changes()` limit, `Z.txt` (staged deleted) + `z.txt` (untracked)
+    // still pairs and restores only the index entry.
+    const bulkFixture = await createRepoFixture({ 'Z.txt': 'original-z\n' })
+    cleanups.push(() => bulkFixture.cleanup())
+    await mkdir(path.join(bulkFixture.repo, 'bulk'))
+    await Promise.all(
+      Array.from({ length: 505 }, (_, i) =>
+        writeFile(path.join(bulkFixture.repo, 'bulk', `f-${String(i).padStart(3, '0')}`), 'x\n'),
+      ),
+    )
+    gitSync(bulkFixture.repo, 'rm', '-q', 'Z.txt')
+    await writeFile(path.join(bulkFixture.repo, 'z.txt'), 'new-lower-z\n')
+
+    const bulkService = createGitService({ env: ENV, log: () => {} }, { exec: bulkFixture.exec })
+    cleanups.push(() => bulkService.dispose())
+
+    await bulkService.discardChanges(bulkFixture.repo, [{ path: 'Z.txt', status: 'deleted' }])
+    expect(await readFile(path.join(bulkFixture.repo, 'z.txt'), 'utf8')).toBe('new-lower-z\n')
+    expect(gitShow(bulkFixture.repo, ':Z.txt')).toBe('original-z')
+  })
+
+  it('preserves exact-case restore and occupancy protection on case-sensitive filesystems', async () => {
+    const fixture = await createRepoFixture({ 'Foo.txt': 'original\n' })
+    cleanups.push(() => fixture.cleanup())
+
+    if (await isCaseInsensitiveDir(fixture.repo)) return
+
+    // 1. On case-sensitive FS, `Foo.txt` (staged deleted, absent on disk) + `foo.txt` (untracked)
+    // are distinct files: discarding `Foo.txt` restores `Foo.txt` in index and worktree while
+    // leaving `foo.txt` untouched.
+    gitSync(fixture.repo, 'rm', '-q', 'Foo.txt')
+    await writeFile(path.join(fixture.repo, 'foo.txt'), 'separate-lower\n')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await service.discardChanges(fixture.repo, [{ path: 'Foo.txt', status: 'deleted' }])
+    expect(await readFile(path.join(fixture.repo, 'Foo.txt'), 'utf8')).toBe('original\n')
+    expect(await readFile(path.join(fixture.repo, 'foo.txt'), 'utf8')).toBe('separate-lower\n')
+    expect(gitShortStatus(fixture.repo)).toBe('?? foo.txt')
+
+    // 2. When `Foo.txt` is ignored on disk after `git rm --cached Foo.txt` and an unrelated
+    // untracked `foo.txt` exists (even hard-linked to the same inode), `Foo.txt` must NOT pair
+    // with `foo.txt` and must still be blocked as occupied.
+    const ignoredFixture = await createRepoFixture({
+      '.gitignore': 'Foo.txt\n',
+      'Foo.txt': 'original\n',
+    })
+    cleanups.push(() => ignoredFixture.cleanup())
+    gitSync(ignoredFixture.repo, 'rm', '--cached', '-q', 'Foo.txt')
+    await writeFile(path.join(ignoredFixture.repo, 'Foo.txt'), 'ignored-upper\n')
+    await link(path.join(ignoredFixture.repo, 'Foo.txt'), path.join(ignoredFixture.repo, 'foo.txt'))
+
+    const ignoredService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: ignoredFixture.exec },
+    )
+    cleanups.push(() => ignoredService.dispose())
+
+    await expect(
+      ignoredService.discardChanges(ignoredFixture.repo, [{ path: 'Foo.txt', status: 'deleted' }]),
+    ).rejects.toThrow(/Cannot discard Foo\.txt alone.*Foo\.txt/i)
+    expect(await readFile(path.join(ignoredFixture.repo, 'Foo.txt'), 'utf8')).toBe(
+      'ignored-upper\n',
+    )
+    expect(await readFile(path.join(ignoredFixture.repo, 'foo.txt'), 'utf8')).toBe(
+      'ignored-upper\n',
+    )
+    expect(gitShow(ignoredFixture.repo, ':Foo.txt')).toBeNull()
   })
 })
 

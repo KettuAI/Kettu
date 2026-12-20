@@ -115,7 +115,7 @@ export function mcpConfigPaths(
         break
       case 'zcode': {
         const base = folder ?? configured('ZCODE_DATA_BASE_DIR') ?? home
-        add(p.join(base, '.zcode', 'cli', 'config.json'))
+        add(p.join(base, '.zcode', 'cli', 'config.json'), 'opencode')
         break
       }
       case 'kiro':

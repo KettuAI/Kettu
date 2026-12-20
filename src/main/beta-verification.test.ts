@@ -563,4 +563,57 @@ describe('BetaVerificationService', () => {
     })
     await store.flush()
   })
+
+  it('keeps recording active usage and allows approval voting while an active beta is blocked (#8110)', async () => {
+    const { store } = await makeTempStore()
+    store.update({ versionActiveMinutes: { version: '0.1.86', minutes: 9 } })
+    let now = 1_765_000_000_000
+    const blockedStatus = makeStatus({
+      version: '0.1.86',
+      isActiveBeta: true,
+      gateStatus: 'blocked',
+      minActiveMinutes: 10,
+    })
+    const fetchStatus = vi.fn(async () => blockedStatus)
+    const submitVote = vi.fn(async () =>
+      makeStatus({
+        version: '0.1.86',
+        isActiveBeta: true,
+        gateStatus: 'testing',
+        myVote: {
+          verdict: 'approve',
+          reason: null,
+          reportId: null,
+          activeMinutes: 10,
+          updatedAt: '2026-12-20T00:00:00Z',
+          settlementStatus: 'pending',
+          settledPoints: null,
+        },
+      }),
+    )
+
+    const service = new BetaVerificationService({
+      appState: store,
+      currentVersion: () => '0.1.86',
+      isSignedIn: () => true,
+      isCloudEnabled: () => true,
+      isBetaChannel: () => true,
+      fetchStatus,
+      submitVote,
+      now: () => now,
+      promptRevalidateAgeMs: 60_000,
+    })
+
+    await service.getStatus(true)
+    now += 10_000
+    const reached = service.recordActiveMinute()
+    expect(reached.activeMinutes).toBe(10)
+    expect(isBetaPromptEligible(reached)).toBe(true)
+
+    const voted = await service.vote({ verdict: 'approve' })
+    expect(submitVote).toHaveBeenCalledTimes(1)
+    expect(voted.status?.gateStatus).toBe('testing')
+    expect(voted.status?.myVote?.verdict).toBe('approve')
+    await store.flush()
+  })
 })

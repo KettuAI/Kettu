@@ -52,7 +52,7 @@ import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
 import { sheetSave } from './sheet-save'
 import { SaveChip } from './tool-parts'
-import { useUnsaved } from './unsaved'
+import { useSheetUnsaved } from './unsaved'
 import { pageUrl, type ShownVersion } from './use-artifact'
 import { rangeAnchor, type WorkbookOutline } from './use-workbook'
 import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
@@ -173,7 +173,6 @@ export function WorkbookSheet({
   const [hover, setHover] = useState<Hover | null>(null)
   const pendingKeptRef = useRef<BookKept | null>(null)
   const saveStateRef = useRef<BookSaveState | null>(null)
-  useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
   // A change edited in an earlier frame that failed or was flushed on unmount, to verify or restore.
   const kept = useArtifactUnsavedStore((s) => {
     const failed = s.byId[id]?.sheet
@@ -264,6 +263,18 @@ export function WorkbookSheet({
   const origin = url.slice(0, -1)
   const [src] = useState(() => pageUrl(url, shown.version))
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  const { reportSaveState, resetUnsaved } = useSheetUnsaved({
+    id,
+    slot: 'sheet',
+    failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
+    onRetry: () => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' }),
+    onDiscard: () => {
+      pendingKeptRef.current = null
+      saveStateRef.current = null
+      setSave(null)
+      dropUnsaved(id, 'sheet')
+    },
+  })
   const [loaded, setLoaded] = useState(false)
   const [prevReloads, setPrevReloads] = useState(reloads)
   if (reloads !== prevReloads) {
@@ -293,6 +304,7 @@ export function WorkbookSheet({
   useEffect(() => {
     pendingKeptRef.current = null
     saveStateRef.current = null
+    resetUnsaved()
     return () => {
       const pending = pendingKeptRef.current
       const currentState = saveStateRef.current
@@ -300,7 +312,7 @@ export function WorkbookSheet({
         keepPendingSheet(id, { ...pending, autoSave: true })
       }
     }
-  }, [id, reloads])
+  }, [id, reloads, resetUnsaved])
 
   const onReport = useRef<(report: BookReport) => void>(() => {})
   useEffect(() => {
@@ -344,6 +356,7 @@ export function WorkbookSheet({
           } else if (report.kept) {
             pendingKeptRef.current = report.kept
           }
+          reportSaveState(report.state)
           return
         case 'hover':
           setHover(report.cell === null ? null : report)

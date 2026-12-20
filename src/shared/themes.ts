@@ -328,6 +328,11 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['status-dot-unread', 'control-on'],
 ]
 
+const hasColorValue = (colors: ThemeColors, token: ThemeToken): boolean => {
+  const value = colors[token]
+  return typeof value === 'string' && value.trim() !== ''
+}
+
 /**
  * The tokens a theme's variant leaves out that take another from its palette, each with the
  * token it takes; only where the variant sets that one, or it takes one in turn.
@@ -335,7 +340,9 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
 export function themeFallbacks(colors: ThemeColors): [ThemeToken, ThemeToken][] {
   const taken = new Set<ThemeToken>()
   return THEME_FALLBACKS.flatMap(([token, from]) => {
-    if (colors[token] !== undefined || (colors[from] === undefined && !taken.has(from))) return []
+    if (hasColorValue(colors, token) || (!hasColorValue(colors, from) && !taken.has(from))) {
+      return []
+    }
     taken.add(token)
     return [[token, from]]
   })
@@ -2486,6 +2493,49 @@ export function parseThemeFile(source: string, options: ParseThemeOptions = {}):
   }
 
   return { ok: true, theme, ignored, assetRefs }
+}
+
+/**
+ * Reads and checks a standalone single-file theme JSON manifest, rejecting manifests that
+ * reference external package assets under `assets/`.
+ */
+export function parseStandaloneThemeFile(
+  source: string,
+  options: ParseThemeOptions = {},
+): ThemeFileResult {
+  const result = parseThemeFile(source, options)
+  if (!result.ok) return result
+  if (result.assetRefs.length > 0) {
+    const first = result.assetRefs[0]!
+    return {
+      ok: false,
+      error: {
+        code: 'missing-asset',
+        asset: first.asset,
+        file: options.file ?? 'theme.json',
+        line: first.line,
+      },
+    }
+  }
+  return result
+}
+
+/** Whether a parsed theme manifest references any external package assets under `assets/`. */
+export function themeHasAssetRefs(theme: Theme): boolean {
+  const parsed = parseThemeFile(serializeThemeManifest({ ...theme, format: THEME_FORMAT }))
+  return parsed.ok && parsed.assetRefs.length > 0
+}
+
+/**
+ * Whether an installed theme requires full package export (folder or `.zip`) instead of a
+ * standalone single-file `.json`, because it ships `theme.css`, package assets, or asset refs.
+ */
+export function themeNeedsPackageExport(
+  installed: Pick<InstalledTheme, 'theme' | 'hasCss' | 'assets'>,
+): boolean {
+  if (installed.hasCss) return true
+  if (installed.assets && installed.assets.length > 0) return true
+  return themeHasAssetRefs(installed.theme)
 }
 
 /** A color in sRGB, each channel from 0 to 1. */

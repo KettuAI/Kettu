@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -73,7 +74,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
-import { mayLeave } from '@renderer/features/artifacts/unsaved'
+import { guardArtifactLeave } from '@renderer/features/artifacts/unsaved'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { useGonePluginPanes } from '@renderer/features/plugin-views/use-gone-panes'
@@ -820,7 +821,7 @@ export function SurfaceTabs({
   const isBotMain = useSessionsStore((s) =>
     sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
   )
-  // Bot main chats and New session views always keep Board docked in the side panel tab strip.
+  // Bot main chats always keep Board docked in the side panel tab strip.
   const boardFloating = useViewStore((s) => !isBotMain && isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
   const items = useSurfaceItems(
@@ -956,15 +957,35 @@ export function SurfaceTabs({
     [items, panel, browserSessionId, browserTabs, drop],
   )
 
+  const itemsRef = useRef(items)
+  const closeRef = useRef(close)
+  const dropRef = useRef(drop)
+  const browserTabsRef = useRef(browserTabs)
+  const readOnlyRef = useRef(readOnly)
+  useLayoutEffect(() => {
+    itemsRef.current = items
+    closeRef.current = close
+    dropRef.current = drop
+    browserTabsRef.current = browserTabs
+    readOnlyRef.current = readOnly
+  }, [items, close, drop, browserTabs, readOnly])
+
   // A shell still running asks first, as do a file with unsaved edits and an artifact with
-  // comments not sent yet.
+  // unsaved changes.
   const requestClose = useCallback(
     (item: SurfaceItem) => {
       if (readOnly && isSurfaceKind(item.kind)) return
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
       else if (item.kind === 'file' && projectPath && asksBeforeClose(panel, projectPath, item.id))
         return
-      else if (item.kind !== 'artifact' || mayLeave(item.id)) close(item)
+      else if (item.kind !== 'artifact') close(item)
+      else {
+        const targetKey = item.key
+        guardArtifactLeave(item.id, () => {
+          const current = itemsRef.current.find((candidate) => candidate.key === targetKey)
+          if (current) closeRef.current(current)
+        })
+      }
     },
     [close, panel, projectPath, readOnly],
   )
@@ -973,20 +994,42 @@ export function SurfaceTabs({
   const closeMany = useCallback(
     (targets: SurfaceItem[], keep: SurfaceItem) => {
       // Files with unsaved edits stay; each is closed on its own, which asks about it.
-      const going = targets.filter((item) => {
+      const eligible = targets.filter((item) => {
         if (readOnly && isSurfaceKind(item.kind)) return false
-        return item.kind === 'artifact' ? mayLeave(item.id) : !(item.kind === 'file' && item.dot)
+        return !(item.kind === 'file' && item.dot)
       })
-      if (going.length === 0) return
-      if (going.some((item) => item.selected)) selectSurface(panel, keep)
-      let pagesLeft = browserTabs ?? 0
-      for (const item of going.filter((other) => !endsRun(other))) {
-        drop(item, pagesLeft)
-        if (item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID) pagesLeft -= 1
+      if (eligible.length === 0) return
+      const targetKeys = new Set(eligible.map((item) => item.key))
+      const keepKey = keep.key
+      const artifactIds = eligible.filter((item) => item.kind === 'artifact').map((item) => item.id)
+
+      const finish = () => {
+        const liveItems = itemsRef.current
+        const liveReadOnly = readOnlyRef.current
+        const going = liveItems.filter((item) => {
+          if (!targetKeys.has(item.key)) return false
+          if (liveReadOnly && isSurfaceKind(item.kind)) return false
+          return !(item.kind === 'file' && item.dot)
+        })
+        if (going.length === 0) return
+        const liveKeep = liveItems.find((item) => item.key === keepKey)
+        if (going.some((item) => item.selected) && liveKeep) selectSurface(panel, liveKeep)
+        let pagesLeft = browserTabsRef.current ?? 0
+        for (const item of going.filter((other) => !endsRun(other))) {
+          dropRef.current(item, pagesLeft)
+          if (item.kind === 'browser' && item.id !== EXTERNAL_BROWSER_TAB_ID) pagesLeft -= 1
+        }
+        const running = going.filter(endsRun)
+        if (running.length > 0) setClosing((waiting) => [...waiting, ...running])
       }
-      setClosing((waiting) => [...waiting, ...going.filter(endsRun)])
+
+      if (artifactIds.length === 0) {
+        finish()
+        return
+      }
+      guardArtifactLeave(artifactIds, finish)
     },
-    [panel, browserTabs, drop, readOnly],
+    [panel, readOnly],
   )
 
   // Mod+W closes the selected tab; in Files it closes the active file tab first, and in a split

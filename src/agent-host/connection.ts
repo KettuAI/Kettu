@@ -753,6 +753,12 @@ export interface SessionOptions {
    */
   enforcedSessionGrants?: boolean
   /**
+   * Active workflow step `options.allowed_paths` allowlist (normalized relative paths). When
+   * non-empty, adapters must not short-circuit file-mutating tool calls via native auto-allow
+   * modes and must route out-of-scope or unverifiable mutations through `target.requestPermission`.
+   */
+  stepAllowedPaths?: readonly string[]
+  /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */
@@ -783,8 +789,8 @@ export interface SessionOptions {
   disableNativeComputerUse?: boolean
   /**
    * Disables Codex's `features.default_mode_request_user_input` for delegated child sessions and
-   * non-top-level automated runs so workers cannot emit out-of-band async user-input cards directly
-   * to the user instead of reporting back to their parent session.
+   * automated runs (subagents and routines) so workers cannot emit out-of-band async user-input
+   * cards directly to the user instead of reporting back to their parent session.
    */
   disableDefaultModeRequestUserInput?: boolean
   /**

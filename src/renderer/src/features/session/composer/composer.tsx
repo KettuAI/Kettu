@@ -194,7 +194,7 @@ import { WorkflowEditStrip } from './workflow-edit-strip'
 import { SpeedButton } from './speed'
 import { CacheButton, ContextButton } from './usage'
 import { useOutOfCredit } from './use-out-of-credit'
-import type { Select } from './use-pick'
+import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
 import { useSlashCommands } from './use-slash-commands'
 import { useBoxText, usePromptBox } from './use-prompt-box'
@@ -1676,7 +1676,16 @@ function ComposerInner({
             ),
         }
       : undefined
-  const modeControl = useModeControl(mode, set, botModeOptions)
+  const optionScopeKey = pickScopeKey([
+    hostId,
+    sessionId,
+    pending?.agentId ?? (mustSwitch ? null : session.agentId),
+    pending !== null,
+  ])
+  const modeControl = useModeControl(mode, set, {
+    ...(botModeOptions ?? {}),
+    scopeKey: optionScopeKey,
+  })
 
   // A session shown, started or done with its turn focuses its composer, in the pane in focus
   // only, when the focus is nowhere else, as after New session's composer gave way to it.
@@ -3220,7 +3229,12 @@ function ComposerInner({
           !starting && (
             <>
               {leftOthers.map((o) => (
-                <OptionMenu key={o.id} option={o} onSelect={stableChangeOption} />
+                <OptionMenu
+                  key={o.id}
+                  option={o}
+                  onSelect={stableChangeOption}
+                  scopeKey={optionScopeKey}
+                />
               ))}
             </>
           )
@@ -3233,7 +3247,13 @@ function ComposerInner({
             />
             {!starting &&
               rightOthers.map((o) => (
-                <OptionMenu key={o.id} option={o} onSelect={stableChangeOption} align="end" />
+                <OptionMenu
+                  key={o.id}
+                  option={o}
+                  onSelect={stableChangeOption}
+                  scopeKey={optionScopeKey}
+                  align="end"
+                />
               ))}
           </>
         }
@@ -3249,6 +3269,7 @@ function ComposerInner({
           ) : (
             <AgentModelPicker
               surface="session"
+              sessionId={sessionId}
               hostId={hostId}
               agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
               agents={railAgents}

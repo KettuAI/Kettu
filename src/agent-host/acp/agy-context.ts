@@ -7,9 +7,10 @@
 //    对 HTTP MCP server 发起轻量只读 `tools/list` 估算工具 schema 大小，
 //    对 stdio server 仅列出名称并将估算值置为 null（避免产生启动子进程的副作用）。
 
-import { open, readdir, readFile } from 'node:fs/promises'
+import { access, open, readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { parse as parseJsonc } from 'jsonc-parser'
 import type { ContextBreakdown, ContextDefinitionEstimate, ContextEstimates } from '@shared/context'
 import type { Platform } from '@shared/platform'
 import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-install'
@@ -173,6 +174,26 @@ export interface AgySkillEntry {
   description: string
   path: string
   modelInvocable: boolean
+  plugin?: string
+  pluginDir?: string
+}
+
+/** Collects every bare and plugin-qualified command name an agy skill may be reported under. */
+export function agySkillCommandNames(entries: readonly AgySkillEntry[]): Set<string> {
+  const names = new Set<string>()
+  for (const entry of entries) {
+    const name = entry.name.trim()
+    if (!name) continue
+    names.add(name)
+    const colon = name.lastIndexOf(':')
+    if (colon > 0 && colon + 1 < name.length) {
+      names.add(name.slice(colon + 1))
+    } else {
+      if (entry.pluginDir) names.add(`${entry.pluginDir}:${name}`)
+      if (entry.plugin) names.add(`${entry.plugin}:${name}`)
+    }
+  }
+  return names
 }
 
 /** 按 agy 系统提示 `<skills>` 段的实际呈现格式估算每项可调用 skill 的 token 数。 */
@@ -195,11 +216,14 @@ export function parseAgySkillsReply(reply: unknown): AgySkillEntry[] | null {
   const entries: AgySkillEntry[] = []
   for (const item of command.data.skills) {
     if (!isRecord(item) || typeof item.name !== 'string' || item.name.trim() === '') continue
+    const plugin =
+      typeof item.plugin === 'string' && item.plugin.trim() !== '' ? item.plugin.trim() : undefined
     entries.push({
       name: item.name.trim(),
       description: typeof item.description === 'string' ? item.description : '',
       path: typeof item.path === 'string' ? item.path : '',
       modelInvocable: item.model_invocable !== false,
+      ...(plugin ? { plugin } : {}),
     })
   }
   return entries
@@ -289,18 +313,213 @@ async function readHead(file: string): Promise<string | null> {
   }
 }
 
-/** 回退方案：扫描磁盘上 agy 约定的内置、用户和工作区技能目录。 */
+const WORKSPACE_DOT_DIRS = ['.agents', '.agent', '_agents', '_agent'] as const
+const PLUGIN_MANIFEST_PATHS = [
+  ['plugin.json'],
+  ['.antigravity-plugin', 'plugin.json'],
+  ['.gemini-plugin', 'plugin.json'],
+] as const
+const MAX_WORKSPACE_ANCESTOR_DEPTH = 32
+const MAX_CONFIG_INHERIT_DEPTH = 8
+
+interface AgyPluginManifest {
+  name: string
+  disabled: boolean
+}
+
+interface AgyConfigFilter {
+  includeOnly?: readonly string[]
+  exclude?: readonly string[]
+  allowSuffixInclude: boolean
+}
+
+interface AgyPathConfigEntry {
+  path: string
+  includeOnly?: string[]
+  exclude?: string[]
+}
+
+function toPosixPath(value: string): string {
+  return value.replace(/\\/g, '/')
+}
+
+function stringArrayOf(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out = value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+  return out.length > 0 ? out : undefined
+}
+
+function matchesSuffixPattern(dirPath: string, entryName: string, pattern: string): boolean {
+  if (!pattern.includes('/')) return entryName === pattern
+  const normalized = toPosixPath(dirPath)
+  return normalized.endsWith(pattern)
+}
+
+function matchesEntryIncludePattern(entryName: string, pattern: string): boolean {
+  const normalized = toPosixPath(pattern)
+  if (normalized.startsWith('/') || normalized.split('/').includes('..')) return false
+  return entryName === normalized
+}
+
+function passesConfigFilters(
+  dirPath: string,
+  entryName: string,
+  filters: readonly AgyConfigFilter[],
+): boolean {
+  for (const filter of filters) {
+    if (filter.exclude?.some((pattern) => matchesSuffixPattern(dirPath, entryName, pattern))) {
+      return false
+    }
+    if (filter.includeOnly && filter.includeOnly.length > 0) {
+      const matched = filter.allowSuffixInclude
+        ? filter.includeOnly.some((pattern) => matchesSuffixPattern(dirPath, entryName, pattern))
+        : filter.includeOnly.some((pattern) => matchesEntryIncludePattern(entryName, pattern))
+      if (!matched) return false
+    }
+  }
+  return true
+}
+
+function parsePathEntries(raw: unknown): AgyPathConfigEntry[] {
+  if (!Array.isArray(raw)) return []
+  const out: AgyPathConfigEntry[] = []
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.path !== 'string') continue
+    const rawPath = item.path.trim()
+    if (!rawPath) continue
+    const includeOnly = stringArrayOf(item.include_only)
+    const exclude = stringArrayOf(item.exclude)
+    out.push({
+      path: rawPath,
+      ...(includeOnly ? { includeOnly } : {}),
+      ...(exclude ? { exclude } : {}),
+    })
+  }
+  return out
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await access(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Walks up from `cwd` to the enclosing `.git` root; stays on `[cwd]` outside a git repo. */
+async function workspaceAncestorChain(cwd: string): Promise<{ dirs: string[]; repoRoot: string }> {
+  const resolved = path.resolve(cwd)
+  const chain: string[] = []
+  let current = resolved
+  for (let depth = 0; depth < MAX_WORKSPACE_ANCESTOR_DEPTH; depth++) {
+    chain.push(depth === 0 ? cwd : current)
+    if (await pathExists(path.join(current, '.git'))) {
+      return { dirs: chain, repoRoot: current }
+    }
+    const parent = path.dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return { dirs: [cwd], repoRoot: resolved }
+}
+
+async function resolveAgyConfigPath(
+  rawPath: string,
+  home: string,
+  anchorDir: string,
+  repoRoot: string,
+): Promise<string> {
+  if (rawPath === '~') return home
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return path.join(home, rawPath.slice(2))
+  }
+  if (path.isAbsolute(rawPath)) return path.normalize(rawPath)
+  const local = path.resolve(anchorDir, rawPath)
+  if (anchorDir === repoRoot || (await pathExists(local))) return local
+  return path.resolve(repoRoot, rawPath)
+}
+
+/** Reads per-plugin enable/disable overrides from agy `config.json`. */
+async function readAgyPluginOverrides(
+  home: string,
+  geminiDir?: string,
+): Promise<Map<string, boolean>> {
+  const overrides = new Map<string, boolean>()
+  const files = new Set([
+    ...(geminiDir ? [path.join(geminiDir, 'config', 'config.json')] : []),
+    path.join(home, '.gemini', 'config', 'config.json'),
+  ])
+  for (const file of files) {
+    const text = await readFile(file, 'utf8').catch(() => null)
+    if (text === null) continue
+    let parsed: unknown
+    try {
+      parsed = parseJsonc(text) as unknown
+    } catch {
+      continue
+    }
+    const plugins = isRecord(parsed) && isRecord(parsed.plugins) ? parsed.plugins : null
+    if (!plugins) continue
+    for (const [dirName, value] of Object.entries(plugins)) {
+      if (overrides.has(dirName)) continue
+      if (isRecord(value) && typeof value.enabled === 'boolean') {
+        overrides.set(dirName, value.enabled)
+      }
+    }
+  }
+  return overrides
+}
+
+async function readPluginManifest(
+  pluginDir: string,
+  fallbackName: string,
+): Promise<AgyPluginManifest | null> {
+  for (const rel of PLUGIN_MANIFEST_PATHS) {
+    const text = await readFile(path.join(pluginDir, ...rel), 'utf8').catch(() => null)
+    if (text === null) continue
+    let parsed: unknown
+    try {
+      parsed = parseJsonc(text) as unknown
+    } catch {
+      return { name: fallbackName, disabled: false }
+    }
+    const record = isRecord(parsed) ? parsed : null
+    const name =
+      typeof record?.name === 'string' && record.name.trim() !== ''
+        ? record.name.trim()
+        : fallbackName
+    return { name, disabled: record?.disabled === true }
+  }
+  return null
+}
+
+/** Scans agy built-in, user, plugin, JSON-configured, and workspace skill directories on disk. */
 export async function scanAgySkillsOnDisk(
   cwd: string,
   home: string,
   geminiDir?: string,
 ): Promise<AgySkillEntry[]> {
-  const roots = [
+  const [{ dirs: workspaceDirs, repoRoot }, pluginOverrides] = await Promise.all([
+    workspaceAncestorChain(cwd),
+    readAgyPluginOverrides(home, geminiDir),
+  ])
+  const [firstWorkspace, ...ancestorWorkspaces] = workspaceDirs
+
+  const directSkillRoots = [
     ...new Set([
-      path.join(cwd, '.agents', 'skills'),
-      path.join(cwd, '.agent', 'skills'),
+      path.join(firstWorkspace!, '.agents', 'skills'),
+      path.join(firstWorkspace!, '.agent', 'skills'),
+      path.join(firstWorkspace!, '_agents', 'skills'),
+      path.join(firstWorkspace!, '_agent', 'skills'),
       path.join(cwd, '.gemini', 'skills'),
       path.join(cwd, '.gemini', 'config', 'skills'),
+      ...ancestorWorkspaces.flatMap((dir) =>
+        WORKSPACE_DOT_DIRS.map((dot) => path.join(dir, dot, 'skills')),
+      ),
       ...(geminiDir
         ? [
             path.join(geminiDir, 'skills'),
@@ -310,33 +529,189 @@ export async function scanAgySkillsOnDisk(
         : []),
       path.join(home, '.agents', 'skills'),
       path.join(home, '.agent', 'skills'),
+      path.join(home, '_agents', 'skills'),
+      path.join(home, '_agent', 'skills'),
       path.join(home, '.gemini', 'skills'),
       path.join(home, '.gemini', 'config', 'skills'),
       path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'skills'),
     ]),
   ]
-  const seen = new Set<string>()
+
+  const pluginRoots = [
+    ...new Set([
+      ...workspaceDirs.flatMap((dir) =>
+        WORKSPACE_DOT_DIRS.map((dot) => path.join(dir, dot, 'plugins')),
+      ),
+      path.join(cwd, '.gemini', 'plugins'),
+      path.join(cwd, '.gemini', 'config', 'plugins'),
+      ...(geminiDir
+        ? [
+            path.join(geminiDir, 'plugins'),
+            path.join(geminiDir, 'config', 'plugins'),
+            path.join(geminiDir, 'antigravity-cli', 'builtin', 'plugins'),
+          ]
+        : []),
+      ...WORKSPACE_DOT_DIRS.map((dot) => path.join(home, dot, 'plugins')),
+      path.join(home, '.gemini', 'plugins'),
+      path.join(home, '.gemini', 'config', 'plugins'),
+      path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'plugins'),
+    ]),
+  ]
+
+  const configAnchors: { dir: string; anchor: string; root: string }[] = []
+  const seenConfigDirs = new Set<string>()
+  const addConfigAnchor = (dir: string, anchor: string, root: string): void => {
+    const key = path.resolve(dir)
+    if (seenConfigDirs.has(key)) return
+    seenConfigDirs.add(key)
+    configAnchors.push({ dir, anchor, root })
+  }
+  for (const dir of workspaceDirs) {
+    for (const dot of WORKSPACE_DOT_DIRS) {
+      addConfigAnchor(path.join(dir, dot), dir, repoRoot)
+    }
+  }
+  addConfigAnchor(path.join(cwd, '.gemini', 'config'), cwd, repoRoot)
+  if (geminiDir) addConfigAnchor(path.join(geminiDir, 'config'), geminiDir, geminiDir)
+  addConfigAnchor(path.join(home, '.gemini', 'config'), home, home)
+
+  const seenStandalone = new Set<string>()
+  const seenPluginSkills = new Set<string>()
   const out: AgySkillEntry[] = []
-  for (const root of roots) {
+
+  const scanSkillFolder = async (
+    root: string,
+    options: {
+      plugin?: string
+      pluginDir?: string
+      filters?: readonly AgyConfigFilter[]
+    } = {},
+  ): Promise<void> => {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       if (entry.name.startsWith('.')) continue
-      const file = path.join(root, entry.name, SKILL_FILE)
+      const entryDir = path.join(root, entry.name)
+      if (options.filters && !passesConfigFilters(entryDir, entry.name, options.filters)) continue
+      const file = path.join(entryDir, SKILL_FILE)
       const text = await readHead(file)
       if (text === null) continue
       const fields = frontmatter(text)
       const name = (fields.name ?? entry.name).trim() || entry.name
-      if (seen.has(name)) continue
-      seen.add(name)
+      if (options.pluginDir) {
+        const pluginKey = `${options.pluginDir}\0${name}`
+        if (seenPluginSkills.has(pluginKey)) continue
+        seenPluginSkills.add(pluginKey)
+      } else {
+        if (seenStandalone.has(name)) continue
+        seenStandalone.add(name)
+      }
       out.push({
         name,
         description: (fields.description ?? '').replace(/\s+/g, ' ').trim(),
         path: file,
         modelInvocable: true,
+        ...(options.plugin ? { plugin: options.plugin } : {}),
+        ...(options.pluginDir ? { pluginDir: options.pluginDir } : {}),
       })
     }
+  }
+
+  const scanPluginsFolder = async (
+    root: string,
+    filters?: readonly AgyConfigFilter[],
+  ): Promise<void> => {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      if (entry.name.startsWith('.')) continue
+      const pluginDirPath = path.join(root, entry.name)
+      if (filters && !passesConfigFilters(pluginDirPath, entry.name, filters)) continue
+      const manifest = await readPluginManifest(pluginDirPath, entry.name)
+      if (!manifest) continue
+      const enabled = pluginOverrides.get(entry.name) ?? !manifest.disabled
+      if (!enabled) continue
+      await scanSkillFolder(path.join(pluginDirPath, 'skills'), {
+        plugin: manifest.name,
+        pluginDir: entry.name,
+      })
+    }
+  }
+
+  const visitedSkillConfigs = new Set<string>()
+  const visitedPluginConfigs = new Set<string>()
+
+  const scanJsonConfig = async (
+    file: string,
+    kind: 'skills' | 'plugins',
+    anchorDir: string,
+    rootDir: string,
+    inheritedFilters: readonly AgyConfigFilter[],
+    depth: number,
+  ): Promise<void> => {
+    if (depth > MAX_CONFIG_INHERIT_DEPTH) return
+    const normalizedFile = path.resolve(file)
+    const visited = kind === 'skills' ? visitedSkillConfigs : visitedPluginConfigs
+    if (visited.has(normalizedFile)) return
+    visited.add(normalizedFile)
+    const text = await readFile(file, 'utf8').catch(() => null)
+    if (text === null) return
+    let parsed: unknown
+    try {
+      parsed = parseJsonc(text) as unknown
+    } catch {
+      return
+    }
+    if (!isRecord(parsed)) return
+    for (const parent of parsePathEntries(parsed.inherits)) {
+      const target = await resolveAgyConfigPath(parent.path, home, anchorDir, rootDir)
+      const nextFilters: AgyConfigFilter[] =
+        parent.includeOnly || parent.exclude
+          ? [
+              ...inheritedFilters,
+              {
+                ...(parent.includeOnly ? { includeOnly: parent.includeOnly } : {}),
+                ...(parent.exclude ? { exclude: parent.exclude } : {}),
+                allowSuffixInclude: true,
+              },
+            ]
+          : [...inheritedFilters]
+      await scanJsonConfig(target, kind, path.dirname(target), rootDir, nextFilters, depth + 1)
+    }
+    for (const entry of parsePathEntries(parsed.entries)) {
+      const target = await resolveAgyConfigPath(entry.path, home, anchorDir, rootDir)
+      const nextFilters: AgyConfigFilter[] =
+        entry.includeOnly || entry.exclude
+          ? [
+              ...inheritedFilters,
+              {
+                ...(entry.includeOnly ? { includeOnly: entry.includeOnly } : {}),
+                ...(entry.exclude ? { exclude: entry.exclude } : {}),
+                allowSuffixInclude: false,
+              },
+            ]
+          : [...inheritedFilters]
+      if (kind === 'skills') {
+        await scanSkillFolder(target, { filters: nextFilters })
+      } else {
+        await scanPluginsFolder(target, nextFilters)
+      }
+    }
+  }
+
+  for (const root of directSkillRoots) {
+    await scanSkillFolder(root)
+  }
+  for (const { dir, anchor, root } of configAnchors) {
+    await scanJsonConfig(path.join(dir, 'skills.json'), 'skills', anchor, root, [], 0)
+  }
+  for (const root of pluginRoots) {
+    await scanPluginsFolder(root)
+  }
+  for (const { dir, anchor, root } of configAnchors) {
+    await scanJsonConfig(path.join(dir, 'plugins.json'), 'plugins', anchor, root, [], 0)
   }
   return out
 }
@@ -431,6 +806,7 @@ export interface AgyContextDeps {
   env?: Env
   platform?: Platform
   home?: string
+  geminiDir?: string
   run?: (options: ProgramOptions) => Promise<ProgramRun>
   fetch?: FetchFn
   now?: () => number
@@ -476,7 +852,7 @@ export class AgyContextEstimator {
     }
 
     const home = this.deps.home ?? os.homedir()
-    const scanned = await scanAgySkillsOnDisk(cwd, home).catch(() => null)
+    const scanned = await scanAgySkillsOnDisk(cwd, home, this.deps.geminiDir).catch(() => null)
     if (!scanned) return null
     const items = estimateAgySkills(scanned)
     // Leave the cache empty when CLI probing was skipped for busy sessions so the next idle read

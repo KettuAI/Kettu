@@ -24,7 +24,11 @@ import {
 import { Diagnostics } from '../diagnostics'
 import { Projects } from '../projects'
 import { combineReportTexts, SessionTools, type SessionToolsDeps } from '../session-tools'
-import { SessionManager, type SessionEvents } from '../sessions'
+import {
+  SessionManager,
+  shouldDisableDefaultModeRequestUserInput,
+  type SessionEvents,
+} from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { ScratchFolders } from '../scratch'
 
@@ -55,6 +59,11 @@ function createFakeConnection(steering: boolean) {
   let seq = 0
   const targets = new Map<string, SessionTarget>()
   const openedOptions: {
+    acpSessionId: string
+    cwd: string
+    options: SessionOptions | undefined
+  }[] = []
+  const resumedOptions: {
     acpSessionId: string
     cwd: string
     options: SessionOptions | undefined
@@ -100,12 +109,13 @@ function createFakeConnection(steering: boolean) {
             category: 'mode',
             type: 'select',
             value: 'read-only',
-            options: [{ value: 'read-only', name: 'Read-only' }],
+            choices: [{ value: 'read-only', name: 'Read-only' }],
           },
         ],
       }
     },
-    async resumeSession(acpSessionId: string) {
+    async resumeSession(acpSessionId: string, cwd: string, options?: SessionOptions) {
+      resumedOptions.push({ acpSessionId, cwd, options })
       return {
         sessionId: acpSessionId,
         config: [
@@ -115,7 +125,7 @@ function createFakeConnection(steering: boolean) {
             category: 'mode',
             type: 'select',
             value: 'read-only',
-            options: [{ value: 'read-only', name: 'Read-only' }],
+            choices: [{ value: 'read-only', name: 'Read-only' }],
           },
         ],
       }
@@ -164,6 +174,7 @@ function createFakeConnection(steering: boolean) {
     connection,
     targets,
     openedOptions,
+    resumedOptions,
     prompts,
     steers,
     cancels,
@@ -1736,5 +1747,212 @@ describe('inter-session directive vs passive notification framing (#8045)', () =
 
     const archiveOk = await tools.call(parentCaller, 'archive_session', { id: childId })
     expect(archiveOk.isError).toBeUndefined()
+  })
+
+  it('keeps default-mode user input enabled on manually created user sub-sessions while disabling it on delegated and automated runs (#8142)', async () => {
+    const { sessions, fake, file } = setup(false)
+    await sessions.load()
+
+    // 1. Top-level interactive user Codex session keeps default-mode user input enabled.
+    const parent = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      title: 'Parent Codex',
+      prompt: [{ type: 'text', text: 'Start parent chat' }],
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(fake.openedOptions[0]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(parent.id)).session.status).toBe('ready'),
+    )
+
+    // 2. Manually created sub-session via the New sub-session UI path (prepare + adopt) has
+    //    origin: 'user', parentId: parent.id, and no startedBy/remoteStartedBy -> stays enabled.
+    const preparedSub = await sessions.prepare(
+      { agentId: 'codex', projectPath: '/repo', parentId: parent.id },
+      'win-1',
+    )
+    expect(fake.openedOptions[1]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    const manualPreparedSub = await sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: '/repo',
+        parentId: parent.id,
+        preparedId: preparedSub.id,
+        prompt: [{ type: 'text', text: 'Ask me with structured questions' }],
+      },
+      'win-1',
+    )
+    expect(manualPreparedSub.parentId).toBe(parent.id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(manualPreparedSub.id)).session.status).toBe('ready'),
+    )
+
+    // 3. Direct manually created user sub-session (create with parentId, no startedBy) also keeps
+    //    default-mode user input enabled.
+    const manualDirectSub = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      parentId: parent.id,
+      prompt: [{ type: 'text', text: 'Direct manual sub-session' }],
+    })
+    expect(manualDirectSub.parentId).toBe(parent.id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.openedOptions[2]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(manualDirectSub.id)).session.status).toBe('ready'),
+    )
+
+    // 4. Persisted nested manual sub-session (child of manual sub-session, origin: 'user', no
+    //    startedBy/remoteStartedBy) also keeps default-mode user input enabled on attach/resume.
+    const internal = sessions as unknown as {
+      attachOptions: (
+        sessionId: string,
+        record: Record<string, unknown>,
+        runtime: unknown,
+      ) => Promise<SessionOptions>
+      deps: { agents: { runtime: () => unknown } }
+    }
+    const runtime = internal.deps.agents.runtime()
+    const nestedManualAttach = await internal.attachOptions(
+      'nested-manual-sub',
+      {
+        id: 'nested-manual-sub',
+        agentId: 'codex',
+        acpSessionId: 'acp-nested-manual',
+        projectPath: '/repo',
+        title: 'Nested manual sub-session',
+        createdAt: 1,
+        updatedAt: 1,
+        lastViewedAt: 1,
+        parentId: manualPreparedSub.id,
+        origin: 'user',
+        description: null,
+        branch: null,
+      },
+      runtime,
+    )
+    expect(nestedManualAttach.disableDefaultModeRequestUserInput).toBeUndefined()
+
+    // 5. Delegated and automated sessions still disable default-mode user input:
+    //    - local start_session (startedBy)
+    //    - remote start_session (remoteStartedBy)
+    //    - plugin-started session (startedBy: plugin:...)
+    //    - routine run (origin: 'routine')
+    //    - native subagent (origin: 'subagent')
+    const delegatedId = await sessions.startFromTool(parent.id, {
+      prompt: 'Delegated local child',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect(sessions.sessionInfo(delegatedId)).toMatchObject({
+      parentId: parent.id,
+      startedBy: parent.id,
+    })
+    expect(fake.openedOptions[3]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(delegatedId)).session.status).toBe('ready'),
+    )
+
+    const remoteDelegated = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Delegated remote child' }],
+      remoteStartedBy: { hostId: 'peer-1', sessionId: 'remote-parent' },
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    expect(fake.openedOptions[4]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+    fake.prompts[4]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(remoteDelegated.id)).session.status).toBe('ready'),
+    )
+
+    const pluginSessionId = await sessions.startFromPlugin('demo-plugin', {
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: 'Plugin automated task',
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(6))
+    expect(fake.openedOptions[5]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+    fake.prompts[5]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(pluginSessionId)).session.status).toBe('ready'),
+    )
+
+    const routineRun = await sessions.createRun({
+      agentId: 'codex',
+      projectPath: '/repo',
+      options: {},
+      routine: { routineId: 'rt-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+      mode: 'read-only',
+      scope: { level: 'read', web: false },
+      prompt: 'Run routine',
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(7))
+    expect(fake.openedOptions[6]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+    fake.prompts[6]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(routineRun.id)).session.status).toBe('ready'),
+    )
+
+    const subagentAttach = await internal.attachOptions(
+      'native-subagent',
+      {
+        id: 'native-subagent',
+        agentId: 'codex',
+        acpSessionId: 'acp-subagent',
+        projectPath: '/repo',
+        title: 'Native subagent',
+        createdAt: 1,
+        updatedAt: 1,
+        lastViewedAt: null,
+        parentId: parent.id,
+        origin: 'subagent',
+        description: null,
+        branch: null,
+      },
+      runtime,
+    )
+    expect(subagentAttach.disableDefaultModeRequestUserInput).toBe(true)
+
+    // 6. Direct helper matrix confirms interactive user/workflow/bot origins stay enabled while
+    //    delegated or automated markers disable default-mode user input.
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'user' })).toBe(false)
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'bot_main' })).toBe(false)
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'task' })).toBe(false)
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'bot_work' })).toBe(false)
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'user', startedBy: parent.id })).toBe(
+      true,
+    )
+    expect(
+      shouldDisableDefaultModeRequestUserInput({
+        origin: 'user',
+        remoteStartedBy: { hostId: 'peer-1', sessionId: 'remote-parent' },
+      }),
+    ).toBe(true)
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'subagent' })).toBe(true)
+    expect(shouldDisableDefaultModeRequestUserInput({ origin: 'routine' })).toBe(true)
+
+    // 7. Reopening and resuming the persisted manually created sub-session after a reload keeps
+    //    default-mode user input enabled.
+    await file.flush()
+    sessions.shutdown()
+    const reloaded = setup(false)
+    await reloaded.sessions.load()
+    await reloaded.sessions.prompt(manualPreparedSub.id, [
+      { type: 'text', text: 'Resume manual sub-session after reload' },
+    ])
+    await vi.waitFor(() => expect(reloaded.fake.prompts).toHaveLength(1))
+    expect(reloaded.fake.resumedOptions).toHaveLength(1)
+    expect(
+      reloaded.fake.resumedOptions[0]?.options?.disableDefaultModeRequestUserInput,
+    ).toBeUndefined()
+    reloaded.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
   })
 })

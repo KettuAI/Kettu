@@ -351,6 +351,8 @@ const IN_TEXT_WINDOW_KINDS: ReadonlySet<WindowKind> = new Set([
   'budget',
   'usage',
   'unlimited',
+  'resource_pack',
+  'org_resource_pack',
 ])
 
 /** Concise notice naming exhausted secondary model pools, or null when none are exhausted. */
@@ -533,6 +535,8 @@ const BALANCE_LABELS = {
   'Prepaid balance': 'usage:limits.prepaidBalance',
   'Extra usage': 'usage:limits.extraUsage',
   'Add-on credits': 'usage:limits.addOnCredits',
+  'Org resource pack': 'usage:limits.orgResourcePack',
+  'Dedicated credits': 'usage:limits.dedicatedCredits',
   'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',

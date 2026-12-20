@@ -1,13 +1,17 @@
 import {
+  resolvePreviewColors,
+  resolveThemeColors,
+  type PreviewToken,
+  type ThemePreviewToken,
+} from '@shared/theme-style'
+import {
   contrastIssues,
   parseColor,
-  PREVIEW_TOKENS,
   resolveThemeBackgrounds,
   resolveThemeWindow,
   THEME_FORMAT,
   THEME_MODES,
   THEME_TOKENS,
-  themeFallbacks,
   themeVariant,
   type ContrastIssue,
   type Theme,
@@ -86,25 +90,24 @@ export const BUILTIN_COLORS = builtinColors(tokensCss)
  * takes, or else the built-in value.
  */
 export function themeColors(theme: Theme | null, mode: ThemeMode): Colors {
-  const own = (theme ? themeVariant(theme, mode)?.colors : undefined) ?? {}
-  const colors = { ...BUILTIN_COLORS[mode], ...own }
-  for (const [token, from] of themeFallbacks(own)) colors[token] = colors[from]
-  return colors
+  return resolveThemeColors(
+    theme ? themeVariant(theme, mode)?.colors : undefined,
+    BUILTIN_COLORS[mode],
+  )
 }
 
-export type PreviewToken = (typeof PREVIEW_TOKENS)[number]
+export type { PreviewToken, ThemePreviewToken }
 
 /**
- * What a theme's picture draws for a mode: only the tokens a catalog entry's preview carries, so
- * an installed theme and its entry in the catalog look the same.
+ * What a theme's picture draws for a mode: the catalog preview tokens plus `control-on`, resolved
+ * through the shared `THEME_FALLBACKS` inheritance rules before falling back to the built-in
+ * palette.
  */
 export function previewColors(
   colors: ThemeColors | undefined,
   mode: ThemeMode,
-): Record<PreviewToken, string> {
-  return Object.fromEntries(
-    PREVIEW_TOKENS.map((token) => [token, colors?.[token] ?? BUILTIN_COLORS[mode][token]]),
-  ) as Record<PreviewToken, string>
+): Record<ThemePreviewToken, string> {
+  return resolvePreviewColors(colors, BUILTIN_COLORS[mode])
 }
 
 export function themeContrast(theme: Theme | null): ContrastIssue[] {

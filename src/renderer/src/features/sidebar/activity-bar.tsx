@@ -1,0 +1,643 @@
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
+import {
+  MoreHorizontalIcon,
+  PencilEdit02Icon,
+  Settings01Icon,
+  SidebarLeftIcon,
+  SlidersHorizontalIcon,
+  Tick02Icon,
+  UserIcon,
+  ViewOffSlashIcon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import type { SidebarPage } from '@shared/settings'
+import { reorderVisibleSidebarPages } from '@shared/sidebar-activity-layout'
+import {
+  resolveActivityPageSignal,
+  resolveHiddenPagesBadge,
+  resolveNewSessionBadge,
+  resolveSettingsBadge,
+  type ActivityBarBadge,
+  type ActivityPageSignalsInput,
+} from '@shared/sidebar-activity-signals'
+import { newSession } from '@renderer/app/actions'
+import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@renderer/components/ui/context-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { AccountMenu } from '@renderer/features/account/account-menu'
+import { LockButton } from '@renderer/features/account/lock-button'
+import { identityOf } from '@renderer/features/account/model'
+import { PlanRing } from '@renderer/features/account/plan-ring'
+import { RemoteButton } from '@renderer/features/account/remote-button'
+import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
+import { TurnDots } from '@renderer/features/session/turn-dots'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useCloudOff } from '@renderer/lib/cloud'
+import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { useAccountStore } from '@renderer/stores/account'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { setSettingsDot } from '@renderer/stores/updates'
+import { openSettings, useViewStore } from '@renderer/stores/view'
+import { InsecureMark } from './insecure-card'
+import { HiddenPagesMenu } from './nav-menu'
+import { useSidebarNavModel, type SidebarNavModel } from './sidebar-nav'
+import { useUsageTooltipText } from './usage-tooltip'
+import {
+  customizeSidebar,
+  hidePage,
+  PAGE_ICON,
+  setSidebarOrder,
+  setSidebarStyle,
+  togglePageVisibility,
+} from './sidebar-pages'
+import { SortableGroup, SortableList } from './sortable-list'
+
+const MASK = '\u2022'.repeat(8)
+
+/**
+ * Corner signal badge for Activity bar icon buttons. Every badge sits at the top-right corner with
+ * a 2 px ring in the sidebar background and renders at most one strongest signal at a time.
+ */
+function ActivityCornerBadge({ badge }: { badge: ActivityBarBadge | null }) {
+  if (!badge) return null
+  if (badge.kind === 'count') {
+    return (
+      <span aria-hidden className="kettu-ab-badge">
+        {badge.label}
+      </span>
+    )
+  }
+  if (badge.kind === 'running') {
+    return (
+      <span aria-hidden className="kettu-ab-run">
+        <TurnDots phase="working" />
+      </span>
+    )
+  }
+  return <span aria-hidden className="kettu-ab-dot" data-tone={badge.tone} />
+}
+
+/** Shared context menu tail for both New session and page buttons. */
+function ActivityBarCommonMenuItems({ page }: { page?: SidebarPage }) {
+  const { t } = useTranslation('sidebar')
+  return (
+    <>
+      <ContextMenuItem onClick={() => setSidebarStyle('classic')}>
+        <MenuGlyph icon={SidebarLeftIcon} />
+        {t('activityBar.switchToClassic')}
+      </ContextMenuItem>
+      <ContextMenuItem onClick={() => customizeSidebar(page)}>
+        <MenuGlyph icon={SlidersHorizontalIcon} />
+        {t('nav.customize')}
+      </ContextMenuItem>
+    </>
+  )
+}
+
+/** Formats the secondary tooltip/aria detail text for an Activity bar page button. */
+function usePageSignalDetail(
+  page: SidebarPage,
+  nav: SidebarNavModel,
+  usageDetail: string | null,
+): string | null {
+  const { t } = useTranslation('sidebar')
+  switch (page) {
+    case 'overview':
+      return nav.overviewWaiting > 0
+        ? t('activityBar.signals.overviewWaiting', { count: nav.overviewWaiting })
+        : null
+    case 'routines': {
+      const sig = nav.routineSignal
+      if (sig?.kind === 'waiting' && sig.count > 0) {
+        return t('activityBar.signals.routinesWaiting', { count: sig.count })
+      }
+      if (sig?.kind === 'failed') return t('activityBar.signals.routinesFailed')
+      if (nav.routineRunningCount > 0 || sig?.kind === 'running') {
+        return t('activityBar.signals.routinesRunning', {
+          count: Math.max(1, nav.routineRunningCount),
+        })
+      }
+      if (sig?.kind === 'unread') return t('activityBar.signals.routinesUnread')
+      return null
+    }
+    case 'marketplace': {
+      const sig = nav.marketplaceSignal
+      if (!sig) return null
+      if (sig.kind === 'attention') {
+        return t('activityBar.signals.marketplaceAttention', { count: sig.count })
+      }
+      return t('activityBar.signals.marketplaceUpdates', { count: sig.count })
+    }
+    case 'usage':
+      return usageDetail
+    case 'remoteDesktop': {
+      const { agentCount, liveCount, pausedCount } = nav.remoteDesktop
+      if (agentCount > 0) return t('activityBar.signals.remoteAgent', { count: agentCount })
+      const total = liveCount + pausedCount
+      if (liveCount > 0) return t('activityBar.signals.remoteConnections', { count: total })
+      if (pausedCount > 0) return t('activityBar.signals.remotePaused', { count: pausedCount })
+      return null
+    }
+    case 'artifacts':
+      return null
+  }
+}
+
+function ActivityPageButton({
+  page,
+  nav,
+  signalsInput,
+  usageDetail,
+  tabIndex,
+  dragging,
+  handleRef,
+}: {
+  page: SidebarPage
+  nav: SidebarNavModel
+  signalsInput: ActivityPageSignalsInput
+  usageDetail: string | null
+  tabIndex: number
+  dragging: boolean
+  handleRef: (element: Element | null) => void
+}) {
+  const { t } = useTranslation('sidebar')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const label = nav.labels[page]
+  const detail = usePageSignalDetail(page, nav, usageDetail)
+  const ariaLabel = detail ? `${label} \u00b7 ${detail}` : label
+  const ranked = resolveActivityPageSignal(page, signalsInput)
+  const isCurrent = nav.active === page
+
+  const button = (
+    <button
+      ref={handleRef}
+      type="button"
+      data-ab-item={page}
+      data-page={page}
+      tabIndex={tabIndex}
+      aria-label={ariaLabel}
+      aria-current={isCurrent ? 'page' : undefined}
+      data-open={menuOpen ? '' : undefined}
+      onClick={(event) => {
+        if (!event.defaultPrevented) nav.openPage(page)
+      }}
+      className="kettu-ab-btn"
+    >
+      <Icon icon={PAGE_ICON[page]} size={20} stroke={1.65} />
+      <ActivityCornerBadge badge={ranked?.badge ?? null} />
+    </button>
+  )
+
+  return (
+    <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <Tooltip disabled={menuOpen || dragging}>
+        <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
+        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+          <span>{label}</span>
+          {detail && <small className="opacity-70">{detail}</small>}
+        </TooltipContent>
+      </Tooltip>
+      <ContextMenuContent align="start" alignOffset={-4} side="right" sideOffset={8}>
+        <ContextMenuItem onClick={() => hidePage(page)}>
+          <MenuGlyph icon={ViewOffSlashIcon} />
+          {t('activityBar.hideFromBar')}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuGroup>
+          <ContextMenuLabel>{t('activityBar.pagesInBar')}</ContextMenuLabel>
+          {nav.availablePages.map((candidate) => {
+            const shown = !nav.hidden.includes(candidate)
+            return (
+              <ContextMenuItem
+                key={candidate}
+                role="menuitemcheckbox"
+                aria-checked={shown}
+                closeOnClick={false}
+                onClick={() => togglePageVisibility(candidate)}
+              >
+                <span aria-hidden className="kettu-ab-menu-chk">
+                  {shown && <Glyph icon={Tick02Icon} size={14} />}
+                </span>
+                <span>{nav.labels[candidate]}</span>
+              </ContextMenuItem>
+            )
+          })}
+        </ContextMenuGroup>
+        <ContextMenuSeparator />
+        <ActivityBarCommonMenuItems page={page} />
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tabIndex: number }) {
+  const { t } = useTranslation('sidebar')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const shortcut = formatShortcut('Mod+N')
+  const title = nav.hasNewSessionDraft ? t('activityBar.resumeDraft') : nav.labels.newSession
+  const ariaLabel = `${title} ${shortcut}`
+  const badge = resolveNewSessionBadge(nav.hasNewSessionDraft)
+  const isCurrent = nav.active === 'newSession'
+
+  const button = (
+    <button
+      type="button"
+      data-ab-item="newSession"
+      data-page="new"
+      tabIndex={tabIndex}
+      aria-label={ariaLabel}
+      aria-current={isCurrent ? 'page' : undefined}
+      data-open={menuOpen ? '' : undefined}
+      onClick={() => newSession()}
+      className="kettu-ab-btn"
+    >
+      <Icon icon={PencilEdit02Icon} size={20} stroke={1.65} />
+      <ActivityCornerBadge badge={badge} />
+    </button>
+  )
+
+  return (
+    <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
+      <Tooltip disabled={menuOpen}>
+        <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
+        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+          <span>{title}</span>
+          <kbd className="font-sans opacity-60">{shortcut}</kbd>
+        </TooltipContent>
+      </Tooltip>
+      <ContextMenuContent align="start" alignOffset={-4} side="right" sideOffset={8}>
+        <ActivityBarCommonMenuItems />
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+function ActivityMoreButton({
+  nav,
+  signalsInput,
+  tabIndex,
+}: {
+  nav: SidebarNavModel
+  signalsInput: ActivityPageSignalsInput
+  tabIndex: number
+}) {
+  const { t } = useTranslation('sidebar')
+  const [open, setOpen] = useState(false)
+  const badge = useMemo(
+    () => resolveHiddenPagesBadge(nav.hiddenPages, signalsInput),
+    [nav.hiddenPages, signalsInput],
+  )
+  const button = (
+    <button
+      type="button"
+      data-ab-item="more"
+      tabIndex={tabIndex}
+      aria-label={t('nav.moreAria')}
+      aria-current={nav.moreActive ? 'page' : undefined}
+      data-open={open ? '' : undefined}
+      className="kettu-ab-btn"
+    >
+      <Icon icon={MoreHorizontalIcon} size={20} stroke={1.65} />
+      <ActivityCornerBadge badge={badge} />
+    </button>
+  )
+  return (
+    <Tooltip disabled={open}>
+      <HiddenPagesMenu
+        row={<TooltipTrigger delay={500} render={button} />}
+        pages={nav.hiddenPages}
+        labels={nav.labels}
+        activePage={nav.activeSidebarPage}
+        marketplaceSignal={nav.marketplaceSignal}
+        onOpenMarketplace={nav.openMarketplaceSmart}
+        onOpenChange={setOpen}
+      />
+      <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+        <span>{nav.labels.more}</span>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** 24 px account avatar button at the foot of the Activity bar; opens AccountMenu to the right. */
+function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
+  const { t } = useTranslation('sidebar')
+  const status = useAccountStore((s) => s.status)
+  const identity = identityOf(status)
+  const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
+  const self = useThisComputerName()
+  const cloudOff = useCloudOff()
+  const [open, setOpen] = useState(false)
+  const [avatarFailed, setAvatarFailed] = useState<string | null>(null)
+  const close = useCallback(() => setOpen(false), [])
+
+  const plain = isWeb && !isHosted
+  const signingIn = !plain && !cloudOff && status?.state === 'signing-in'
+  const name = plain
+    ? self
+    : cloudOff
+      ? t('account.selfHosted')
+      : signingIn
+        ? t('account.signingInShort')
+        : !identity.name
+          ? t('account.signedOut')
+          : hidden
+            ? MASK
+            : identity.name
+  const generic = plain || cloudOff || signingIn || !identity.name || hidden
+  const showAvatar = !generic && Boolean(identity.avatar) && avatarFailed !== identity.avatar
+
+  let avatarNode: ReactNode
+  if (signingIn) {
+    avatarNode = (
+      <span className="kettu-ab-avatar kettu-ab-avatar--muted">
+        <span className="ui-as-user__spin" aria-hidden="true" />
+      </span>
+    )
+  } else if (showAvatar && identity.avatar) {
+    avatarNode = (
+      <img
+        src={identity.avatar}
+        alt=""
+        width={24}
+        height={24}
+        draggable={false}
+        onError={() => setAvatarFailed(identity.avatar ?? null)}
+        className="kettu-ab-avatar-img"
+      />
+    )
+  } else if (!generic && identity.initial) {
+    avatarNode = <span className="kettu-ab-avatar">{identity.initial}</span>
+  } else {
+    avatarNode = (
+      <span className="kettu-ab-avatar kettu-ab-avatar--muted">
+        <Icon icon={UserIcon} size={13} stroke={1.8} />
+      </span>
+    )
+  }
+
+  return (
+    <span className="ui-as-anchor kettu-ab-account-anchor">
+      <Tooltip disabled={open}>
+        <TooltipTrigger
+          delay={500}
+          render={
+            <button
+              type="button"
+              data-ab-item="account"
+              tabIndex={tabIndex}
+              aria-label={name || t('activityBar.account')}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              data-open={open ? '' : undefined}
+              onClick={() => setOpen((o) => !o)}
+              className="kettu-ab-btn"
+            />
+          }
+        >
+          {avatarNode}
+        </TooltipTrigger>
+        <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+          <span>{name || t('activityBar.account')}</span>
+        </TooltipContent>
+      </Tooltip>
+      <Popover
+        open={open}
+        onClose={close}
+        side="right"
+        className="ui-as-user-pop kettu-ab-pop kettu-ab-account-pop"
+      >
+        {open && <AccountMenu identity={identity} close={close} />}
+      </Popover>
+    </span>
+  )
+}
+
+function ActivitySettingsButton({ tabIndex }: { tabIndex: number }) {
+  const { t } = useTranslation('sidebar')
+  const attention = useSettingsAttention()
+  const settingsOpen = useViewStore((s) => s.settings.open)
+  const shortcut = useFormattedShortcut('settings')
+  useEffect(() => {
+    if (settingsOpen) setSettingsDot(false)
+  }, [settingsOpen])
+  const label = t('account.settings')
+  const ariaLabel = attention
+    ? `${t('account.settingsAttention')} ${shortcut}`
+    : `${label} ${shortcut}`
+  const badge = resolveSettingsBadge(attention)
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        delay={500}
+        render={
+          <button
+            type="button"
+            data-ab-item="settings"
+            tabIndex={tabIndex}
+            aria-label={ariaLabel}
+            aria-keyshortcuts={shortcut}
+            aria-current={settingsOpen ? 'page' : undefined}
+            onClick={() => openSettings()}
+            className="kettu-ab-btn"
+          />
+        }
+      >
+        <Icon icon={Settings01Icon} size={20} stroke={1.65} />
+        <ActivityCornerBadge badge={badge} />
+      </TooltipTrigger>
+      <TooltipContent side="right" sideOffset={8} className="kettu-ab-tip">
+        <span>{label}</span>
+        <kbd className="font-sans opacity-60">{shortcut}</kbd>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/**
+ * Narrow vertical Activity bar column rendered at the left edge of the sidebar when
+ * `appearance.sidebarStyle === 'activity'`. Shares the exact same page order, hidden state,
+ * click actions, and signal derivations as the Classic sidebar.
+ */
+export function ActivityBar() {
+  const { t } = useTranslation('sidebar')
+  const nav = useSidebarNavModel()
+  const usageDetail = useUsageTooltipText()
+  const barRef = useRef<HTMLElement>(null)
+  const [focusedItem, setFocusedItem] = useState<string>('newSession')
+  const [dragPreview, setDragPreview] = useState<{ from: number; to: number } | null>(null)
+
+  const signalsInput = useMemo<ActivityPageSignalsInput>(
+    () => ({
+      overviewWaiting: nav.overviewWaiting,
+      routineSignal: nav.routineSignal,
+      routineRunningCount: nav.routineRunningCount,
+      marketplaceSignal: nav.marketplaceSignal,
+      remoteDesktop: nav.remoteDesktop,
+    }),
+    [
+      nav.overviewWaiting,
+      nav.routineSignal,
+      nav.routineRunningCount,
+      nav.marketplaceSignal,
+      nav.remoteDesktop,
+    ],
+  )
+
+  const handleMovePage = useCallback(
+    (from: number, to: number) => {
+      const next = reorderVisibleSidebarPages(nav.order, nav.visiblePages, from, to)
+      if (next) setSidebarOrder(next)
+    },
+    [nav.order, nav.visiblePages],
+  )
+
+  const handlePressPage = useCallback(
+    (id: string) => {
+      if (nav.visiblePages.includes(id as SidebarPage)) {
+        nav.openPage(id as SidebarPage)
+      }
+    },
+    [nav],
+  )
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return
+    }
+    const items = Array.from(barRef.current?.querySelectorAll<HTMLElement>('[data-ab-item]') ?? [])
+    if (items.length === 0) return
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    let next = at
+    if (event.key === 'ArrowDown') next = at < 0 ? 0 : (at + 1) % items.length
+    if (event.key === 'ArrowUp') next = at <= 0 ? items.length - 1 : at - 1
+    if (event.key === 'Home') next = 0
+    if (event.key === 'End') next = items.length - 1
+    const target = items[next]
+    if (!target) return
+    event.preventDefault()
+    const key = target.dataset.abItem
+    if (key) setFocusedItem(key)
+    target.focus()
+  }
+
+  // Keep a single roving Tab stop across all buttons in the bar.
+  const tabStop = useMemo(() => {
+    const valid = new Set<string>([
+      'newSession',
+      ...nav.visiblePages,
+      ...(nav.hiddenPages.length > 0 ? ['more'] : []),
+      'insecure',
+      'lockWeb',
+      'planRing',
+      'remoteAccess',
+      'account',
+      'settings',
+    ])
+    if (valid.has(focusedItem)) return focusedItem
+    if (nav.active && valid.has(nav.active)) return nav.active
+    return 'newSession'
+  }, [focusedItem, nav.active, nav.hiddenPages.length, nav.visiblePages])
+
+  const tabIndexOf = (id: string) => (tabStop === id ? 0 : -1)
+  const isDragging = dragPreview !== null
+
+  return (
+    <nav
+      ref={barRef}
+      className="kettu-ab-bar"
+      aria-label={t('activityBar.navLabel')}
+      onKeyDown={handleKeyDown}
+      onFocus={(event) => {
+        const key = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-ab-item]')
+          ?.dataset.abItem
+        if (key) setFocusedItem(key)
+      }}
+    >
+      <div className="kettu-ab-bar__top">
+        <ActivityNewSessionButton nav={nav} tabIndex={tabIndexOf('newSession')} />
+        <span className="kettu-ab-sep" aria-hidden="true" />
+        <SortableList
+          className="kettu-ab-pages"
+          onMove={handleMovePage}
+          onPress={handlePressPage}
+          onPreview={setDragPreview}
+        >
+          {nav.visiblePages.map((page, index) => {
+            const showDropBefore =
+              dragPreview !== null &&
+              dragPreview.from !== dragPreview.to &&
+              dragPreview.to === index &&
+              dragPreview.from > dragPreview.to
+            const showDropAfter =
+              dragPreview !== null &&
+              dragPreview.from !== dragPreview.to &&
+              dragPreview.to === index &&
+              dragPreview.from < dragPreview.to
+            return (
+              <Fragment key={page}>
+                {showDropBefore && <span className="kettu-ab-drop" aria-hidden="true" />}
+                <SortableGroup
+                  id={page}
+                  index={index}
+                  disabled={nav.visiblePages.length <= 1}
+                  className="kettu-ab-sortable"
+                >
+                  {(handleRef) => (
+                    <ActivityPageButton
+                      page={page}
+                      nav={nav}
+                      signalsInput={signalsInput}
+                      usageDetail={page === 'usage' ? usageDetail : null}
+                      tabIndex={tabIndexOf(page)}
+                      dragging={isDragging}
+                      handleRef={handleRef}
+                    />
+                  )}
+                </SortableGroup>
+                {showDropAfter && <span className="kettu-ab-drop" aria-hidden="true" />}
+              </Fragment>
+            )
+          })}
+        </SortableList>
+        {nav.hiddenPages.length > 0 && (
+          <ActivityMoreButton nav={nav} signalsInput={signalsInput} tabIndex={tabIndexOf('more')} />
+        )}
+      </div>
+
+      <div className="kettu-ab-bar__foot">
+        <InsecureMark placement="activity-bar" tabIndex={tabIndexOf('insecure')} />
+        <LockButton placement="activity-bar" tabIndex={tabIndexOf('lockWeb')} />
+        <PlanRing placement="activity-bar" tabIndex={tabIndexOf('planRing')} />
+        <RemoteButton placement="activity-bar" tabIndex={tabIndexOf('remoteAccess')} />
+        <ActivityAccountButton tabIndex={tabIndexOf('account')} />
+        <ActivitySettingsButton tabIndex={tabIndexOf('settings')} />
+      </div>
+    </nav>
+  )
+}

@@ -1,3 +1,4 @@
+import { resolveAppNoticeReleaseNotesTarget } from '@shared/updates'
 import { errorMessage } from '@renderer/lib/host'
 import { openReleaseNotes, restartToUpdate, useUpdatesStore } from '@renderer/stores/updates'
 import type { AppUpdateAction, AppUpdateNotice } from './app-updates'
@@ -10,16 +11,12 @@ export function runAppAction(action: AppUpdateAction | null, notice?: AppUpdateN
   if (action === 'restart') restartToUpdate()
   if (action === 'whats-new' && notice) {
     const current = useUpdatesStore.getState().status?.current ?? null
-    openReleaseNotes({
-      version: notice.version,
-      fromVersion:
-        notice.kind === 'updated'
-          ? notice.from
-          : current && current !== notice.version
-            ? current
-            : null,
-      context: notice.kind === 'ready' ? 'pending' : 'updated',
-    })
+    openReleaseNotes(
+      resolveAppNoticeReleaseNotesTarget({
+        notice,
+        currentVersion: current,
+      }),
+    )
   }
   if (action === 'update' || action === 'download') {
     void window.kettu.updates

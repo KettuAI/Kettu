@@ -192,8 +192,27 @@
   "notice": {
     "downloadBlocked": "Kettu 的浏览器会拦截下载",
     "loadFailed": "此页面未能加载：{{error}}",
+    "openWithHttp": "改用 http:// 打开",
     "crashed": "此页面已崩溃",
     "unresponsive": "此页面没有响应"
+  },
+  "cert": {
+    "title": "{{origin}} 的证书不受信任",
+    "description": "该站点使用了自签名或未被系统信任的证书，继续访问前请先核对证书详情。",
+    "showDetails": "查看证书详情",
+    "hideDetails": "收起详情",
+    "subject": "颁发给",
+    "issuer": "颁发者",
+    "validity": "有效期",
+    "validityRange": "{{start}} – {{end}}",
+    "fingerprint": "SHA-256 指纹",
+    "errorCode": "错误码",
+    "unknown": "未知",
+    "continueAnyway": "继续访问（仅本次运行）",
+    "exceptionBadge": "证书例外",
+    "exceptionRevoke": "撤销 {{origin}} 的证书例外",
+    "exceptionTooltip": "{{origin}} 当前使用证书例外（仅本次运行）· 点击撤销并重新校验 TLS",
+    "exceptionTooltipReadOnly": "{{origin}} 当前使用证书例外（仅本次运行）"
   },
   "origin": {
     "decision": {
@@ -208,6 +227,17 @@
       "timeout": "未在限定时间内得到答复"
     },
     "asks": "{{agent}} 想要打开"
+  },
+  "dialog": {
+    "page": "此页面",
+    "says": "{{site}} 提示",
+    "beforeUnloadTitle": "要离开 {{site}} 吗？",
+    "beforeUnloadBody": "你所做的更改可能未保存。",
+    "promptPlaceholder": "输入内容",
+    "ok": "确定",
+    "cancel": "取消",
+    "leave": "离开",
+    "stay": "留在此页"
   },
   "tabs": {
     "label": "标签页",

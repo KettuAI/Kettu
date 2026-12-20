@@ -68,7 +68,7 @@ import type {
 } from '@shared/ssh-vault'
 import {
   BUILTIN_THEME_ID,
-  parseThemeFile,
+  parseStandaloneThemeFile,
   serializeThemeManifest,
   THEME_ID,
   THEME_PACKAGE_MAX_BYTES,
@@ -149,6 +149,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.reduceMotion',
   'appearance.zoom',
   'appearance.alwaysOnTop',
+  'appearance.sidebarStyle',
   'appearance.sidebarHover',
   'appearance.sidebarAutoFollow',
   'appearance.sidebarActivityTime',
@@ -1219,8 +1220,8 @@ export function sanitizeThemeItem(
   }
   const rawSource = input.rawJson ?? (input.theme ? serializeThemeManifest(input.theme) : null)
   if (!rawSource) return null
-  const parsed = parseThemeFile(rawSource)
-  if (!parsed.ok || parsed.assetRefs.length > 0) return null
+  const parsed = parseStandaloneThemeFile(rawSource)
+  if (!parsed.ok) return null
   return {
     kind: 'custom',
     id: input.id,

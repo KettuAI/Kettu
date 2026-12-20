@@ -5867,3 +5867,28 @@ describe('general.language system vs explicit preference persistence (#7357)', (
     })
   }
 })
+
+describe('appearance.sidebarStyle default, validation, persistence, and portability (#8173)', () => {
+  it('defaults to classic, persists activity style, rejects invalid patches, and falls back on disk', async () => {
+    const fresh = await SettingsStore.load(dir)
+    expect(fresh.get().appearance.sidebarStyle).toBe('classic')
+    expect(CATALOG['appearance.sidebar-style']).toBeDefined()
+
+    const updated = fresh.update({ appearance: { sidebarStyle: 'activity' } })
+    expect(updated.appearance.sidebarStyle).toBe('activity')
+    expect(changedSections(DEFAULT_SETTINGS, updated).has('appearance')).toBe(true)
+    await fresh.flush()
+
+    const reloaded = await SettingsStore.load(dir)
+    expect(reloaded.get().appearance.sidebarStyle).toBe('activity')
+
+    const portable = extractPortableSettings(reloaded.get() as unknown as Record<string, unknown>)
+    expect(portable['appearance.sidebarStyle']).toBe('activity')
+
+    expect(() => validateSettingsPatch({ appearance: { sidebarStyle: 'rail' } })).toThrow()
+
+    await save({ version: 1, appearance: { sidebarStyle: 'bogus' } })
+    const fallback = await SettingsStore.load(dir)
+    expect(fallback.get().appearance.sidebarStyle).toBe('classic')
+  })
+})

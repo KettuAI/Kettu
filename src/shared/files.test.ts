@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import enFiles from './locales/en/files.json'
+import zhFiles from './locales/zh-CN/files.json'
 import { createUnsavedGuardController } from './unsaved-guard'
 import {
   FILE_MATCH_CHARS,
+  FILE_SEARCH_LIMIT,
   collectVisibleExternalSymlinks,
+  createHostBrowserDeleteRunner,
   createHostFileBrowserState,
   createHostFilePreviewState,
+  executeHostBrowserDelete,
   filePreviewHeaderNoteState,
   findDuplicateBatchMoveTarget,
   findSelfContainedBatchTarget,
@@ -18,15 +23,22 @@ import {
   isHostFilePreviewDirty,
   isMarkdownPath,
   isMarkdownRendered,
+  isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
+  pruneClipboardPathsForRemoval,
+  remapMovedRelativePath,
+  resolveFileSearchTruncationNotice,
   resolveFileSearchView,
   resolveMovedPairs,
   resolveOpenFileTarget,
   resolveSettledFileSearch,
+  resolveTreeEditTarget,
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
+  syncClipboardPathsForMoves,
   type FileContent,
+  type HostBrowserDeleteTarget,
   type HostFsEntry,
   type RootFileSearchState,
 } from './files'
@@ -947,6 +959,64 @@ describe('batch copy/move target validation helpers (#7267)', () => {
     expect(findDuplicateBatchMoveTarget(['left', 'z'], 'dest')).toBeNull()
   })
 
+  it('applies host platform case and Unicode normalization rules for batch move targets (#8122)', () => {
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest', 'darwin')).toBe(
+      'dest/README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest', 'win32')).toBe(
+      'dest/README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], '', 'darwin')).toBe(
+      'README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], '', 'win32')).toBe(
+      'README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'a', 'darwin')).toBe(
+      'a/README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'a', 'win32')).toBe(
+      'a/README.TXT',
+    )
+    expect(
+      findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest', 'linux'),
+    ).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest')).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/readme.txt'], 'dest', 'linux')).toBe(
+      'dest/readme.txt',
+    )
+
+    // Single-entry moves and exact duplicate source entries are never flagged.
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt'], 'dest', 'darwin')).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt'], 'a', 'win32')).toBeNull()
+    expect(
+      findDuplicateBatchMoveTarget(['a/readme.txt', './a/readme.txt'], 'dest', 'darwin'),
+    ).toBeNull()
+
+    // Non-ASCII case folding applies on darwin and win32; NFC/NFD canonical equivalence folds on darwin only.
+    expect(
+      findDuplicateBatchMoveTarget(['a/\u00dcber.txt', 'b/\u00fcber.txt'], 'dest', 'darwin'),
+    ).toBe('dest/\u00fcber.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/\u00dcber.txt', 'b/\u00fcber.txt'], 'dest', 'win32'),
+    ).toBe('dest/\u00fcber.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/\u00dcber.txt', 'b/\u00fcber.txt'], 'dest', 'linux'),
+    ).toBeNull()
+    expect(
+      findDuplicateBatchMoveTarget(['a/caf\u00e9.txt', 'b/cafe\u0301.txt'], 'dest', 'darwin'),
+    ).toBe('dest/cafe\u0301.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/CAF\u00c9.txt', 'b/cafe\u0301.txt'], 'dest', 'darwin'),
+    ).toBe('dest/cafe\u0301.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/caf\u00e9.txt', 'b/cafe\u0301.txt'], 'dest', 'win32'),
+    ).toBeNull()
+    expect(
+      findDuplicateBatchMoveTarget(['a/caf\u00e9.txt', 'b/cafe\u0301.txt'], 'dest', 'linux'),
+    ).toBeNull()
+  })
+
   it('pairs moved source paths with arrived destinations and omits no-ops', () => {
     expect(
       resolveMovedPairs(['dest/stay.txt', 'left', 'z'], 'dest', ['dest/left', 'dest/z']),
@@ -1097,6 +1167,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     })
     expect(resolveFileSearchView('unique', state, scopeKey)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: true,
     })
 
@@ -1112,6 +1183,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     )
     expect(resolveFileSearchView('unique', multiFailed)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: true,
     })
 
@@ -1126,6 +1198,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     )
     expect(resolveFileSearchView('unique', nullishRejected)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: true,
     })
   })
@@ -1194,6 +1267,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     })
     expect(resolveFileSearchView('absent', state)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: false,
     })
   })
@@ -1273,5 +1347,442 @@ describe('multi-root content search partial failures (#7249)', () => {
     })
     expect(resolveFileSearchView('normal', failed, scopeA)).toEqual({ kind: 'searching' })
     expect(resolveFileSearchView('unique', failed, scopeB)).toEqual({ kind: 'searching' })
+  })
+})
+
+describe('content search truncation and incomplete-scan view state (#7250)', () => {
+  const root = { path: '/workspace/app', label: 'app' }
+  const extra = { path: '/workspace/docs', label: 'docs' }
+  const formatError = (reason: unknown) =>
+    reason instanceof Error ? reason.message : String(reason)
+
+  it('preserves truncated on zero-hit searches and classifies the notice as incomplete', () => {
+    const singleState: RootFileSearchState<typeof root> = {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([{ root, result: { matches: [], truncated: true } }]),
+      partialError: false,
+    }
+    const singleView = resolveFileSearchView('marker', singleState)
+    expect(singleView).toEqual({
+      kind: 'empty',
+      truncated: true,
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(singleView)).toBe('incomplete')
+
+    const combined = resolveSettledFileSearch(
+      'marker',
+      [
+        { status: 'fulfilled', value: { root, result: { matches: [], truncated: true } } },
+        { status: 'rejected', reason: new Error('not_found') },
+      ],
+      formatError,
+    )
+    const combinedView = resolveFileSearchView('marker', combined)
+    expect(combinedView).toEqual({
+      kind: 'empty',
+      truncated: true,
+      partialError: true,
+    })
+    expect(resolveFileSearchTruncationNotice(combinedView)).toBe('incomplete')
+
+    const completeEmptyView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([{ root, result: { matches: [], truncated: false } }]),
+      partialError: false,
+    })
+    expect(completeEmptyView).toEqual({
+      kind: 'empty',
+      truncated: false,
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(completeEmptyView)).toBeNull()
+  })
+
+  it('distinguishes incomplete non-empty scans from match-limit truncation', () => {
+    const partialHitsView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([
+        {
+          root,
+          result: {
+            matches: [{ path: 'small.txt', line: 1, text: 'marker' }],
+            truncated: true,
+          },
+        },
+        { root: extra, result: { matches: [], truncated: false } },
+      ]),
+      partialError: false,
+    })
+    expect(partialHitsView.kind).toBe('results')
+    expect(resolveFileSearchTruncationNotice(partialHitsView)).toBe('incomplete')
+
+    const cappedMatches = Array.from({ length: FILE_SEARCH_LIMIT }, (_, index) => ({
+      path: 'many.txt',
+      line: index + 1,
+      text: `marker ${index + 1}`,
+    }))
+    const cappedView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([
+        { root, result: { matches: cappedMatches, truncated: true } },
+      ]),
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(cappedView)).toBe('limit')
+
+    const completeHitsView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([
+        {
+          root,
+          result: {
+            matches: [{ path: 'site.html', line: 1, text: '<p>marker</p>' }],
+            truncated: false,
+          },
+        },
+      ]),
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(completeHitsView)).toBeNull()
+    expect(resolveFileSearchTruncationNotice({ kind: 'hint' })).toBeNull()
+    expect(resolveFileSearchTruncationNotice({ kind: 'searching' })).toBeNull()
+    expect(resolveFileSearchTruncationNotice({ kind: 'failed', error: 'boom' })).toBeNull()
+  })
+})
+
+describe('host file browser delete flow (#8026)', () => {
+  const sampleEntry: HostFsEntry = {
+    name: 'notes.md',
+    path: '/Users/demo/notes.md',
+    kind: 'file',
+    size: 42,
+    mtimeMs: 1_700_000_000_000,
+    hidden: false,
+    readable: true,
+    writable: true,
+  }
+
+  const target: HostBrowserDeleteTarget = {
+    hostId: 'host-mac',
+    hostName: 'Studio Mac',
+    dir: '/Users/demo',
+    entry: sampleEntry,
+  }
+
+  it('trashes immediately without prompting and notifies deletion', async () => {
+    const deletePath = vi.fn(async () => {})
+    const onDeleted = vi.fn()
+    const onNeedPermanentConfirm = vi.fn()
+    const onError = vi.fn()
+
+    const runner = createHostBrowserDeleteRunner({
+      deletePath,
+      errorCodeOf: () => undefined,
+      getContext: () => ({ open: true, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted,
+      onNeedPermanentConfirm,
+      onError,
+    })
+
+    const outcome = await runner.trash(target)
+    expect(outcome).toEqual({ kind: 'trashed' })
+    expect(deletePath).toHaveBeenCalledWith('host-mac', '/Users/demo/notes.md', false)
+    expect(onDeleted).toHaveBeenCalledWith(target, false)
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('falls back to permanent-delete confirmation only when Trash is unavailable', async () => {
+    const noTrashError = Object.assign(new Error('No Trash available'), { code: 'unavailable' })
+    const deletePath = vi.fn(
+      async (_hostId: string | null, _path: string, permanently: boolean) => {
+        if (!permanently) throw noTrashError
+      },
+    )
+    const onDeleted = vi.fn()
+    const onNeedPermanentConfirm = vi.fn()
+    const onError = vi.fn()
+
+    const runner = createHostBrowserDeleteRunner({
+      deletePath,
+      errorCodeOf: (err) => (err as { code?: string } | null)?.code,
+      getContext: () => ({ open: true, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted,
+      onNeedPermanentConfirm,
+      onError,
+    })
+
+    const first = await runner.trash(target)
+    expect(first).toEqual({ kind: 'needs-permanent-confirm' })
+    expect(onNeedPermanentConfirm).toHaveBeenCalledWith(target)
+    expect(onDeleted).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+
+    const second = await runner.deletePermanently(target)
+    expect(second).toEqual({ kind: 'deleted-permanently' })
+    expect(deletePath).toHaveBeenLastCalledWith('host-mac', '/Users/demo/notes.md', true)
+    expect(onDeleted).toHaveBeenCalledWith(target, true)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('toasts non-unavailable Trash errors and permanent-delete errors cleanly without re-prompting', async () => {
+    const offlineError = Object.assign(new Error('Host offline'), { code: 'host_offline' })
+    const unavailableError = Object.assign(new Error('No Trash'), { code: 'unavailable' })
+    const onNeedPermanentConfirm = vi.fn()
+    const onError = vi.fn()
+
+    const runner = createHostBrowserDeleteRunner({
+      deletePath: async (_hostId, _path, permanently) => {
+        throw permanently ? unavailableError : offlineError
+      },
+      errorCodeOf: (err) => (err as { code?: string } | null)?.code,
+      getContext: () => ({ open: true, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted: vi.fn(),
+      onNeedPermanentConfirm,
+      onError,
+    })
+
+    const trashOutcome = await runner.trash(target)
+    expect(trashOutcome).toEqual({ kind: 'error', error: offlineError })
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(offlineError)
+
+    const permOutcome = await runner.deletePermanently(target)
+    expect(permOutcome).toEqual({ kind: 'error', error: unavailableError })
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenLastCalledWith(unavailableError)
+  })
+
+  it('deduplicates concurrent deletes on the same path and suppresses stale permanent prompts', async () => {
+    let rejectTrash!: (err: unknown) => void
+    const deletePath = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectTrash = reject
+        }),
+    )
+    let open = true
+    const onNeedPermanentConfirm = vi.fn()
+    const runner = createHostBrowserDeleteRunner({
+      deletePath,
+      errorCodeOf: (err) => (err as { code?: string } | null)?.code,
+      getContext: () => ({ open, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted: vi.fn(),
+      onNeedPermanentConfirm,
+      onError: vi.fn(),
+    })
+
+    const first = runner.trash(target)
+    const duplicate = runner.trash(target)
+    expect(await duplicate).toBe('skipped')
+    expect(deletePath).toHaveBeenCalledTimes(1)
+
+    // Dialog closes before the no-trash response arrives -> do not open a stale AlertDialog.
+    open = false
+    rejectTrash(Object.assign(new Error('No Trash'), { code: 'unavailable' }))
+    expect(await first).toEqual({ kind: 'needs-permanent-confirm' })
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+  })
+
+  it('classifies direct executeHostBrowserDelete outcomes accurately', async () => {
+    expect(
+      await executeHostBrowserDelete({
+        path: '/a',
+        permanently: false,
+        deletePath: async () => {},
+        errorCodeOf: () => undefined,
+      }),
+    ).toEqual({ kind: 'trashed' })
+
+    expect(
+      await executeHostBrowserDelete({
+        path: '/a',
+        permanently: true,
+        deletePath: async () => {},
+        errorCodeOf: () => undefined,
+      }),
+    ).toEqual({ kind: 'deleted-permanently' })
+  })
+
+  it('defines Trash toast and destructive permanent-delete copy in both locales without confirmDelete', () => {
+    expect(zhFiles.hostBrowser.movedToTrash).toBe('已把「{{name}}」移到 {{host}} 的废纸篓')
+    expect(enFiles.hostBrowser.movedToTrash).toBe('Moved “{{name}}” to the Trash on {{host}}')
+    expect(zhFiles.hostBrowser.deletePermanentTitle).toBe('删除「{{name}}」？')
+    expect(enFiles.hostBrowser.deletePermanentTitle).toBe('Delete “{{name}}”?')
+    expect(zhFiles.hostBrowser.deletePermanentDescription).toBe(
+      '会从 {{host}} 上永久删除，不经过废纸篓。',
+    )
+    expect(enFiles.hostBrowser.deletePermanentDescription).toContain('{{host}}')
+    expect(zhFiles.hostBrowser.deletePermanentAction).toBeTruthy()
+    expect(enFiles.hostBrowser.deletePermanentAction).toBeTruthy()
+    expect('confirmDelete' in zhFiles.hostBrowser).toBe(false)
+    expect('confirmDelete' in enFiles.hostBrowser).toBe(false)
+  })
+})
+
+describe('file tree path remapping and clipboard sync helpers (#7236, #7237)', () => {
+  it('checks relative path containment with platform case and Unicode rules', () => {
+    expect(isRelativePathWithin('src/note.txt', 'src', 'linux')).toBe(true)
+    expect(isRelativePathWithin('src/note.txt', 'src/note.txt', 'linux')).toBe(true)
+    expect(isRelativePathWithin('src2/note.txt', 'src', 'linux')).toBe(false)
+    expect(isRelativePathWithin('src/note.txt', '', 'win32')).toBe(false)
+
+    // Case-insensitive on Windows and macOS, case-sensitive on Linux.
+    expect(isRelativePathWithin('Src/Note.txt', 'src', 'win32')).toBe(true)
+    expect(isRelativePathWithin('Src/Note.txt', 'src', 'darwin')).toBe(true)
+    expect(isRelativePathWithin('Src/Note.txt', 'src', 'linux')).toBe(false)
+
+    // NFC/NFD equivalence folds on darwin only.
+    expect(isRelativePathWithin('caf\u00e9/note.txt', 'cafe\u0301', 'darwin')).toBe(true)
+    expect(isRelativePathWithin('caf\u00e9/note.txt', 'cafe\u0301', 'win32')).toBe(false)
+    expect(isRelativePathWithin('caf\u00e9/note.txt', 'cafe\u0301', 'linux')).toBe(false)
+
+    // Leading spaces in filenames are preserved rather than trimmed.
+    expect(isRelativePathWithin('dir/ hello.txt', 'dir/ hello.txt', 'win32')).toBe(true)
+    expect(isRelativePathWithin('dir/ hello.txt', 'dir/hello.txt', 'win32')).toBe(false)
+  })
+
+  it('remaps moved file and folder paths while keeping descendant segments intact', () => {
+    expect(
+      remapMovedRelativePath('src/note.txt', [{ from: 'src/note.txt', to: 'src/other.txt' }]),
+    ).toBe('src/other.txt')
+    expect(remapMovedRelativePath('src/deep/note.txt', [{ from: 'src', to: 'src2' }])).toBe(
+      'src2/deep/note.txt',
+    )
+    expect(remapMovedRelativePath('src2/note.txt', [{ from: 'src', to: 'renamed' }])).toBe(
+      'src2/note.txt',
+    )
+
+    // Platform case folding and darwin Unicode normalization do not slice UTF-16 lengths blindly.
+    expect(remapMovedRelativePath('Src/Sub/Note.txt', [{ from: 'src', to: 'lib' }], 'win32')).toBe(
+      'lib/Sub/Note.txt',
+    )
+    expect(remapMovedRelativePath('Src/Sub/Note.txt', [{ from: 'src', to: 'lib' }], 'linux')).toBe(
+      'Src/Sub/Note.txt',
+    )
+    expect(
+      remapMovedRelativePath('caf\u00e9/a.ts', [{ from: 'cafe\u0301', to: 'coffee' }], 'darwin'),
+    ).toBe('coffee/a.ts')
+    expect(remapMovedRelativePath('dir/ hello.txt', [{ from: 'dir', to: 'dir2' }], 'win32')).toBe(
+      'dir2/ hello.txt',
+    )
+  })
+
+  it('updates clipboard paths on rename/move and deduplicates newly nested entries', () => {
+    expect(
+      syncClipboardPathsForMoves(['src/note.txt'], [{ from: 'src/note.txt', to: 'src/other.txt' }]),
+    ).toEqual(['src/other.txt'])
+    expect(
+      syncClipboardPathsForMoves(['src/note.txt', 'other/a.txt'], [{ from: 'src', to: 'src2' }]),
+    ).toEqual(['src2/note.txt', 'other/a.txt'])
+    expect(syncClipboardPathsForMoves(['a', 'b'], [{ from: 'a', to: 'b/a' }])).toEqual(['b'])
+    expect(
+      syncClipboardPathsForMoves(['Src/Note.txt'], [{ from: 'src', to: 'src2' }], 'win32'),
+    ).toEqual(['src2/Note.txt'])
+    expect(
+      syncClipboardPathsForMoves(['Src/Note.txt'], [{ from: 'src', to: 'src2' }], 'linux'),
+    ).toEqual(['Src/Note.txt'])
+  })
+
+  it('prunes clipboard entries deleted directly or under a deleted ancestor directory', () => {
+    expect(pruneClipboardPathsForRemoval(['src/note.txt'], ['src'])).toEqual([])
+    expect(pruneClipboardPathsForRemoval(['src/sub/deep/note.txt'], ['src'])).toEqual([])
+    expect(pruneClipboardPathsForRemoval(['src/note.txt', 'keep/ok.txt'], ['src'])).toEqual([
+      'keep/ok.txt',
+    ])
+    expect(pruneClipboardPathsForRemoval(['src2/note.txt'], ['src'])).toEqual(['src2/note.txt'])
+    // Deleting a child inside a cut directory leaves the directory itself cut.
+    expect(pruneClipboardPathsForRemoval(['src'], ['src/note.txt'])).toEqual(['src'])
+    expect(pruneClipboardPathsForRemoval(['Src/Note.txt'], ['src'], 'win32')).toEqual([])
+    expect(pruneClipboardPathsForRemoval(['Src/Note.txt'], ['src'], 'linux')).toEqual([
+      'Src/Note.txt',
+    ])
+  })
+})
+
+describe('resolveTreeEditTarget (#7238)', () => {
+  it('treats unchanged rename inputs with leading or trailing spaces as unchanged no-ops', () => {
+    expect(resolveTreeEditTarget(' hello.txt', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' plain.txt', { kind: 'rename', path: ' plain.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' hello.txt', { kind: 'rename', path: 'src/ hello.txt' })).toEqual(
+      {
+        kind: 'unchanged',
+      },
+    )
+    expect(
+      resolveTreeEditTarget('trailing.txt ', { kind: 'rename', path: 'trailing.txt ' }),
+    ).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' .env', { kind: 'rename', path: ' .env' })).toEqual({
+      kind: 'unchanged',
+    })
+  })
+
+  it('trims and validates genuinely edited rename inputs and new entry names safely', () => {
+    // Removing the leading space renames the file as expected.
+    expect(resolveTreeEditTarget('hello.txt', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'path',
+      path: 'hello.txt',
+    })
+    expect(resolveTreeEditTarget('hello.txt', { kind: 'rename', path: 'src/ hello.txt' })).toEqual({
+      kind: 'path',
+      path: 'src/hello.txt',
+    })
+    // Editing to a different name trims accidental edge whitespace.
+    expect(resolveTreeEditTarget(' world.txt', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'path',
+      path: 'world.txt',
+    })
+    // Whitespace-only or empty input is rejected cleanly.
+    expect(resolveTreeEditTarget('   ', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'empty',
+    })
+    expect(resolveTreeEditTarget('', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'empty',
+    })
+    expect(resolveTreeEditTarget('   ', { kind: 'new', folder: 'src' })).toEqual({
+      kind: 'empty',
+    })
+    // Reserved/unsafe path segments remain invalid.
+    expect(resolveTreeEditTarget('.', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'invalid',
+    })
+    expect(resolveTreeEditTarget('..', { kind: 'rename', path: ' hello.txt' })).toEqual({
+      kind: 'invalid',
+    })
+    expect(resolveTreeEditTarget('.git', { kind: 'new', folder: '' })).toEqual({
+      kind: 'invalid',
+    })
+    expect(resolveTreeEditTarget('a/../b', { kind: 'rename', path: 'foo.txt' })).toEqual({
+      kind: 'invalid',
+    })
+    // Normal filename with unchanged value or extra edge whitespace resolves to unchanged.
+    expect(resolveTreeEditTarget('foo.txt', { kind: 'rename', path: 'src/foo.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    expect(resolveTreeEditTarget(' foo.txt ', { kind: 'rename', path: 'src/foo.txt' })).toEqual({
+      kind: 'unchanged',
+    })
+    // Case-only rename still resolves to a path so the host can rename it.
+    expect(resolveTreeEditTarget('FOO.txt', { kind: 'rename', path: 'src/foo.txt' })).toEqual({
+      kind: 'path',
+      path: 'src/FOO.txt',
+    })
+    // New file creation trims edge whitespace.
+    expect(resolveTreeEditTarget(' new.ts ', { kind: 'new', folder: 'src' })).toEqual({
+      kind: 'path',
+      path: 'src/new.ts',
+    })
   })
 })

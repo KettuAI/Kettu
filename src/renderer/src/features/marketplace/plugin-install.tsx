@@ -95,6 +95,7 @@ export interface PluginInstall {
       /** Keeps the current page open instead of opening the plugin's page after installing. */
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
+      onClose?: () => void
     },
   ) => Promise<boolean>
   dialogs: ReactNode

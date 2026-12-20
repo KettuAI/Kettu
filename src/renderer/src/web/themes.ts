@@ -18,7 +18,7 @@ import {
 } from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
-  parseThemeFile,
+  parseStandaloneThemeFile,
   THEME_ASSET_MAX_BYTES,
   THEME_MAX_BYTES,
   THEME_PACKAGE_MAX_BYTES,
@@ -227,7 +227,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
     },
     // The browser saves it where it saves downloads and says so itself.
     export: async (text) => {
-      const parsed = parseThemeFile(text)
+      if (typeof text !== 'string') throw new Error('A theme file must be text')
+      const parsed = parseStandaloneThemeFile(text)
       if (!parsed.ok) throw new Error(`Not a theme file: ${parsed.error.code}`)
       deps.download(
         new Blob([text], { type: 'application/json' }),

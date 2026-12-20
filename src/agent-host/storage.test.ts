@@ -2539,6 +2539,47 @@ describe('the host files', () => {
     })
   })
 
+  it('persists valid balances (including optional expiresAt) and drops malformed balance entries (#5793)', () => {
+    const expiresAt = Date.UTC(2026, 11, 22, 0, 0, 0)
+    expect(
+      parseAgentsFile({
+        agents: {
+          'qoder-cn': {
+            account: null,
+            limits: [],
+            balances: [
+              { label: 'Add-on credits', amount: 903, currency: 'credits' },
+              { label: 'Qoder Bot Exclusive', amount: 931, currency: 'credits', expiresAt },
+              { label: '', amount: 100, currency: 'credits' },
+              { label: 'Bad expiry', amount: 10, currency: 'credits', expiresAt: 'not-a-time' },
+            ],
+          },
+          qoder: {
+            account: { kind: 'account', label: 'Pro', email: null },
+            limits: [],
+            balances: [],
+          },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        'qoder-cn': {
+          account: null,
+          limits: [],
+          balances: [
+            { label: 'Add-on credits', amount: 903, currency: 'credits' },
+            { label: 'Qoder Bot Exclusive', amount: 931, currency: 'credits', expiresAt },
+          ],
+        },
+        qoder: {
+          account: { kind: 'account', label: 'Pro', email: null },
+          limits: [],
+        },
+      },
+    })
+  })
+
   it('keeps what each update check found and drops what does not parse, entry by entry', () => {
     const latest = { adapterVersion: '2.2.2', cliVersion: '0.160.3' }
     expect(

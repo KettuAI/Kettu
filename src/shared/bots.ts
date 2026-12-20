@@ -1920,6 +1920,52 @@ export interface BotRequestSource {
   repliedAt?: number | null
 }
 
+/** Maximum number of authorized root paths enforced on a single remote Bot dispatch. */
+export const BOT_MAX_AUTHORIZED_ROOTS = 32
+
+/** Maximum number of excluded prior remote session IDs retained on a single Bot request. */
+export const BOT_MAX_IGNORED_REMOTE_SESSIONS = 64
+
+const BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS = 256
+
+/**
+ * Normalizes excluded prior remote session IDs from storage or runtime input: trims entries,
+ * drops non-strings, blanks, and oversized values, deduplicates keeping the latest occurrence
+ * order, and caps at `BOT_MAX_IGNORED_REMOTE_SESSIONS` (retaining the newest entries). Returns
+ * `undefined` when empty so requests with no ignored sessions omit the field.
+ */
+export function normalizeIgnoredRemoteSessionIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (let i = raw.length - 1; i >= 0; i -= 1) {
+    const item = raw[i]
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS || seen.has(trimmed)) {
+      continue
+    }
+    seen.add(trimmed)
+    kept.push(trimmed)
+    if (kept.length >= BOT_MAX_IGNORED_REMOTE_SESSIONS) break
+  }
+  if (kept.length === 0) return undefined
+  kept.reverse()
+  return kept
+}
+
+/** Appends a replaced remote session ID to a request's excluded list, deduplicated and bounded. */
+export function appendIgnoredRemoteSessionId(
+  existing: readonly string[] | undefined,
+  sessionId: string,
+): string[] | undefined {
+  const clean = sessionId.trim()
+  if (!clean || clean.length > BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS) {
+    return normalizeIgnoredRemoteSessionIds(existing)
+  }
+  return normalizeIgnoredRemoteSessionIds([...(existing ?? []), clean])
+}
+
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
 export interface BotRequest {
   id: string
@@ -1937,6 +1983,11 @@ export interface BotRequest {
   extraFolder?: boolean
   /** Access level of the extra folder when `extraFolder` is true. */
   folderAccess?: BotFolderAccess
+  /**
+   * Authorized remote grant roots whose realpath must contain `projectPath` on the target host
+   * when dispatching to a remote subdirectory of a granted project or folder.
+   */
+  authorizedRoots?: string[]
   /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
@@ -1976,6 +2027,11 @@ export interface BotRequest {
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
+  /**
+   * Previously bound remote session IDs replaced by an explicit retry/restart so startup and
+   * waiting-host reconciliation never re-adopt an abandoned remote attempt after a restart.
+   */
+  ignoredRemoteSessionIds?: string[]
   status: BotRequestStatus
   /** Latest outcome summary or completion snippet. */
   summary: string | null
@@ -2543,6 +2599,11 @@ export type BotRemoteCall =
       baseBranch?: string
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
+      /**
+       * Authorized remote grant roots that must contain the resolved `projectPath` on the target
+       * host (enforced via realpath containment for remote project/folder subdirectories).
+       */
+      authorizedRoots?: string[]
       bot: BotSessionRef
       /** Origin attribution for the work session's opening prompt (Bot avatar and source chat). */
       from?: FromSession
@@ -4235,6 +4296,9 @@ export function resolveAuthorizedTarget(
     }
   }
 
+  const hasParentTraversalSegment = (rawPath: string): boolean =>
+    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)
+
   const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
     const exact = rule.extraFolders.find(
       (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
@@ -4255,6 +4319,14 @@ export function resolveAuthorizedTarget(
       }
     }
     if (!folder) return null
+    if (hasParentTraversalSegment(cleanPath)) {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: `Folder path "${cleanPath}" must not contain ".." traversal segments.`,
+        host: hostInfo,
+      }
+    }
     const targetPath = exact ? folder.path : cleanPath
     const rootSafety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
     if (!rootSafety.ok) {
@@ -4289,9 +4361,6 @@ export function resolveAuthorizedTarget(
       folderAccess: folder.access,
     }
   }
-
-  const hasParentTraversalSegment = (rawPath: string): boolean =>
-    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)
 
   const findDeepestStrictEnclosing = <T extends { path: string; name?: string }>(
     items: readonly T[],

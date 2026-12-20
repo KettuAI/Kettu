@@ -67,6 +67,7 @@
     "searching": "Searching…",
     "noLine": "No line contains “{{query}}”.",
     "partialSearchError": "Some folders could not be searched.",
+    "searchIncomplete": "Some files were not searched; results may be incomplete.",
     "truncated_one": "Showing the first line.",
     "truncated_other": "Showing the first {{count}} lines."
   },
@@ -140,8 +141,15 @@
     "revert": "Revert changes",
     "save": "Save",
     "changedOnDisk": "This file changed on disk.",
+    "changedOnDiskBinary": "This file changed to binary on disk.",
+    "changedOnDiskTooLarge": "This file changed on disk and exceeds the preview size limit.",
+    "changedOnDiskUnverifiable": "This file changed on disk and its version can't be verified for overwrite. Reload it or save a copy of your edits.",
+    "changedOnDiskBinaryUnverifiable": "This file became binary on disk and its version can't be verified for overwrite. Reload it or save a copy of your edits.",
+    "changedOnDiskTooLargeUnverifiable": "This file exceeds the size limit on disk and its version can't be verified for overwrite. Reload it or save a copy of your edits.",
     "reload": "Reload",
     "keepMine": "Keep mine",
+    "saveCopy": "Save a copy",
+    "saveCopyTooMany": "Too many copies already exist in this folder.",
     "saveFailed": "Couldn't save: {{message}}",
     "readOnly": "Read-only: this file isn't valid UTF-8, so saving it could change its bytes.",
     "agentFile": "Read-only: {{agent}} keeps this file for the session. It isn't part of the project."
@@ -251,7 +259,12 @@
     "failed": "Couldn't show this change",
     "binaryDescription": "A binary file's change is not shown.",
     "tooLargeTitle": "Too large to compare",
-    "tooLargeDescription": "One side of this change is over 1 MB.",
+    "tooLargeDescription": "One side of this change is over 1 MB and no patch preview is available.",
+    "tooLargeDiffTitle": "Changes too large to compare",
+    "tooLargeDiffDescription": "The diff exceeds the 256 KB preview limit.",
+    "tooLargeLongLinesTitle": "Lines too long to compare",
+    "tooLargeLongLinesDescription": "This change includes lines over 4,000 characters, such as a minified file.",
+    "partialPatchNotice": "File exceeds 1 MB — showing changed hunks only.",
     "sameTitle": "No changes to show",
     "sameDescription": "Both sides of this file are the same now.",
     "mentionLine": "Mention line {{line}}",
@@ -541,6 +554,9 @@
     "selectHint": "Select a file to inspect or edit it, or click a folder to open it.",
     "saved": "File saved",
     "copiedPath": "Path copied",
-    "confirmDelete": "Delete “{{name}}”?"
+    "movedToTrash": "Moved “{{name}}” to the Trash on {{host}}",
+    "deletePermanentTitle": "Delete “{{name}}”?",
+    "deletePermanentDescription": "Permanently deleted from {{host}} without going to Trash.",
+    "deletePermanentAction": "Delete permanently"
   }
 }

@@ -3,11 +3,14 @@
 
 import { create } from 'zustand'
 import {
+  clearToastSuppressions,
   computeSnoozeEntry,
   pruneHandled,
   pruneSnoozed,
   pruneToastedAt,
+  pruneToastSuppressions,
   recordHandled,
+  recordToastSuppressions,
   type HandledEntry,
   type InboxCategoryFilter,
   type InboxGroupMode,
@@ -115,6 +118,19 @@ function loadToastedAt(): Record<string, number> {
   return pruneToastedAt(cleaned, Date.now())
 }
 
+function sameTimestampMap(
+  a: Readonly<Record<string, number>>,
+  b: Readonly<Record<string, number>>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
 export interface MarketInboxState {
   open: boolean
   mode: InboxGroupMode
@@ -137,8 +153,8 @@ export interface MarketInboxState {
   toastedAt: Record<string, number>
   /** Monotonic counter bumped after update checks to wake `next-check` snoozes. */
   checkEpoch: number
-  /** Issue ids that just returned from snooze and must not trigger a toast. */
-  unsnoozedSuppressToast: Record<string, true>
+  /** In-memory toast suppression timestamps (woke from snooze or arrived while inbox was open). */
+  toastSuppressedAt: Record<string, number>
   /** Drives the 2-second pulse ring around the head button count when the count goes up. */
   pulsing: boolean
   pulseSeq: number
@@ -147,14 +163,18 @@ export interface MarketInboxState {
   setCategory: (category: InboxCategoryFilter) => void
   setOnlyHostId: (hostId: string | null | undefined) => void
   clearFocus: () => void
-  snoozeItem: (issueId: string, mode: SnoozeMode) => void
-  unsnoozeItem: (issueId: string) => void
+  snoozeItem: (issueId: string, mode: SnoozeMode, now?: number) => void
+  unsnoozeItem: (issueId: string, now?: number) => void
   pruneExpiredSnoozes: (now?: number) => string[]
-  bumpCheckEpoch: () => void
+  bumpCheckEpoch: (now?: number) => void
   markToasted: (issueId: string, now?: number) => void
-  suppressToastIds: (ids: readonly string[]) => void
+  suppressToastIds: (ids: readonly string[], now?: number) => void
+  pruneToastSuppressions: (now?: number, activeIds?: ReadonlySet<string>) => void
   markJustNow: (ids: readonly string[]) => void
-  recordResolved: (things: readonly InboxThing[], options?: { fadeWhileOpen?: boolean }) => void
+  recordResolved: (
+    things: readonly InboxThing[],
+    options?: { fadeWhileOpen?: boolean; now?: number },
+  ) => void
   clearFading: (issueId: string) => void
   triggerPulse: () => void
 }
@@ -180,7 +200,7 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
   handled: loadHandled(),
   toastedAt: loadToastedAt(),
   checkEpoch: initialCheckEpoch,
-  unsnoozedSuppressToast: {},
+  toastSuppressedAt: {},
   pulsing: false,
   pulseSeq: 0,
 
@@ -199,8 +219,7 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
 
   clearFocus: () => set({ focusId: null }),
 
-  snoozeItem: (issueId, mode) => {
-    const now = Date.now()
+  snoozeItem: (issueId, mode, now = Date.now()) => {
     const { checkEpoch, snoozed } = get()
     const entry = computeSnoozeEntry(mode, now, checkEpoch)
     const next = { ...snoozed, [issueId]: entry }
@@ -208,11 +227,18 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
     set((state) => {
       const nextJustNow = { ...state.justNowIds }
       delete nextJustNow[issueId]
-      return { snoozed: next, justNowIds: nextJustNow }
+      const nextSuppressed = clearToastSuppressions(state.toastSuppressedAt, [issueId], now)
+      return {
+        snoozed: next,
+        justNowIds: nextJustNow,
+        ...(sameTimestampMap(state.toastSuppressedAt, nextSuppressed)
+          ? {}
+          : { toastSuppressedAt: nextSuppressed }),
+      }
     })
   },
 
-  unsnoozeItem: (issueId) => {
+  unsnoozeItem: (issueId, now = Date.now()) => {
     const { snoozed } = get()
     if (!(issueId in snoozed)) return
     const next = { ...snoozed }
@@ -220,7 +246,7 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
     writeJson(SNOOZED_KEY, next)
     set((state) => ({
       snoozed: next,
-      unsnoozedSuppressToast: { ...state.unsnoozedSuppressToast, [issueId]: true },
+      toastSuppressedAt: recordToastSuppressions(state.toastSuppressedAt, [issueId], now),
     }))
   },
 
@@ -229,42 +255,56 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
     const { next, expiredIds } = pruneSnoozed(snoozed, now, checkEpoch)
     if (expiredIds.length === 0) return []
     writeJson(SNOOZED_KEY, next)
-    set((state) => {
-      const nextSuppress = { ...state.unsnoozedSuppressToast }
-      for (const id of expiredIds) nextSuppress[id] = true
-      return { snoozed: next, unsnoozedSuppressToast: nextSuppress }
-    })
+    set((state) => ({
+      snoozed: next,
+      toastSuppressedAt: recordToastSuppressions(state.toastSuppressedAt, expiredIds, now),
+    }))
     return expiredIds
   },
 
-  bumpCheckEpoch: () => {
+  bumpCheckEpoch: (now = Date.now()) => {
     const nextEpoch = get().checkEpoch + 1
     writeJson(CHECK_EPOCH_KEY, nextEpoch)
-    const { next, expiredIds } = pruneSnoozed(get().snoozed, Date.now(), nextEpoch)
+    const { next, expiredIds } = pruneSnoozed(get().snoozed, now, nextEpoch)
     if (expiredIds.length > 0) writeJson(SNOOZED_KEY, next)
     set((state) => {
-      const nextSuppress = { ...state.unsnoozedSuppressToast }
-      for (const id of expiredIds) nextSuppress[id] = true
+      const nextSuppressed = recordToastSuppressions(state.toastSuppressedAt, expiredIds, now)
       return {
         checkEpoch: nextEpoch,
         snoozed: next,
-        unsnoozedSuppressToast: nextSuppress,
+        ...(sameTimestampMap(state.toastSuppressedAt, nextSuppressed)
+          ? {}
+          : { toastSuppressedAt: nextSuppressed }),
       }
     })
   },
 
   markToasted: (issueId, now = Date.now()) => {
-    const next = pruneToastedAt({ ...get().toastedAt, [issueId]: now }, now)
-    writeJson(TOASTED_KEY, next)
-    set({ toastedAt: next })
+    const nextToasted = pruneToastedAt({ ...get().toastedAt, [issueId]: now }, now)
+    writeJson(TOASTED_KEY, nextToasted)
+    set((state) => {
+      const nextSuppressed = clearToastSuppressions(state.toastSuppressedAt, [issueId], now)
+      return {
+        toastedAt: nextToasted,
+        ...(sameTimestampMap(state.toastSuppressedAt, nextSuppressed)
+          ? {}
+          : { toastSuppressedAt: nextSuppressed }),
+      }
+    })
   },
 
-  suppressToastIds: (ids) => {
+  suppressToastIds: (ids, now = Date.now()) => {
     if (ids.length === 0) return
+    set((state) => ({
+      toastSuppressedAt: recordToastSuppressions(state.toastSuppressedAt, ids, now),
+    }))
+  },
+
+  pruneToastSuppressions: (now = Date.now(), activeIds) => {
     set((state) => {
-      const next = { ...state.unsnoozedSuppressToast }
-      for (const id of ids) next[id] = true
-      return { unsnoozedSuppressToast: next }
+      if (Object.keys(state.toastSuppressedAt).length === 0) return state
+      const next = pruneToastSuppressions(state.toastSuppressedAt, now, activeIds)
+      return sameTimestampMap(state.toastSuppressedAt, next) ? state : { toastSuppressedAt: next }
     })
   },
 
@@ -279,7 +319,8 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
 
   recordResolved: (things, options) => {
     if (things.length === 0) return
-    const now = Date.now()
+    const now = options?.now ?? Date.now()
+    const resolvedIds = things.map((thing) => thing.id)
     let nextHandled = get().handled
     const nextSnoozed = { ...get().snoozed }
     let snoozedChanged = false
@@ -311,6 +352,7 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
     set((state) => {
       const nextFading = shouldFade ? { ...state.fadingThings } : state.fadingThings
       const nextJustNow = { ...state.justNowIds }
+      const nextSuppressed = clearToastSuppressions(state.toastSuppressedAt, resolvedIds, now)
       for (const thing of things) {
         delete nextJustNow[thing.id]
         if (shouldFade) {
@@ -330,6 +372,9 @@ export const useMarketInboxStore = create<MarketInboxState>()((set, get) => ({
         handled: nextHandled,
         ...(snoozedChanged ? { snoozed: nextSnoozed } : {}),
         justNowIds: nextJustNow,
+        ...(sameTimestampMap(state.toastSuppressedAt, nextSuppressed)
+          ? {}
+          : { toastSuppressedAt: nextSuppressed }),
         ...(shouldFade ? { fadingThings: nextFading } : {}),
       }
     })

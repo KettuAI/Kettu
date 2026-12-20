@@ -8,6 +8,7 @@ import type { TokenTotals, ToolContent, ToolEntry, ToolKind } from '@shared/thre
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { fenced } from '../codex/mapper'
 import { t } from '../i18n'
+import { extractPatchInputPaths } from '../patch-paths'
 import { isRowWhenFailed, isRowlessCall } from '../plan-tool'
 import {
   addEntry,
@@ -197,7 +198,11 @@ export function toolFacts(name: string, raw: unknown, cwd: string): ToolFacts {
       )
     }
     case 'editor': {
-      const file = str(input.path)
+      const file = str(input.path) ?? str(input.filePath) ?? str(input.file_path)
+      const editorFiles = [str(input.path), str(input.filePath), str(input.file_path)].filter(
+        (candidate, index, arr): candidate is string =>
+          candidate !== null && arr.indexOf(candidate) === index,
+      )
       const oldText = typeof input.old_text === 'string' ? input.old_text : null
       const newText = typeof input.new_text === 'string' ? input.new_text : ''
       const inserts = typeof input.insert_line === 'number' || str(input.insert_line) !== null
@@ -208,7 +213,7 @@ export function toolFacts(name: string, raw: unknown, cwd: string): ToolFacts {
         file
           ? t(creates ? 'dsh.tool.write' : 'dsh.tool.editFile', { path: shown(cwd, file) })
           : t('dsh.tool.edit'),
-        file ? [file] : [],
+        editorFiles,
       )
       if (file) {
         entry.content = [
@@ -223,8 +228,17 @@ export function toolFacts(name: string, raw: unknown, cwd: string): ToolFacts {
       return entry
     }
     case 'apply_patch': {
-      const files = patchFiles(typeof raw === 'string' ? raw : (str(input.input) ?? ''), cwd)
-      const paths = [...new Set(files.map((file) => file.path))]
+      const patchText =
+        typeof raw === 'string'
+          ? raw
+          : (str(input.input) ??
+            str(input.patchText) ??
+            str(input.patch_text) ??
+            str(input.patch) ??
+            str(input.diff) ??
+            '')
+      const files = patchText ? patchFiles(patchText, cwd) : []
+      const paths = extractPatchInputPaths(typeof raw === 'string' ? raw : input, cwd)
       const entry = facts(
         'edit',
         paths.length === 1

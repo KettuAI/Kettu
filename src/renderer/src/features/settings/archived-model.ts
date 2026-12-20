@@ -7,6 +7,10 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
+import {
+  resolveArchivedProjectSessionCount,
+  type ArchivedProjectLoadedState,
+} from '@shared/archived-project-pages'
 import type { AgentId } from '@shared/thread'
 import { basename, clockTime, mediumAgo } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -102,13 +106,15 @@ export interface ArchivedProjectEntry {
   sessions: ArchivedProjectSession[]
   /** Accurate top-level session count including lazily stored archived sessions before expand. */
   sessionCount: number
+  /** True when the host still has additional archived pages beyond `sessions`. */
+  hasMore: boolean
 }
 
 export interface ArchivedProjectsLazyOptions {
   /** Aggregate archived stats on capable hosts; null on legacy hosts. */
   archivedStats: ArchivedSessionsStats | null
-  /** Individually-archived sessions fetched per archived project path upon expansion. */
-  loadedByProject?: ReadonlyMap<string, readonly ArchivedSessionItem[]>
+  /** Individually-archived sessions and cursor state fetched per archived project path upon expansion. */
+  loadedByProject?: ReadonlyMap<string, ArchivedProjectLoadedState>
 }
 
 export function readArchivedGroupBy(): ArchivedGroupBy {
@@ -167,9 +173,19 @@ export function buildArchivedProjects(
   const subCounts = archivedSubSessionCounts(byId)
   const stats = lazy?.archivedStats ?? null
   return archivedProjects(projects, hostId).map((project) => {
-    const loaded = lazy?.loadedByProject?.get(project.path)
+    const loadedState = lazy?.loadedByProject?.get(project.path)
+    const loaded = loadedState?.items
+    const hasMore = loadedState?.hasMore ?? false
     const own = projectGroupSummaries(byId, project, hostId, projects)
     const activeOwn = stats !== null ? own.filter((s) => !sessionArchived(byId, s.id)) : own
+    const activeOwnIds = new Set(activeOwn.map((s) => s.id))
+    const activeOwnTopLevelCount = activeOwn.filter(
+      (s) =>
+        projectListedSession(s) &&
+        s.origin !== 'subagent' &&
+        !s.prepared &&
+        !(s.parentId && activeOwnIds.has(s.parentId)),
+    ).length
     const loadedSubCounts = new Map<string, number>()
     const loadedIds = new Set<string>()
     const combined: SessionSummary[] = [...activeOwn]
@@ -217,16 +233,22 @@ export function buildArchivedProjects(
           agentLabel: agentName(summary.agentId, hostId),
         }
       })
-    const sessionCount =
-      loaded !== undefined || stats === null
-        ? sessions.length
-        : sessions.length + (stats.byProjectTopLevel[project.path] ?? 0)
+    const statsTopLevelCount = stats !== null ? (stats.byProjectTopLevel[project.path] ?? 0) : null
+    const sessionCount = resolveArchivedProjectSessionCount({
+      displayedCount: sessions.length,
+      activeOwnTopLevelCount,
+      statsTopLevelCount,
+      loadedItemCount: loadedState ? loadedState.items.length : null,
+      loadedTotal: loadedState ? loadedState.total : null,
+      hasMore,
+    })
     return {
       project,
       archivedAt: project.archivedAt ?? project.lastOpenedAt,
       folders: projectFolders(project),
       sessions,
       sessionCount,
+      hasMore,
     }
   })
 }

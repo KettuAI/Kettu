@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { ComputerFacts } from './marketplace-computers'
 import {
   categoryOfAttention,
+  clearToastSuppressions,
   computeSnoozeEntry,
   countByCategory,
+  countOccurrencesByCategory,
   detectResolvedThings,
+  findNewlyAppearedThings,
   groupInboxByComputer,
   INBOX_HANDLED_RETENTION_MS,
   INBOX_SNOOZE_HOUR_MS,
   INBOX_TOAST_COOLDOWN_MS,
   inboxIssueId,
   isSnoozeActive,
+  isToastSuppressed,
   mergeInboxThings,
   nextSnoozeWakeMs,
   partitionSnoozed,
@@ -18,7 +22,9 @@ import {
   pruneHandled,
   pruneSnoozed,
   pruneToastedAt,
+  pruneToastSuppressions,
   recordHandled,
+  recordToastSuppressions,
   severityOfCategory,
   type HandledEntry,
   type InboxOccurrence,
@@ -251,6 +257,176 @@ describe('marketplace-inbox merging, deduplication, and counting', () => {
     expect(onlyLocal.map((g) => g.hostName)).toEqual(['Mac mini'])
   })
 
+  it('filters By computer using each occurrence category instead of the merged thing category', () => {
+    const computers = [
+      makeComputer({ id: null, name: 'Mac mini', thisComputer: true }),
+      makeComputer({ id: 'build-01', name: 'build-01', thisComputer: false }),
+      makeComputer({ id: 'gpu-box', name: 'gpu-box', thisComputer: false }),
+      makeComputer({ id: 'studio-pc', name: 'Studio PC', thisComputer: false }),
+    ]
+    const merged = mergeInboxThings([
+      // Same MCP server has four different states across four computers; merged category is sign-in.
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'failed',
+        notInstalled: true,
+        reason: 'Node 20 not found',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'studio-pc',
+        hostName: 'Studio PC',
+        why: 'setup',
+      }),
+      // Same plugin has review on build-01 and setup on gpu-box; merged category is review.
+      makeOccurrence({
+        thingKey: 'plugins:lark',
+        kind: 'plugins',
+        name: 'Lark Bot',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:lark',
+        kind: 'plugins',
+        name: 'Lark Bot',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'setup',
+      }),
+    ])
+
+    // By thing counts keep merged lead categories unaffected.
+    expect(merged.map((t) => `${t.name}:${t.category}`)).toEqual([
+      'Linear:sign-in',
+      'Lark Bot:review',
+    ])
+    expect(countByCategory(merged)).toEqual({
+      all: 2,
+      'sign-in': 1,
+      'not-installed': 0,
+      review: 1,
+      setup: 0,
+    })
+
+    // By computer category counts reflect each computer occurrence's own category.
+    expect(countOccurrencesByCategory(merged)).toEqual({
+      all: 6,
+      'sign-in': 1,
+      'not-installed': 1,
+      review: 2,
+      setup: 2,
+    })
+
+    // 'all' includes every computer occurrence, blocking before waiting within each computer.
+    const allGroups = groupInboxByComputer(merged, computers, { category: 'all' })
+    expect(
+      allGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([
+      { host: 'build-01', items: ['Linear:not-installed', 'Lark Bot:review'] },
+      { host: 'gpu-box', items: ['Linear:review', 'Lark Bot:setup'] },
+      { host: 'Mac mini', items: ['Linear:sign-in'] },
+      { host: 'Studio PC', items: ['Linear:setup'] },
+    ])
+
+    // 'sign-in' shows ONLY Mac mini — build-01/gpu-box/Studio PC must NOT leak under sign-in.
+    const signInGroups = groupInboxByComputer(merged, computers, { category: 'sign-in' })
+    expect(
+      signInGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([{ host: 'Mac mini', items: ['Linear:sign-in'] }])
+
+    // 'not-installed' surfaces build-01's failed occurrence even though Linear merged as sign-in.
+    const notInstalledGroups = groupInboxByComputer(merged, computers, {
+      category: 'not-installed',
+    })
+    expect(
+      notInstalledGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}:${o.notInstalled}`),
+      })),
+    ).toEqual([{ host: 'build-01', items: ['Linear:not-installed:true'] }])
+
+    // 'review' includes both gpu-box's Linear review and build-01's Lark Bot review.
+    const reviewGroups = groupInboxByComputer(merged, computers, { category: 'review' })
+    expect(
+      reviewGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([
+      { host: 'build-01', items: ['Lark Bot:review'] },
+      { host: 'gpu-box', items: ['Linear:review'] },
+    ])
+
+    // 'setup' includes both gpu-box's Lark Bot setup and Studio PC's Linear setup.
+    const setupGroups = groupInboxByComputer(merged, computers, { category: 'setup' })
+    expect(
+      setupGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([
+      { host: 'gpu-box', items: ['Lark Bot:setup'] },
+      { host: 'Studio PC', items: ['Linear:setup'] },
+    ])
+
+    // Combining onlyHostId + category also filters by that host's actual occurrence category.
+    expect(
+      groupInboxByComputer(merged, computers, {
+        category: 'not-installed',
+        onlyHostId: 'build-01',
+      }).map((g) => `${g.hostName}:${g.occurrences.map((o) => o.name).join(',')}`),
+    ).toEqual(['build-01:Linear'])
+    expect(
+      groupInboxByComputer(merged, computers, { category: 'sign-in', onlyHostId: 'build-01' }),
+    ).toEqual([])
+
+    // Snoozing a mixed-category item removes all of its occurrences from By computer counts/groups.
+    const t0 = 1_700_000_000_000
+    const { active } = partitionSnoozed(
+      merged,
+      { [inboxIssueId('mcp:linear', 'sign-in')]: computeSnoozeEntry('1h', t0, 0) },
+      t0 + 1_000,
+      0,
+    )
+    expect(countOccurrencesByCategory(active)).toEqual({
+      all: 2,
+      'sign-in': 0,
+      'not-installed': 0,
+      review: 1,
+      setup: 1,
+    })
+    expect(groupInboxByComputer(active, computers, { category: 'not-installed' })).toEqual([])
+    expect(
+      groupInboxByComputer(active, computers, { category: 'setup' }).map((g) => g.hostName),
+    ).toEqual(['gpu-box'])
+  })
+
   it('maps severities cleanly for all four categories', () => {
     expect(severityOfCategory('sign-in')).toBe('blocking')
     expect(severityOfCategory('not-installed')).toBe('blocking')
@@ -445,6 +621,289 @@ describe('marketplace-inbox 24-hour once-only blocking toast rule', () => {
       t0,
     )
     expect(pruned).toEqual({ fresh: t0 - 1_000 })
+  })
+
+  it('suppresses immediately after manual unsnooze and allows toasting again after 24 hours', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const active = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    // Manual unsnooze records a timestamped suppression at t0.
+    const suppressedAt = recordToastSuppressions({}, [linearId], t0)
+    expect(isToastSuppressed(suppressedAt, linearId, t0)).toBe(true)
+    expect(findNewlyAppearedThings(active, new Set(), suppressedAt, t0)).toEqual([])
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: t0,
+      }),
+    ).toBeNull()
+
+    // Still suppressed 1 ms before the 24-hour cooldown expires.
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: t0 + INBOX_TOAST_COOLDOWN_MS - 1,
+      }),
+    ).toBeNull()
+
+    // Eligible again once 24 hours have elapsed and pruned from memory.
+    const afterCooldown = t0 + INBOX_TOAST_COOLDOWN_MS
+    expect(isToastSuppressed(suppressedAt, linearId, afterCooldown)).toBe(false)
+    expect(pruneToastSuppressions(suppressedAt, afterCooldown)).toEqual({})
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: afterCooldown,
+      })?.id,
+    ).toBe(linearId)
+  })
+
+  it('expires suppression after timed and next-check snooze wake-ups once 24 hours pass', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const figmaId = inboxIssueId('mcp:figma', 'not-installed')
+    const things = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+      makeOccurrence({
+        thingKey: 'mcp:figma',
+        name: 'Figma',
+        why: 'failed',
+        notInstalled: true,
+      }),
+    ])
+
+    let snoozed: Record<string, SnoozeEntry> = {
+      [linearId]: computeSnoozeEntry('1h', t0, 0),
+      [figmaId]: computeSnoozeEntry('next-check', t0, 0),
+    }
+    let suppressedAt: Record<string, number> = {}
+
+    // 1 hour later: Linear's timed snooze expires without an immediate toast.
+    const tWakeLinear = t0 + INBOX_SNOOZE_HOUR_MS
+    const prunedHour = pruneSnoozed(snoozed, tWakeLinear, 0)
+    snoozed = prunedHour.next
+    expect(prunedHour.expiredIds).toEqual([linearId])
+    suppressedAt = recordToastSuppressions(suppressedAt, prunedHour.expiredIds, tWakeLinear)
+
+    const activeAfterHour = partitionSnoozed(things, snoozed, tWakeLinear, 0).active
+    expect(findNewlyAppearedThings(activeAfterHour, new Set(), suppressedAt, tWakeLinear)).toEqual(
+      [],
+    )
+    expect(
+      pickBlockingToast(activeAfterHour, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tWakeLinear,
+      }),
+    ).toBeNull()
+
+    // 2 hours after t0: an update check wakes Figma's next-check snooze without an immediate toast.
+    const tWakeFigma = t0 + 2 * INBOX_SNOOZE_HOUR_MS
+    const prunedCheck = pruneSnoozed(snoozed, tWakeFigma, 1)
+    snoozed = prunedCheck.next
+    expect(prunedCheck.expiredIds).toEqual([figmaId])
+    suppressedAt = recordToastSuppressions(suppressedAt, prunedCheck.expiredIds, tWakeFigma)
+
+    const activeAfterCheck = partitionSnoozed(things, snoozed, tWakeFigma, 1).active
+    expect(
+      pickBlockingToast(activeAfterCheck, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tWakeFigma,
+      }),
+    ).toBeNull()
+
+    // 24 hours after Linear woke (before Figma's 24h): only Linear is eligible.
+    const tLinearEligible = tWakeLinear + INBOX_TOAST_COOLDOWN_MS
+    expect(
+      pickBlockingToast(activeAfterCheck, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tLinearEligible,
+      })?.id,
+    ).toBe(linearId)
+
+    // After Linear toasts and Figma crosses 24 hours since its wake-up, Figma becomes eligible.
+    const tFigmaEligible = tWakeFigma + INBOX_TOAST_COOLDOWN_MS
+    expect(
+      pickBlockingToast(activeAfterCheck, {
+        inboxOpen: false,
+        toastedAt: { [linearId]: tLinearEligible },
+        suppressedAt,
+        now: tFigmaEligible,
+      })?.id,
+    ).toBe(figmaId)
+  })
+
+  it('suppresses items appearing while inbox is open across close, then allows toasting after 24 hours', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const active = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    // Appears while inbox is open -> newly appeared, suppressed, no toast.
+    let suppressedAt: Record<string, number> = {}
+    const newlyAppeared = findNewlyAppearedThings(active, new Set(), suppressedAt, t0)
+    expect(newlyAppeared.map((item) => item.id)).toEqual([linearId])
+    suppressedAt = recordToastSuppressions(
+      suppressedAt,
+      newlyAppeared.map((item) => item.id),
+      t0,
+    )
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: true,
+        toastedAt: {},
+        suppressedAt,
+        now: t0,
+      }),
+    ).toBeNull()
+
+    // Closing the inbox shortly afterwards must not immediately toast the item the user just saw.
+    const tClose = t0 + 30_000
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tClose,
+      }),
+    ).toBeNull()
+
+    // Still unresolved 24 hours later with inbox closed -> eligible to toast again.
+    const tAfterCooldown = t0 + INBOX_TOAST_COOLDOWN_MS
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tAfterCooldown,
+      })?.id,
+    ).toBe(linearId)
+  })
+
+  it('clears suppression on resolution so a reappearing issue with the same id is newly appeared and toasts immediately', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const initial = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    // Issue was suppressed (e.g. unsnoozed or appeared while inbox was open).
+    let suppressedAt = recordToastSuppressions({}, [linearId], t0)
+    expect(
+      pickBlockingToast(initial, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: t0 + 60_000,
+      }),
+    ).toBeNull()
+
+    // Issue resolves on an online host -> suppression entry is cleared.
+    const tResolved = t0 + 5 * 60_000
+    const resolved = detectResolvedThings(initial, [], new Set([null]), new Set())
+    expect(resolved.map((item) => item.id)).toEqual([linearId])
+    suppressedAt = clearToastSuppressions(
+      suppressedAt,
+      resolved.map((item) => item.id),
+      tResolved,
+    )
+    expect(suppressedAt).toEqual({})
+
+    // Later, the same deterministic `thingKey|category` issue reappears.
+    const tReappear = t0 + 10 * 60_000
+    const reappeared = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+    expect(reappeared[0]!.id).toBe(linearId)
+
+    // Treated as newly appeared again (not silently ignored).
+    expect(findNewlyAppearedThings(reappeared, new Set(), suppressedAt, tReappear)).toHaveLength(1)
+
+    // When inbox is closed, it can toast immediately.
+    expect(
+      pickBlockingToast(reappeared, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tReappear,
+      })?.id,
+    ).toBe(linearId)
+
+    // When inbox is open on reappear, no toast fires and it can be suppressed freshly.
+    expect(
+      pickBlockingToast(reappeared, {
+        inboxOpen: true,
+        toastedAt: {},
+        suppressedAt,
+        now: tReappear,
+      }),
+    ).toBeNull()
+    const freshSuppression = recordToastSuppressions(suppressedAt, [linearId], tReappear)
+    expect(
+      pickBlockingToast(reappeared, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt: freshSuppression,
+        now: tReappear + 1_000,
+      }),
+    ).toBeNull()
+  })
+
+  it('prunes disappeared and expired suppression entries while preserving entries when scope is incomplete', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const figmaId = inboxIssueId('mcp:figma', 'not-installed')
+    const staleId = inboxIssueId('mcp:sentry', 'not-installed')
+
+    const suppressedAt: Record<string, number> = {
+      [linearId]: t0 - 1_000,
+      [figmaId]: t0 - 1_000,
+      [staleId]: t0 - INBOX_TOAST_COOLDOWN_MS,
+      'mcp:bad|sign-in': Number.NaN,
+    }
+
+    // Without activeIds (e.g. a remote host is offline or view is pinned), only expired/invalid
+    // entries are evicted so active suppressions on offline hosts are not lost.
+    expect(pruneToastSuppressions(suppressedAt, t0)).toEqual({
+      [linearId]: t0 - 1_000,
+      [figmaId]: t0 - 1_000,
+    })
+
+    // With activeIds (full online scope), entries no longer active (such as a snooze that expired
+    // after the issue already disappeared) are also evicted.
+    expect(pruneToastSuppressions(suppressedAt, t0, new Set([linearId]))).toEqual({
+      [linearId]: t0 - 1_000,
+    })
+
+    // Recording or clearing suppressions also evicts expired entries so memory stays bounded.
+    const afterRecord = recordToastSuppressions(
+      { [staleId]: t0 - INBOX_TOAST_COOLDOWN_MS },
+      [linearId],
+      t0,
+    )
+    expect(afterRecord).toEqual({ [linearId]: t0 })
+
+    const afterClear = clearToastSuppressions(
+      { [linearId]: t0 - 1_000, [staleId]: t0 - INBOX_TOAST_COOLDOWN_MS },
+      [linearId],
+      t0,
+    )
+    expect(afterClear).toEqual({})
   })
 })
 

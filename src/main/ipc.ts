@@ -59,6 +59,7 @@ import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
+  BROWSER_DIALOG_LIMITS,
   BROWSER_FIND_TEXT_MAX_CHARS,
   DRAFT_BROWSER_SESSION_MAX_CHARS,
   isBrowserDevToolsMode,
@@ -729,6 +730,33 @@ function originRequestId(value: unknown): number {
 function originDecision(value: unknown): BrowserOriginDecision {
   if (value !== 'session' && value !== 'project' && value !== 'deny') {
     throw new Error('A browser origin answer must be session, project or deny')
+  }
+  return value
+}
+
+/** Positive integer dialog id issued by main for a pending JavaScript dialog. */
+export function browserDialogId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser dialog id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Positive integer id issued by main for a pending TLS certificate error. */
+export function browserCertErrorId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser certificate error id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Optional prompt text submitted by the user for a `window.prompt()` dialog. */
+export function browserDialogPromptText(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > BROWSER_DIALOG_LIMITS.promptText) {
+    throw new Error(
+      `A browser dialog prompt must be a string of at most ${BROWSER_DIALOG_LIMITS.promptText} characters`,
+    )
   }
   return value
 }
@@ -1457,11 +1485,12 @@ export function registerIpcHandlers({
   handle('sharing:refresh', 0, () => sharing.refresh())
   handle('sharing:connect', 2, (_, token, accountId) => sharing.connect(token, accountId))
   handle('sharing:remove', 0, () => sharing.remove())
-  handle('sharing:publish', 4, (_, id, version, target, access) =>
-    sharing.publish(id, version, target, access),
+  handle('sharing:publish', 5, (_, id, version, target, access, code) =>
+    sharing.publish(id, version, target, access, code),
   )
   handle('sharing:update', 2, (_, id, version) => sharing.update(id, version))
-  handle('sharing:set-access', 2, (_, id, access) => sharing.setAccess(id, access))
+  handle('sharing:set-access', 3, (_, id, access, code) => sharing.setAccess(id, access, code))
+  handle('sharing:set-code', 2, (_, id, code) => sharing.setCode(id, code))
   handle('sharing:new-code', 1, (_, id) => sharing.newCode(id))
   handle('sharing:open-link', 1, (_, id) => sharing.openLink(id))
   handle('sharing:visitors', 1, (_, id) => sharing.visitors(id))
@@ -2154,6 +2183,28 @@ export function registerIpcHandlers({
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return
     browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
+  })
+  handle('browser:answer-dialog', 4, (_, id, dialogId, accept, promptText) => {
+    const page = sessionId(id)
+    if (typeof accept !== 'boolean') {
+      throw new Error('"browser:answer-dialog" takes whether the dialog was accepted')
+    }
+    const idNum = browserDialogId(dialogId)
+    const text = browserDialogPromptText(promptText)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerDialog(page, idNum, accept, text)
+  })
+  handle('browser:accept-cert-error', 2, (_, id, certErrorId) => {
+    const page = sessionId(id)
+    const errorId = browserCertErrorId(certErrorId)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.acceptCertError(page, errorId)
+  })
+  handle('browser:revoke-cert-exception', 2, (_, id, origin) => {
+    const page = sessionId(id)
+    const target = browserOrigin(origin)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.revokeCertException(page, target)
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('shortcuts:global-status', 0, () => globalShortcut.status())

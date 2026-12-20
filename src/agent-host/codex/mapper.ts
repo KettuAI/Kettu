@@ -236,9 +236,20 @@ export function fileChangeContent(changes: readonly FileUpdateChange[]): ToolCon
 }
 
 function changedPaths(changes: readonly FileUpdateChange[]): ToolEntry['locations'] {
-  return changes.map((change) => ({
-    path: change.kind.type === 'update' ? (change.kind.move_path ?? change.path) : change.path,
-  }))
+  const locations: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  const push = (file: string | null | undefined): void => {
+    if (!file || seen.has(file)) return
+    seen.add(file)
+    locations.push({ path: file })
+  }
+  for (const change of changes) {
+    push(change.path)
+    if (change.kind.type === 'update' && change.kind.move_path) {
+      push(change.kind.move_path)
+    }
+  }
+  return locations
 }
 
 function webSearchFacts(item: Item<'webSearch'>): Pick<ToolEntry, 'title' | 'toolKind'> {

@@ -26,11 +26,34 @@ const mockState = vi.hoisted(() => ({
   relays: null as FakeRelays | null,
   signedList: null as unknown,
   infoRequests: [] as string[],
+  pullRemoteFileToPath: null as (typeof import('./file-transfer'))['pullRemoteFileToPath'] | null,
+  pullRemoteArchiveToPath: null as
+    (typeof import('./file-transfer'))['pullRemoteArchiveToPath'] | null,
+  pushLocalFileToRemote: null as (typeof import('./file-transfer'))['pushLocalFileToRemote'] | null,
 }))
 
 vi.mock('./peers', () => ({
   loadPeers: async () => null,
 }))
+
+vi.mock('./file-transfer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./file-transfer')>()
+  return {
+    ...actual,
+    pullRemoteFileToPath: (...args: Parameters<typeof actual.pullRemoteFileToPath>) =>
+      mockState.pullRemoteFileToPath
+        ? mockState.pullRemoteFileToPath(...args)
+        : actual.pullRemoteFileToPath(...args),
+    pullRemoteArchiveToPath: (...args: Parameters<typeof actual.pullRemoteArchiveToPath>) =>
+      mockState.pullRemoteArchiveToPath
+        ? mockState.pullRemoteArchiveToPath(...args)
+        : actual.pullRemoteArchiveToPath(...args),
+    pushLocalFileToRemote: (...args: Parameters<typeof actual.pushLocalFileToRemote>) =>
+      mockState.pushLocalFileToRemote
+        ? mockState.pushLocalFileToRemote(...args)
+        : actual.pushLocalFileToRemote(...args),
+  }
+})
 
 vi.mock('./relay-net', () => ({
   jsonOf: (text: string) => JSON.parse(text) as unknown,
@@ -123,6 +146,9 @@ afterEach(async () => {
   mockState.relays = null
   mockState.signedList = null
   mockState.infoRequests.length = 0
+  mockState.pullRemoteFileToPath = null
+  mockState.pullRemoteArchiveToPath = null
+  mockState.pushLocalFileToRemote = null
   vi.unstubAllEnvs()
 })
 
@@ -708,5 +734,409 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       .toMatchObject({
         relayNodes: { official: [] },
       })
+  })
+})
+
+describe('startRemoteHost file-transfer display names', () => {
+  const transferEventsFor = (harness: Harness, transferId: string) =>
+    harness.messages
+      .filter(
+        (msg): msg is Extract<RemoteHostToMain, { type: 'remote-host:file-transfer-event' }> =>
+          msg.type === 'remote-host:file-transfer-event' && msg.item.id === transferId,
+      )
+      .map((msg) => msg.item)
+
+  it('preserves renamed Save As op.name across pull-file progress and done events', async () => {
+    const { harness } = await createHarness()
+    let now = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      mockState.pullRemoteFileToPath = async (_open, _hostId, _params, options) => {
+        now += 200
+        options?.onProgress?.({ bytesReceived: 64, totalBytes: 128 })
+        now += 200
+        return { filename: 'report.log', bytesWritten: 128, sha256: 'abc' }
+      }
+
+      harness.send({
+        type: 'remote-host:file-transfer-start',
+        transferId: 'dl-file-renamed',
+        hostId: 'host-1',
+        op: {
+          kind: 'pull-file',
+          path: '/remote/report.log',
+          destPath: '/tmp/downloads/report-backup.log',
+          name: 'report-backup.log',
+        },
+      })
+
+      await expect
+        .poll(
+          () => transferEventsFor(harness, 'dl-file-renamed').some((item) => item.state === 'done'),
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+
+      const events = transferEventsFor(harness, 'dl-file-renamed')
+      expect(events.map((e) => e.state)).toEqual(['running', 'running', 'done'])
+      expect(events.map((e) => e.name)).toEqual([
+        'report-backup.log',
+        'report-backup.log',
+        'report-backup.log',
+      ])
+      expect(events[1]).toMatchObject({
+        state: 'running',
+        bytesDone: 64,
+        bytesTotal: 128,
+      })
+      expect(events[2]).toMatchObject({
+        state: 'done',
+        name: 'report-backup.log',
+        bytesDone: 128,
+        bytesTotal: 128,
+        savedPath: '/tmp/downloads/report-backup.log',
+      })
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('falls back to res.filename on pull-file done when op.name is empty, blank, or omitted', async () => {
+    const { harness } = await createHarness()
+    mockState.pullRemoteFileToPath = async () => ({
+      filename: 'report.log',
+      bytesWritten: 256,
+      sha256: 'abc',
+    })
+
+    const cases: { id: string; name: string | undefined }[] = [
+      { id: 'dl-file-empty', name: '' },
+      { id: 'dl-file-blank', name: '   ' },
+      { id: 'dl-file-omitted', name: undefined },
+    ]
+
+    for (const c of cases) {
+      harness.send({
+        type: 'remote-host:file-transfer-start',
+        transferId: c.id,
+        hostId: 'host-1',
+        op: {
+          kind: 'pull-file',
+          path: '/remote/report.log',
+          destPath: '/tmp/downloads/other.log',
+          name: c.name as string,
+        },
+      })
+    }
+
+    for (const c of cases) {
+      await expect
+        .poll(() => transferEventsFor(harness, c.id).some((item) => item.state === 'done'), {
+          timeout: 5_000,
+        })
+        .toBe(true)
+      const events = transferEventsFor(harness, c.id)
+      expect(events[0]).toMatchObject({ state: 'running', name: '' })
+      expect(events[events.length - 1]).toMatchObject({
+        state: 'done',
+        name: 'report.log',
+        savedPath: '/tmp/downloads/other.log',
+      })
+    }
+  })
+
+  it('preserves renamed Save As op.name across pull-archive progress and done events', async () => {
+    const { harness } = await createHarness()
+    let now = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      mockState.pullRemoteArchiveToPath = async (_open, _hostId, params, options) => {
+        now += 200
+        options?.onProgress?.({ bytesReceived: 256, totalBytes: null })
+        now += 200
+        return {
+          archiveName: params.archiveName?.endsWith('.zip')
+            ? 'logs.zip'
+            : `${params.archiveName ?? 'logs'}.zip`,
+          entryCount: 3,
+          bytesWritten: 512,
+        }
+      }
+
+      harness.send({
+        type: 'remote-host:file-transfer-start',
+        transferId: 'dl-archive-no-ext',
+        hostId: 'host-1',
+        op: {
+          kind: 'pull-archive',
+          paths: ['/remote/logs'],
+          archiveName: 'logs-backup',
+          destPath: '/tmp/downloads/logs-backup',
+          name: 'logs-backup',
+        },
+      })
+      harness.send({
+        type: 'remote-host:file-transfer-start',
+        transferId: 'dl-archive-renamed-zip',
+        hostId: 'host-1',
+        op: {
+          kind: 'pull-archive',
+          paths: ['/remote/logs'],
+          archiveName: 'custom-archive.zip',
+          destPath: '/tmp/downloads/custom-archive.zip',
+          name: 'custom-archive.zip',
+        },
+      })
+
+      for (const [id, expectedName, destPath] of [
+        ['dl-archive-no-ext', 'logs-backup', '/tmp/downloads/logs-backup'],
+        ['dl-archive-renamed-zip', 'custom-archive.zip', '/tmp/downloads/custom-archive.zip'],
+      ] as const) {
+        await expect
+          .poll(() => transferEventsFor(harness, id).some((item) => item.state === 'done'), {
+            timeout: 5_000,
+          })
+          .toBe(true)
+        const events = transferEventsFor(harness, id)
+        expect(events.map((e) => e.state)).toEqual(['running', 'running', 'done'])
+        expect(events.map((e) => e.name)).toEqual([expectedName, expectedName, expectedName])
+        expect(events[2]).toMatchObject({
+          state: 'done',
+          kind: 'archive',
+          name: expectedName,
+          bytesDone: 512,
+          bytesTotal: 512,
+          savedPath: destPath,
+        })
+      }
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('falls back to res.archiveName on pull-archive done when op.name is empty, blank, or omitted', async () => {
+    const { harness } = await createHarness()
+    mockState.pullRemoteArchiveToPath = async () => ({
+      archiveName: 'logs.zip',
+      entryCount: 2,
+      bytesWritten: 1024,
+    })
+
+    const cases: { id: string; name: string | undefined }[] = [
+      { id: 'dl-archive-empty', name: '' },
+      { id: 'dl-archive-blank', name: '   ' },
+      { id: 'dl-archive-omitted', name: undefined },
+    ]
+
+    for (const c of cases) {
+      harness.send({
+        type: 'remote-host:file-transfer-start',
+        transferId: c.id,
+        hostId: 'host-1',
+        op: {
+          kind: 'pull-archive',
+          paths: ['/remote/logs'],
+          destPath: '/tmp/downloads/other.zip',
+          name: c.name as string,
+        },
+      })
+    }
+
+    for (const c of cases) {
+      await expect
+        .poll(() => transferEventsFor(harness, c.id).some((item) => item.state === 'done'), {
+          timeout: 5_000,
+        })
+        .toBe(true)
+      const events = transferEventsFor(harness, c.id)
+      expect(events[0]).toMatchObject({ state: 'running', name: '' })
+      expect(events[events.length - 1]).toMatchObject({
+        state: 'done',
+        name: 'logs.zip',
+        savedPath: '/tmp/downloads/other.zip',
+      })
+    }
+  })
+
+  it('preserves renamed op.name on pull-file and pull-archive error and cancel events', async () => {
+    const { harness } = await createHarness()
+
+    mockState.pullRemoteFileToPath = async (_open, _hostId, params, options) => {
+      if (params.path === '/remote/fail.log') {
+        throw new Error('disk full')
+      }
+      return await new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('Transfer cancelled')), {
+          once: true,
+        })
+      })
+    }
+    mockState.pullRemoteArchiveToPath = async (_open, _hostId, params, options) => {
+      if (params.paths[0] === '/remote/fail-dir') {
+        throw new Error('permission denied')
+      }
+      return await new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('Archive cancelled')), {
+          once: true,
+        })
+      })
+    }
+
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'dl-file-err',
+      hostId: 'host-1',
+      op: {
+        kind: 'pull-file',
+        path: '/remote/fail.log',
+        destPath: '/tmp/downloads/renamed-err.log',
+        name: 'renamed-err.log',
+      },
+    })
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'dl-file-cancel',
+      hostId: 'host-1',
+      op: {
+        kind: 'pull-file',
+        path: '/remote/slow.log',
+        destPath: '/tmp/downloads/renamed-cancel.log',
+        name: 'renamed-cancel.log',
+      },
+    })
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'dl-archive-err',
+      hostId: 'host-1',
+      op: {
+        kind: 'pull-archive',
+        paths: ['/remote/fail-dir'],
+        destPath: '/tmp/downloads/renamed-err.zip',
+        name: 'renamed-err.zip',
+      },
+    })
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'dl-archive-cancel',
+      hostId: 'host-1',
+      op: {
+        kind: 'pull-archive',
+        paths: ['/remote/slow-dir'],
+        destPath: '/tmp/downloads/renamed-cancel.zip',
+        name: 'renamed-cancel.zip',
+      },
+    })
+
+    // Wait until both running events have started, then cancel the two slow transfers.
+    await expect
+      .poll(
+        () =>
+          transferEventsFor(harness, 'dl-file-cancel').length > 0 &&
+          transferEventsFor(harness, 'dl-archive-cancel').length > 0,
+        { timeout: 5_000 },
+      )
+      .toBe(true)
+    harness.send({ type: 'remote-host:file-transfer-cancel', transferId: 'dl-file-cancel' })
+    harness.send({ type: 'remote-host:file-transfer-cancel', transferId: 'dl-archive-cancel' })
+
+    for (const [id, expectedState, expectedName, expectedError] of [
+      ['dl-file-err', 'error', 'renamed-err.log', 'disk full'],
+      ['dl-file-cancel', 'cancelled', 'renamed-cancel.log', 'Transfer cancelled'],
+      ['dl-archive-err', 'error', 'renamed-err.zip', 'permission denied'],
+      ['dl-archive-cancel', 'cancelled', 'renamed-cancel.zip', 'Archive cancelled'],
+    ] as const) {
+      await expect
+        .poll(() => transferEventsFor(harness, id).some((item) => item.state === expectedState), {
+          timeout: 5_000,
+        })
+        .toBe(true)
+      const events = transferEventsFor(harness, id)
+      expect(events[events.length - 1]).toMatchObject({
+        state: expectedState,
+        name: expectedName,
+        error: expectedError,
+      })
+    }
+  })
+
+  it('uses res.savedName on push-file done and falls back to op.name when empty', async () => {
+    const { harness } = await createHarness()
+    mockState.pushLocalFileToRemote = async (_open, _hostId, params) => ({
+      done: true,
+      savedName: params.filename === 'empty-saved.log' ? '' : 'report (1).log',
+      savedPath: '/remote/inbox/report (1).log',
+      bytesWritten: 42,
+      sha256: 'def',
+    })
+
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'ul-renamed',
+      hostId: 'host-1',
+      op: {
+        kind: 'push-file',
+        localPath: '/tmp/report.log',
+        filename: 'report.log',
+        name: 'report.log',
+      },
+    })
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'ul-fallback',
+      hostId: 'host-1',
+      op: {
+        kind: 'push-file',
+        localPath: '/tmp/empty-saved.log',
+        filename: 'empty-saved.log',
+        name: 'empty-saved.log',
+      },
+    })
+
+    await expect
+      .poll(() => transferEventsFor(harness, 'ul-renamed').some((item) => item.state === 'done'), {
+        timeout: 5_000,
+      })
+      .toBe(true)
+    await expect
+      .poll(() => transferEventsFor(harness, 'ul-fallback').some((item) => item.state === 'done'), {
+        timeout: 5_000,
+      })
+      .toBe(true)
+
+    const renamedEvents = transferEventsFor(harness, 'ul-renamed')
+    expect(renamedEvents[renamedEvents.length - 1]).toMatchObject({
+      state: 'done',
+      name: 'report (1).log',
+      savedPath: '/remote/inbox/report (1).log',
+    })
+    const fallbackEvents = transferEventsFor(harness, 'ul-fallback')
+    expect(fallbackEvents[fallbackEvents.length - 1]).toMatchObject({
+      state: 'done',
+      name: 'empty-saved.log',
+    })
+  })
+
+  it('preserves op.name and emits an error if file-transfer-start arrives before init', async () => {
+    const { harness } = await createHarness({ deferInit: true })
+
+    harness.send({
+      type: 'remote-host:file-transfer-start',
+      transferId: 'dl-before-init',
+      hostId: 'host-1',
+      op: {
+        kind: 'pull-file',
+        path: '/remote/report.log',
+        destPath: '/tmp/downloads/report-backup.log',
+        name: 'report-backup.log',
+      },
+    })
+
+    const events = transferEventsFor(harness, 'dl-before-init')
+    expect(events.map((e) => e.state)).toEqual(['running', 'error'])
+    expect(events[1]).toMatchObject({
+      state: 'error',
+      name: 'report-backup.log',
+      error: 'Remote host is not running',
+    })
   })
 })

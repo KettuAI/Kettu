@@ -18,6 +18,7 @@ import {
   type PlanLimitReadWay,
   type RequestedPlanLimitReads,
 } from '@shared/plan-accounts'
+import { isResourcePackLimit } from '@shared/plan-limits'
 import {
   analyzeQuotaWindow,
   groupQuotaWindows,
@@ -65,12 +66,23 @@ import {
 const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
 const EMPTY_READS: Partial<Record<string, LimitRead>> = {}
 
+function cardUsesResourcePackCoverage(card: UsageCard): boolean {
+  return card.rings.some(
+    (ring) =>
+      isResourcePackLimit(ring.limit) &&
+      !ring.reached &&
+      ring.percent < 100 &&
+      ring.limit.state !== 'reached',
+  )
+}
+
 function cardUsesCreditsCoverage(card: UsageCard): boolean {
   if (card.harnessId === 'codex') return true
   return (card.balances ?? []).some((b) => b.currency === 'credits' && b.amount > 0)
 }
 
 function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
+  const coveredByResourcePack = cardUsesResourcePackCoverage(card)
   const coveredByCredits = cardUsesCreditsCoverage(card)
   const windows: QuotaWindowItem[] = card.rings.map((ring) => ({
     ring,
@@ -81,6 +93,7 @@ function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
         level: ring.level,
         reached: ring.reached,
         coveredByCredits,
+        coveredByResourcePack,
       },
       now,
     ),

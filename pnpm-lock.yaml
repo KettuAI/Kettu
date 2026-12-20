@@ -39,7 +39,7 @@ importers:
     dependencies:
       '@electron-toolkit/utils':
         specifier: ^4.0.0
-        version: 4.0.0(electron@45.8.2)
+        version: 4.0.0(electron@44.9.2)
       agent-device:
         specifier: 0.22.7
         version: 0.22.7(patch_hash=015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c)
@@ -258,8 +258,8 @@ importers:
         specifier: 0.4.1
         version: 0.4.1
       electron:
-        specifier: ^45.8.2
-        version: 45.8.2
+        specifier: 44.9.2
+        version: 44.9.2
       electron-builder:
         specifier: ^26.18.0
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)
@@ -3585,8 +3585,8 @@ packages:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
     engines: {node: '>=8.0.0'}
 
-  electron@45.8.2:
-    resolution: {integrity: sha512-m8Nk0X0bvjDBzMiFaOAW55ZuL/Bd8E76RpWfKCLDnQSNck+pVjAVybLfSAd5ju6boPpZsetOKpTs/7/RND9mTQ==}
+  electron@44.9.2:
+    resolution: {integrity: sha512-mZ79mSsjLlgU91Uck3UhDcI0AU/draTkS+qsSnasZstNYitsdHr5XeIK3b6I6RkLqVe07QHeYVRZnQVTHL/9Lg==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -7326,9 +7326,9 @@ snapshots:
 
   '@electron-internal/extract-zip@1.0.5': {}
 
-  '@electron-toolkit/utils@4.0.0(electron@45.8.2)':
+  '@electron-toolkit/utils@4.0.0(electron@44.9.2)':
     dependencies:
-      electron: 45.8.2
+      electron: 44.9.2
 
   '@electron/asar@3.4.1':
     dependencies:
@@ -10490,7 +10490,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  electron@45.8.2:
+  electron@44.9.2:
     dependencies:
       '@electron-internal/extract-zip': 1.0.5
       '@electron/get': 5.1.0

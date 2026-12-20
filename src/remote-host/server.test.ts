@@ -4,6 +4,7 @@
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
+import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostMethod } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
@@ -346,6 +347,7 @@ describe('a paired device', () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'session-authorized-root',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -602,6 +604,7 @@ describe("a device's notifications", () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'session-authorized-root',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -647,6 +650,7 @@ describe("a device's notifications", () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'session-authorized-root',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -669,6 +673,7 @@ describe("a device's notifications", () => {
         'archived-sessions-lazy',
         'device-list-watch',
         'session-scope',
+        'session-authorized-root',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -2416,6 +2421,8 @@ describe('control lane file.read and file.archive', () => {
         'host-fs',
         'archived-sessions-lazy',
         'device-list-watch',
+        'session-scope',
+        'session-authorized-root',
       ]),
     )
 
@@ -2574,6 +2581,108 @@ describe('control lane file.read and file.archive', () => {
     expect(afterRes.entryCount).toBe(2)
     const afterZip = Buffer.from(await device.download(afterRes.bytes.$stream))
     expect(afterZip.includes(Buffer.from('hidden\n'))).toBe(true)
+  })
+
+  it('preserves cross-directory duplicate filenames and fails cleanly past depth 64 in file.archive (#7223, #7225)', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+
+    const req = device.port.request.bind(device.port) as (m: string, p: unknown) => Promise<unknown>
+    const projectDir = await tempFolder('kettu-file-archive-integrity-')
+
+    // 1. Multi-selecting A/note.txt and B/note.txt archives both entries with distinct paths.
+    await mkdir(path.join(projectDir, 'A'), { recursive: true })
+    await mkdir(path.join(projectDir, 'B'), { recursive: true })
+    await writeFile(path.join(projectDir, 'A', 'note.txt'), 'AAA', 'utf8')
+    await writeFile(path.join(projectDir, 'B', 'note.txt'), 'BBB', 'utf8')
+    await writeFile(path.join(projectDir, 'A', 'x.txt'), 'XXX', 'utf8')
+    await writeFile(path.join(projectDir, 'A', 'y.txt'), 'YYY', 'utf8')
+
+    const crossRes = (await req('file.archive', {
+      projectPath: projectDir,
+      paths: ['A/note.txt', 'B/note.txt'],
+    })) as {
+      kind: 'granted'
+      archiveName: string
+      entryCount: number
+      bytes: { $stream: number }
+    }
+    expect(crossRes.kind).toBe('granted')
+    expect(crossRes.entryCount).toBe(2)
+    const crossZip = await JSZip.loadAsync(
+      Buffer.from(await device.download(crossRes.bytes.$stream)),
+    )
+    expect(Object.keys(crossZip.files).sort()).toEqual(['A/note.txt', 'B/note.txt'])
+    expect(await crossZip.file('A/note.txt')?.async('string')).toBe('AAA')
+    expect(await crossZip.file('B/note.txt')?.async('string')).toBe('BBB')
+
+    // Same-folder multi-select keeps clean basenames.
+    const sameRes = (await req('file.archive', {
+      projectPath: projectDir,
+      paths: ['A/x.txt', 'A/y.txt'],
+    })) as {
+      kind: 'granted'
+      entryCount: number
+      bytes: { $stream: number }
+    }
+    expect(sameRes.kind).toBe('granted')
+    expect(sameRes.entryCount).toBe(2)
+    const sameZip = await JSZip.loadAsync(Buffer.from(await device.download(sameRes.bytes.$stream)))
+    expect(Object.keys(sameZip.files).sort()).toEqual(['x.txt', 'y.txt'])
+    expect(await sameZip.file('x.txt')?.async('string')).toBe('XXX')
+    expect(await sameZip.file('y.txt')?.async('string')).toBe('YYY')
+
+    // 2. Depth 64 succeeds; depth 65 rejects explicitly and releases fileReads slot.
+    const deep = path.join(projectDir, 'deep')
+    await mkdir(deep)
+    await writeFile(path.join(deep, 'top.txt'), 'top', 'utf8')
+    let cur = deep
+    let d63 = deep
+    for (let level = 1; level <= 64; level++) {
+      cur = path.join(cur, 'd')
+      await mkdir(cur)
+      if (level === 63) d63 = cur
+    }
+    const d64 = cur
+    await writeFile(path.join(d63, 'ok.txt'), 'ok', 'utf8')
+
+    const okDepthRes = (await req('file.archive', {
+      projectPath: projectDir,
+      paths: ['deep'],
+    })) as {
+      kind: 'granted'
+      entryCount: number
+      bytes: { $stream: number }
+    }
+    expect(okDepthRes.kind).toBe('granted')
+    expect(okDepthRes.entryCount).toBe(3)
+    await device.download(okDepthRes.bytes.$stream)
+
+    await writeFile(path.join(d64, 'lost.txt'), 'lost', 'utf8')
+    await expect(
+      req('file.archive', { projectPath: projectDir, paths: ['deep'] }),
+    ).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringMatching(/depth.*64/i),
+      data: {
+        archivePath: `deep/${'d/'.repeat(64)}lost.txt`,
+        errno: 'DEPTH_LIMIT',
+      },
+    })
+
+    // Subsequent archive calls still succeed (fileReads slot was released on error).
+    const afterRes = (await req('file.archive', {
+      projectPath: projectDir,
+      paths: ['A/note.txt'],
+    })) as {
+      kind: 'granted'
+      entryCount: number
+      bytes: { $stream: number }
+    }
+    expect(afterRes.kind).toBe('granted')
+    expect(afterRes.entryCount).toBe(1)
+    await device.download(afterRes.bytes.$stream)
   })
 })
 

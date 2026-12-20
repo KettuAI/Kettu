@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react'
 import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
 import { FileDiff, WorkerPoolContext } from '@pierre/diffs/react'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
-import { getDiffsPool } from '@renderer/features/session/markdown/diff-pool'
+import { useDiffsPool } from '@renderer/features/session/markdown/diff-pool'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useDiffStyle } from '@renderer/stores/diff-style'
 import { hunkHeader } from './hunk-header'
@@ -59,7 +59,7 @@ function FilesDiffImpl({
     }),
     [dark, theme, diffStyle, onSelect],
   )
-  const pool = useMemo(() => getDiffsPool(), [])
+  const { pool, generation } = useDiffsPool()
   const first = fileDiff.hunks[0]
   return (
     <WorkerPoolContext.Provider value={pool}>
@@ -69,6 +69,7 @@ function FilesDiffImpl({
         </div>
       )}
       <FileDiff
+        key={generation}
         fileDiff={fileDiff}
         options={options}
         selectedLines={selected}

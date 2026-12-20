@@ -465,6 +465,7 @@ describe('host-admin-remote', () => {
         refresh: (options?: { force?: boolean; rescan?: boolean }) => Promise<unknown>
         hostThemes: () => unknown
       }
+      sharing?: Partial<import('./host-admin').AdminSharing> | null
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -586,7 +587,7 @@ describe('host-admin-remote', () => {
       remoteStatus: () => status,
       info: async () => ({}) as never,
       restart: vi.fn(),
-      sharing: null,
+      sharing: (options.sharing ?? null) as never,
       updates: options.updates ?? null,
       themes: (options.themes ?? {}) as never,
       marketKeys: (options.marketKeys ?? {}) as never,
@@ -1903,6 +1904,36 @@ describe('host-admin-remote', () => {
 
       admin.refreshThemes()
       expect(refresh).toHaveBeenNthCalledWith(3, { rescan: true })
+    })
+
+    it('forwards custom access codes through sharing.publish, sharing.setAccess, and sharing.setCode', async () => {
+      const settings = await SettingsStore.load(dir)
+      const publish = vi.fn(async () => ({ status: {} as never }))
+      const setAccess = vi.fn(async () => ({ status: {} as never }))
+      const setCode = vi.fn(async () => ({ status: {} as never }))
+      const { admin } = createAdmin(settings, {}, { sharing: { publish, setAccess, setCode } })
+
+      await admin.answer(CALLER_ID, 'sharing.publish', {
+        id: 'art_1',
+        version: 2,
+        target: 'kettu',
+        access: 'code',
+        code: 'demo2026',
+      })
+      expect(publish).toHaveBeenCalledWith('art_1', 2, 'kettu', 'code', 'demo2026')
+
+      await admin.answer(CALLER_ID, 'sharing.setAccess', {
+        id: 'art_1',
+        access: 'code',
+        code: 'team42',
+      })
+      expect(setAccess).toHaveBeenCalledWith('art_1', 'code', 'team42')
+
+      await admin.answer(CALLER_ID, 'sharing.setCode', {
+        id: 'art_1',
+        code: 'projectalpha2026',
+      })
+      expect(setCode).toHaveBeenCalledWith('art_1', 'projectalpha2026')
     })
   })
 })

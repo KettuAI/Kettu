@@ -6,9 +6,11 @@ import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityName, type CommunityItem } from '@shared/market-community'
+import { resolveThemeColors } from '@shared/theme-style'
 import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import {
   BUILTIN_THEME_ID,
+  themeFallbacks,
   themeVariant,
   type Theme,
   type ThemeColors,
@@ -17,11 +19,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import {
-  BUILTIN_COLORS,
-  previewColors,
-  themeColors,
-} from '@renderer/features/settings/theme-colors'
+import { BUILTIN_COLORS, themeColors } from '@renderer/features/settings/theme-colors'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -68,18 +66,23 @@ function resolveMiniPalette(
       accent: resolved.send || resolved['control-on'],
     }
   }
-  const preview = previewColors(colors, mode)
+  const resolved = resolveThemeColors(colors, BUILTIN_COLORS[mode])
+  const hasCodeBlock =
+    typeof colors?.['bg-code-block'] === 'string' && colors['bg-code-block'].trim() !== ''
+  const hasSendChain =
+    (typeof colors?.send === 'string' && colors.send.trim() !== '') ||
+    themeFallbacks(colors ?? {}).some(([token]) => token === 'send')
+  const customPrimary =
+    (typeof colors?.['primary-from'] === 'string' && colors['primary-from'].trim()) ||
+    (typeof colors?.['primary-to'] === 'string' && colors['primary-to'].trim()) ||
+    undefined
   return {
-    side: preview['bg-sidebar'],
-    main: preview['bg-app'],
-    ink: colors?.['text-primary'] ?? BUILTIN_COLORS[mode]['text-primary'],
-    bubble: preview['bg-subtle'],
-    code: colors?.['bg-code-block'] ?? preview['bg-selected'] ?? preview['bg-subtle'],
-    accent:
-      colors?.send ??
-      colors?.['control-on'] ??
-      preview['primary-from'] ??
-      BUILTIN_COLORS[mode].send,
+    side: resolved['bg-sidebar'],
+    main: resolved['bg-app'],
+    ink: resolved['text-primary'],
+    bubble: resolved['bg-subtle'],
+    code: hasCodeBlock ? resolved['bg-code-block'] : resolved['bg-selected'],
+    accent: hasSendChain ? resolved.send : (customPrimary ?? resolved.send),
   }
 }
 

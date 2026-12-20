@@ -655,7 +655,14 @@ const FileEntry = memo(function FileEntry({
         </DropdownMenu>
       )}
       {expanded && (
-        <InlineDiff id={panelId} name={name} status={status} file={file} onOpenTab={openDiffTab} />
+        <InlineDiff
+          id={panelId}
+          name={name}
+          status={status}
+          file={file}
+          onOpenTab={openDiffTab}
+          onOpenFile={inProject !== null ? openProjectFile : undefined}
+        />
       )}
     </div>
   )
@@ -703,12 +710,14 @@ function InlineDiff({
   status,
   file,
   onOpenTab,
+  onOpenFile,
 }: {
   id: string
   name: string
   status: GitStatus
   file: ChangedFile
   onOpenTab: () => void
+  onOpenFile?: () => void
 }) {
   const { t } = useTranslation('git')
   const { data, error, retry } = useFileDiff(status.projectPath, file, true)
@@ -742,7 +751,15 @@ function InlineDiff({
       view.kind === 'binary'
         ? t('pane.changes.binary')
         : view.kind === 'too-large'
-          ? t('pane.changes.tooLarge')
+          ? view.reason === 'diff-too-large'
+            ? view.canOpenFullDiff
+              ? t('pane.changes.tooLarge')
+              : t('pane.changes.tooLargeDiff')
+            : view.reason === 'long-lines'
+              ? view.canOpenFullDiff
+                ? t('pane.changes.tooLargeLongLinesInline')
+                : t('pane.changes.tooLargeLongLines')
+              : t('pane.changes.tooLargeFile')
           : view.kind === 'renamed-only'
             ? t('pane.changes.renamedOnly', { oldPath: view.oldPath })
             : view.kind === 'empty-added'
@@ -750,12 +767,21 @@ function InlineDiff({
               : view.kind === 'empty-deleted'
                 ? t('pane.changes.emptyDeleted')
                 : t('pane.changes.same')
+    const showOpenFile = view.kind === 'too-large' && !view.canOpenFullDiff
     body = (
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
         <p className="min-w-0 text-small text-tertiary [overflow-wrap:anywhere]">{message}</p>
-        <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
-          {t('pane.changes.openFullDiff')}
-        </Button>
+        {showOpenFile ? (
+          onOpenFile && (
+            <Button variant="quiet" size="xs" onClick={onOpenFile} className="shrink-0">
+              {t('pane.changes.openInFiles')}
+            </Button>
+          )
+        ) : (
+          <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
+            {t('pane.changes.openFullDiff')}
+          </Button>
+        )}
       </div>
     )
   } else {
@@ -782,25 +808,34 @@ function InlineDiff({
         <div data-inline-diff-scroll="" className="max-h-88 overflow-auto overscroll-contain">
           <Diff
             path={file.path}
+            oldPath={file.oldPath}
             oldText={view.oldText}
             newText={view.newText}
+            patch={view.patch}
             overflow="scroll"
             layout="unified"
             className="git-inline-diff"
           />
         </div>
-        {view.truncated && (
+        {(view.partial || view.truncated) && (
           <div className="flex items-center justify-between gap-2 border-t border-subtle bg-subtle/60 px-3 py-1.5 text-small text-tertiary">
             <span className="min-w-0 truncate">
-              {view.totalLines !== null
-                ? t('pane.changes.truncated', {
-                    shown: view.shownLines,
-                    total: view.totalLines,
-                  })
-                : t('pane.changes.truncatedGeneric')}
+              {view.partial
+                ? view.truncated && view.totalLines !== null
+                  ? t('pane.changes.partialPatchTruncated', {
+                      shown: view.shownLines,
+                      total: view.totalLines,
+                    })
+                  : t('pane.changes.partialPatch')
+                : view.totalLines !== null
+                  ? t('pane.changes.truncated', {
+                      shown: view.shownLines,
+                      total: view.totalLines,
+                    })
+                  : t('pane.changes.truncatedGeneric')}
             </span>
             <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
-              {t('pane.changes.openFullDiff')}
+              {view.partial ? t('pane.changes.openInTab') : t('pane.changes.openFullDiff')}
             </Button>
           </div>
         )}

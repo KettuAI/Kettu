@@ -503,10 +503,11 @@ const api: KettuApi = {
     refresh: () => invoke('sharing:refresh'),
     connect: (token, accountId) => invoke('sharing:connect', token, accountId),
     remove: () => invoke('sharing:remove'),
-    publish: (id, version, target, access) =>
-      invoke('sharing:publish', id, version, target, access),
+    publish: (id, version, target, access, code) =>
+      invoke('sharing:publish', id, version, target, access, code ?? null),
     update: (id, version) => invoke('sharing:update', id, version),
-    setAccess: (id, access) => invoke('sharing:set-access', id, access),
+    setAccess: (id, access, code) => invoke('sharing:set-access', id, access, code ?? null),
+    setCode: (id, code) => invoke('sharing:set-code', id, code),
     newCode: (id) => invoke('sharing:new-code', id),
     openLink: (id) => invoke('sharing:open-link', id),
     visitors: (id) => invoke('sharing:visitors', id),
@@ -714,6 +715,10 @@ const api: KettuApi = {
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),
+    answerDialog: (id, dialogId, accept, promptText = null) =>
+      invoke('browser:answer-dialog', id, dialogId, accept, promptText),
+    acceptCertError: (id, certErrorId) => invoke('browser:accept-cert-error', id, certErrorId),
+    revokeCertException: (id, origin) => invoke('browser:revoke-cert-exception', id, origin),
     allowedSites: () => invoke('browser:allowed-sites'),
     removeAllowedSite: (projectPath, origin) =>
       invoke('browser:remove-allowed-site', projectPath, origin),

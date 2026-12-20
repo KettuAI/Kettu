@@ -26,6 +26,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
+import type { TaskView } from '@shared/workflow'
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
@@ -36,6 +37,7 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
 const botRequestHosts = new Map<string, string>()
@@ -157,6 +159,11 @@ vi.mock('@renderer/lib/host', () => ({
   learnAttachmentHost: (id: string, hostId: string | null) => {
     if (hostId === null) attachmentHosts.delete(id)
     else attachmentHosts.set(id, hostId)
+  },
+  taskHost: (id: string) => taskHosts.get(id) ?? null,
+  learnTaskHost: (id: string, hostId: string | null) => {
+    if (hostId === null) taskHosts.delete(id)
+    else taskHosts.set(id, hostId)
   },
 }))
 
@@ -294,6 +301,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
     botRequestHosts.clear()
@@ -483,6 +491,250 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       expect(await filesMod.autoSaveFile(project, path)).toBe(false)
       expect(hostMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('mixed line endings in CodeMirror editor buffer and save (#7248)', () => {
+    async function createTrackedEditor(raw: string) {
+      const { Text } = await import('@codemirror/state')
+      const { history } = await import('@codemirror/commands')
+      const lineBreaksMod = await import('@renderer/features/files/code-editor-line-breaks')
+      const { splitEditorText } = await import('@renderer/features/files/editor-text')
+      const parsed = splitEditorText(raw)
+      const state = EditorState.create({
+        doc: Text.of(parsed.lines),
+        extensions: [history(), lineBreaksMod.createLineBreaksExtension(parsed)],
+      })
+      return { state, baseDoc: state.doc, baseBreaks: parsed.breaks, lineBreaksMod }
+    }
+
+    it('splits mixed CRLF+LF into 4 physical lines, jumps to line 3, quotes single lines cleanly, and round-trips unmodified bytes', async () => {
+      const raw = 'one\r\ntwo\nthree\r\nfour'
+      const { state, baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+      const { fileQuote, lineRef, linesPassage, selectedPassage } =
+        await import('@renderer/features/files/file-quote')
+
+      expect(state.doc.lines).toBe(4)
+      expect(state.doc.toJSON()).toEqual(['one', 'two', 'three', 'four'])
+
+      // Jumping to search result line 3 lands at the start of "three", not "four".
+      const line3 = state.doc.line(3)
+      expect(line3.text).toBe('three')
+      expect(state.doc.lineAt(line3.from).number).toBe(3)
+
+      // Single-line gutter review references stay strictly on the single physical line.
+      const line2Passage = linesPassage(state.doc, 2, 2)
+      expect(line2Passage).toEqual({ lines: [2, 2], text: 'two' })
+      expect(lineRef('sample.txt', line2Passage!.lines!)).toBe('sample.txt#L2')
+      expect(fileQuote('sample.txt', line2Passage!)).toBe(
+        '`sample.txt#L2`\n```txt startLine=2\ntwo\n```',
+      )
+
+      const line3Passage = linesPassage(state.doc, 3, 3)
+      expect(line3Passage).toEqual({ lines: [3, 3], text: 'three' })
+      expect(selectedPassage(state.doc, line3.from, line3.to)).toEqual({
+        lines: [3, 3],
+        text: 'three',
+      })
+
+      // Unmodified buffer is clean and serializes back to the exact disk bytes.
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+    })
+
+    it('round-trips uniform CRLF, LF, CR and mixed LF+CRLF cleanly with primary endings for new lines', async () => {
+      for (const { raw, expectedNewBreak } of [
+        { raw: 'one\r\ntwo\r\nthree\r\nfour', expectedNewBreak: '\r\n' },
+        { raw: 'one\ntwo\nthree\nfour', expectedNewBreak: '\n' },
+        { raw: 'one\rtwo\rthree', expectedNewBreak: '\r' },
+        { raw: 'one\ntwo\r\nthree\nfour', expectedNewBreak: '\n' },
+      ]) {
+        const { state, baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+        expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+        expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+        expect(state.doc.line(2).text).toBe('two')
+
+        // Pressing Enter at EOF appends the file's primary line ending.
+        const next = state.update({
+          changes: { from: state.doc.length, insert: '\nfive' },
+        }).state
+        expect(lineBreaksMod.isEditorStateDirty(next, baseDoc, baseBreaks)).toBe(true)
+        expect(lineBreaksMod.serializeEditorState(next)).toBe(`${raw}${expectedNewBreak}five`)
+      }
+    })
+
+    it('preserves untouched mixed line endings on edits, Enter+Backspace, and undo/redo', async () => {
+      const { insertNewline, redo, undo } = await import('@codemirror/commands')
+      const raw = 'one\r\ntwo\nthree\r\nfour'
+      const { baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+      let { state } = await createTrackedEditor(raw)
+      const dispatch = (tr: import('@codemirror/state').Transaction) => {
+        state = tr.state
+      }
+      const backspace = () => {
+        const head = state.selection.main.head
+        state = state.update({
+          changes: { from: head - 1, to: head, insert: '' },
+          selection: { anchor: head - 1 },
+          userEvent: 'delete.backward',
+        }).state
+      }
+
+      // Editing inside line 3 preserves every original line break.
+      const line3 = state.doc.line(3)
+      state = state.update({
+        changes: { from: line3.from, to: line3.to, insert: 'THREE' },
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\nTHREE\r\nfour')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Pressing Enter at the end of line 2 ("two\n") keeps line 2's LF intact and gives the new
+      // line the primary CRLF ending; immediately pressing Backspace returns to a clean state.
+      const endOfTwo = state.doc.line(2).to
+      state = state.update({ selection: { anchor: endOfTwo } }).state
+      expect(insertNewline({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\n\r\nthree\r\nfour')
+      backspace()
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Typing on the newly inserted line after "two\n" keeps line 2 untouched.
+      state = state.update({ selection: { anchor: state.doc.line(2).to } }).state
+      expect(insertNewline({ state, dispatch })).toBe(true)
+      state = state.update({
+        changes: { from: state.selection.main.from, insert: 'two-b' },
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\ntwo-b\r\nthree\r\nfour')
+      while (undo({ state, dispatch })) {
+        if (lineBreaksMod.serializeEditorState(state) === raw) break
+      }
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Deleting the LF break between line 2 and line 3, then undoing and redoing restores exact breaks.
+      const break2Pos = state.doc.line(2).to
+      state = state.update({
+        changes: { from: break2Pos, to: break2Pos + 1, insert: '' },
+        userEvent: 'delete.backward',
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwothree\r\nfour')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+      expect(redo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwothree\r\nfour')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+
+      // Deleting the entire document and undoing restores every mixed break.
+      state = state.update({
+        changes: { from: 0, to: state.doc.length, insert: '' },
+        userEvent: 'delete.selection',
+      }).state
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('')
+      expect(undo({ state, dispatch })).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe(raw)
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(false)
+
+      // Deleting the LF break and manually re-inserting a newline with Enter changes only that
+      // break to the primary CRLF, which stays dirty even though doc lines match baseDoc.
+      const break2 = state.doc.line(2).to
+      state = state.update({
+        changes: { from: break2, to: break2 + 1, insert: '' },
+        selection: { anchor: break2 },
+      }).state
+      expect(insertNewline({ state, dispatch })).toBe(true)
+      expect(state.doc.eq(baseDoc)).toBe(true)
+      expect(lineBreaksMod.serializeEditorState(state)).toBe('one\r\ntwo\r\nthree\r\nfour')
+      expect(lineBreaksMod.isEditorStateDirty(state, baseDoc, baseBreaks)).toBe(true)
+    })
+
+    it('splits pasted CRLF text cleanly inside an LF file and updates breaks on disk reload', async () => {
+      const { state: lfState, lineBreaksMod } = await createTrackedEditor('alpha\nbeta\n')
+      const pasted = lfState.update({
+        changes: { from: lfState.doc.line(1).to, insert: '\r\nmid\r\nnext' },
+      }).state
+      expect(pasted.doc.toJSON()).toEqual(['alpha', 'mid', 'next', 'beta', ''])
+      expect(lineBreaksMod.serializeEditorState(pasted)).toBe('alpha\nmid\nnext\nbeta\n')
+
+      // Disk reload updating only a line ending syncs breaks cleanly without dirtying the buffer.
+      const mixed = await createTrackedEditor('one\r\ntwo\nthree\r\nfour')
+      const reloadSpec = lineBreaksMod.createReloadSpec(
+        mixed.state.doc,
+        'one\r\ntwo\r\nthree\r\nfour',
+      )
+      expect(reloadSpec.changes).toBeUndefined()
+      const reloaded = mixed.state.update({ effects: reloadSpec.effect }).state
+      expect(lineBreaksMod.serializeEditorState(reloaded)).toBe('one\r\ntwo\r\nthree\r\nfour')
+      expect(
+        lineBreaksMod.isEditorStateDirty(
+          reloaded,
+          reloaded.doc,
+          lineBreaksMod.editorLineBreaks(reloaded),
+        ),
+      ).toBe(false)
+    })
+
+    it('saves mixed line endings through files store without rewriting untouched breaks, including concurrent edits', async () => {
+      const filesMod = await import('./files')
+      const raw = 'one\r\ntwo\nthree\r\nfour'
+      const { state, baseDoc, baseBreaks, lineBreaksMod } = await createTrackedEditor(raw)
+
+      const project = '/project'
+      const path = 'sample.txt'
+      const write1 = deferred<{ version: string; size: number }>()
+      const write2 = deferred<{ version: string; size: number }>()
+      const writtenTexts: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { text?: string }) => {
+        if (method === 'files.read') return Promise.resolve(makeTextContent(path, raw, 'v0'))
+        if (method === 'files.write') {
+          writtenTexts.push(params?.text ?? '')
+          return writtenTexts.length === 1 ? write1.promise : write2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      let savedBreaks: readonly import('@renderer/features/files/editor-text').LineBreak[] =
+        baseBreaks
+      const edited1 = state.update({
+        changes: { from: state.doc.line(3).from, to: state.doc.line(3).to, insert: 'THREE' },
+      }).state
+      const buffer: import('./files').Buffer = {
+        path,
+        version: 'v0',
+        base: baseDoc,
+        state: edited1,
+        serialize: (s) => lineBreaksMod.serializeEditorState(s),
+        isDirty: (s, base) => lineBreaksMod.isEditorStateDirty(s, base, savedBreaks),
+        markSaved: (s) => {
+          savedBreaks = lineBreaksMod.editorLineBreaks(s)
+        },
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, path, true)
+
+      const saving = filesMod.saveFile(project, path)
+      // Simulate another edit arriving while the first save is in flight.
+      buffer.state = buffer.state.update({
+        changes: { from: buffer.state.doc.line(3).to, insert: '!' },
+      }).state
+
+      write1.resolve({ version: 'v1', size: 20 })
+      await flushMicrotasks()
+      expect(writtenTexts).toEqual(['one\r\ntwo\nTHREE\r\nfour', 'one\r\ntwo\nTHREE!\r\nfour'])
+
+      write2.resolve({ version: 'v2', size: 21 })
+      expect(await saving).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.dirty).toBe(false)
+      expect(buffer.isDirty?.(buffer.state, buffer.base)).toBe(false)
     })
   })
 
@@ -2254,6 +2506,395 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         { hostId: 'host-a', agentId: 'codex', ended: 'updated' },
       ])
     })
+
+    it('aborts remote update cleanly when stopped while initial sessions.list is pending (#8066)', async () => {
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const updatesMod = await import('./updates')
+      const { fleetHarnessKey } = await import('@shared/fleet-harness-updates')
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+
+      const hostId = '11111111111111111111111111111111'
+      const hostBId = '22222222222222222222222222222222'
+      const cliOffer = { version: '1.1.0', command: 'npm install -g @openai/codex@latest' }
+      const makeRemoteCodex = (hasUpdate: boolean) =>
+        makeAgentStatus('codex', {
+          cli: {
+            command: 'codex',
+            installed: {
+              path: '/usr/bin/codex',
+              version: hasUpdate ? '1.0.0' : '1.1.0',
+              variable: null,
+              problem: null,
+            },
+            method: 'npm',
+            update: hasUpdate ? cliOffer : null,
+            checkable: true,
+            newerVersion: hasUpdate ? '1.1.0' : null,
+          },
+          task: null,
+        })
+      const makeRemoteClaude = () =>
+        makeAgentStatus('claude-code', {
+          package: {
+            name: '@anthropic-ai/claude-agent-sdk',
+            version: '0.1.0',
+            installed: true,
+            isSdk: true,
+          },
+          update: { adapterVersion: '0.2.0', cliVersion: '2.0.0' },
+          task: null,
+        })
+
+      const resetState = () => {
+        harnessMod.stopFleetHarnessBatch()
+        sessionsMod.useSessionsStore.setState({ byId: {} })
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+            hosts: [
+              {
+                id: hostId,
+                name: 'Remote A',
+                platform: 'linux',
+                features: [],
+                connection: { state: 'online', relay: 'self' },
+              },
+              {
+                id: hostBId,
+                name: 'Remote B',
+                platform: 'linux',
+                features: [],
+                connection: { state: 'online', relay: 'self' },
+              },
+            ],
+          } as never,
+        })
+        agentsMod.useAgentsStore.setState({ hostsUpdated: {}, hostsTaskErrors: {} })
+        agentsMod.setHostAgents(hostId, [makeRemoteCodex(true), makeRemoteClaude()])
+        agentsMod.setHostAgents(hostBId, [makeRemoteCodex(true)])
+        updatesMod.useUpdatesStore.setState({
+          fleetHarnessWaiting: [],
+          fleetHarnessQueued: [],
+          fleetHarnessInstalling: [],
+          fleetHarnessBatch: [],
+        })
+      }
+
+      // 1. Stop while remote sessions.list is pending -> zero update requests once list resolves,
+      // and a subsequent fresh update click still dispatches and succeeds normally.
+      resetState()
+      const firstList = deferred<SessionSummary[]>()
+      const secondList = deferred<SessionSummary[]>()
+      let listCalls = 0
+      const dispatchedUpdates: Array<{ hostId: string | null; method: string; agentId: string }> =
+        []
+
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            listCalls += 1
+            return listCalls === 1 ? firstList.promise : secondList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+            if (targetHost === hostId && agentId === 'codex') {
+              agentsMod.hostAgentChanged(hostId, makeRemoteCodex(false))
+            }
+            return Promise.resolve()
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+      expect(dispatchedUpdates).toEqual([])
+
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+      expect(hostAtMock).toHaveBeenCalledWith(hostId, 'agents.cancelTask', { agentId: 'codex' })
+
+      firstList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(dispatchedUpdates).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+      expect(agentsMod.useAgentsStore.getState().hostsTaskErrors[hostId]).toBeUndefined()
+
+      // Fresh update click afterwards works cleanly.
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+      secondList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(dispatchedUpdates).toEqual([{ hostId, method: 'agents.updateCli', agentId: 'codex' }])
+      expect(agentsMod.useAgentsStore.getState().hostsUpdated[hostId]?.codex).toBe(true)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
+        { hostId, agentId: 'codex', ended: 'updated' },
+      ])
+
+      // 2. Stop while sessions.list is pending and list resolves with a running session -> must
+      // NOT transition into waiting or dispatch any update.
+      resetState()
+      dispatchedUpdates.length = 0
+      const runningList = deferred<SessionSummary[]>()
+      let runningListCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            runningListCalls += 1
+            return runningList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(runningListCalls).toBe(1)
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      runningList.resolve([
+        {
+          id: 'remote-running-1',
+          agentId: 'codex',
+          projectPath: onHost(hostId, '/repo'),
+          scratch: false,
+          title: null,
+          status: 'running',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+        } as SessionSummary,
+      ])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toEqual([])
+      expect(dispatchedUpdates).toEqual([])
+
+      // 3. Stop while sessions.list is pending and list rejects -> must NOT record task error.
+      resetState()
+      const failingList = deferred<SessionSummary[]>()
+      let failingListCalls = 0
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.list') {
+          failingListCalls += 1
+          return failingList.promise
+        }
+        return Promise.resolve()
+      })
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(failingListCalls).toBe(1)
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      failingList.reject(new Error('sessions.list timed out'))
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(agentsMod.useAgentsStore.getState().hostsTaskErrors[hostId]).toBeUndefined()
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+
+      // 4. Stop and immediately start a fresh run BEFORE the old sessions.list settles -> old
+      // response must neither dispatch early nor clobber the new run, while the new run succeeds.
+      resetState()
+      dispatchedUpdates.length = 0
+      const staleList = deferred<SessionSummary[]>()
+      const freshList = deferred<SessionSummary[]>()
+      let overlapCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            overlapCalls += 1
+            return overlapCalls === 1 ? staleList.promise : freshList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+            if (targetHost === hostId && agentId === 'codex') {
+              agentsMod.hostAgentChanged(hostId, makeRemoteCodex(false))
+            }
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(overlapCalls).toBe(1)
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(overlapCalls).toBe(2)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+
+      staleList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+
+      freshList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([{ hostId, method: 'agents.updateCli', agentId: 'codex' }])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
+        { hostId, agentId: 'codex', ended: 'updated' },
+      ])
+
+      // 5. stopFleetHarnessBatch(hostId) aborts hostId's in-flight sessions.list and queued
+      // follow-up while leaving another host's parallel update running cleanly.
+      resetState()
+      dispatchedUpdates.length = 0
+      const hostAList = deferred<SessionSummary[]>()
+      const hostBList = deferred<SessionSummary[]>()
+      let hostAListCalls = 0
+      let hostBListCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            hostAListCalls += 1
+            return hostAList.promise
+          }
+          if (targetHost === hostBId && method === 'sessions.list') {
+            hostBListCalls += 1
+            return hostBList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+            if (targetHost === hostBId && agentId === 'codex') {
+              agentsMod.hostAgentChanged(hostBId, makeRemoteCodex(false))
+            }
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([
+        { hostId, agentId: 'codex' },
+        { hostId, agentId: 'claude-code' },
+        { hostId: hostBId, agentId: 'codex' },
+      ])
+      await flushMicrotasks()
+      expect(hostAListCalls).toBe(1)
+      expect(hostBListCalls).toBe(1)
+      harnessMod.stopFleetHarnessBatch(hostId)
+      hostAList.resolve([])
+      hostBList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(dispatchedUpdates).toEqual([
+        { hostId: hostBId, method: 'agents.updateCli', agentId: 'codex' },
+      ])
+
+      // 6. Disconnect + reconnect while sessions.list is pending does not dispatch stale run.
+      resetState()
+      dispatchedUpdates.length = 0
+      const reconnectList = deferred<SessionSummary[]>()
+      let reconnectListCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            reconnectListCalls += 1
+            return reconnectList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(reconnectListCalls).toBe(1)
+      harnessMod.fleetHarnessHostClosed(hostId)
+      reconnectList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([])
+
+      // 7. updateFleetHarnessNow cancelled while sessions.cancel is pending does not start update.
+      resetState()
+      dispatchedUpdates.length = 0
+      const cancelSession = deferred<void>()
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          'remote-running-2': {
+            id: 'remote-running-2',
+            agentId: 'codex',
+            projectPath: onHost(hostId, '/repo'),
+            scratch: false,
+            title: null,
+            status: 'running',
+            attention: 'none',
+            permissionCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+            parentId: null,
+            origin: 'user',
+            routine: null,
+            description: null,
+            missing: false,
+          } as SessionSummary,
+        },
+      })
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.cancel') return cancelSession.promise
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+          }
+          return Promise.resolve()
+        },
+      )
+
+      const nowPromise = harnessMod.updateFleetHarnessNow(hostId, 'codex')
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      cancelSession.resolve()
+      await nowPromise
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+    })
   })
 
   describe('New Session custom-provider effort picks vs native prepared sessions (#6306)', () => {
@@ -2782,6 +3423,298 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(recovered?.missing).toBe(false)
       expect(recovered?.error).toBeNull()
       expect(recovered?.changedOnDisk).toBe(false)
+    })
+  })
+
+  describe('files store binary & too-large conflict resolution (#7247)', () => {
+    it('lets keepEdits + saveFile overwrite a versioned binary disk change and still guards subsequent edits', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'sample.txt'
+      let diskContent: Record<string, unknown> = makeTextContent(path, 'A', 'v-a')
+      let diskVersion = 'v-a'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') return Promise.resolve(diskContent)
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskVersion = `v-saved-${writes.length}`
+            diskContent = makeTextContent(path, params?.text ?? '', diskVersion)
+            return Promise.resolve({ version: diskVersion, size: (params?.text ?? '').length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v-a',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'B' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // External overwrite turns disk into binary with a verifiable version.
+      diskVersion = 'v-bin-1'
+      diskContent = { kind: 'binary', path, size: 4, version: 'v-bin-1' }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe('v-bin-1')
+      expect(state?.diskKind).toBe('binary')
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+
+      // Keep mine stores the binary disk version and allows saveFile to succeed cleanly.
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.kept).toBe('v-bin-1')
+
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(writes).toEqual([{ text: 'B', version: 'v-bin-1' }])
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.dirty).toBe(false)
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.kept).toBeNull()
+      expect(state?.diskKind).toBeNull()
+
+      // A further external modification after clicking Keep mine still triggers conflict.
+      filesMod.putBuffer(project, {
+        path,
+        version: diskVersion,
+        base: EditorState.create({ doc: 'B' }).doc,
+        state: EditorState.create({ doc: 'B2' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      diskVersion = 'v-bin-2'
+      diskContent = { kind: 'binary', path, size: 4, version: 'v-bin-2' }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+
+      diskVersion = 'v-bin-3'
+      diskContent = { kind: 'binary', path, size: 4, version: 'v-bin-3' }
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe('v-bin-3')
+      expect(state?.diskKind).toBe('binary')
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B2')
+    })
+
+    it('lets keepEdits + autoSaveFile overwrite a versioned too-large disk change while blocking newer changes', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'sample.txt'
+      let diskContent: Record<string, unknown> = makeTextContent(path, 'A', 'v-a')
+      let diskVersion = 'v-a'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') return Promise.resolve(diskContent)
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskVersion = `v-saved-${writes.length}`
+            diskContent = makeTextContent(path, params?.text ?? '', diskVersion)
+            return Promise.resolve({ version: diskVersion, size: (params?.text ?? '').length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v-a',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'B' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      diskVersion = 'stat:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      diskContent = {
+        kind: 'too-large',
+        path,
+        size: 1_048_577,
+        limit: 1_048_576,
+        version: diskVersion,
+      }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe(diskVersion)
+      expect(state?.diskKind).toBe('too-large')
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      // Re-reading the same oversize version keeps changedOnDisk cleared.
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.changedOnDisk).toBe(false)
+
+      expect(await filesMod.autoSaveFile(project, path)).toBe(true)
+      expect(writes).toEqual([
+        {
+          text: 'B',
+          version: 'stat:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+      ])
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.dirty).toBe(false)
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.diskKind).toBeNull()
+    })
+
+    it('avoids silent conflict loop on legacy hosts without binary/too-large version and lets users save a copy', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'sample.txt'
+      let diskContent: FileContent = makeTextContent(path, 'A', 'v-a')
+      const createdPaths: string[] = []
+      const writes: Array<{ path?: string; text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { path?: string; text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            if (params?.path === path) return Promise.resolve(diskContent)
+            return Promise.resolve(makeTextContent(params?.path ?? 'copy', 'B', 'v-copy'))
+          }
+          if (method === 'files.create') {
+            if (params?.path === 'sample copy.txt') {
+              return Promise.reject(
+                Object.assign(new Error('already exists'), { code: 'conflict' }),
+              )
+            }
+            if (params?.path) createdPaths.push(params.path)
+            return Promise.resolve(undefined)
+          }
+          if (method === 'files.write') {
+            writes.push({ path: params?.path, text: params?.text, version: params?.version })
+            if (params?.path === path) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            return Promise.resolve({ version: 'v-copy', size: (params?.text ?? '').length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v-a',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'B' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // Legacy host returns binary without a version token.
+      diskContent = { kind: 'binary', path, size: 4 }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.diskKind).toBe('binary')
+
+      // keepEdits refuses to dismiss the conflict and surfaces a clear error instead of looping.
+      expect(filesMod.keepEdits(project, path)).toBe(false)
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.kept).toBeNull()
+      expect(state?.saveError).toBeTruthy()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B')
+
+      // autoSaveFile stays blocked without hitting files.write.
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+
+      // Explicit saveFile against the legacy binary file also reports a non-null saveError.
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.saveError).toBeTruthy()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B')
+
+      // Switching to legacy too-large without version updates diskKind and keeps error coherent.
+      const binaryError = state?.saveError
+      diskContent = { kind: 'too-large', path, size: 1_048_577, limit: 1_048_576 }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.diskKind).toBe('too-large')
+      expect(state?.saveError).toBeTruthy()
+      expect(state?.saveError).not.toBe(binaryError)
+
+      // Saving a copy skips existing "sample copy.txt" and preserves user edits in "sample copy 2.txt".
+      const copyPath = await filesMod.saveEditsAsCopy(project, path)
+      expect(copyPath).toBe('sample copy 2.txt')
+      expect(createdPaths).toEqual(['sample copy 2.txt'])
+      expect(writes.at(-1)).toEqual({
+        path: 'sample copy 2.txt',
+        text: 'B',
+        version: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B')
+
+      // When the disk file recovers back to the baseline text version, conflict and saveError clear.
+      diskContent = makeTextContent(path, 'A', 'v-a')
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.diskKind).toBeNull()
+      expect(state?.saveError).toBeNull()
     })
   })
 
@@ -4558,6 +5491,729 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('BotRoutinePage draft preservation and save-race coordination (#6909)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      onRender?: () => void
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      inst.onRender?.()
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T, onRender?: () => void) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        onRender,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function installReactHarnessMocks(): void {
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useId: () => {
+            const inst = activeHook
+            if (!inst) return actual.useId()
+            const idx = inst.cursor++
+            return `:r${idx}:`
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+    })
+
+    const makeBot = (overrides: Partial<BotView> = {}): BotView => ({
+      id: 'bot-1',
+      name: 'Release Bot',
+      handle: 'release-bot',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxDaily: null,
+        maxConcurrent: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      mainSessionId: null,
+      chats: [],
+      createdAt: 1,
+      updatedAt: 1,
+      roleMarkdown: '',
+      authorizedHosts: [],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'local',
+      targets: [],
+      scope: { level: 'read', web: false },
+      status: 'idle',
+      unread: false,
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      lastActivityAt: null,
+      ...overrides,
+    })
+
+    const makeRoutine = (overrides: Partial<RoutineView> = {}): RoutineView => ({
+      id: 'r-bot-1',
+      name: 'Daily triage',
+      prompt: 'Check open bugs',
+      agentId: 'codex',
+      projectPath: null,
+      botId: 'bot-1',
+      inheritBotAgent: true,
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      checkedThrough: 1000,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: null,
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 0,
+      sessions: 0,
+      ...overrides,
+    })
+
+    async function setupBotRoutineTest(initial?: Partial<RoutineView>) {
+      installReactHarnessMocks()
+      const routinesMod = await import('./routines')
+      const routineEntriesMod = await import('@renderer/features/bots/routine-entries')
+      const kitMod = await import('@renderer/features/routines/kit')
+      const rowsMod = await import('@renderer/features/settings/rows')
+      const controlsMod = await import('@renderer/features/settings/controls')
+
+      const base = makeRoutine(initial)
+      const bot = makeBot()
+      routinesMod.useRoutinesStore.setState({
+        byId: { [base.id]: base },
+        order: [base.id],
+        runs: {},
+        editingDrafts: {},
+      })
+
+      const updateCalls: Array<{
+        changes: Record<string, unknown>
+        control: Deferred<RoutineView>
+      }> = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'routines.runs') {
+          return Promise.resolve({ runs: [], older: null })
+        }
+        if (method === 'routines.update') {
+          const control = deferred<RoutineView>()
+          updateCalls.push({
+            changes: (params?.changes ?? {}) as Record<string, unknown>,
+            control,
+          })
+          return control.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const mountPage = () => {
+        let body: ReturnType<typeof mountComponent<ReactEl>> | null = null
+        const page = mountComponent(
+          () =>
+            routineEntriesMod.BotRoutinePage({
+              bot,
+              home: null,
+              routineId: base.id,
+              onBack: () => {},
+            }) as ReactEl,
+          () => {
+            if (body && isReactEl(page.current) && typeof page.current.type === 'function') {
+              body.rerender()
+            }
+          },
+        )
+        body = mountComponent(() => {
+          const el = page.current
+          if (!isReactEl(el) || typeof el.type !== 'function') {
+            throw new Error('Expected BotRoutinePage to render BotRoutineBody')
+          }
+          return (el.type as (props: Record<string, unknown>) => ReactEl)(el.props)
+        })
+
+        const getNameInput = (): ReactEl => {
+          const headers = collectElements(body!.current, (el) => el.type === rowsMod.ItemPageHeader)
+          expect(headers).toHaveLength(1)
+          const title = headers[0]!.props.title
+          if (!isReactEl(title)) throw new Error('Expected name input in ItemPageHeader.title')
+          return title
+        }
+
+        const getPromptTextarea = (): ReactEl => {
+          const areas = collectElements(body!.current, (el) => el.type === 'textarea')
+          expect(areas).toHaveLength(1)
+          return areas[0]!
+        }
+
+        const getPromptSaveButtons = (): ReactEl[] =>
+          collectElements(
+            body!.current,
+            (el) =>
+              el.type === controlsMod.SetButton && el.props.children === 'manage.routinePromptSave',
+          )
+
+        const getErrorMessages = (): unknown[] =>
+          collectElements(
+            body!.current,
+            (el) => el.type === kitMod.Notice && el.props.tone === 'red',
+          ).map((el) => el.props.children)
+
+        return {
+          getNameInput,
+          getPromptTextarea,
+          getPromptSaveButtons,
+          getErrorMessages,
+          unmount: () => {
+            body!.unmount()
+            page.unmount()
+          },
+        }
+      }
+
+      return { base, routinesMod, updateCalls, mountPage }
+    }
+
+    it('saveName clears draft on success, preserves draft on failure across remount and allows retry, and cancels cleanly on Escape', async () => {
+      const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
+      const view = mountPage()
+
+      try {
+        // 1. Success clears draft and updates displayed name.
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '  Morning triage  ' },
+        })
+        expect(view.getNameInput().props.value).toBe('  Morning triage  ')
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(1)
+        expect(updateCalls[0]!.changes).toEqual({ name: 'Morning triage' })
+
+        updateCalls[0]!.control.resolve(makeRoutine({ name: 'Morning triage', updatedAt: 2000 }))
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Morning triage')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(view.getErrorMessages()).toEqual([])
+
+        // 2. Failure preserves exact user draft and shows error notice.
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '  Weekly audit  ' },
+        })
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(2)
+        expect(updateCalls[1]!.changes).toEqual({ name: 'Weekly audit' })
+
+        updateCalls[1]!.control.reject(new Error('Remote host offline'))
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('  Weekly audit  ')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          name: '  Weekly audit  ',
+        })
+        expect(view.getErrorMessages()).toEqual(['Remote host offline'])
+      } finally {
+        view.unmount()
+      }
+
+      // 3. Remounting after navigation keeps the failed draft and lets the user retry cleanly.
+      const remounted = mountPage()
+      try {
+        expect(remounted.getNameInput().props.value).toBe('  Weekly audit  ')
+        ;(remounted.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(3)
+        expect(updateCalls[2]!.changes).toEqual({ name: 'Weekly audit' })
+
+        updateCalls[2]!.control.resolve(makeRoutine({ name: 'Weekly audit', updatedAt: 3000 }))
+        await flushMicrotasks()
+
+        expect(remounted.getNameInput().props.value).toBe('Weekly audit')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(remounted.getErrorMessages()).toEqual([])
+
+        // 4. Escape discards a failed name draft without issuing another RPC.
+        ;(remounted.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Bad draft' },
+        })
+        ;(remounted.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(4)
+        updateCalls[3]!.control.reject(new Error('Validation error'))
+        await flushMicrotasks()
+        expect(remounted.getNameInput().props.value).toBe('Bad draft')
+        expect(remounted.getErrorMessages()).toEqual(['Validation error'])
+
+        const preventDefault = vi.fn()
+        const blur = vi.fn(() => {
+          ;(remounted.getNameInput().props.onBlur as () => void)()
+        })
+        ;(
+          remounted.getNameInput().props.onKeyDown as (e: {
+            key: string
+            nativeEvent: { isComposing: boolean }
+            preventDefault: () => void
+            currentTarget: { blur: () => void }
+          }) => void
+        )({
+          key: 'Escape',
+          nativeEvent: { isComposing: false },
+          preventDefault,
+          currentTarget: { blur },
+        })
+        await flushMicrotasks()
+
+        expect(preventDefault).toHaveBeenCalledOnce()
+        expect(blur).toHaveBeenCalledOnce()
+        expect(updateCalls).toHaveLength(4)
+        expect(remounted.getNameInput().props.value).toBe('Weekly audit')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(remounted.getErrorMessages()).toEqual([])
+      } finally {
+        remounted.unmount()
+      }
+    })
+
+    it('savePrompt deduplicates blur + button click, preserves draft and Save button on failure, and clears on retry success', async () => {
+      const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
+      const view = mountPage()
+
+      try {
+        expect(view.getPromptSaveButtons()).toHaveLength(0)
+
+        const draftPrompt = 'Check open PRs\nReport regressions with links'
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: draftPrompt },
+        })
+        expect(view.getPromptTextarea().props.value).toBe(draftPrompt)
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+
+        // Clicking Save blurs the textarea then invokes onClick; only one RPC should be sent.
+        ;(view.getPromptTextarea().props.onBlur as () => void)()
+        ;(view.getPromptSaveButtons()[0]!.props.onClick as () => void)()
+        expect(updateCalls).toHaveLength(1)
+        expect(updateCalls[0]!.changes).toEqual({ prompt: draftPrompt })
+
+        // Save fails: prompt draft stays intact, Save button remains available, error notice appears.
+        updateCalls[0]!.control.reject(new Error('Connection lost'))
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe(draftPrompt)
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          prompt: draftPrompt,
+        })
+        expect(view.getErrorMessages()).toEqual(['Connection lost'])
+
+        // Clicking Save retries and clears the draft and Save button once it succeeds.
+        ;(view.getPromptSaveButtons()[0]!.props.onClick as () => void)()
+        expect(updateCalls).toHaveLength(2)
+        expect(updateCalls[1]!.changes).toEqual({ prompt: draftPrompt })
+
+        updateCalls[1]!.control.resolve(makeRoutine({ prompt: draftPrompt, updatedAt: 2000 }))
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe(draftPrompt)
+        expect(view.getPromptSaveButtons()).toHaveLength(0)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(view.getErrorMessages()).toEqual([])
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it('guards against clearing newer name or prompt edits typed while an earlier save is in flight', async () => {
+      const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest({
+        name: 'Alpha',
+        prompt: 'Prompt A',
+      })
+      const view = mountPage()
+
+      try {
+        // 1. Concurrent name edit while RPC #1 is in flight -> late resolve of Beta must not wipe Gamma.
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Beta' },
+        })
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(1)
+        expect(updateCalls[0]!.changes).toEqual({ name: 'Beta' })
+
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Gamma' },
+        })
+        updateCalls[0]!.control.resolve(
+          makeRoutine({ name: 'Beta', prompt: 'Prompt A', updatedAt: 2000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Gamma')
+        expect(routinesMod.useRoutinesStore.getState().byId[base.id]?.name).toBe('Beta')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          name: 'Gamma',
+        })
+        expect(view.getErrorMessages()).toEqual([])
+
+        // 2. Concurrent name edit while RPC #2 rejects -> late failure must not wipe Delta or show stale error.
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(2)
+        expect(updateCalls[1]!.changes).toEqual({ name: 'Gamma' })
+
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Delta' },
+        })
+        updateCalls[1]!.control.reject(new Error('Stale name failure'))
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Delta')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          name: 'Delta',
+        })
+        expect(view.getErrorMessages()).toEqual([])
+
+        // Committing Delta persists and clears name draft.
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(3)
+        expect(updateCalls[2]!.changes).toEqual({ name: 'Delta' })
+        updateCalls[2]!.control.resolve(
+          makeRoutine({ name: 'Delta', prompt: 'Prompt A', updatedAt: 3000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Delta')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+
+        // 3. Concurrent prompt edit while RPC #4 resolves and RPC #5 rejects -> newer prompt stays intact.
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Prompt B' },
+        })
+        ;(view.getPromptTextarea().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(4)
+        expect(updateCalls[3]!.changes).toEqual({ prompt: 'Prompt B' })
+
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Prompt C' },
+        })
+        updateCalls[3]!.control.resolve(
+          makeRoutine({ name: 'Delta', prompt: 'Prompt B', updatedAt: 4000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe('Prompt C')
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          prompt: 'Prompt C',
+        })
+
+        ;(view.getPromptTextarea().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(5)
+        expect(updateCalls[4]!.changes).toEqual({ prompt: 'Prompt C' })
+
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Prompt D' },
+        })
+        updateCalls[4]!.control.reject(new Error('Stale prompt failure'))
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe('Prompt D')
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+        expect(view.getErrorMessages()).toEqual([])
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          prompt: 'Prompt D',
+        })
+
+        ;(view.getPromptSaveButtons()[0]!.props.onClick as () => void)()
+        expect(updateCalls).toHaveLength(6)
+        expect(updateCalls[5]!.changes).toEqual({ prompt: 'Prompt D' })
+        updateCalls[5]!.control.resolve(
+          makeRoutine({ name: 'Delta', prompt: 'Prompt D', updatedAt: 5000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe('Prompt D')
+        expect(view.getPromptSaveButtons()).toHaveLength(0)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(view.getErrorMessages()).toEqual([])
+      } finally {
+        view.unmount()
+      }
+    })
+  })
+
   describe('remote reply file links and file index recovery (#5602)', () => {
     const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
 
@@ -5127,6 +6783,209 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         to: 'dest/z',
       })
       expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+    })
+
+    it('uses the target host platform for legacy batch move case-collision checks (#8122)', async () => {
+      const filesMod = await import('./files')
+      const hostsMod = await import('./hosts')
+      const webHostMod = await import('./web-host')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const MAC_HOST = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      const WIN_HOST = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+      const LINUX_HOST = 'cccccccccccccccccccccccccccccccc'
+      const UNKNOWN_WIN_HOST = 'dddddddddddddddddddddddddddddddd'
+      const WEB_HOST = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+
+      const prevHosts = hostsMod.useHostsStore.getState()
+      const prevWebHost = webHostMod.useWebHostStore.getState()
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "files.move"'), { code: 'unknown_method' }),
+          )
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const makeRemoteHost = (
+        id: string,
+        name: string,
+        platform: 'darwin' | 'win32' | 'linux',
+      ) => ({
+        id,
+        publicKey: `pk-${id}`,
+        name,
+        platform,
+        version: '0.1.70',
+        addresses: [],
+        deviceName: 'Local',
+        addedAt: 1,
+        lastOnlineAt: 1,
+        removed: false,
+        connection: { state: 'online' as const, peer: true as const, terminal: true as const },
+      })
+
+      try {
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              name: 'Local',
+              systemName: 'Local',
+              platform: 'darwin',
+              version: '0.1.87',
+              model: 'Mac',
+            },
+            hosts: [
+              makeRemoteHost(MAC_HOST, 'MacRemote', 'darwin'),
+              makeRemoteHost(WIN_HOST, 'WinRemote', 'win32'),
+              makeRemoteHost(LINUX_HOST, 'LinuxRemote', 'linux'),
+            ],
+            plainTextKey: false,
+            keyFailed: false,
+          },
+          kept: [],
+        })
+        filesMod.useFilesStore.setState({ clipboard: null })
+
+        // 1. Legacy macOS paired host blocks case-colliding names before any files.rename and keeps cut clipboard.
+        const macProject = `kettu-host:${MAC_HOST}:/Users/dev/proj`
+        hostMock.mockClear()
+        toastMock.mockClear()
+        opsMod.putOnClipboard(macProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(macProject, 'dest')).toEqual([])
+        expect(hostMock).toHaveBeenCalledWith('files.move', {
+          projectPath: macProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          folder: 'dest',
+        })
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: macProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+
+        // Direct drag-and-drop moveEntries also blocks case-colliding names on legacy macOS host.
+        hostMock.mockClear()
+        expect(
+          await opsMod.moveEntries(macProject, ['a/readme.txt', 'b/README.TXT'], 'dest'),
+        ).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+
+        // 2. Legacy Windows paired host blocks case-colliding names and restores cut clipboard.
+        const winProject = `kettu-host:${WIN_HOST}:C:\\Users\\dev\\proj`
+        hostMock.mockClear()
+        toastMock.mockClear()
+        opsMod.putOnClipboard(winProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(winProject, 'dest')).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: winProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+
+        // 3. Unknown paired Windows host still infers win32 from its Windows drive path.
+        const unknownWinProject = `kettu-host:${UNKNOWN_WIN_HOST}:C:\\Users\\dev\\proj`
+        hostMock.mockClear()
+        opsMod.putOnClipboard(unknownWinProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(unknownWinProject, 'dest')).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: unknownWinProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+
+        // 4. Legacy Linux paired host allows distinct-cased names even when the local desktop is darwin.
+        const linuxProject = `kettu-host:${LINUX_HOST}:/home/dev/proj`
+        hostMock.mockClear()
+        opsMod.putOnClipboard(linuxProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(linuxProject, 'dest')).toEqual([
+          'dest/readme.txt',
+          'dest/README.TXT',
+        ])
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: linuxProject,
+          from: 'a/readme.txt',
+          to: 'dest/readme.txt',
+        })
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: linuxProject,
+          from: 'b/README.TXT',
+          to: 'dest/README.TXT',
+        })
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        // 5. Explicit web host id resolves platform from useWebHostStore for both pasteInto and moveEntries.
+        const webProject = '/proj-web'
+        webHostMod.useWebHostStore.setState({
+          host: {
+            id: WEB_HOST,
+            name: 'WebWin',
+            platform: 'win32',
+            version: '0.1.70',
+            address: null,
+            connection: { state: 'online', relay: 'https://relay.example' },
+            lastOnlineAt: 1,
+            device: { id: 'dev-1', name: 'Browser' },
+          },
+        })
+        hostMock.mockClear()
+        opsMod.putOnClipboard(webProject, ['a/readme.txt', 'b/README.TXT'], true, WEB_HOST)
+        expect(await opsMod.pasteInto(webProject, 'dest', WEB_HOST)).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: webProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+        expect(
+          await opsMod.moveEntries(webProject, ['a/readme.txt', 'b/README.TXT'], 'dest', WEB_HOST),
+        ).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+
+        webHostMod.useWebHostStore.setState({
+          host: {
+            id: WEB_HOST,
+            name: 'WebLinux',
+            platform: 'linux',
+            version: '0.1.70',
+            address: null,
+            connection: { state: 'online', relay: 'https://relay.example' },
+            lastOnlineAt: 1,
+            device: { id: 'dev-1', name: 'Browser' },
+          },
+        })
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(webProject, 'dest', WEB_HOST)).toEqual([
+          'dest/readme.txt',
+          'dest/README.TXT',
+        ])
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: webProject,
+          from: 'a/readme.txt',
+          to: 'dest/readme.txt',
+        })
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: webProject,
+          from: 'b/README.TXT',
+          to: 'dest/README.TXT',
+        })
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+      } finally {
+        filesMod.useFilesStore.setState({ clipboard: null })
+        hostsMod.useHostsStore.setState({ status: prevHosts.status, kept: prevHosts.kept })
+        webHostMod.useWebHostStore.setState({ host: prevWebHost.host })
+      }
     })
   })
 
@@ -10148,6 +12007,132 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       expect(botsMod.useBotsStore.getState().chatShown[botId]).toBe('main')
     })
+
+    it('keeps BotChatRenameDialog open with edited draft on handled bots.renameChat failure across workbench and sidebar callers (#8096)', async () => {
+      const botsMod = await import('./bots')
+      const { toast } = await import('@renderer/components/ui/toast')
+      const { errorMessage } = await import('@renderer/lib/host')
+      const {
+        INITIAL_BOT_CHAT_RENAME_STATE,
+        saveBotChatRename,
+        submitBotChatRenameDialog,
+        syncBotChatRenameTarget,
+      } = await import('@shared/bot-chat-rename')
+
+      const store = botsMod.useBotsStore.getState()
+      const botId = 'bot-rename-dialog-regression'
+      const initialChat = {
+        id: 'chat-2',
+        kind: 'user' as const,
+        sessionId: 'sess-2',
+        title: 'Old Title',
+        archived: false,
+        createdAt: 3,
+        updatedAt: 4,
+      }
+      const makeBotWithChatTitle = (title: string) =>
+        makeBot({
+          id: botId,
+          mainSessionId: 'sess-main',
+          defaultChatId: 'main',
+          chats: [
+            {
+              id: 'main',
+              kind: 'main',
+              sessionId: 'sess-main',
+              title: 'Main',
+              archived: false,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            { ...initialChat, title, updatedAt: 5 },
+          ],
+        })
+
+      for (const caller of ['workbench', 'sidebar'] as const) {
+        toastMock.mockClear()
+        hostAtMock.mockReset()
+        store.receiveBot(makeBotWithChatTitle('Old Title'), null)
+
+        // Mirrors both ChatStripRow (workbench) and BotSubChatDialogs (sidebar) callers.
+        const onSave = (target: typeof initialChat, nextTitle: string) =>
+          saveBotChatRename({
+            botId,
+            chatId: target.id,
+            nextTitle,
+            renameChat: botsMod.useBotsStore.getState().renameChat,
+            onError: (error) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+          })
+
+        let renameTarget: typeof initialChat | null = initialChat
+        let state = syncBotChatRenameTarget(
+          INITIAL_BOT_CHAT_RENAME_STATE,
+          renameTarget,
+          'Old Title',
+        )
+        const onClose = vi.fn(() => {
+          renameTarget = null
+          state = syncBotChatRenameTarget(state, null, '')
+        })
+
+        state = { ...state, draft: `${caller} edited title` }
+
+        // First RPC attempt fails: caller catches and toasts, dialog must stay open with draft.
+        hostAtMock.mockRejectedValueOnce(new Error(`${caller}: state file read-only`))
+        const failedOutcome = await submitBotChatRenameDialog({
+          target: renameTarget,
+          draft: state.draft,
+          saving: state.saving,
+          onSave,
+          onClose,
+          onSavingChange: (saving) => {
+            state = { ...state, saving }
+          },
+        })
+
+        expect(failedOutcome).toBe('failed')
+        expect(onClose).not.toHaveBeenCalled()
+        expect(renameTarget).toBe(initialChat)
+        expect(state.draft).toBe(`${caller} edited title`)
+        expect(state.saving).toBe(false)
+        expect(toastMock).toHaveBeenCalledWith(`${caller}: state file read-only`, undefined, {
+          tone: 'warning',
+        })
+        expect(
+          botsMod.useBotsStore.getState().byId[botId]?.chats?.find((chat) => chat.id === 'chat-2')
+            ?.title,
+        ).toBe('Old Title')
+
+        // Retry after editing or recovering succeeds: updates store and closes dialog.
+        const retriedTitle = `${caller} retried title`
+        state = { ...state, draft: retriedTitle }
+        hostAtMock.mockResolvedValueOnce(makeBotWithChatTitle(retriedTitle))
+        const savedOutcome = await submitBotChatRenameDialog({
+          target: renameTarget,
+          draft: state.draft,
+          saving: state.saving,
+          onSave,
+          onClose,
+          onSavingChange: (saving) => {
+            state = { ...state, saving }
+          },
+        })
+
+        expect(savedOutcome).toBe('saved')
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(renameTarget).toBeNull()
+        expect(state.saving).toBe(false)
+        expect(hostAtMock).toHaveBeenLastCalledWith(null, 'bots.renameChat', {
+          botId,
+          chatId: 'chat-2',
+          title: retriedTitle,
+        })
+        expect(
+          botsMod.useBotsStore.getState().byId[botId]?.chats?.find((chat) => chat.id === 'chat-2')
+            ?.title,
+        ).toBe(retriedTitle)
+      }
+    })
   })
 
   describe('composer restoreAttachments / resetAttachments remote host routing (#7613)', () => {
@@ -13889,6 +15874,2411 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await scopeMod.loadHostThemes('remote-a')
       expect(hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')).toHaveLength(2)
       expect(scopeMod.getInstalledThemesForHost('remote-a')[0]?.theme.name).toBe('Remote 2')
+    })
+  })
+
+  describe('Settings waiting harness update Now confirmation (#8067)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function installReactHarnessMocks(): void {
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+    })
+
+    function makeWaitingCodexStatus(): AgentStatus {
+      return {
+        id: 'codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        name: 'Codex',
+        isDefault: true,
+        registered: true,
+        disabled: false,
+        hidden: false,
+        uninstalled: false,
+        state: 'ready',
+        version: '0.30.0',
+        package: null,
+        release: null,
+        cli: {
+          command: 'codex',
+          installed: {
+            path: '/usr/local/bin/codex',
+            version: '0.30.0',
+            variable: null,
+            problem: null,
+          },
+          method: 'npm',
+          update: { version: '0.31.0', command: 'npm install -g @openai/codex@latest' },
+          checkable: true,
+          newerVersion: '0.31.0',
+        },
+        update: null,
+        updateCheckedAt: 1_700_000_000_000,
+        updateSkipped: false,
+        task: null,
+      } as unknown as AgentStatus
+    }
+
+    function makeRunningSession(
+      id: string,
+      agentId: AgentId,
+      projectPath: string,
+      status: SessionSummary['status'] = 'running',
+    ): SessionSummary {
+      return {
+        id,
+        agentId,
+        projectPath,
+        scratch: false,
+        title: `Session ${id}`,
+        status,
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      }
+    }
+
+    it('opens UpdateNowDialog from Settings › Updates and FleetUpdateCard before cancelling running sessions, keeps waiting on cancel, auto-closes when sessions finish, and cancels only matching sessions on confirm', async () => {
+      installReactHarnessMocks()
+      Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+        updates: {
+          betaStatus: vi.fn(async () => ({ eligible: false, enrolled: false, active: false })),
+          onChanged: vi.fn(() => () => {}),
+        },
+      })
+
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const { fleetHarnessKey } = await import('@shared/fleet-harness-updates')
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const updatesMod = await import('./updates')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+      const updatePartsMod = await import('@renderer/features/updates/update-parts')
+      const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
+      const updatesSectionMod = await import('@renderer/features/settings/updates-section')
+      const fleetCardMod = await import('@renderer/features/updates/fleet-update-card')
+
+      const remoteHostId = 'a'.repeat(32)
+      const remoteHostName = 'Linux A'
+      const localKey = fleetHarnessKey(null, 'codex')
+      const remoteKey = fleetHarnessKey(remoteHostId, 'codex')
+
+      const resetFixtures = (targets: readonly ('local' | 'remote')[]) => {
+        hostMock.mockReset()
+        hostAtMock.mockReset()
+        hostMock.mockResolvedValue(undefined)
+        hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+          if (method === 'sessions.list') return []
+          return undefined
+        })
+
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              id: 'self',
+              deviceId: 'dev-self',
+              name: 'Mac Studio',
+              platform: 'darwin',
+              version: '0.1.86',
+            },
+            hosts: [
+              {
+                id: remoteHostId,
+                name: remoteHostName,
+                platform: 'linux',
+                version: '0.1.86',
+                features: [],
+                connection: { state: 'online', relay: 'self' },
+              },
+            ],
+          } as never,
+        })
+
+        agentsMod.useAgentsStore.getState().setAll([makeWaitingCodexStatus()])
+        agentsMod.setHostAgents(remoteHostId, [makeWaitingCodexStatus()])
+
+        sessionsMod.useSessionsStore.setState({
+          byId: {
+            'local-codex-1': makeRunningSession('local-codex-1', 'codex', '/local-proj'),
+            'local-codex-2': makeRunningSession(
+              'local-codex-2',
+              'codex',
+              '/local-proj',
+              'awaiting_permission',
+            ),
+            'remote-codex-1': makeRunningSession(
+              'remote-codex-1',
+              'codex',
+              onHost(remoteHostId, '/remote-proj'),
+            ),
+            'remote-codex-2': makeRunningSession(
+              'remote-codex-2',
+              'codex',
+              onHost(remoteHostId, '/remote-proj'),
+            ),
+            'remote-claude-1': makeRunningSession(
+              'remote-claude-1',
+              'claude-code',
+              onHost(remoteHostId, '/remote-proj'),
+            ),
+          },
+        })
+
+        updatesMod.useUpdatesStore.setState({
+          fleetHarnessWaiting: [],
+          fleetHarnessQueued: [],
+          fleetHarnessInstalling: [],
+          fleetHarnessBatch: [],
+          harnessWaiting: [],
+          harnessQueued: [],
+          harnessInstalling: null,
+          harnessBatch: [],
+        })
+
+        harnessMod.updateFleetHarnesses(
+          targets.map((kind) => ({
+            hostId: kind === 'local' ? null : remoteHostId,
+            agentId: 'codex' as AgentId,
+          })),
+        )
+      }
+
+      const verifySurface = async (
+        surfaceName: 'UpdatesOverview' | 'FleetUpdateCard',
+        renderSurface: () => unknown,
+        nowButtonText: string,
+        scope: 'local' | 'remote',
+      ) => {
+        resetFixtures(['local', 'remote'])
+        const targetHostId = scope === 'local' ? null : remoteHostId
+        const targetHostName = scope === 'local' ? null : remoteHostName
+        const targetKey = scope === 'local' ? localKey : remoteKey
+
+        expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toContain(targetKey)
+        expect(hostAtMock).not.toHaveBeenCalled()
+
+        const surface = mountComponent(renderSurface)
+        try {
+          const findRowNowButton = () => {
+            const rows = collectElements(surface.current, (el) => el.key === `harness:${targetKey}`)
+            expect(rows, `${surfaceName} missing waiting row for ${scope}`).toHaveLength(1)
+            const buttons = collectElements(
+              rows[0],
+              (el) => el.props.children === nowButtonText && typeof el.props.onClick === 'function',
+            )
+            expect(buttons, `${surfaceName} missing Now button for ${scope}`).toHaveLength(1)
+            return buttons[0]!
+          }
+
+          const findUpdateNowDialogs = () =>
+            collectElements(surface.current, (el) => el.type === updatePartsMod.UpdateNowDialog)
+
+          // Before clicking "Now", no UpdateNowDialog is open and zero cancel RPCs were issued.
+          expect(findUpdateNowDialogs()).toHaveLength(0)
+
+          // 1. Clicking "Now" must open UpdateNowDialog and MUST NOT call sessions.cancel.
+          ;(findRowNowButton().props.onClick as () => void)()
+          expect(hostAtMock).not.toHaveBeenCalled()
+          expect(hostMock).not.toHaveBeenCalled()
+          expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toContain(targetKey)
+
+          const openedDialogs = findUpdateNowDialogs()
+          expect(openedDialogs).toHaveLength(1)
+          const dialogProps = openedDialogs[0]!.props as {
+            agentId: AgentId
+            name: string
+            hostId: string | null
+            hostName: string | null
+            open: boolean
+            onOpenChange: (open: boolean) => void
+          }
+          expect(dialogProps).toMatchObject({
+            agentId: 'codex',
+            name: 'Codex',
+            hostId: targetHostId,
+            hostName: targetHostName,
+            open: true,
+          })
+
+          // Render the real UpdateNowDialog to verify computer/agent/session-count copy and actions.
+          const dialog = mountComponent(() => updatePartsMod.UpdateNowDialog(dialogProps))
+          try {
+            const roots = collectElements(
+              dialog.current,
+              (el) => el.type === alertDialogMod.AlertDialog,
+            )
+            expect(roots).toHaveLength(1)
+            expect(roots[0]!.props.open).toBe(true)
+
+            const titles = collectElements(
+              dialog.current,
+              (el) => el.type === alertDialogMod.AlertDialogTitle,
+            )
+            expect(titles).toHaveLength(1)
+            const descriptions = collectElements(
+              dialog.current,
+              (el) => el.type === alertDialogMod.AlertDialogDescription,
+            )
+            expect(descriptions).toHaveLength(1)
+            if (scope === 'remote') {
+              expect(titles[0]!.props.children).toBe(
+                `harness.nowTitleHost:${JSON.stringify({ name: 'Codex', count: 2, host: remoteHostName })}`,
+              )
+              expect(descriptions[0]!.props.children).toBe(
+                `harness.nowBodyHost:${JSON.stringify({ name: 'Codex', host: remoteHostName })}`,
+              )
+            } else {
+              expect(titles[0]!.props.children).toBe(
+                `harness.nowTitle:${JSON.stringify({ name: 'Codex', count: 2 })}`,
+              )
+              expect(descriptions[0]!.props.children).toBe(
+                `harness.nowBody:${JSON.stringify({ name: 'Codex' })}`,
+              )
+            }
+
+            // 2. Cancelling closes the dialog, sends zero sessions.cancel, and keeps waiting.
+            ;(roots[0]!.props.onOpenChange as (open: boolean) => void)(false)
+            expect(findUpdateNowDialogs()[0]!.props.open).toBe(false)
+            expect(hostAtMock).not.toHaveBeenCalled()
+            expect(hostMock).not.toHaveBeenCalled()
+            expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toContain(targetKey)
+          } finally {
+            dialog.unmount()
+          }
+
+          // 3. Reopening and clicking Confirm cancels ONLY the 2 running Codex sessions on that
+          // host and forces the immediate update.
+          ;(findRowNowButton().props.onClick as () => void)()
+          const reopenedProps = findUpdateNowDialogs()[0]!.props as Parameters<
+            typeof updatePartsMod.UpdateNowDialog
+          >[0]
+          expect(reopenedProps.open).toBe(true)
+
+          const confirmDialog = mountComponent(() => updatePartsMod.UpdateNowDialog(reopenedProps))
+          try {
+            const actions = collectElements(
+              confirmDialog.current,
+              (el) => el.type === alertDialogMod.AlertDialogAction,
+            )
+            expect(actions).toHaveLength(1)
+            ;(actions[0]!.props.onClick as () => void)()
+          } finally {
+            confirmDialog.unmount()
+          }
+
+          expect(findUpdateNowDialogs()[0]!.props.open).toBe(false)
+          await flushMicrotasks()
+          await flushMicrotasks()
+
+          const cancelCalls = hostAtMock.mock.calls.filter((call) => call[1] === 'sessions.cancel')
+          const expectedIds =
+            scope === 'local'
+              ? ['local-codex-1', 'local-codex-2']
+              : ['remote-codex-1', 'remote-codex-2']
+          expect(cancelCalls).toEqual(
+            expectedIds.map((sessionId) => [targetHostId, 'sessions.cancel', { sessionId }]),
+          )
+          if (scope === 'local') {
+            expect(hostMock).toHaveBeenCalledWith('agents.updateCli', { agentId: 'codex' })
+          } else {
+            expect(hostAtMock).toHaveBeenCalledWith(remoteHostId, 'agents.updateCli', {
+              agentId: 'codex',
+            })
+          }
+          expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).not.toContain(targetKey)
+        } finally {
+          surface.unmount()
+        }
+      }
+
+      await verifySurface(
+        'UpdatesOverview',
+        () => updatesSectionMod.UpdatesOverview(),
+        'updates:harness.now',
+        'local',
+      )
+      await verifySurface(
+        'UpdatesOverview',
+        () => updatesSectionMod.UpdatesOverview(),
+        'updates:harness.now',
+        'remote',
+      )
+      await verifySurface(
+        'FleetUpdateCard',
+        () => fleetCardMod.FleetUpdateCard(),
+        'harness.now',
+        'local',
+      )
+      await verifySurface(
+        'FleetUpdateCard',
+        () => fleetCardMod.FleetUpdateCard(),
+        'harness.now',
+        'remote',
+      )
+
+      // 4. Stale open dialog auto-closes cleanly if sessions finish on their own while reading.
+      resetFixtures(['remote'])
+      const overview = mountComponent(() => updatesSectionMod.UpdatesOverview())
+      try {
+        const row = collectElements(overview.current, (el) => el.key === `harness:${remoteKey}`)[0]!
+        const nowBtn = collectElements(
+          row,
+          (el) =>
+            el.props.children === 'updates:harness.now' && typeof el.props.onClick === 'function',
+        )[0]!
+        ;(nowBtn.props.onClick as () => void)()
+        expect(
+          collectElements(overview.current, (el) => el.type === updatePartsMod.UpdateNowDialog)[0]!
+            .props.open,
+        ).toBe(true)
+
+        // One session finishes while open: count updates reactively from 2 -> 1 while staying open.
+        const dialogPropsOpen = collectElements(
+          overview.current,
+          (el) => el.type === updatePartsMod.UpdateNowDialog,
+        )[0]!.props as Parameters<typeof updatePartsMod.UpdateNowDialog>[0]
+        const liveDialog = mountComponent(() => updatePartsMod.UpdateNowDialog(dialogPropsOpen))
+        try {
+          sessionsMod.useSessionsStore.setState((state) => ({
+            byId: {
+              ...state.byId,
+              'remote-codex-1': { ...state.byId['remote-codex-1']!, status: 'ready' },
+            },
+          }))
+          overview.rerender()
+          expect(
+            collectElements(
+              overview.current,
+              (el) => el.type === updatePartsMod.UpdateNowDialog,
+            )[0]!.props.open,
+          ).toBe(true)
+          const updatedTitle = collectElements(
+            liveDialog.current,
+            (el) => el.type === alertDialogMod.AlertDialogTitle,
+          )[0]!
+          expect(updatedTitle.props.children).toBe(
+            `harness.nowTitleHost:${JSON.stringify({ name: 'Codex', count: 1, host: remoteHostName })}`,
+          )
+        } finally {
+          liveDialog.unmount()
+        }
+
+        // Remaining running Codex session on host-a finishes naturally -> item leaves `waiting`.
+        sessionsMod.useSessionsStore.setState((state) => ({
+          byId: {
+            ...state.byId,
+            'remote-codex-2': { ...state.byId['remote-codex-2']!, status: 'ready' },
+          },
+        }))
+        overview.rerender()
+        expect(
+          collectElements(overview.current, (el) => el.type === updatePartsMod.UpdateNowDialog)[0]!
+            .props.open,
+        ).toBe(false)
+        await flushMicrotasks()
+        await flushMicrotasks()
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'sessions.cancel')).toHaveLength(
+          0,
+        )
+      } finally {
+        overview.unmount()
+      }
+    })
+  })
+
+  describe('TaskPage workbench layout and step draft persistence (#7076)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    interface PathStep {
+      type: unknown
+      key: string | null
+      index: number
+      id: unknown
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    /**
+     * Returns the React reconciliation path from root to the first element matching `match`.
+     * If every ancestor keeps identical `(type, key, index)` across renders, React preserves the
+     * mounted fiber and DOM node instead of unmounting and remounting it.
+     */
+    function findElementPath(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      index = 0,
+      prefix: PathStep[] = [],
+    ): { el: ReactEl; path: PathStep[] } | null {
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+          const hit = findElementPath(node[i], match, i, prefix)
+          if (hit) return hit
+        }
+        return null
+      }
+      if (!isReactEl(node)) return null
+      const step: PathStep = {
+        type: node.type,
+        key: node.key ?? null,
+        index,
+        id: node.props.id ?? null,
+      }
+      const nextPrefix = [...prefix, step]
+      if (match(node)) return { el: node, path: nextPrefix }
+      if ('children' in node.props) {
+        return findElementPath(node.props.children, match, 0, nextPrefix)
+      }
+      return null
+    }
+
+    function makeTaskView(
+      taskId: string,
+      overrides?: {
+        step1RunningSessionId?: string | null
+      },
+    ): TaskView {
+      const runningSessionId = overrides?.step1RunningSessionId ?? null
+      return {
+        id: taskId,
+        projectPath: '/project',
+        title: `Task ${taskId}`,
+        workflowId: 'wf-1',
+        workflowName: 'Ship Fix',
+        status: 'running',
+        end: null,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Plan',
+            state: runningSessionId ? 'running' : 'done',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: runningSessionId,
+            startedAt: 110,
+            endedAt: runningSessionId ? null : 150,
+          },
+          {
+            id: 'step-2',
+            name: 'Implement',
+            state: 'done',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: null,
+            startedAt: 170,
+            endedAt: 190,
+          },
+        ],
+        at: 1,
+        needsYou: false,
+        error: false,
+        running: Boolean(runningSessionId),
+        branch: 'feat/task-branch',
+        worktreePath: null,
+        agents: ['claude-code'],
+        pinnedAt: null,
+        archivedAt: null,
+        unread: false,
+        createdAt: 100,
+        updatedAt: 200,
+        text: 'Investigate and fix issue',
+        workflow: {
+          format: 2,
+          name: 'Ship Fix',
+          description: 'Test workflow',
+          locales: {},
+          sendBackLimit: 2,
+          steps: [
+            {
+              id: 'step-1',
+              name: 'Plan',
+              prompt: 'Plan the fix',
+              by: 'agent',
+              handIn: 'note',
+              outcomes: [],
+              youReview: false,
+              hint: null,
+              reviewOf: [],
+              tools: { mcp: [], skills: [] },
+            },
+            {
+              id: 'step-2',
+              name: 'Implement',
+              prompt: 'Implement the fix',
+              by: 'agent',
+              handIn: 'note',
+              outcomes: [],
+              youReview: false,
+              hint: null,
+              reviewOf: [],
+              tools: { mcp: [], skills: [] },
+            },
+          ],
+        },
+        workflowHash: 'hash-1',
+        pins: {},
+        notes: [],
+        rounds: [
+          {
+            id: 'round-1',
+            stepId: 'step-1',
+            n: 1,
+            state: runningSessionId ? 'working' : 'done',
+            by: null,
+            pickedBy: { kind: 'first' },
+            reason: null,
+            sessionId: runningSessionId,
+            branch: null,
+            queuedAt: 100,
+            startedAt: 110,
+            endedAt: runningSessionId ? null : 150,
+            outcome: null,
+            note: null,
+            document: null,
+            sentBack: null,
+            stuck: null,
+            asking: false,
+            merge: null,
+          },
+          {
+            id: 'round-2',
+            stepId: 'step-2',
+            n: 1,
+            state: 'done',
+            by: null,
+            pickedBy: { kind: 'first' },
+            reason: null,
+            sessionId: null,
+            branch: null,
+            queuedAt: 160,
+            startedAt: 170,
+            endedAt: 190,
+            outcome: null,
+            note: null,
+            document: null,
+            sentBack: null,
+            stuck: null,
+            asking: false,
+            merge: null,
+          },
+        ],
+        waiting: [],
+        arrows: [],
+        needs: [],
+        from: null,
+      }
+    }
+
+    function installTaskPageHarnessMocks(getNarrow: () => boolean): {
+      defaultLayoutCalls: Array<{
+        id: string
+        panelIds?: string[]
+        onlySaveAfterUserInteractions?: boolean
+      }>
+      FlowchartStub: (props: Record<string, unknown>) => null
+      TaskInspectorStub: (props: Record<string, unknown>) => null
+      ResizablePanelGroupStub: (props: Record<string, unknown>) => unknown
+      ResizablePanelStub: (props: Record<string, unknown>) => unknown
+      ResizableHandleStub: (props: Record<string, unknown>) => null
+    } {
+      const defaultLayoutCalls: Array<{
+        id: string
+        panelIds?: string[]
+        onlySaveAfterUserInteractions?: boolean
+      }> = []
+      const FlowchartStub = () => null
+      const TaskInspectorStub = () => null
+      const ResizablePanelGroupStub = (props: Record<string, unknown>) => props.children ?? null
+      const ResizablePanelStub = (props: Record<string, unknown>) => props.children ?? null
+      const ResizableHandleStub = () => null
+
+      const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+        const inst = activeHook
+        if (!inst) return
+        const idx = inst.cursor++
+        const prev = inst.effects[idx]
+        if (!prev || depsChanged(prev.deps, deps)) {
+          inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+          inst.pendingEffects.push(idx)
+        }
+      }
+
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: mockEffect,
+          useLayoutEffect: mockEffect,
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+
+      vi.doMock('react-resizable-panels', () => ({
+        useDefaultLayout: (opts: {
+          id: string
+          panelIds?: string[]
+          onlySaveAfterUserInteractions?: boolean
+        }) => {
+          defaultLayoutCalls.push({
+            id: opts.id,
+            panelIds: opts.panelIds,
+            onlySaveAfterUserInteractions: opts.onlySaveAfterUserInteractions,
+          })
+          return {
+            defaultLayout: undefined,
+            onLayoutChanged: vi.fn(),
+          }
+        },
+      }))
+
+      vi.doMock('@renderer/components/ui/resizable', () => ({
+        ResizablePanelGroup: ResizablePanelGroupStub,
+        ResizablePanel: ResizablePanelStub,
+        ResizableHandle: ResizableHandleStub,
+      }))
+
+      vi.doMock('@renderer/features/shell/narrow', () => ({
+        useNarrowWindow: () => getNarrow(),
+      }))
+
+      vi.doMock('@renderer/features/tasks/flowchart', () => ({
+        Flowchart: FlowchartStub,
+      }))
+
+      vi.doMock('@renderer/features/tasks/task-inspector', () => ({
+        TaskInspector: TaskInspectorStub,
+      }))
+
+      vi.doMock('@renderer/features/tasks/timeline', () => ({
+        StartedFrom: () => null,
+        Timeline: () => null,
+      }))
+
+      vi.doMock('@renderer/features/tasks/step-attachments', () => ({
+        ensureStepAttachmentsUploaded: vi.fn(async (drafts: unknown[]) => ({
+          ok: true,
+          attachments: (drafts as Array<{ attachment: unknown }>).map((d) => d.attachment),
+          drafts,
+        })),
+        readStepAttachments: vi.fn(async () => ({ drafts: [], errors: [] })),
+        removeStepAttachment: vi.fn(async () => {}),
+      }))
+
+      return {
+        defaultLayoutCalls,
+        FlowchartStub,
+        TaskInspectorStub,
+        ResizablePanelGroupStub,
+        ResizablePanelStub,
+        ResizableHandleStub,
+      }
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+      vi.doUnmock('react-resizable-panels')
+      vi.doUnmock('@renderer/components/ui/resizable')
+      vi.doUnmock('@renderer/features/shell/narrow')
+      vi.doUnmock('@renderer/features/tasks/flowchart')
+      vi.doUnmock('@renderer/features/tasks/task-inspector')
+      vi.doUnmock('@renderer/features/tasks/timeline')
+      vi.doUnmock('@renderer/features/tasks/step-attachments')
+    })
+
+    it('keeps StepActionComposer mounted in one stable tree slot and preserves unsent drafts across wide/narrow details toggles, step switches, and submit', async () => {
+      vi.resetModules()
+      let narrow = false
+      const stubs = installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      // Start with inspector closed in persisted storage so we test closed -> open -> closed -> open.
+      localStorage.setItem('kettu:task-inspector-open', '0')
+
+      const task1View = makeTaskView('task-1')
+      const task2View = makeTaskView('task-2')
+      tasksStoreMod.useTasksStore.getState().receive(task1View, null)
+      tasksStoreMod.useTasksStore.getState().receive(task2View, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'tasks.get') return Promise.resolve(task1View)
+        if (method === 'tasks.retriggerStep') return Promise.resolve(task1View)
+        return Promise.resolve(undefined)
+      })
+      hostMock.mockImplementation(() => Promise.resolve(undefined))
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+      const isTaskBar = (el: ReactEl) => typeof el.type === 'function' && el.type.name === 'TaskBar'
+
+      const page = mountComponent(() => TaskPage({ taskId: 'task-1', flow: true }))
+      const initialFound = findElementPath(page.current, isStepComposer)
+      expect(initialFound).not.toBeNull()
+      const baselinePath = initialFound!.path
+
+      // Mount the StepActionComposer rendered by TaskPage and assert its tree path never changes.
+      let composerProps = initialFound!.el.props as Record<string, unknown>
+      const ComposerFn = initialFound!.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposerAndAssertStablePath = () => {
+        const hit = findElementPath(page.current, isStepComposer)
+        expect(hit).not.toBeNull()
+        // Same ancestor types, keys, and child indices mean React never unmounts/remounts leftSheet.
+        expect(hit!.path).toEqual(baselinePath)
+        composerProps = hit!.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const typeDraft = (value: string) => {
+        const textarea = readTextarea()
+        ;(textarea.props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        composer.rerender()
+      }
+
+      const toggleInspector = () => {
+        const bar = collectElements(page.current, isTaskBar)[0]!
+        ;(bar.props.onToggleInspector as () => void)()
+        syncComposerAndAssertStablePath()
+      }
+
+      try {
+        // 1. Wide layout: closed -> type draft -> open -> edit -> close -> open.
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(0)
+        typeDraft('wide draft before open')
+        expect(readTextarea().props.value).toBe('wide draft before open')
+
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(
+          collectElements(
+            page.current,
+            (el) => el.type === stubs.ResizablePanelStub && el.props.id === 'task-inspector',
+          ),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft before open')
+
+        typeDraft('wide draft edited while open')
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(0)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // 2. Breakpoint transition wide -> narrow while open, then narrow overlay close -> open -> close.
+        narrow = true
+        page.rerender()
+        syncComposerAndAssertStablePath()
+        expect(
+          collectElements(
+            page.current,
+            (el) => el.type === stubs.ResizablePanelStub && el.props.id === 'task-inspector',
+          ),
+        ).toHaveLength(0)
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // Close narrow overlay via TaskInspector's onClose.
+        const inspectorEl = collectElements(
+          page.current,
+          (el) => el.type === stubs.TaskInspectorStub,
+        )[0]!
+        ;(inspectorEl.props.onClose as () => void)()
+        syncComposerAndAssertStablePath()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(0)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // Re-open narrow overlay, edit, close again, and return to wide layout.
+        toggleInspector()
+        expect(
+          collectElements(page.current, (el) => el.type === stubs.TaskInspectorStub),
+        ).toHaveLength(1)
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        toggleInspector()
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        narrow = false
+        page.rerender()
+        syncComposerAndAssertStablePath()
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // 3. Switching steps isolates drafts per (taskId, stepId) without cross-step bleed.
+        const selectStep = (stepId: string) => {
+          const chart = collectElements(page.current, (el) => el.type === stubs.FlowchartStub)[0]!
+          ;(chart.props.onSelectStep as (id: string) => void)(stepId)
+          syncComposerAndAssertStablePath()
+        }
+
+        // Default step was step-2 (latest done step in defaultStepOf); switch to step-1.
+        selectStep('step-1')
+        expect(readTextarea().props.value).toBe('')
+        typeDraft('draft owned by step-1')
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+
+        // Toggle details closed -> open while on step-1: step-1 draft stays intact.
+        toggleInspector()
+        toggleInspector()
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+
+        // Switch back to step-2: its draft is restored untouched.
+        selectStep('step-2')
+        expect(readTextarea().props.value).toBe('wide draft edited while open')
+
+        // 4. Submitting step-2 via retriggerStep clears ONLY step-2 and keeps step-1 intact.
+        const sendBtn = readSendButton()
+        expect(sendBtn.props.disabled).toBe(false)
+        await (sendBtn.props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(hostAtMock).toHaveBeenCalledWith(null, 'tasks.retriggerStep', {
+          taskId: 'task-1',
+          stepId: 'step-2',
+          text: 'wide draft edited while open',
+        })
+        expect(readTextarea().props.value).toBe('')
+
+        // Step-1 draft was NOT touched by step-2's submit.
+        selectStep('step-1')
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+
+        // 5. Failed submission keeps draft intact and scopes the error to step-1 only.
+        hostAtMock.mockImplementationOnce(() => Promise.reject(new Error('host unavailable')))
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(readTextarea().props.value).toBe('draft owned by step-1')
+        expect(
+          collectElements(composer.current, (el) => el.props.role === 'alert')[0]?.props.children,
+        ).toBe('host unavailable')
+
+        // Switching to step-2 shows no error from step-1.
+        selectStep('step-2')
+        expect(collectElements(composer.current, (el) => el.props.role === 'alert')).toHaveLength(0)
+
+        // 6. Running local step sends via sessions.queue and clears text cleanly.
+        const runningView = makeTaskView('task-1', { step1RunningSessionId: 'sess-live-1' })
+        tasksStoreMod.useTasksStore.getState().receive(runningView, null)
+        selectStep('step-1')
+        await (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(hostMock).toHaveBeenCalledWith('sessions.queue', {
+          sessionId: 'sess-live-1',
+          content: [{ type: 'text', text: 'draft owned by step-1' }],
+          language: 'en',
+        })
+        expect(readTextarea().props.value).toBe('')
+
+        // 7. Removing task-1 prunes its drafts without affecting task-2.
+        tasksStoreMod.useTasksStore.getState().setStepDraftText('task-1', 'step-1', 'stale')
+        tasksStoreMod.useTasksStore.getState().setStepDraftText('task-2', 'step-1', 'keep task-2')
+        tasksStoreMod.useTasksStore.getState().removed('task-1')
+        expect(Object.keys(tasksStoreMod.useTasksStore.getState().stepDrafts)).toEqual([
+          '6:task-2:step-1',
+        ])
+
+        // Verify useDefaultLayout always received panelIds and onlySaveAfterUserInteractions: true.
+        expect(stubs.defaultLayoutCalls.length).toBeGreaterThan(0)
+        expect(
+          stubs.defaultLayoutCalls.every((call) => call.onlySaveAfterUserInteractions === true),
+        ).toBe(true)
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+
+    it('preserves unsent attachments across details toggles and protects concurrent edits during in-flight send', async () => {
+      vi.resetModules()
+      let narrow = false
+      installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      localStorage.setItem('kettu:task-inspector-open', '0')
+      const runningView = makeTaskView('task-att', { step1RunningSessionId: 'sess-att-1' })
+      tasksStoreMod.useTasksStore.getState().receive(runningView, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      const queueReq = deferred<void>()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.queue') return queueReq.promise
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'tasks.get') return Promise.resolve(runningView)
+        return Promise.resolve(undefined)
+      })
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+      const isTaskBar = (el: ReactEl) => typeof el.type === 'function' && el.type.name === 'TaskBar'
+
+      const page = mountComponent(() => TaskPage({ taskId: 'task-att', flow: false }))
+      const hit0 = findElementPath(page.current, isStepComposer)!
+      let composerProps = hit0.el.props as Record<string, unknown>
+      const ComposerFn = hit0.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposer = () => {
+        const hit = findElementPath(page.current, isStepComposer)!
+        expect(hit.path).toEqual(hit0.path)
+        composerProps = hit.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const toggleInspector = () => {
+        const bar = collectElements(page.current, isTaskBar)[0]!
+        ;(bar.props.onToggleInspector as () => void)()
+        syncComposer()
+      }
+
+      try {
+        // Stage text + an attachment draft on the active running step (step-1).
+        tasksStoreMod.useTasksStore.getState().setStepDraftText('task-att', 'step-1', 'first msg')
+        tasksStoreMod.useTasksStore.getState().appendStepDraftAttachments(
+          'task-att',
+          'step-1',
+          [
+            {
+              id: 'draft-att-1',
+              attachment: {
+                kind: 'file',
+                name: 'notes.md',
+                mimeType: 'text/markdown',
+                attachmentId: 'host-att-1',
+              },
+              uploadedHostId: null,
+            },
+          ],
+          5,
+        )
+        composer.rerender()
+
+        // Toggle details on wide and narrow layouts: both text and attachment chip survive.
+        toggleInspector()
+        toggleInspector()
+        narrow = true
+        page.rerender()
+        syncComposer()
+        toggleInspector()
+        toggleInspector()
+
+        expect(readTextarea().props.value).toBe('first msg')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
+        ).toHaveLength(1)
+
+        // Start sending to the running step, then type a follow-up while sessions.queue is in flight.
+        const sendPromise = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value: 'follow-up while sending' },
+        })
+        composer.rerender()
+
+        queueReq.resolve()
+        await sendPromise
+        await flushMicrotasks()
+        composer.rerender()
+
+        // Newer text typed mid-flight and unsubmitted attachments are both preserved.
+        expect(readTextarea().props.value).toBe('follow-up while sending')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
+        ).toHaveLength(1)
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+  })
+
+  describe('multi-root pending file review jump and formatting (#7266)', () => {
+    function makeMultiRootSession(
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: '/project',
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    it('reopens a closed attached-folder file under its originating root at the reviewed line (Windows and POSIX)', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const fileReviewsMod = await import('./file-reviews')
+      const multiRootMod = await import('../features/files/multi-root')
+      const reviewActionsMod = await import('../features/files/file-review-actions')
+
+      const cases = [
+        {
+          label: 'Windows multi-root',
+          mainRoot: 'C:\\workspace\\project-a',
+          attachedRoot: 'C:\\workspace\\folder-b',
+          attachedFolderName: 'folder-b',
+          relPath: 'src/deep/x.ts',
+          panel: 's-win-7266',
+        },
+        {
+          label: 'POSIX multi-root',
+          mainRoot: '/workspace/project-a',
+          attachedRoot: '/workspace/folder-b',
+          attachedFolderName: 'folder-b',
+          relPath: 'src/deep/x.ts',
+          panel: 's-posix-7266',
+        },
+      ]
+
+      for (const tc of cases) {
+        const readRequests: Array<{ projectPath: string; path: string }> = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'files.read') {
+            const req = params as { projectPath: string; path: string }
+            readRequests.push({ projectPath: req.projectPath, path: req.path })
+            if (req.path.includes('\0') || req.projectPath.includes('\0')) {
+              return Promise.reject(
+                Object.assign(new Error('Path contains NUL byte'), { code: 'invalid_params' }),
+              )
+            }
+            return Promise.resolve(
+              makeTextContent(req.path, 'const line1 = 1\nconst line2 = 2\n', 'v1'),
+            )
+          }
+          return Promise.resolve(undefined)
+        })
+
+        sessionsMod.useSessionsStore
+          .getState()
+          .setAll([makeMultiRootSession(tc.panel, { projectPath: tc.mainRoot })])
+        viewMod.openSession(tc.panel, tc.mainRoot)
+        filesMod.notePanel(tc.panel, tc.mainRoot)
+
+        // 1. Open B/src/deep/x.ts from the attached root.
+        filesMod.openFile(tc.mainRoot, tc.relPath, null, {
+          preview: true,
+          fromPanel: true,
+          root: tc.attachedRoot,
+        })
+        await flushMicrotasks()
+
+        const expectedTabId = multiRootMod.rootFileTabId(tc.mainRoot, tc.attachedRoot, tc.relPath)
+        expect(expectedTabId).toBe(`${tc.attachedRoot}\0${tc.relPath}`)
+        expect(readRequests).toEqual([{ projectPath: tc.attachedRoot, path: tc.relPath }])
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toEqual([
+          expect.objectContaining({
+            path: expectedTabId,
+            root: tc.attachedRoot,
+            relativePath: tc.relPath,
+            error: null,
+          }),
+        ])
+
+        // 2. Add an inline review on line 2; verify stored review keeps clean path + root.
+        const review = fileReviewsMod.addFileReview(tc.panel, {
+          projectPath: tc.mainRoot,
+          root: tc.attachedRoot,
+          path: tc.relPath,
+          startLine: 2,
+          endLine: 2,
+          text: 'const line2 = 2',
+          comment: `Review on ${tc.label}`,
+        })
+        expect(review.projectPath).toBe(tc.mainRoot)
+        expect(review.root).toBe(tc.attachedRoot)
+        expect(review.path).toBe(tc.relPath)
+        expect(review.path).not.toContain('\0')
+        expect(fileReviewsMod.fileReviewTabId(review)).toBe(expectedTabId)
+
+        const rowLabels = reviewActionsMod.reviewDockRowLabels(review)
+        expect(rowLabels.label).toBe('x.ts#L2')
+        expect(rowLabels.title).toBe(`${tc.attachedFolderName}/${tc.relPath}#L2`)
+        expect(rowLabels.label).not.toContain('\0')
+        expect(rowLabels.title).not.toContain('\0')
+
+        // 3. Close the file tab (no other panel holds it -> OpenFile state is released).
+        filesMod.closeFileTab(tc.panel, tc.mainRoot, expectedTabId)
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toBeUndefined()
+        expect(viewMod.fileDocsOf(viewMod.useViewStore.getState(), tc.panel)).toEqual([])
+
+        // 4. Click the pending review jump -> must reopen B/src/deep/x.ts under root B at line 2.
+        readRequests.length = 0
+        reviewActionsMod.jumpToFileReview(review)
+        await flushMicrotasks()
+
+        expect(readRequests).toEqual([{ projectPath: tc.attachedRoot, path: tc.relPath }])
+        const reopenedTabs = viewMod.fileDocsOf(viewMod.useViewStore.getState(), tc.panel)
+        expect(reopenedTabs).toEqual([
+          expect.objectContaining({
+            kind: 'file',
+            id: expectedTabId,
+            root: tc.attachedRoot,
+            filePath: tc.relPath,
+          }),
+        ])
+        expect(viewMod.useViewStore.getState().sideFile[tc.panel]).toBe(`file:${expectedTabId}`)
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toEqual([
+          expect.objectContaining({
+            path: expectedTabId,
+            root: tc.attachedRoot,
+            relativePath: tc.relPath,
+            line: 2,
+            error: null,
+            content: expect.objectContaining({
+              kind: 'text',
+              text: 'const line1 = 1\nconst line2 = 2\n',
+            }),
+          }),
+        ])
+
+        // 5. Defense in depth: closing again and calling openFile directly with a NUL-encoded
+        // tab id (without options.root) also decodes and reads under root B at line 2.
+        filesMod.closeFileTab(tc.panel, tc.mainRoot, expectedTabId)
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toBeUndefined()
+
+        readRequests.length = 0
+        filesMod.openFile(tc.mainRoot, expectedTabId, 2)
+        await flushMicrotasks()
+
+        expect(readRequests).toEqual([{ projectPath: tc.attachedRoot, path: tc.relPath }])
+        expect(filesMod.useFilesStore.getState().open[tc.mainRoot]).toEqual([
+          expect.objectContaining({
+            path: expectedTabId,
+            root: tc.attachedRoot,
+            relativePath: tc.relPath,
+            line: 2,
+            error: null,
+          }),
+        ])
+
+        fileReviewsMod.clearFileReviews(tc.panel)
+      }
+    })
+
+    it('isolates same-path files across main and attached roots, keeps drafts separate, and never leaks NUL into prompts or composer drafts', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const fileReviewsMod = await import('./file-reviews')
+      const multiRootMod = await import('../features/files/multi-root')
+      const reviewActionsMod = await import('../features/files/file-review-actions')
+      const fileQuoteMod = await import('../features/files/file-quote')
+      const replyQuoteMod = await import('../features/session/entries/reply-quote')
+      const draftsMod = await import('../features/session/composer/drafts')
+
+      const mainRoot = 'C:\\workspace\\project-a'
+      const attachedRoot = 'C:\\workspace\\folder-b'
+      const panel = 's-multi-both-7266'
+      const readRequests: Array<{ projectPath: string; path: string }> = []
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'files.read') {
+          const req = params as { projectPath: string; path: string }
+          readRequests.push({ projectPath: req.projectPath, path: req.path })
+          if (req.path.includes('\0')) {
+            return Promise.reject(
+              Object.assign(new Error('Path contains NUL byte'), { code: 'invalid_params' }),
+            )
+          }
+          return Promise.resolve(makeTextContent(req.path, 'line1\nline2\n', 'v1'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeMultiRootSession(panel, { projectPath: mainRoot })])
+      viewMod.openSession(panel, mainRoot)
+      filesMod.notePanel(panel, mainRoot)
+
+      const attachedTabId = multiRootMod.rootFileTabId(mainRoot, attachedRoot, 'src/deep/x.ts')
+      const attachedRootLevelTabId = multiRootMod.rootFileTabId(mainRoot, attachedRoot, 'x.ts')
+
+      // Unfinished drafts on the same relative path under main vs attached roots stay isolated.
+      fileReviewsMod.setReviewDraft(panel, 'src/deep/x.ts', 2, 2, 'main draft')
+      fileReviewsMod.setReviewDraft(panel, attachedTabId, 2, 2, 'attached draft')
+
+      // Even if a caller passes a legacy NUL-encoded tab id to addFileReview, it normalizes cleanly
+      // and clears only the attached file's draft without touching main's draft.
+      const attachedReview = fileReviewsMod.addFileReview(panel, {
+        projectPath: mainRoot,
+        path: attachedTabId,
+        startLine: 2,
+        endLine: 2,
+        text: 'const b = 2',
+        comment: 'Fix attached file',
+      })
+      expect(attachedReview.root).toBe(attachedRoot)
+      expect(attachedReview.path).toBe('src/deep/x.ts')
+      expect(fileReviewsMod.getReviewDraft(panel, attachedTabId, 2, 2)).toBe('')
+      expect(fileReviewsMod.getReviewDraft(panel, 'src/deep/x.ts', 2, 2)).toBe('main draft')
+
+      const mainReview = fileReviewsMod.addFileReview(panel, {
+        projectPath: mainRoot,
+        path: 'src/deep/x.ts',
+        startLine: 2,
+        endLine: 2,
+        text: 'const a = 2',
+        comment: 'Fix main file',
+      })
+      expect(mainReview.root).toBeUndefined()
+      expect(mainReview.path).toBe('src/deep/x.ts')
+      expect(fileReviewsMod.getReviewDraft(panel, 'src/deep/x.ts', 2, 2)).toBe('')
+
+      // Root-level file inside a Windows attached folder never leaks drive letter or NUL in labels.
+      const rootLevelReview = fileReviewsMod.addFileReview(panel, {
+        projectPath: mainRoot,
+        path: attachedRootLevelTabId,
+        startLine: 1,
+        endLine: 1,
+        text: 'export const root = true',
+        comment: 'Check root-level file',
+      })
+      const rootLevelLabels = reviewActionsMod.reviewDockRowLabels(rootLevelReview)
+      expect(rootLevelLabels.label).toBe('x.ts#L1')
+      expect(rootLevelLabels.title).toBe('folder-b/x.ts#L1')
+      expect(rootLevelLabels.label).not.toContain('\0')
+      expect(rootLevelLabels.title).not.toContain('\0')
+
+      // Distinct file count distinguishes main/src/deep/x.ts, attached/src/deep/x.ts, attached/x.ts.
+      const uniqueFiles = new Set(
+        fileReviewsMod.reviewsOf(panel).map((item) => fileReviewsMod.fileReviewTabId(item)),
+      )
+      expect(uniqueFiles.size).toBe(3)
+
+      // Jumping to main review reads under mainRoot; jumping to attached review reads under attachedRoot.
+      reviewActionsMod.jumpToFileReview(mainReview)
+      reviewActionsMod.jumpToFileReview(attachedReview)
+      await flushMicrotasks()
+      expect(readRequests).toEqual([
+        { projectPath: mainRoot, path: 'src/deep/x.ts' },
+        { projectPath: attachedRoot, path: 'src/deep/x.ts' },
+      ])
+
+      // Formatted review prompt keeps clean user-visible paths and never emits NUL separators.
+      const prompt = fileQuoteMod.formatFileReviewsPrompt([attachedReview, mainReview])
+      expect(prompt).not.toContain('\0')
+      expect(prompt).toContain('`folder-b/src/deep/x.ts#L2`\n```ts startLine=2')
+      expect(prompt).toContain('`src/deep/x.ts#L2`\n```ts startLine=2')
+
+      // Even legacy NUL-encoded payloads passed directly to formatFileReviewsPrompt stay clean.
+      const legacyPrompt = fileQuoteMod.formatFileReviewsPrompt([
+        {
+          projectPath: mainRoot,
+          path: attachedTabId,
+          startLine: 2,
+          endLine: 2,
+          text: 'const b = 2',
+          comment: 'Legacy payload',
+        },
+      ])
+      expect(legacyPrompt).not.toContain('\0')
+      expect(legacyPrompt).toContain('`folder-b/src/deep/x.ts#L2`\n```ts startLine=2')
+
+      // Moving reviews into the session composer preserves root + clean path across draft storage,
+      // message formatting, and reopening after closing the tab.
+      const draftComment = reviewActionsMod.reviewItemToDraftComment(attachedReview)
+      expect(draftComment.passage).toBe('folder-b/src/deep/x.ts#L2')
+      expect(draftComment.passage).not.toContain('\0')
+      expect(draftComment.file).toEqual({
+        projectPath: mainRoot,
+        root: attachedRoot,
+        path: 'src/deep/x.ts',
+        startLine: 2,
+        endLine: 2,
+        text: 'const b = 2',
+      })
+
+      const parsedDraft = draftsMod.parseDraft(
+        JSON.stringify({ text: '', attachments: [], comments: [draftComment] }),
+      )
+      expect(parsedDraft.comments).toHaveLength(1)
+      expect(parsedDraft.comments[0]!.file).toEqual(draftComment.file)
+
+      const composerText = replyQuoteMod.commentsMessage(parsedDraft.comments, 'Please update')
+      expect(composerText).not.toContain('\0')
+      expect(composerText).toContain('`folder-b/src/deep/x.ts#L2`\n```ts startLine=2')
+
+      // Close the attached tab and reopen via the persisted composer comment's resolved target.
+      filesMod.closeFileTab(panel, mainRoot, attachedTabId)
+      readRequests.length = 0
+      const resolvedFromDraft = fileReviewsMod.resolveFileReviewTarget(
+        parsedDraft.comments[0]!.file!,
+      )
+      filesMod.openFile(
+        resolvedFromDraft.projectPath,
+        resolvedFromDraft.path,
+        parsedDraft.comments[0]!.file!.startLine,
+        resolvedFromDraft.root ? { root: resolvedFromDraft.root } : undefined,
+      )
+      await flushMicrotasks()
+      expect(readRequests).toEqual([{ projectPath: attachedRoot, path: 'src/deep/x.ts' }])
+
+      // Malformed NUL strings are not silently decoded as valid multi-root tab ids.
+      expect(multiRootMod.parseRootFileTabId(mainRoot, '\0src/x.ts')).toEqual({
+        root: mainRoot,
+        path: '\0src/x.ts',
+        isExternal: false,
+      })
+      expect(multiRootMod.parseRootFileTabId(mainRoot, `${attachedRoot}\0`)).toEqual({
+        root: mainRoot,
+        path: `${attachedRoot}\0`,
+        isExternal: false,
+      })
+      expect(multiRootMod.parseRootFileTabId(mainRoot, `${attachedRoot}\0a\0b`)).toEqual({
+        root: mainRoot,
+        path: `${attachedRoot}\0a\0b`,
+        isExternal: false,
+      })
+    })
+  })
+
+  describe('file tree clipboard, review/draft sync, and leading-space rename guards (#7236, #7237, #7238)', () => {
+    it('follows cut clipboard on rename/move and clears cut/copy entries under deleted parent directories (#7236)', async () => {
+      const filesMod = await import('./files')
+      const hostsMod = await import('./hosts')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const projectPath = 'C:\\workspace\\proj-7236'
+      const otherProject = 'C:\\workspace\\proj-other-7236'
+      const LINUX_HOST = '11111111111111111111111111111111'
+      const linuxProject = `kettu-host:${LINUX_HOST}:/home/dev/proj-7236`
+      const prevHosts = hostsMod.useHostsStore.getState()
+
+      // Simulate on-disk file contents so we can assert NEW at the old path is never moved.
+      const disk = new Map<string, string>([['src/note.txt', 'OLD']])
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'files.rename') {
+          const { from, to } = params as { from: string; to: string }
+          for (const [path, content] of [...disk.entries()]) {
+            if (path === from || path.startsWith(`${from}/`)) {
+              disk.delete(path)
+              disk.set(`${to}${path.slice(from.length)}`, content)
+            }
+          }
+          return Promise.resolve(undefined)
+        }
+        if (method === 'files.move') {
+          const { paths, folder } = params as { paths: string[]; folder: string }
+          const arrived: string[] = []
+          for (const from of paths) {
+            const name = from.slice(from.lastIndexOf('/') + 1)
+            const to = folder === '' ? name : `${folder}/${name}`
+            for (const [path, content] of [...disk.entries()]) {
+              if (path === from || path.startsWith(`${from}/`)) {
+                disk.delete(path)
+                disk.set(`${to}${path.slice(from.length)}`, content)
+              }
+            }
+            arrived.push(to)
+          }
+          return Promise.resolve(arrived)
+        }
+        if (method === 'files.delete') {
+          const { paths } = params as { paths: string[] }
+          for (const removed of paths) {
+            for (const path of [...disk.keys()]) {
+              if (path === removed || path.startsWith(`${removed}/`)) disk.delete(path)
+            }
+          }
+          return Promise.resolve(undefined)
+        }
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [...disk.keys()], folders: ['out'], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      try {
+        filesMod.useFilesStore.setState({ clipboard: null })
+
+        // 1. Cut src/note.txt (OLD) -> rename to src/other.txt -> external creation of src/note.txt (NEW)
+        // -> paste into out must move OLD (src/other.txt -> out/other.txt) and never move NEW.
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.renameEntry(projectPath, 'src/note.txt', 'src/other.txt')).toBe(true)
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath,
+          paths: ['src/other.txt'],
+          cut: true,
+        })
+
+        disk.set('src/note.txt', 'NEW')
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(projectPath, 'out')).toEqual(['out/other.txt'])
+        expect(hostMock).toHaveBeenCalledWith('files.move', {
+          projectPath,
+          paths: ['src/other.txt'],
+          folder: 'out',
+        })
+        expect(disk.get('src/note.txt')).toBe('NEW')
+        expect(disk.get('out/other.txt')).toBe('OLD')
+        expect(disk.has('out/note.txt')).toBe(false)
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        // 2. Cut src/note.txt (OLD) -> rename parent folder src -> src2 -> create new src/note.txt (NEW)
+        // -> paste into out moves src2/note.txt (OLD) and leaves NEW untouched.
+        disk.clear()
+        disk.set('src/note.txt', 'OLD')
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.renameEntry(projectPath, 'src', 'src2')).toBe(true)
+        expect(filesMod.useFilesStore.getState().clipboard?.paths).toEqual(['src2/note.txt'])
+
+        disk.set('src/note.txt', 'NEW')
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(projectPath, 'out')).toEqual(['out/note.txt'])
+        expect(hostMock).toHaveBeenCalledWith('files.move', {
+          projectPath,
+          paths: ['src2/note.txt'],
+          folder: 'out',
+        })
+        expect(disk.get('src/note.txt')).toBe('NEW')
+        expect(disk.get('out/note.txt')).toBe('OLD')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        // 3. Cut src/note.txt -> delete parent directory src -> clipboard clears completely;
+        // recreating src/note.txt (NEW) and pasting sends zero RPCs and never moves NEW.
+        disk.clear()
+        disk.set('src/note.txt', 'OLD')
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.deleteEntries(projectPath, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+        expect(opsMod.canPaste(projectPath)).toBe(false)
+
+        disk.set('src/note.txt', 'NEW')
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(projectPath, 'out')).toEqual([])
+        expect(hostMock).not.toHaveBeenCalled()
+        expect(disk.get('src/note.txt')).toBe('NEW')
+
+        // 4. Copy clipboard under deleted parent directory is also cleared; sibling paths survive.
+        opsMod.putOnClipboard(projectPath, ['src/note.txt', 'src2/keep.txt'], false)
+        expect(await opsMod.deleteEntries(projectPath, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath,
+          paths: ['src2/keep.txt'],
+          cut: false,
+        })
+
+        // 5. Cross-project and cross-host isolation: deleting in another project never touches clipboard.
+        opsMod.putOnClipboard(projectPath, ['src/note.txt'], true)
+        expect(await opsMod.deleteEntries(otherProject, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard?.paths).toEqual(['src/note.txt'])
+
+        // 6. Platform case sensitivity: Windows folds case on delete, Linux keeps exact case.
+        opsMod.putOnClipboard(projectPath, ['Src/Note.txt'], true)
+        expect(await opsMod.deleteEntries(projectPath, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              name: 'Local',
+              systemName: 'Local',
+              platform: 'darwin',
+              version: '0.1.87',
+              model: 'Mac',
+            },
+            hosts: [
+              {
+                id: LINUX_HOST,
+                publicKey: 'pk-linux',
+                name: 'Linux',
+                platform: 'linux',
+                version: '0.1.87',
+                addresses: [],
+                deviceName: 'Local',
+                addedAt: 1,
+                lastOnlineAt: 1,
+                removed: false,
+                connection: { state: 'online', peer: true, terminal: true },
+              },
+            ],
+            plainTextKey: false,
+            keyFailed: false,
+          },
+          kept: [],
+        })
+        opsMod.putOnClipboard(linuxProject, ['Src/Note.txt'], true)
+        expect(await opsMod.deleteEntries(linuxProject, ['src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard?.paths).toEqual(['Src/Note.txt'])
+        expect(await opsMod.deleteEntries(linuxProject, ['Src'], false)).toBe('done')
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+      } finally {
+        filesMod.useFilesStore.setState({ clipboard: null })
+        hostsMod.useHostsStore.setState({ status: prevHosts.status, kept: prevHosts.kept })
+      }
+    })
+
+    it('remaps pending file reviews and inline comment drafts on rename/move and prunes them on delete (#7237)', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+      const fileReviewsMod = await import('./file-reviews')
+      const opsMod = await import('@renderer/features/files/operations')
+      const fileQuoteMod = await import('@renderer/features/files/file-quote')
+      const multiRootMod = await import('@renderer/features/files/multi-root')
+      const reviewActionsMod = await import('@renderer/features/files/file-review-actions')
+
+      const mainRoot = '/workspace/proj-7237-a'
+      const attachedRoot = '/workspace/proj-7237-b'
+      const otherRoot = '/workspace/proj-7237-other'
+      const panel = 's-7237-main'
+      const otherPanel = 's-7237-other'
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'files.read') {
+          const { path } = params as { path: string }
+          return Promise.resolve({
+            kind: 'text',
+            path,
+            size: 14,
+            text: 'one\ntwo\nthree\n',
+            version: 'v1',
+            editable: true,
+          })
+        }
+        if (method === 'files.rename' || method === 'files.delete') {
+          return Promise.resolve(undefined)
+        }
+        if (method === 'files.move') {
+          const { paths, folder } = params as { paths: string[]; folder: string }
+          return Promise.resolve(
+            paths.map((p) => {
+              const name = p.slice(p.lastIndexOf('/') + 1)
+              return folder === '' ? name : `${folder}/${name}`
+            }),
+          )
+        }
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const baseSession: Omit<SessionSummary, 'id' | 'projectPath'> = {
+        agentId: 'claude-code',
+        scratch: false,
+        title: 'Review sync',
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user' as const,
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      }
+
+      sessionsMod.useSessionsStore.getState().setAll([
+        { ...baseSession, id: panel, projectPath: mainRoot },
+        { ...baseSession, id: otherPanel, projectPath: otherRoot },
+      ])
+      viewMod.openSession(panel, mainRoot)
+      filesMod.notePanel(panel, mainRoot)
+      filesMod.notePanel(otherPanel, otherRoot)
+
+      try {
+        // 1. Open a.ts, add pending review on line 2 + inline comment draft DRAFT on line 3.
+        filesMod.openFile(mainRoot, 'a.ts', null, { fromPanel: true })
+        await flushMicrotasks()
+        const review = fileReviewsMod.addFileReview(panel, {
+          projectPath: mainRoot,
+          path: 'a.ts',
+          startLine: 2,
+          endLine: 2,
+          text: 'two',
+          comment: 'Rename target review',
+        })
+        fileReviewsMod.setReviewDraft(panel, 'a.ts', 3, 3, 'DRAFT', mainRoot)
+
+        // Seed another project's panel with the exact same relative path to verify strict isolation.
+        fileReviewsMod.addFileReview(otherPanel, {
+          projectPath: otherRoot,
+          path: 'a.ts',
+          startLine: 2,
+          endLine: 2,
+          text: 'other two',
+          comment: 'Other project review',
+        })
+        fileReviewsMod.setReviewDraft(otherPanel, 'a.ts', 3, 3, 'OTHER DRAFT', otherRoot)
+
+        // Rename a.ts -> b.ts via project file tree operation.
+        expect(await opsMod.renameEntry(mainRoot, 'a.ts', 'b.ts')).toBe(true)
+
+        // Open file tab, pending review item, prompt formatting, dock labels, and inline draft all follow b.ts.
+        expect(filesMod.useFilesStore.getState().open[mainRoot]?.[0]?.path).toBe('b.ts')
+        const updatedReviews = fileReviewsMod.reviewsOf(panel)
+        expect(updatedReviews).toHaveLength(1)
+        expect(updatedReviews[0]).toMatchObject({
+          id: review.id,
+          projectPath: mainRoot,
+          path: 'b.ts',
+          startLine: 2,
+          endLine: 2,
+          text: 'two',
+        })
+        const prompt = fileQuoteMod.formatFileReviewsPrompt(updatedReviews)
+        expect(prompt).toContain('`b.ts#L2`')
+        expect(prompt).not.toContain('`a.ts#L2`')
+        expect(reviewActionsMod.reviewDockRowLabels(updatedReviews[0]!).title).toBe('b.ts#L2')
+
+        expect(fileReviewsMod.getReviewDraft(panel, 'b.ts', 3, 3)).toBe('DRAFT')
+        // Newly created a.ts must not inherit ghost DRAFT from the renamed file.
+        expect(fileReviewsMod.getReviewDraft(panel, 'a.ts', 3, 3)).toBe('')
+
+        // Other project's review & draft remain completely untouched.
+        expect(fileReviewsMod.reviewsOf(otherPanel)[0]?.path).toBe('a.ts')
+        expect(fileReviewsMod.getReviewDraft(otherPanel, 'a.ts', 3, 3)).toBe('OTHER DRAFT')
+
+        // 2. Renaming a parent directory (dirA -> dirB) remaps reviews & drafts even when the tab is closed,
+        // while leaving sibling dirA2 untouched.
+        fileReviewsMod.addFileReview(panel, {
+          projectPath: mainRoot,
+          path: 'dirA/sub/x.ts',
+          startLine: 4,
+          endLine: 5,
+          text: 'nested',
+          comment: 'Nested review',
+        })
+        fileReviewsMod.setReviewDraft(panel, 'dirA/sub/x.ts', 6, 6, 'NESTED DRAFT')
+        fileReviewsMod.setReviewDraft(panel, 'dirA2/sub/x.ts', 6, 6, 'SIBLING DRAFT')
+
+        expect(await opsMod.renameEntry(mainRoot, 'dirA', 'dirB')).toBe(true)
+        expect(fileReviewsMod.reviewsOf(panel).map((item) => item.path)).toEqual([
+          'b.ts',
+          'dirB/sub/x.ts',
+        ])
+        expect(fileReviewsMod.getReviewDraft(panel, 'dirB/sub/x.ts', 6, 6)).toBe('NESTED DRAFT')
+        expect(fileReviewsMod.getReviewDraft(panel, 'dirA/sub/x.ts', 6, 6)).toBe('')
+        expect(fileReviewsMod.getReviewDraft(panel, 'dirA2/sub/x.ts', 6, 6)).toBe('SIBLING DRAFT')
+
+        // 3. Multi-root isolation: attached folder root vs primary project root sharing the same relative path.
+        const attachedTabId = multiRootMod.rootFileTabId(mainRoot, attachedRoot, 'dirB/sub/x.ts')
+        filesMod.openFile(mainRoot, 'dirB/sub/x.ts', null, { fromPanel: true, root: attachedRoot })
+        await flushMicrotasks()
+        fileReviewsMod.addFileReview(panel, {
+          projectPath: mainRoot,
+          root: attachedRoot,
+          path: 'dirB/sub/x.ts',
+          startLine: 1,
+          endLine: 1,
+          text: 'attached line',
+          comment: 'Attached review',
+        })
+        fileReviewsMod.setReviewDraft(panel, attachedTabId, 2, 2, 'ATTACHED DRAFT')
+
+        // Moving dirB in mainRoot must not alter attachedRoot's review or draft.
+        expect(await opsMod.moveEntries(mainRoot, ['dirB'], 'pkg')).toEqual(['pkg/dirB'])
+        expect(fileReviewsMod.getReviewDraft(panel, 'pkg/dirB/sub/x.ts', 6, 6)).toBe('NESTED DRAFT')
+        expect(fileReviewsMod.getReviewDraft(panel, attachedTabId, 2, 2)).toBe('ATTACHED DRAFT')
+        expect(
+          fileReviewsMod.reviewsOf(panel).find((item) => item.root === attachedRoot)?.path,
+        ).toBe('dirB/sub/x.ts')
+
+        // Renaming dirB -> dirC in attachedRoot updates attachedRoot's tab, review, and draft only.
+        expect(await opsMod.renameEntry(attachedRoot, 'dirB', 'dirC')).toBe(true)
+        const movedAttachedTabId = multiRootMod.rootFileTabId(
+          mainRoot,
+          attachedRoot,
+          'dirC/sub/x.ts',
+        )
+        expect(
+          fileReviewsMod.reviewsOf(panel).find((item) => item.root === attachedRoot)?.path,
+        ).toBe('dirC/sub/x.ts')
+        expect(fileReviewsMod.getReviewDraft(panel, movedAttachedTabId, 2, 2)).toBe(
+          'ATTACHED DRAFT',
+        )
+        expect(fileReviewsMod.getReviewDraft(panel, attachedTabId, 2, 2)).toBe('')
+        expect(
+          filesMod.useFilesStore
+            .getState()
+            .open[mainRoot]?.some(
+              (f) => f.path === movedAttachedTabId && f.relativePath === 'dirC/sub/x.ts',
+            ),
+        ).toBe(true)
+
+        // 4. Deleting a parent folder removes pending reviews (clearing hovered) and inline drafts under it
+        // so recreated files never show ghost drafts or stale badges.
+        const pkgReview = fileReviewsMod
+          .reviewsOf(panel)
+          .find((item) => !item.root && item.path === 'pkg/dirB/sub/x.ts')!
+        fileReviewsMod.hoverFileReview(pkgReview.id)
+        expect(await opsMod.deleteEntries(mainRoot, ['pkg'], false)).toBe('done')
+        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
+        expect(fileReviewsMod.getReviewDraft(panel, 'pkg/dirB/sub/x.ts', 6, 6)).toBe('')
+        expect(
+          fileReviewsMod
+            .reviewsOf(panel)
+            .some((item) => !item.root && item.path.startsWith('pkg/')),
+        ).toBe(false)
+        // Sibling and unrelated reviews/drafts stay intact.
+        expect(fileReviewsMod.getReviewDraft(panel, 'b.ts', 3, 3)).toBe('DRAFT')
+        expect(fileReviewsMod.getReviewDraft(panel, movedAttachedTabId, 2, 2)).toBe(
+          'ATTACHED DRAFT',
+        )
+      } finally {
+        fileReviewsMod.clearFileReviewsSession(panel)
+        fileReviewsMod.clearFileReviewsSession(otherPanel)
+      }
+    })
+
+    it('does not invoke files.rename when committing an unchanged leading-space filename (#7238)', async () => {
+      const { resolveTreeEditTarget } = await import('@shared/files')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const projectPath = '/workspace/proj-7238'
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [' hello.txt'], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const commitRename = async (currentPath: string, rawInput: string): Promise<boolean> => {
+        const target = resolveTreeEditTarget(rawInput, { kind: 'rename', path: currentPath })
+        if (target.kind !== 'path') return false
+        return opsMod.renameEntry(projectPath, currentPath, target.path)
+      }
+
+      // Unchanged blur or Enter on ' hello.txt' and ' plain.txt' never issues files.rename.
+      hostMock.mockClear()
+      expect(await commitRename(' hello.txt', ' hello.txt')).toBe(false)
+      expect(await commitRename(' plain.txt', ' plain.txt')).toBe(false)
+      expect(await commitRename('sub/ hello.txt', ' hello.txt')).toBe(false)
+      expect(await commitRename(' hello.txt', '   ')).toBe(false)
+      expect(hostMock).not.toHaveBeenCalled()
+
+      // Explicitly editing ' hello.txt' to 'hello.txt' renames it on disk.
+      expect(await commitRename(' hello.txt', 'hello.txt')).toBe(true)
+      expect(hostMock).toHaveBeenCalledWith('files.rename', {
+        projectPath,
+        from: ' hello.txt',
+        to: 'hello.txt',
+      })
     })
   })
 })

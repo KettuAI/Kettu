@@ -61,6 +61,7 @@ import { fullTime, longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { openFile } from '@renderer/stores/files'
 import { refreshGitProject, useGitStore } from '@renderer/stores/git'
 import {
   findProjectForRepoPath,
@@ -83,8 +84,9 @@ import {
 } from '../branch-graph-layout'
 import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { CopyButton } from '../copy-button'
-import { openChangeDiff } from '../open-change-diff'
+import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { ErrorRow, LineCounts } from '../rows'
+import { projectRelative } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { prepareInlineDiff, toggleExpandedPath } from './inline-diff-model'
 
@@ -1591,6 +1593,16 @@ function CommitFileEntry({
   const slash = file.path.lastIndexOf('/')
   const name = file.path.slice(slash + 1)
   const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
+  const root = status?.repo?.root ?? status?.projectPath ?? projectPath
+  const targetFolder = panelProjectPath ?? status?.projectPath ?? projectPath
+  const inProject =
+    !status || file.status === 'deleted'
+      ? null
+      : panelProjectPath
+        ? repoFileInProject(root, panelProjectPath, file.path)
+        : projectRelative(root, status.projectPath, file.path)
+  const openProjectFile =
+    inProject !== null ? () => openFile(targetFolder, inProject, null, KEPT) : undefined
   const openFullDiff = status
     ? () =>
         openChangeDiff(
@@ -1665,6 +1677,7 @@ function CommitFileEntry({
           commitOid={commitOid}
           file={file}
           onOpenTab={openFullDiff}
+          onOpenFile={openProjectFile}
         />
       )}
     </div>
@@ -1678,6 +1691,7 @@ function CommitFileDiff({
   commitOid,
   file,
   onOpenTab,
+  onOpenFile,
 }: {
   id: string
   name: string
@@ -1685,6 +1699,7 @@ function CommitFileDiff({
   commitOid: string
   file: ChangedFile
   onOpenTab?: () => void
+  onOpenFile?: () => void
 }) {
   const { t } = useTranslation('git')
   const { data, error, retry } = useCommitFileDiff(projectPath, commitOid, file, true)
@@ -1720,7 +1735,15 @@ function CommitFileDiff({
       view.kind === 'binary'
         ? t('pane.changes.binary')
         : view.kind === 'too-large'
-          ? t('pane.changes.tooLarge')
+          ? view.reason === 'diff-too-large'
+            ? view.canOpenFullDiff
+              ? t('pane.changes.tooLarge')
+              : t('pane.changes.tooLargeDiff')
+            : view.reason === 'long-lines'
+              ? view.canOpenFullDiff
+                ? t('pane.changes.tooLargeLongLinesInline')
+                : t('pane.changes.tooLargeLongLines')
+              : t('pane.changes.tooLargeFile')
           : view.kind === 'renamed-only'
             ? t('pane.changes.renamedOnly', { oldPath: view.oldPath })
             : view.kind === 'empty-added'
@@ -1728,14 +1751,21 @@ function CommitFileDiff({
               : view.kind === 'empty-deleted'
                 ? t('pane.changes.emptyDeleted')
                 : t('pane.changes.same')
+    const showOpenFile = view.kind === 'too-large' && !view.canOpenFullDiff
     body = (
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
         <p className="min-w-0 text-small text-tertiary [overflow-wrap:anywhere]">{message}</p>
-        {onOpenTab && (
-          <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
-            {t('pane.changes.openFullDiff')}
-          </Button>
-        )}
+        {showOpenFile
+          ? onOpenFile && (
+              <Button variant="quiet" size="xs" onClick={onOpenFile} className="shrink-0">
+                {t('pane.changes.openInFiles')}
+              </Button>
+            )
+          : onOpenTab && (
+              <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
+                {t('pane.changes.openFullDiff')}
+              </Button>
+            )}
       </div>
     )
   } else {
@@ -1752,26 +1782,35 @@ function CommitFileDiff({
         <div className="max-h-80 overflow-auto overscroll-contain">
           <Diff
             path={file.path}
+            oldPath={file.oldPath}
             oldText={view.oldText}
             newText={view.newText}
+            patch={view.patch}
             overflow="scroll"
             layout="unified"
             className="git-inline-diff"
           />
         </div>
-        {view.truncated && (
+        {(view.partial || view.truncated) && (
           <div className="flex items-center justify-between gap-2 border-t border-subtle bg-subtle/60 px-3 py-1.5 text-small text-tertiary">
             <span className="min-w-0 truncate">
-              {view.totalLines !== null
-                ? t('pane.changes.truncated', {
-                    shown: view.shownLines,
-                    total: view.totalLines,
-                  })
-                : t('pane.changes.truncatedGeneric')}
+              {view.partial
+                ? view.truncated && view.totalLines !== null
+                  ? t('pane.changes.partialPatchTruncated', {
+                      shown: view.shownLines,
+                      total: view.totalLines,
+                    })
+                  : t('pane.changes.partialPatch')
+                : view.totalLines !== null
+                  ? t('pane.changes.truncated', {
+                      shown: view.shownLines,
+                      total: view.totalLines,
+                    })
+                  : t('pane.changes.truncatedGeneric')}
             </span>
             {onOpenTab && (
               <Button variant="quiet" size="xs" onClick={onOpenTab} className="shrink-0">
-                {t('pane.changes.openFullDiff')}
+                {view.partial ? t('pane.changes.openInTab') : t('pane.changes.openFullDiff')}
               </Button>
             )}
           </div>

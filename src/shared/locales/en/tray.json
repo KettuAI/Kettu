@@ -230,6 +230,8 @@
     "tokens": "Tokens",
     "usage": "Usage",
     "unlimited": "Unlimited",
+    "resource_pack": "Resource pack",
+    "org_resource_pack": "Org resource pack",
     "scoped": "{{window}} · {{scope}}"
   },
   "windowCompact": {
@@ -250,6 +252,8 @@
     "tokens": "Tokens",
     "usage": "Usage",
     "unlimited": "Unlimited",
+    "resource_pack": "Add-on",
+    "org_resource_pack": "Org",
     "scoped": "{{window}}·{{scope}}"
   },
   "duration": {

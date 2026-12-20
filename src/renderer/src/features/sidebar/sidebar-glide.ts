@@ -30,13 +30,25 @@ const SIDEBAR_GLIDE: GlideFillOptions = {
     ),
 }
 
+let savedSidebarScrollTop = 0
+
+/** Records the sidebar projects scroll position so switching Classic <-> Activity keeps it. */
+export function rememberSidebarScrollTop(scrollTop: number): void {
+  if (Number.isFinite(scrollTop) && scrollTop >= 0) savedSidebarScrollTop = scrollTop
+}
+
+/** Last recorded sidebar projects scroll position for restoring across style switches. */
+export function readRememberedSidebarScrollTop(): number {
+  return savedSidebarScrollTop
+}
+
 /**
  * One hover fill for the whole sidebar, gliding between its rows (the menu's included) as the
  * pointer moves and the list scrolls; `list` is any element inside the sidebar's scroller.
  */
 export function useSidebarGlide(list: RefObject<HTMLElement | null>): void {
   useEffect(() => {
-    const scroller = list.current?.closest<HTMLElement>('.ui-as-side__nav')
+    const scroller = list.current?.closest<HTMLElement>('.kettu-ab-view__body, .ui-as-side__nav')
     if (!scroller || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
     return attachGlideFill(scroller, SIDEBAR_GLIDE)
   }, [list])

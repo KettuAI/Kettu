@@ -93,11 +93,13 @@ export function BrowserDefaultEngine({ label }: { label: string }) {
 function ExtensionProfileRow({
   inst,
   onSetDefault,
+  onPingFailed,
   updateVersion,
   updateTarget,
 }: {
   inst: ExternalExtensionInstance
   onSetDefault(instanceId: string): Promise<void>
+  onPingFailed(): void
   updateVersion?: string | null
   updateTarget?: BrowserExtensionDownloadTarget
 }) {
@@ -112,12 +114,14 @@ function ExtensionProfileRow({
       .run(() => window.kettu.browser.externalPingInstance(inst.instanceId))
       .then((res) => {
         setPing((prev) => ({ result: res, seq: (prev?.seq ?? 0) + 1 }))
+        if (!res.ok) onPingFailed()
       })
       .catch((error: unknown) => {
         setPing((prev) => ({
           result: { ok: false, error: error instanceof Error ? error.message : String(error) },
           seq: (prev?.seq ?? 0) + 1,
         }))
+        onPingFailed()
       })
   }
 
@@ -302,27 +306,37 @@ export function BrowserExternalConnectionRow() {
   const [status, setStatus] = useState<ExternalBrowserStatus | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
   const probeSeq = useRef(0)
+  const statusSeq = useRef(0)
+  const mountedRef = useRef(true)
   const testRefresh = useRefresh()
   const registerRefresh = useRefresh()
   const recheckRefresh = useRefresh()
   const [copied, setCopied] = useState(false)
 
+  const applyLatestStatus = useCallback((seq: number, next: ExternalBrowserStatus): void => {
+    if (!mountedRef.current || statusSeq.current !== seq) return
+    setStatus(next)
+  }, [])
+
   const refresh = useCallback(async () => {
+    const seq = ++statusSeq.current
     try {
-      setStatus(await window.kettu.browser.externalStatus())
+      const next = await window.kettu.browser.externalStatus()
+      applyLatestStatus(seq, next)
     } catch {
       // Ignore transient probe failures.
     }
-  }, [])
+  }, [applyLatestStatus])
 
   useEffect(() => {
-    let active = true
+    mountedRef.current = true
     const mountSeq = probeSeq.current
+    const initialStatusSeq = ++statusSeq.current
     void loadSources().catch(() => {})
     void window.kettu.browser
       .externalStatus()
       .then((next) => {
-        if (!active) return
+        if (!mountedRef.current || statusSeq.current !== initialStatusSeq) return
         setStatus(next)
         if (probeSeq.current === mountSeq) {
           setTestError(next.connected ? null : next.error)
@@ -330,10 +344,11 @@ export function BrowserExternalConnectionRow() {
       })
       .catch(() => {})
     const reloadStatus = (): void => {
+      const seq = ++statusSeq.current
       void window.kettu.browser
         .externalStatus()
         .then((next) => {
-          if (!active) return
+          if (!mountedRef.current || statusSeq.current !== seq) return
           setStatus(next)
           if (next.connected) setTestError(null)
         })
@@ -342,7 +357,7 @@ export function BrowserExternalConnectionRow() {
     const offExternal = window.kettu.browser.onExternalState(reloadStatus)
     const offExtUpdate = window.kettu.browser.onExtensionUpdateChanged(reloadStatus)
     return () => {
-      active = false
+      mountedRef.current = false
       offExternal()
       offExtUpdate()
     }
@@ -350,11 +365,12 @@ export function BrowserExternalConnectionRow() {
 
   const testNow = (): void => {
     const seq = ++probeSeq.current
+    const reqSeq = ++statusSeq.current
     setTestError(null)
     void testRefresh
       .run(() => window.kettu.browser.externalTest())
       .then((next) => {
-        setStatus(next)
+        applyLatestStatus(reqSeq, next)
         if (probeSeq.current === seq) {
           setTestError(next.connected ? null : next.error)
         }
@@ -374,23 +390,27 @@ export function BrowserExternalConnectionRow() {
   }
 
   const registerHost = (): void => {
+    const reqSeq = ++statusSeq.current
     void registerRefresh
       .run(() => window.kettu.browser.externalRegisterHost())
-      .then((next) => setStatus(next))
+      .then((next) => applyLatestStatus(reqSeq, next))
       .catch(() => {})
   }
 
   const recheckStatus = (): void => {
     probeSeq.current += 1
+    const reqSeq = ++statusSeq.current
     setTestError(null)
     void recheckRefresh
       .run(() => window.kettu.browser.externalStatus())
-      .then((next) => setStatus(next))
+      .then((next) => applyLatestStatus(reqSeq, next))
       .catch(() => {})
   }
 
   const setDefaultInstance = async (instanceId: string): Promise<void> => {
-    setStatus(await window.kettu.browser.externalSetDefaultInstance(instanceId))
+    const reqSeq = ++statusSeq.current
+    const next = await window.kettu.browser.externalSetDefaultInstance(instanceId)
+    applyLatestStatus(reqSeq, next)
   }
 
   const copyUrl = (): void => {
@@ -437,6 +457,7 @@ export function BrowserExternalConnectionRow() {
               key={inst.instanceId}
               inst={inst}
               onSetDefault={setDefaultInstance}
+              onPingFailed={() => void refresh()}
               updateVersion={outdated && extOffer ? extOffer.version : null}
               updateTarget={outdated?.target}
             />

@@ -4,6 +4,7 @@ import { limitLevel, shortLimitScope } from './plan-limits'
 import {
   analyzeQuotaWindow,
   groupQuotaWindows,
+  planCardResetPlan,
   reorderCardKeys,
   showQuotaGroupHeadings,
   sortQuotaCards,
@@ -11,6 +12,7 @@ import {
   windowElapsedShare,
   windowLength,
   windowPace,
+  type CardRing,
   type SortableQuotaCard,
 } from './plan-quota'
 
@@ -31,7 +33,10 @@ function makeLimit(overrides: Partial<PlanLimit> = {}): PlanLimit {
   }
 }
 
-function analyze(limit: PlanLimit, options: { coveredByCredits?: boolean } = {}) {
+function analyze(
+  limit: PlanLimit,
+  options: { coveredByCredits?: boolean; coveredByResourcePack?: boolean } = {},
+) {
   const stale = limit.resetsAt !== null && limit.resetsAt <= NOW
   const percent = stale ? 0 : Math.round(limit.usedPercent ?? 0)
   const level = stale ? 'ok' : limitLevel(limit)
@@ -43,6 +48,7 @@ function analyze(limit: PlanLimit, options: { coveredByCredits?: boolean } = {})
       level,
       reached,
       coveredByCredits: options.coveredByCredits,
+      coveredByResourcePack: options.coveredByResourcePack,
     },
     NOW,
   )
@@ -81,6 +87,8 @@ describe('windowLength and windowPace', () => {
     expect(windowLength('monthly')).toBe(30 * DAY)
     expect(windowLength('gpt_5_3_codex_spark_five_hour')).toBe(5 * HOUR)
     expect(windowLength('overage')).toBeNull()
+    expect(windowLength('resource_pack')).toBeNull()
+    expect(windowLength('org_resource_pack')).toBeNull()
   })
 
   it('projects run-out time only past the minimum elapsed threshold', () => {
@@ -436,5 +444,123 @@ describe('sortQuotaCards and summarizeQuotaCards', () => {
       'a',
       'b',
     ])
+  })
+})
+
+describe('resource pack quota analysis and planCardResetPlan (#5793)', () => {
+  it('keeps monthly outer ring red with muted resourcePack coverage status and never marks untimed resource_pack idle', () => {
+    const monthlyCovered = analyze(
+      makeLimit({
+        window: 'monthly',
+        label: 'Monthly',
+        usedPercent: 100,
+        state: 'reached',
+        resetsAt: NOW + 2 * DAY,
+        extraUsage: true,
+        amount: { used: 2000, total: 2000, unit: 'credits' },
+      }),
+      { coveredByResourcePack: true },
+    )
+    expect(monthlyCovered.covered).toBe(true)
+    expect(monthlyCovered.tone).toBe('bad')
+    expect(monthlyCovered.ringLevel).toBe('bad')
+    expect(monthlyCovered.status).toEqual({
+      kind: 'covered',
+      coveredBy: 'resourcePack',
+      tone: 'neutral',
+    })
+
+    const untimedZeroPack = analyze(
+      makeLimit({
+        window: 'resource_pack',
+        label: 'Resource pack',
+        usedPercent: 0,
+        state: 'ok',
+        resetsAt: null,
+      }),
+    )
+    expect(untimedZeroPack.idle).toBe(false)
+    expect(untimedZeroPack.tone).toBe('ok')
+  })
+
+  it('does not mark resource_pack-only cards or consumed untimed cards as not-started in planCardResetPlan', () => {
+    const makeRing = (limit: PlanLimit): CardRing => ({
+      limit,
+      percent: Math.round(limit.usedPercent ?? 0),
+      level: limitLevel(limit),
+      reached: limit.state === 'reached' || Math.round(limit.usedPercent ?? 0) >= 100,
+    })
+
+    const packOnly = planCardResetPlan(
+      [
+        makeRing(
+          makeLimit({
+            window: 'resource_pack',
+            label: 'Resource pack',
+            usedPercent: 0,
+            resetsAt: null,
+            amount: { used: 0, total: 2400, unit: 'credits' },
+          }),
+        ),
+      ],
+      NOW,
+    )
+    expect(packOnly.footerReset).toEqual({ kind: 'none' })
+
+    const activePackOnly = planCardResetPlan(
+      [
+        makeRing(
+          makeLimit({
+            window: 'resource_pack',
+            label: 'Resource pack',
+            usedPercent: 62,
+            resetsAt: null,
+            amount: { used: 1497, total: 2400, unit: 'credits' },
+          }),
+        ),
+      ],
+      NOW,
+    )
+    expect(activePackOnly.footerReset).toEqual({ kind: 'none' })
+
+    const monthlyNotStarted = planCardResetPlan(
+      [
+        makeRing(
+          makeLimit({
+            window: 'monthly',
+            label: 'Monthly',
+            usedPercent: 0,
+            resetsAt: null,
+          }),
+        ),
+      ],
+      NOW,
+    )
+    expect(monthlyNotStarted.footerReset).toEqual({ kind: 'not-started' })
+
+    const monthlyUsedWithoutReset = planCardResetPlan(
+      [
+        makeRing(
+          makeLimit({
+            window: 'monthly',
+            label: 'Monthly',
+            usedPercent: 100,
+            state: 'reached',
+            resetsAt: null,
+            extraUsage: true,
+          }),
+        ),
+        makeRing(
+          makeLimit({
+            window: 'resource_pack',
+            label: 'Resource pack',
+            usedPercent: 62,
+            resetsAt: null,
+          }),
+        ),
+      ],
+      NOW,
+    )
+    expect(monthlyUsedWithoutReset.footerReset).toEqual({ kind: 'none' })
   })
 })

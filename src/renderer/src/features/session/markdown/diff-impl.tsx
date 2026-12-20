@@ -6,9 +6,9 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import { useCodeThemes } from './code-themes'
-import { getDiffsPool } from './diff-pool'
+import { useDiffsPool } from './diff-pool'
 import type { DiffProps } from './index'
-import { parseStructuredFileDiff } from './structured-diff'
+import { parseStructuredFileDiff, parseUnifiedFileDiff } from './structured-diff'
 
 // Side by side needs room for two columns of code, so a diff narrower than this, as in a thread
 // column of the default width, stays unified whatever was chosen.
@@ -36,8 +36,10 @@ function useWideEnough(box: HTMLElement | null, watch: boolean): boolean {
 
 function DiffImpl({
   path,
+  oldPath,
   oldText,
   newText,
+  patch,
   oldStart,
   newStart,
   atStart,
@@ -55,23 +57,37 @@ function DiffImpl({
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   const wideEnough = useWideEnough(box, layout !== 'unified' && chosen === 'split')
   const diffStyle: DiffStyle = wideEnough ? 'split' : 'unified'
-  // 结构化 Diff 走 <FileDiff> 局部渲染路径，保留真实行号与静态未改动行分隔条；解析异常时安全回退 <MultiFileDiff>。
-  const structuredFileDiff = useMemo(
-    () =>
-      parseStructuredFileDiff({
-        path,
-        oldText,
-        newText,
-        oldStart,
-        newStart,
-        atStart,
-        atEnd,
-        hunks,
-        oldLineCount,
-        newLineCount,
-      }),
-    [path, oldText, newText, oldStart, newStart, atStart, atEnd, hunks, oldLineCount, newLineCount],
-  )
+  // Render unified patches and structured diffs via <FileDiff> to preserve faithful line numbers.
+  const structuredFileDiff = useMemo(() => {
+    if (patch) {
+      return parseUnifiedFileDiff(path, patch, oldPath)
+    }
+    return parseStructuredFileDiff({
+      path,
+      oldText,
+      newText,
+      oldStart,
+      newStart,
+      atStart,
+      atEnd,
+      hunks,
+      oldLineCount,
+      newLineCount,
+    })
+  }, [
+    path,
+    oldPath,
+    patch,
+    oldText,
+    newText,
+    oldStart,
+    newStart,
+    atStart,
+    atEnd,
+    hunks,
+    oldLineCount,
+    newLineCount,
+  ])
   const files = useMemo(() => {
     const lang = customCodeLanguageFromFilePath(path)
     return {
@@ -94,18 +110,20 @@ function DiffImpl({
     }),
     [dark, theme, diffStyle, overflow],
   )
-  const pool = useMemo(() => getDiffsPool(), [])
+  const { pool, generation } = useDiffsPool()
   return (
     <WorkerPoolContext.Provider value={pool}>
       <div ref={setBox}>
         {structuredFileDiff ? (
           <FileDiff
+            key={generation}
             fileDiff={structuredFileDiff}
             options={options}
             className={cn('diff', className)}
           />
         ) : (
           <MultiFileDiff
+            key={generation}
             {...(files.oldFile
               ? { oldFile: files.oldFile, newFile: files.newFile }
               : { oldFile: null, newFile: files.newFile })}

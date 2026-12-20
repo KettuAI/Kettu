@@ -610,6 +610,9 @@ export function useAppearanceSection(): SectionDef {
     card: (rows) => <SidebarCard rows={rows} />,
   })
   const sidebarOrder = useHostScope().useSettingsStore((s) => s.settings.appearance.sidebarOrder)
+  const sidebarStyle = useHostScope().useSettingsStore(
+    (s) => s.settings.appearance.sidebarStyle ?? DEFAULT_SETTINGS.appearance.sidebarStyle,
+  )
   const remoteDesktopAvailable = useRemoteDesktopAvailability().available
   const visibleSidebarOrder = remoteDesktopAvailable
     ? sidebarOrder
@@ -795,8 +798,18 @@ export function useAppearanceSection(): SectionDef {
           render: () => null,
         })),
       {
+        id: 'sidebar-style',
+        setting: 'appearance.sidebar-style',
+        group: sidebar,
+        render: () => null,
+      },
+      {
         id: 'sidebar-hover',
         setting: 'appearance.sidebar-hover',
+        description:
+          sidebarStyle === 'activity'
+            ? t('appearance.sidebarHover.descriptionActivity')
+            : undefined,
         group: sidebar,
         render: () => <SidebarHover label={t('appearance.sidebarHover.name')} />,
       },

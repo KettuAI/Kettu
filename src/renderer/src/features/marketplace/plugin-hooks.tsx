@@ -3,7 +3,11 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { executePluginInspect, type PluginInstallStay } from '@shared/marketplace-computers'
+import {
+  createPluginRetryQueue,
+  executePluginInspect,
+  type PluginInstallStay,
+} from '@shared/marketplace-computers'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { pluginItem } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
@@ -34,6 +38,7 @@ interface Waiting {
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledKettuPlugin) => void
+  onClose?: () => void
 }
 
 interface ActivePlanState {
@@ -88,6 +93,7 @@ export function usePluginInstall(): PluginInstall {
       meta?: PluginMeta
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
+      onClose?: () => void
     } = {},
   ): Promise<boolean> => {
     const targetScope = options.scope ?? defaultScope
@@ -122,6 +128,7 @@ export function usePluginInstall(): PluginInstall {
           scope: targetScope,
           stay: options.stay,
           onInstalled: options.onInstalled,
+          onClose: options.onClose,
         })
         if (previous && !previous.settled && !previous.inFlight && previous.token !== plan.token) {
           previous.settled = true
@@ -162,6 +169,7 @@ export function usePluginInstall(): PluginInstall {
               activePlanRef.current = null
             }
             setWaiting((current) => (current?.plan.token === waiting.plan.token ? null : current))
+            waiting.onClose?.()
           }}
         />
       </HostScopeContext.Provider>
@@ -176,17 +184,21 @@ export function usePluginRetryHost(): ReactNode {
   useEffect(() => {
     startRef.current = install.start
   }, [install.start])
-  useEffect(
-    () =>
-      registerPluginRetryHost((retry) =>
-        startRef.current(retry.source, {
-          scope: scopeOfHost(retry.targetHostId),
-          meta: retry.meta,
-          stay: retry.stay,
-        }),
-      ),
-    [],
-  )
+  useEffect(() => {
+    const queue = createPluginRetryQueue((target, { stay, onClose }) =>
+      startRef.current(target.source, {
+        scope: scopeOfHost(target.hostId),
+        meta: target.meta,
+        stay,
+        onClose,
+      }),
+    )
+    const unregister = registerPluginRetryHost((retry) => queue.enqueue(retry))
+    return () => {
+      unregister()
+      queue.dispose()
+    }
+  }, [])
   return install.dialogs
 }
 /** Whether a source's package is being read, for the control that asked. */

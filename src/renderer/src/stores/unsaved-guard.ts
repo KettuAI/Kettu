@@ -10,6 +10,9 @@ import {
 
 const controller = createUnsavedGuardController()
 
+/** Shared unsaved-guard controller driving `UnsavedGuardHost`. */
+export const unsavedGuardController = controller
+
 export function subscribeUnsavedGuard(listener: () => void): () => void {
   return controller.subscribe(listener)
 }

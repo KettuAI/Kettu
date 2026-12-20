@@ -467,6 +467,7 @@ export async function handleHostBridgeCall(params: {
             isPortError(error) &&
             error.code === 'invalid_params' &&
             call.params.allowedPaths === undefined &&
+            call.params.authorizedRoots === undefined &&
             (call.params.from !== undefined ||
               call.params.remoteStartedBy !== undefined ||
               call.params.permissionMode !== undefined)

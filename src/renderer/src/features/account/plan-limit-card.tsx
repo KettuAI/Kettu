@@ -3,7 +3,7 @@ import { useSortable } from '@dnd-kit/react/sortable'
 import { ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PlanLimit } from '@shared/agent-host'
-import { resolvePlanCardFaceLayout } from '@shared/plan-limits'
+import { formatPlanCardAmountRows, resolvePlanCardFaceLayout } from '@shared/plan-limits'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
@@ -168,17 +168,20 @@ function CardFace({ card, fullWidth }: { card: PlanCard; fullWidth: boolean }) {
   const groups = hasModelGroups(card)
   const poolGroups = fullWidth ? planCardModelGroups(card) : null
   const headerResets = poolGroups ? card.resets : null
-  const amounts = card.windows.flatMap((window) => {
-    if (!window.amount) return []
-    const unit =
-      window.amount.unit === 'credits'
-        ? t('usage:limits.units.credits')
-        : window.amount.unit === 'requests'
-          ? t('usage:limits.units.premiumRequests')
-          : window.amount.unit
-    const amount = planAmount(window.amount.used, window.amount.total, window.amount.unit, unit)
-    return [{ id: window.id, amount }]
-  })
+  const amounts = formatPlanCardAmountRows(
+    card.windows.flatMap((window) => {
+      if (!window.amount) return []
+      const unit =
+        window.amount.unit === 'credits'
+          ? t('usage:limits.units.credits')
+          : window.amount.unit === 'requests'
+            ? t('usage:limits.units.premiumRequests')
+            : window.amount.unit
+      const amount = planAmount(window.amount.used, window.amount.total, window.amount.unit, unit)
+      const prefix = windowShort({ kind: window.window, count: null, scope: window.model })
+      return [{ id: window.id, prefix, amount }]
+    }),
+  )
   const { hasFooterRows, centerBody } = resolvePlanCardFaceLayout({
     amountCount: amounts.length,
     balanceCount: card.balances.length,

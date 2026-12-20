@@ -15474,4 +15474,217 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('forwards authorizedRoots for remote project/folder subdirectories across dispatch, waiting_host retry, and mixed-privilege grants, and denies remote symlink escapes in inspectTargetAccess (#8109)', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-8109-roots-'))
+    const userDataDir = path.join(tmp, 'user-data')
+    await mkdir(userDataDir, { recursive: true })
+
+    let remoteOnline = true
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 1
+    const remoteTargets = (): BotHostTarget[] => [
+      {
+        hostId: 'host-linux',
+        name: 'Linux Box',
+        platform: 'linux',
+        online: remoteOnline,
+        self: false,
+        projects: remoteOnline
+          ? [
+              { path: '/srv/app', name: 'app' },
+              { path: '/srv/ro-app', name: 'ro-app' },
+            ]
+          : [],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: remoteOnline ? { cpuPct: 10, memPct: 20, workingSessions: 0 } : null,
+      },
+    ]
+
+    const localSessions = makeFakeSessionBridge()
+    const mgr = new BotManager({
+      userDataPath: userDataDir,
+      platform: 'darwin',
+      hostName: () => 'Dev Mac',
+      settings: () => makeHostSettings({ bots: { maxConcurrent: 10, allowAgentHandoff: true } }),
+      sessions: localSessions.bridge,
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      projects: () => [],
+      remote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'list_targets') {
+          return { ok: true, data: remoteTargets() }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-sess-${remoteSeq++}`, branch: null } }
+        }
+        if (call.kind === 'check_folder') {
+          if (call.path === '/srv/app/escape') {
+            return { ok: true, data: { ok: true, path: '/srv/outside', name: 'outside' } }
+          }
+          return {
+            ok: true,
+            data: { ok: true, path: call.path, name: path.posix.basename(call.path) },
+          }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+
+    const lastDispatch = () =>
+      [...remoteCalls]
+        .reverse()
+        .find(
+          (c): c is Extract<BotRemoteCall, { kind: 'dispatch_session' }> =>
+            c.kind === 'dispatch_session',
+        )
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'RemoteRootsBot',
+        handle: 'remoteroots',
+        agentId: 'codex',
+        chatLevel: 'full',
+        grants: [
+          { kind: 'project', hostId: 'host-linux', path: '/srv/app', name: 'app', level: 'full' },
+          {
+            kind: 'folder',
+            hostId: 'host-linux',
+            path: '/srv/app/docs',
+            name: 'docs',
+            level: 'read',
+          },
+          {
+            kind: 'project',
+            hostId: 'host-linux',
+            path: '/srv/ro-app',
+            name: 'ro-app',
+            level: 'read',
+          },
+          {
+            kind: 'folder',
+            hostId: 'host-linux',
+            path: '/srv/ro-app/notes',
+            name: 'notes',
+            level: 'write',
+          },
+          {
+            kind: 'folder',
+            hostId: 'host-linux',
+            path: '/srv/logs',
+            name: 'logs',
+            level: 'read',
+          },
+        ],
+      })
+      const mainId = await mgr.ensureMainSession(bot.id)
+
+      // 1. Remote project subdirectory forwards authorizedRoots: ['/srv/app'].
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app/packages/api',
+        title: 'Remote project sub',
+        prompt: 'Check api',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/app/packages/api',
+        extraFolder: true,
+        authorizedRoots: ['/srv/app'],
+      })
+
+      // 2. Remote explicit extra_folder exact match omits authorizedRoots; subdirectory forwards it.
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/logs',
+        title: 'Exact extra folder',
+        prompt: 'Read logs',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()?.authorizedRoots).toBeUndefined()
+
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/logs/2026',
+        title: 'Nested extra folder',
+        prompt: 'Read 2026 logs',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/logs/2026',
+        extraFolder: true,
+        authorizedRoots: ['/srv/logs'],
+      })
+
+      // 3. Mixed privilege: read-only exact folder inside full-access project inherits 'full' from
+      //    '/srv/app', so containment in '/srv/app' MUST be enforced.
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app/docs',
+        title: 'Elevated docs folder',
+        prompt: 'Edit docs',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/app/docs',
+        authorizedRoots: ['/srv/app'],
+      })
+
+      // 4. Mixed privilege: write folder inside read-only project must ONLY contain within the
+      //    write folder '/srv/ro-app/notes' (not '/srv/ro-app').
+      await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/ro-app/notes/drafts',
+        title: 'Write subdir inside read-only project',
+        prompt: 'Update drafts',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/ro-app/notes/drafts',
+        authorizedRoots: ['/srv/ro-app/notes'],
+      })
+
+      // 5. Offline waiting_host request preserves and recomputes authorizedRoots when host returns online.
+      remoteOnline = false
+      const held = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/app/queued-sub',
+        title: 'Offline remote sub',
+        prompt: 'Wait for host',
+        source: { kind: 'main', sessionId: mainId },
+      })
+      expect(held.status).toBe('waiting_host')
+      expect(held.authorizedRoots).toEqual(['/srv/app'])
+
+      remoteOnline = true
+      await mgr.retryPending(held.id)
+      expect(lastDispatch()).toMatchObject({
+        projectPath: '/srv/app/queued-sub',
+        authorizedRoots: ['/srv/app'],
+      })
+
+      // 6. inspectTargetAccess denies a remote symlink subdirectory that resolves outside '/srv/app'.
+      const inspected = await mgr.inspectTargetAccess({
+        botId: bot.id,
+        sessionId: mainId,
+        hostId: 'host-linux',
+        projectPath: '/srv/app/escape',
+        reason: 'Inspect remote escape',
+        level: 'read',
+      })
+      expect(inspected).toMatchObject({ kind: 'denied' })
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

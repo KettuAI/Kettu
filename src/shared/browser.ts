@@ -298,13 +298,55 @@ export function fitPageViewport(
   return { bounds, scale, showSizeLine: fixed }
 }
 
+/** Character limits for untrusted certificate metadata forwarded to the renderer. */
+export const BROWSER_CERT_LIMITS = {
+  url: 2_048,
+  name: 256,
+  error: 128,
+} as const
+
+/** Pending TLS certificate error observed on a built-in browser tab's main-frame load. */
+export interface BrowserCertError {
+  /** Monotonic positive id identifying this error event so stale clicks are ignored. */
+  id: number
+  /** URL whose TLS verification failed. */
+  url: string
+  /** Canonical `https://host[:port]` origin of the failed load. */
+  origin: string
+  /** Chromium TLS error code without `net::` prefix, e.g. `ERR_CERT_AUTHORITY_INVALID`. */
+  error: string
+  /** Certificate subject / issued-to summary, empty when unavailable. */
+  subject: string
+  /** Certificate issuer summary, empty when unavailable. */
+  issuer: string
+  /** Certificate validity start in Unix milliseconds, or null when unavailable. */
+  validStart: number | null
+  /** Certificate validity expiry in Unix milliseconds, or null when unavailable. */
+  validExpiry: number | null
+  /** Canonical uppercase colon-separated SHA-256 fingerprint of the leaf certificate. */
+  fingerprint: string
+}
+
+/** Active in-memory TLS certificate exception currently granted for an origin in this app run. */
+export interface BrowserCertException {
+  origin: string
+  fingerprint: string
+  subject: string
+  issuer: string
+  validStart: number | null
+  validExpiry: number | null
+  error: string
+}
+
 /**
- * Something the pane says under its header: a download it refused, a page that did not load, or
- * one whose renderer crashed or stopped responding.
+ * Something the pane says under its header: a download it refused, a page that did not load, a
+ * TLS certificate error requiring explicit confirmation, or one whose renderer crashed or stopped
+ * responding.
  */
 export type BrowserNotice =
   | { kind: 'download-blocked' }
-  | { kind: 'load-failed'; description: string }
+  | { kind: 'load-failed'; description: string; httpFallbackUrl?: string }
+  | { kind: 'cert-error'; error: BrowserCertError }
   | { kind: 'crashed' }
   | { kind: 'unresponsive' }
 
@@ -533,16 +575,51 @@ export interface BrowserState {
   canGoBack: boolean
   canGoForward: boolean
   notice: BrowserNotice | null
+  /** Active in-memory TLS certificate exception for the selected tab's current origin, if any. */
+  certException: BrowserCertException | null
   /** Who uses the agent's tab in the turn that runs. */
   control: SurfaceControl
   /** A new site that waits for the user, or the answer just given, for the pane's bar. */
   originRequest: BrowserOriginRequest | null
+  /** A pending JavaScript dialog on the selected tab while the user browses manually. */
+  dialog: BrowserJavaScriptDialog | null
   /** Whether element annotation mode is active on the selected tab. */
   annotating: boolean
   /** Display mode of the selected tab's DevTools panel. */
   devtoolsMode: BrowserDevToolsMode
   /** Number of captured console errors on the selected tab. */
   consoleErrorCount: number
+}
+
+/** Types of JavaScript dialogs Chromium reports over CDP `Page.javascriptDialogOpening`. */
+export const BROWSER_DIALOG_TYPES = ['alert', 'confirm', 'prompt', 'beforeunload'] as const
+export type BrowserDialogType = (typeof BROWSER_DIALOG_TYPES)[number]
+
+export function isBrowserDialogType(value: unknown): value is BrowserDialogType {
+  return (BROWSER_DIALOG_TYPES as readonly unknown[]).includes(value)
+}
+
+/** Character limits for untrusted webpage strings carried through JavaScript dialog IPC. */
+export const BROWSER_DIALOG_LIMITS = {
+  message: 2_000,
+  defaultPrompt: 2_000,
+  promptText: 10_000,
+  url: 2_048,
+} as const
+
+/** Pending JavaScript dialog on a built-in browser tab waiting for manual user response. */
+export interface BrowserJavaScriptDialog {
+  /** Monotonic positive id identifying this dialog instance so stale answers are ignored. */
+  id: number
+  /** Tab that triggered the dialog. */
+  tabId: string
+  type: BrowserDialogType
+  /** Plain-text message from the page, clamped to `BROWSER_DIALOG_LIMITS.message`. */
+  message: string
+  /** Default input value for `prompt` dialogs, clamped to `BROWSER_DIALOG_LIMITS.defaultPrompt`. */
+  defaultPrompt: string
+  /** Page URL reported with the dialog, used to display the originating site. */
+  url: string | null
 }
 
 /** Display mode of the built-in browser's DevTools for a tab. */

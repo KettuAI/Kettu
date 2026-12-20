@@ -7,11 +7,13 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 export function Glyph({
   icon,
   size = 16,
+  strokeWidth = 1.9,
   className,
   'data-icon': slot,
 }: {
   icon: IconSvgElement
   size?: number
+  strokeWidth?: number
   className?: string
   /** Where a button places it, as its `data-icon` styles say. */
   'data-icon'?: 'inline-start' | 'inline-end'
@@ -20,7 +22,7 @@ export function Glyph({
     <HugeiconsIcon
       icon={icon}
       size={size}
-      strokeWidth={1.9}
+      strokeWidth={strokeWidth}
       color="currentColor"
       aria-hidden
       className={className}

@@ -74,6 +74,8 @@
     "tokens": "Token 用量",
     "usage": "用量",
     "unlimited": "无限制",
+    "resource_pack": "资源包",
+    "org_resource_pack": "组织资源包",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -88,6 +90,8 @@
     "budget": "每月预算",
     "usage": "用量",
     "unlimited": "无限制",
+    "resource_pack": "资源包",
+    "org_resource_pack": "组织资源包",
     "scoped": "{{scope}} {{window}}"
   },
   "planPool": {
@@ -149,7 +153,10 @@
     "sessionNotFound": "未在 Kettu 中找到该会话。",
     "projectNotFound": "该项目尚未在 Kettu 中注册。",
     "projectArchived": "该项目已在 Kettu 中归档。",
-    "projectAmbiguous": "匹配到多个已注册项目，请改用完整项目路径。"
+    "projectAmbiguous": "匹配到多个已注册项目，请改用完整项目路径。",
+    "hostUnavailable": "目标配对主机当前离线或不可用。",
+    "loadFailed": "加载数据失败，无法打开该链接。",
+    "timedOut": "等待 Kettu 数据加载超时。"
   },
   "unsaved": {
     "title": "要保存对「{{name}}」的更改吗？",

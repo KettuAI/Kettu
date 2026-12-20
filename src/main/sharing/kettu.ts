@@ -42,6 +42,7 @@ export class KettuUnauthorized extends SharingError {
 
 /** The service's error codes that have a failure of their own. */
 const FAILURES: Partial<Record<string, SharingFailure>> = {
+  invalid_code: 'invalid_code',
   storage_full: 'storage_full',
   page_too_large: 'page_too_large',
   taken_down: 'taken_down',
@@ -90,21 +91,26 @@ export class KettuShare implements SharingProvider {
     files: readonly PageFile[],
     _headers: Record<string, string>,
     access: ShareAccess,
+    code?: string,
   ): Promise<Published> {
-    const body = await this.request(`?access=${access}`, { method: 'POST', body: form(files) })
+    const body = await this.request(`?access=${access}`, {
+      method: 'POST',
+      body: form(files),
+      ...(code !== undefined ? { headers: { 'x-share-code': code } } : {}),
+    })
     const id = body?.id
     const url = pageUrl(body?.url)
     if (typeof id !== 'string' || !KETTU_PAGE.test(id) || url === null) {
       throw unexpected('the page it published')
     }
-    const { access: given, code } = accessOf(body)
-    return { url, ref: id, access: given, code }
+    const { access: given, code: givenCode } = accessOf(body)
+    return { url, ref: id, access: given, code: givenCode }
   }
 
-  /** Changes who can open the page, or draws it a new access code; what the service says now. */
+  /** Changes who can open the page, sets a custom code, or draws a new random code. */
   async setAccess(
     ref: string,
-    change: { access?: ShareAccess; newCode?: true },
+    change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<KettuAccess> {
     const body = await this.request(`/${page(ref)}`, {
       method: 'PATCH',
@@ -190,6 +196,7 @@ export class KettuShare implements SharingProvider {
   ): Promise<Record<string, unknown> | null> {
     let response: Response
     const headers: Record<string, string> = {
+      ...(init.headers as Record<string, string> | undefined),
       accept: 'application/json',
       authorization: `Bearer ${this.deps.token}`,
     }

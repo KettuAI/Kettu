@@ -3103,6 +3103,21 @@ function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): Comma
   }
 }
 
+/** Strips a single leading `=` from an attached short-flag value (e.g. `-X=DELETE` -> `DELETE`). */
+function stripShortFlagEquals(raw: string): string {
+  return raw.startsWith('=') ? raw.slice(1) : raw
+}
+
+const GH_API_BODY_LONG_FLAGS = new Set(['--field', '--raw-field', '--input'])
+const GH_API_VALUE_LONG_FLAGS = new Set([
+  '--header',
+  '--hostname',
+  '--cache',
+  '--jq',
+  '--preview',
+  '--template',
+])
+
 function isGhAuthShowTokenFlag(args: readonly string[]): boolean {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
@@ -3126,9 +3141,20 @@ function isGhAuthShowTokenFlag(args: readonly string[]): boolean {
     if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
       for (let j = 1; j < arg.length; j++) {
         const flag = arg[j]!
-        // `-h` consumes the rest of the short-flag cluster as the hostname value.
-        if (flag === 'h') break
-        if (flag === 't') return true
+        const tail = arg.slice(j + 1)
+        // `-h` consumes the rest of the short-flag cluster (or the next arg) as the hostname value.
+        if (flag === 'h') {
+          if (tail.length === 0 && i + 1 < args.length) i++
+          break
+        }
+        if (flag === 't') {
+          if (!tail.startsWith('=') || tail.slice(1).toLowerCase() !== 'false') {
+            return true
+          }
+          break
+        }
+        // Boolean short flag with an explicit `=...` value (e.g. `-a=true`); stop scanning flags.
+        if (tail.startsWith('=')) break
       }
     }
   }
@@ -3164,15 +3190,12 @@ function evaluateGhCommand(args: readonly string[]): CommandVerdict {
     if (
       arg === '-h' ||
       arg === '--help' ||
-      arg === '--help=true' ||
       arg === '--version' ||
-      arg === '--version=true'
+      arg.startsWith('-h=') ||
+      arg.startsWith('--help=') ||
+      arg.startsWith('--version=')
     ) {
       if (i === 0 && args.length === 1) return SAFE_VERDICT
-      i++
-      continue
-    }
-    if (arg === '--help=false' || arg === '--version=false') {
       i++
       continue
     }
@@ -3199,34 +3222,71 @@ function evaluateGhCommand(args: readonly string[]): CommandVerdict {
   const rest = args.slice(i + 1)
 
   if (group === 'api') {
-    let method = 'GET'
+    let sawDeleteMethod = false
+    let sawNonGetMethod = false
+    let hasMalformedMethod = false
     let hasBody = false
+    const recordApiMethod = (rawMethod: string | undefined): void => {
+      if (rawMethod === undefined || rawMethod.trim() === '') {
+        sawNonGetMethod = true
+        hasMalformedMethod = true
+        return
+      }
+      if (rawMethod.trim().toUpperCase() === 'DELETE') {
+        sawDeleteMethod = true
+      }
+      if (rawMethod.toUpperCase() !== 'GET') {
+        sawNonGetMethod = true
+      }
+    }
+
     for (let k = 0; k < rest.length; k++) {
       const a = rest[k]!
       if (a === '--') break
-      if ((a === '-X' || a === '--method') && rest[k + 1]) {
-        method = rest[k + 1]!.toUpperCase()
-        k++
-      } else if (a.startsWith('-X') && a.length > 2) {
-        method = a.slice(2).toUpperCase()
-      } else if (a.startsWith('--method=')) {
-        method = a.slice('--method='.length).toUpperCase()
-      } else if (
-        a === '-f' ||
-        a === '-F' ||
-        a === '--field' ||
-        a === '--raw-field' ||
-        a === '--input' ||
-        a.startsWith('-f') ||
-        a.startsWith('-F') ||
-        a.startsWith('--field=') ||
-        a.startsWith('--raw-field=') ||
-        a.startsWith('--input=')
-      ) {
-        hasBody = true
+      if (!a.startsWith('-') || a === '-') continue
+
+      if (a.startsWith('--')) {
+        const eq = a.indexOf('=')
+        const name = eq === -1 ? a : a.slice(0, eq)
+        const hasEq = eq !== -1
+        if (name === '--method') {
+          recordApiMethod(hasEq ? a.slice(eq + 1) : rest[++k])
+          continue
+        }
+        if (GH_API_BODY_LONG_FLAGS.has(name)) {
+          hasBody = true
+          if (!hasEq && k + 1 < rest.length) k++
+          continue
+        }
+        if (GH_API_VALUE_LONG_FLAGS.has(name)) {
+          if (!hasEq && k + 1 < rest.length) k++
+          continue
+        }
+        continue
+      }
+
+      // Short flags support attached (`-XDELETE`), `=` (`-X=DELETE`), separate (`-X DELETE`),
+      // and bundled boolean+value forms (`-iX=DELETE`, `-if=key=val`).
+      for (let s = 1; s < a.length; s++) {
+        const flag = a[s]!
+        const tail = a.slice(s + 1)
+        if (flag === 'X') {
+          recordApiMethod(tail.length > 0 ? stripShortFlagEquals(tail) : rest[++k])
+          break
+        }
+        if (flag === 'f' || flag === 'F') {
+          hasBody = true
+          if (tail.length === 0 && k + 1 < rest.length) k++
+          break
+        }
+        if (flag === 'H' || flag === 'q' || flag === 'p' || flag === 't') {
+          if (tail.length === 0 && k + 1 < rest.length) k++
+          break
+        }
+        if (tail.startsWith('=')) break
       }
     }
-    if (method === 'DELETE') {
+    if (sawDeleteMethod) {
       return {
         safe: false,
         risk: 'destructive',
@@ -3234,12 +3294,12 @@ function evaluateGhCommand(args: readonly string[]): CommandVerdict {
         grantPrefix: null,
       }
     }
-    if (method !== 'GET' || hasBody) {
+    if (sawNonGetMethod || hasBody) {
       return {
         safe: false,
         risk: 'risky',
         reason: t('antigravity.auto.reason.remoteWrite', { command: 'gh api' }),
-        grantPrefix: i === 0 ? ['gh', 'api'] : null,
+        grantPrefix: i === 0 && !hasMalformedMethod ? ['gh', 'api'] : null,
       }
     }
     return SAFE_VERDICT
@@ -3281,12 +3341,12 @@ function evaluateGhCommand(args: readonly string[]): CommandVerdict {
       j++
       continue
     }
-    if (arg === '--help' || arg === '--help=true' || (!shortHIsHost && arg === '-h')) {
+    if (
+      arg === '--help' ||
+      arg.startsWith('--help=') ||
+      (!shortHIsHost && (arg === '-h' || arg.startsWith('-h=')))
+    ) {
       if (j === 0 && rest.length === 1) return SAFE_VERDICT
-      j++
-      continue
-    }
-    if (arg === '--help=false') {
       j++
       continue
     }
@@ -3810,6 +3870,69 @@ function evaluateTarCommand(args: readonly string[]): CommandVerdict {
   return SAFE_VERDICT
 }
 
+const CURL_BODY_LONG_FLAGS = new Set([
+  '--data',
+  '--data-ascii',
+  '--data-raw',
+  '--data-binary',
+  '--data-urlencode',
+  '--json',
+  '--form',
+  '--form-string',
+  '--upload-file',
+])
+const CURL_OUTPUT_LONG_FLAGS = new Set([
+  '--output',
+  '--output-dir',
+  '--cookie-jar',
+  '--dump-header',
+])
+const CURL_OTHER_VALUE_SHORT_FLAGS = new Set([
+  'E',
+  'K',
+  'C',
+  'b',
+  'P',
+  'H',
+  'm',
+  'x',
+  'U',
+  'Q',
+  'r',
+  'e',
+  'Y',
+  'y',
+  't',
+  'z',
+  'u',
+  'A',
+  'w',
+])
+
+const WGET_BODY_LONG_FLAGS = new Set(['--post-data', '--post-file', '--body-data', '--body-file'])
+const WGET_OUTPUT_LONG_FLAGS = new Set([
+  '--output-document',
+  '--output-file',
+  '--append-output',
+  '--directory-prefix',
+])
+const WGET_OTHER_VALUE_SHORT_FLAGS = new Set([
+  'e',
+  'i',
+  'B',
+  't',
+  'T',
+  'w',
+  'Q',
+  'U',
+  'l',
+  'A',
+  'R',
+  'D',
+  'I',
+  'X',
+])
+
 function evaluateNetworkCommand(
   head: string,
   args: readonly string[],
@@ -3817,9 +3940,13 @@ function evaluateNetworkCommand(
 ): CommandVerdict {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!
-    if (/169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200/.test(a)) {
+  const isCurl = head === 'curl'
+  let verdict: CommandVerdict = SAFE_VERDICT
+
+  for (const a of args) {
+    if (
+      /169\.254\.169\.254|metadata\.google\.internal|metadata\.goog|100\.100\.100\.200/i.test(a)
+    ) {
       return {
         safe: false,
         risk: 'destructive',
@@ -3827,61 +3954,148 @@ function evaluateNetworkCommand(
         grantPrefix: null,
       }
     }
-    if ((a === '-X' || a === '--request') && args[i + 1]) {
-      const method = args[i + 1]!.toUpperCase()
-      if (method !== 'GET' && method !== 'HEAD') {
-        return {
-          safe: false,
-          risk: method === 'DELETE' ? 'destructive' : 'risky',
-          reason: t('antigravity.auto.reason.remoteWrite', { command: `${head} -X ${method}` }),
-          grantPrefix: method === 'DELETE' ? null : [head],
-        }
-      }
-    }
-    if (
-      [
-        '-d',
-        '--data',
-        '--data-raw',
-        '--data-binary',
-        '--data-urlencode',
-        '-F',
-        '--form',
-        '-T',
-        '--upload-file',
-        '--post-data',
-        '--post-file',
-      ].includes(a)
-    ) {
-      return {
+  }
+
+  const recordMethod = (rawMethod: string | undefined): void => {
+    if (rawMethod === undefined || rawMethod.trim() === '') {
+      verdict = worseVerdict(verdict, {
         safe: false,
         risk: 'risky',
         reason: t('antigravity.auto.reason.remoteWrite', { command: head }),
-        grantPrefix: [head],
-      }
+        grantPrefix: null,
+      })
+      return
     }
-    if ((a === '-o' || a === '--output' || a === '-O') && args[i + 1] && a !== '-O') {
-      const outFile = args[i + 1]!
-      const sensitive = isSensitiveWritePath(outFile, ctx.cwd, platform, home, ctx.agentHome)
-      if (sensitive.sensitive) {
-        return {
-          safe: false,
-          risk: 'destructive',
-          reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
-          grantPrefix: null,
-        }
-      }
-      if (!isInSafeWriteArea(outFile, ctx)) {
-        return {
-          safe: false,
-          risk: 'risky',
-          reason: t('antigravity.auto.reason.outsideWrite', { target: outFile }),
-          grantPrefix: null,
-        }
-      }
+    const trimmed = rawMethod.trim().toUpperCase()
+    if (trimmed === 'DELETE') {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'destructive',
+        reason: t('antigravity.auto.reason.remoteWrite', {
+          command: `${head} ${isCurl ? '-X' : '--method'} DELETE`,
+        }),
+        grantPrefix: null,
+      })
+      return
+    }
+    const upper = rawMethod.toUpperCase()
+    if (upper !== 'GET' && upper !== 'HEAD') {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.remoteWrite', {
+          command: `${head} ${isCurl ? '-X' : '--method'} ${trimmed}`,
+        }),
+        grantPrefix: [head],
+      })
     }
   }
-  return SAFE_VERDICT
+
+  const recordBody = (): void => {
+    verdict = worseVerdict(verdict, {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.remoteWrite', { command: head }),
+      grantPrefix: [head],
+    })
+  }
+
+  const recordOutput = (outFile: string | undefined): void => {
+    if (outFile === undefined || outFile.trim() === '') {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.outsideWrite', { target: outFile ?? '' }),
+        grantPrefix: null,
+      })
+      return
+    }
+    if (outFile === '-' || outFile === '/dev/null') return
+    const sensitive = isSensitiveWritePath(outFile, ctx.cwd, platform, home, ctx.agentHome)
+    if (sensitive.sensitive) {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'destructive',
+        reason: t('antigravity.auto.reason.sensitiveWrite', { target: sensitive.label }),
+        grantPrefix: null,
+      })
+      return
+    }
+    if (!isInSafeWriteArea(outFile, ctx)) {
+      verdict = worseVerdict(verdict, {
+        safe: false,
+        risk: 'risky',
+        reason: t('antigravity.auto.reason.outsideWrite', { target: outFile }),
+        grantPrefix: null,
+      })
+    }
+  }
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (a === '--') break
+    if (!a.startsWith('-') || a === '-') continue
+
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=')
+      const name = eq === -1 ? a : a.slice(0, eq)
+      const hasEq = eq !== -1
+      const inlineVal = hasEq ? a.slice(eq + 1) : undefined
+
+      if ((isCurl && name === '--request') || (!isCurl && name === '--method')) {
+        recordMethod(hasEq ? inlineVal : args[++i])
+        continue
+      }
+      const bodyFlags = isCurl ? CURL_BODY_LONG_FLAGS : WGET_BODY_LONG_FLAGS
+      if (bodyFlags.has(name)) {
+        recordBody()
+        if (!hasEq && i + 1 < args.length) i++
+        continue
+      }
+      const outputFlags = isCurl ? CURL_OUTPUT_LONG_FLAGS : WGET_OUTPUT_LONG_FLAGS
+      if (outputFlags.has(name)) {
+        recordOutput(hasEq ? inlineVal : args[++i])
+        continue
+      }
+      continue
+    }
+
+    for (let s = 1; s < a.length; s++) {
+      const flag = a[s]!
+      const tail = a.slice(s + 1)
+      if (isCurl) {
+        if (flag === 'X') {
+          recordMethod(tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
+          break
+        }
+        if (flag === 'd' || flag === 'F' || flag === 'T') {
+          recordBody()
+          if (tail.length === 0 && i + 1 < args.length) i++
+          break
+        }
+        if (flag === 'o' || flag === 'c' || flag === 'D') {
+          recordOutput(tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
+          break
+        }
+        if (CURL_OTHER_VALUE_SHORT_FLAGS.has(flag)) {
+          if (tail.length === 0 && i + 1 < args.length) i++
+          break
+        }
+      } else {
+        if (flag === 'O' || flag === 'o' || flag === 'a' || flag === 'P') {
+          recordOutput(tail.length > 0 ? stripShortFlagEquals(tail) : args[++i])
+          break
+        }
+        if (WGET_OTHER_VALUE_SHORT_FLAGS.has(flag)) {
+          if (tail.length === 0 && i + 1 < args.length) i++
+          break
+        }
+      }
+      if (tail.startsWith('=')) break
+    }
+  }
+
+  return verdict
 }
 
 const PUBLISH_SUBCOMMANDS = new Set([

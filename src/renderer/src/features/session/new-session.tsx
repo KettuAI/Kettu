@@ -73,6 +73,7 @@ import { FixButton } from '@renderer/features/agents/fix-button'
 import { openInstall } from '@renderer/features/settings/harness-install'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
+import { pickScopeKey } from '@renderer/features/session/composer/use-pick'
 import { nextChoice } from '@renderer/features/session/composer/modes'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -88,9 +89,11 @@ import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
+import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -431,6 +434,7 @@ export function NewSessionView({
       toast(t('newSession.workflow.attachmentsDisabled'), undefined, { tone: 'warning' }),
   })
   const cornered = usePane()?.cornered
+  const gutter = useScrollbarGutter()
 
   useEffect(() => {
     enterNewSession()
@@ -455,29 +459,42 @@ export function NewSessionView({
         <span className="flex-1" />
         <HeaderTools projectPath={toolsPath} panel={panel} />
       </TopBar>
-      <ColumnScroller className="flex flex-col">
-        <section className="ui-as-start kettu-start" data-phase="start">
-          <StartStyles />
-          <WelcomeHeading />
-          <DraftComposer
-            key={parent?.id ?? 'root'}
-            draftKey={draftKey}
-            paneId={paneId}
-            sidePanel={panel}
-            agentId={agentId}
-            hostId={hostId}
-            project={project}
-            folder={folder}
-            noProject={noProject}
-            parent={parent}
-            draftBridge={draftBridge}
-          >
-            {!inWorkflowMode && <StartListSlot bridge={draftBridge} draftKey={draftKey} />}
-          </DraftComposer>
-        </section>
-      </ColumnScroller>
-      {!parent && !inWorkflowMode && <StarLineSlot bridge={draftBridge} draftKey={draftKey} />}
-      <DropOverlay shown={drop.over} starting={false} agentName="" />
+      <FloatingBoardStage
+        panel={panel}
+        projectPath={toolsPath}
+        enabled={toolsPath !== null}
+        gutter={gutter}
+      >
+        <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col">
+            <ColumnScroller className="flex flex-col">
+              <section className="ui-as-start kettu-start" data-phase="start">
+                <StartStyles />
+                <WelcomeHeading />
+                <DraftComposer
+                  key={parent?.id ?? 'root'}
+                  draftKey={draftKey}
+                  paneId={paneId}
+                  sidePanel={panel}
+                  agentId={agentId}
+                  hostId={hostId}
+                  project={project}
+                  folder={folder}
+                  noProject={noProject}
+                  parent={parent}
+                  draftBridge={draftBridge}
+                >
+                  {!inWorkflowMode && <StartListSlot bridge={draftBridge} draftKey={draftKey} />}
+                </DraftComposer>
+              </section>
+            </ColumnScroller>
+            {!parent && !inWorkflowMode && (
+              <StarLineSlot bridge={draftBridge} draftKey={draftKey} />
+            )}
+            <DropOverlay shown={drop.over} starting={false} agentName="" />
+          </div>
+        </div>
+      </FloatingBoardStage>
     </div>
   )
 }
@@ -1694,7 +1711,12 @@ function DraftComposer({
     }
     return pick(optionId, value)
   }
-  const modeControl = useModeControl(mode, pickMode)
+  const modeScopeKey = pickScopeKey([
+    hostId,
+    agentId,
+    startingTask ? `workflow:${draftScopeKey ?? ''}` : 'session',
+  ])
+  const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string

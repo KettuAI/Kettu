@@ -1,31 +1,204 @@
-// The artifacts with a change on screen that did not save, so the viewer's own ways out ask first.
+// Coordinates artifact unsaved edits with the shared UnsavedPrompt guard so leaving or closing
+// an artifact with failed saves offers Don't save / Cancel / Save without native dialogs.
 
-import { useEffect } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { createArtifactUnsavedCoordinator } from '@shared/artifact-unsaved-guard'
 import { i18n } from '@renderer/lib/i18n'
-import { dropUnsaved, unsavedOf } from '@renderer/stores/artifact-unsaved'
+import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { unsavedGuardController } from '@renderer/stores/unsaved-guard'
 
-const unsaved = new Map<string, number>()
+const RETRY_SAVE_TIMEOUT_MS = 15_000
 
-/** Counts the artifact as holding an unsaved change while `failed`. */
-export function useUnsaved(id: string, failed: boolean): void {
+function resolveArtifactTitle(id: string): string {
+  const store = useArtifactsStore.getState()
+  const fromLive = store.list?.find((item) => item.id === id)?.title?.trim()
+  if (fromLive) return fromLive
+  const fromDeleted = store.deleted?.find((item) => item.id === id)?.title?.trim()
+  if (fromDeleted) return fromDeleted
+  for (const list of Object.values(store.awayLists)) {
+    const found = list.find((item) => item.id === id)?.title?.trim()
+    if (found) return found
+  }
+  return i18n.t('shell:surfaces.list.artifact')
+}
+
+const coordinator = createArtifactUnsavedCoordinator({
+  guard: unsavedGuardController,
+  getStoredSlots: (id) => Object.keys(useArtifactUnsavedStore.getState().byId[id] ?? {}),
+  dropStored: (id) => dropUnsaved(id),
+  resolveTitle: resolveArtifactTitle,
+})
+
+// Keep any active unsaved prompt synchronized when stored unsaved changes are added or cleared.
+useArtifactUnsavedStore.subscribe(() => {
+  coordinator.notifyDirtyChange()
+})
+
+export interface UseUnsavedOptions {
+  /** Stored unsaved slot owned by this mounted editor (e.g. 'document', 'slides', 'sheet'). */
+  slot?: string
+  /** Optional synchronous dirty check reflecting save completion before React re-renders. */
+  isDirty?: () => boolean
+  /** Saves the editor's unsaved changes; resolves true iff saved cleanly. */
+  save: () => Promise<boolean> | boolean
+  /** Discards the editor's unsaved failed state when the user chooses "Don't save". */
+  discard?: () => void
+}
+
+/** Registers a mounted artifact editor with the shared unsaved-changes guard. */
+export function useUnsaved(id: string, failed: boolean, options: UseUnsavedOptions): void {
+  const { slot, isDirty, save, discard } = options
+  const stateRef = useRef({ failed, slot, isDirty, save, discard })
+
+  useLayoutEffect(() => {
+    stateRef.current = { failed, slot, isDirty, save, discard }
+    coordinator.notifyDirtyChange()
+  }, [failed, slot, isDirty, save, discard])
+
   useEffect(() => {
-    if (!failed) return
-    unsaved.set(id, (unsaved.get(id) ?? 0) + 1)
-    return () => {
-      const left = (unsaved.get(id) ?? 1) - 1
-      if (left > 0) unsaved.set(id, left)
-      else unsaved.delete(id)
-    }
-  }, [id, failed])
+    return coordinator.registerSource({
+      artifactId: id,
+      slot,
+      isDirty: () =>
+        stateRef.current.isDirty ? stateRef.current.isDirty() : stateRef.current.failed,
+      save: () => stateRef.current.save(),
+      discard: () => stateRef.current.discard?.(),
+    })
+  }, [id, slot])
+}
+
+/** Registers the display title shown in the shared UnsavedPrompt for a mounted artifact viewer. */
+export function useArtifactTitle(id: string, title: string): void {
+  useEffect(() => {
+    const trimmed = title.trim()
+    if (!trimmed) return
+    return coordinator.registerTitle(id, trimmed)
+  }, [id, title])
+}
+
+export type SheetSaveReportState =
+  'editing' | 'saving' | 'saved' | 'failed' | 'conflict' | 'refused'
+
+function isSheetSaveFailed(state: SheetSaveReportState | null | undefined): boolean {
+  return state === 'failed' || state === 'conflict' || state === 'refused'
 }
 
 /**
- * Whether to close the artifact: at once, or once the user agrees to drop what did not save, which
- * is then not shown again. Going elsewhere in the window asks nothing, since the change is kept.
+ * Wires an iframe-backed artifact editor (Document, Deck, Workbook) to the shared unsaved guard:
+ * tracks live failure state synchronously on iframe reports and awaits retry settlement on Save.
  */
-export function mayLeave(id: string): boolean {
-  if (!unsaved.has(id) && unsavedOf(id).length === 0) return true
-  if (!window.confirm(i18n.t('artifacts:viewer.leaveUnsaved'))) return false
-  dropUnsaved(id)
-  return true
+export function useSheetUnsaved({
+  id,
+  slot,
+  failed,
+  onRetry,
+  onDiscard,
+}: {
+  id: string
+  slot: 'document' | 'slides' | 'sheet'
+  failed: boolean
+  onRetry: () => void
+  onDiscard: () => void
+}): {
+  reportSaveState: (state: SheetSaveReportState, hasPendingKept?: boolean) => void
+  resetUnsaved: () => void
+} {
+  const dirtyRef = useRef(failed)
+  const retryRef = useRef(onRetry)
+  const discardRef = useRef(onDiscard)
+  const waiterRef = useRef<{
+    resolve: (saved: boolean) => void
+    timer: ReturnType<typeof setTimeout>
+  } | null>(null)
+
+  useLayoutEffect(() => {
+    retryRef.current = onRetry
+    discardRef.current = onDiscard
+  }, [onRetry, onDiscard])
+
+  const settleWaiter = useCallback((saved: boolean) => {
+    const active = waiterRef.current
+    if (!active) return
+    waiterRef.current = null
+    clearTimeout(active.timer)
+    active.resolve(saved)
+  }, [])
+
+  const resetUnsaved = useCallback(() => {
+    dirtyRef.current = false
+    settleWaiter(false)
+    coordinator.notifyDirtyChange()
+  }, [settleWaiter])
+
+  useEffect(() => {
+    return () => {
+      dirtyRef.current = false
+      settleWaiter(false)
+    }
+  }, [id, settleWaiter])
+
+  const reportSaveState = useCallback(
+    (state: SheetSaveReportState, hasPendingKept = false) => {
+      const nextFailed = isSheetSaveFailed(state)
+      const prevFailed = dirtyRef.current
+      dirtyRef.current = nextFailed
+      if (state === 'saved' && !hasPendingKept) {
+        settleWaiter(true)
+      } else if (nextFailed) {
+        settleWaiter(false)
+      }
+      if (prevFailed !== nextFailed) coordinator.notifyDirtyChange()
+    },
+    [settleWaiter],
+  )
+
+  const save = useCallback((): Promise<boolean> => {
+    if (!dirtyRef.current) return Promise.resolve(true)
+    settleWaiter(false)
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (waiterRef.current?.resolve === resolve) {
+          waiterRef.current = null
+          resolve(false)
+        }
+      }, RETRY_SAVE_TIMEOUT_MS)
+      waiterRef.current = { resolve, timer }
+      retryRef.current()
+    })
+  }, [settleWaiter])
+
+  const discard = useCallback(() => {
+    dirtyRef.current = false
+    settleWaiter(false)
+    discardRef.current()
+  }, [settleWaiter])
+
+  const isDirty = useCallback(() => dirtyRef.current, [])
+
+  useUnsaved(id, failed, { slot, isDirty, save, discard })
+
+  return { reportSaveState, resetUnsaved }
+}
+
+/** Notifies the shared unsaved guard that artifact unsaved state changed. */
+export function notifyArtifactUnsavedChanged(): void {
+  coordinator.notifyDirtyChange()
+}
+
+/**
+ * Guards leaving or closing one or more artifacts using the shared `UnsavedPrompt`.
+ * Runs `proceed` synchronously when clean; otherwise prompts Save / Don't save / Cancel.
+ */
+export function guardArtifactLeave(
+  ids: string | readonly string[],
+  proceed: () => void,
+  options?: { onAbort?: () => void },
+): boolean {
+  return coordinator.guardLeave(ids, proceed, options)
+}
+
+/** Async promise helper around `guardArtifactLeave`, resolving true iff leaving proceeds. */
+export function confirmArtifactLeave(ids: string | readonly string[]): Promise<boolean> {
+  return coordinator.confirmLeave(ids)
 }

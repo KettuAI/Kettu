@@ -506,7 +506,12 @@ export const CanvasEditor = memo(function CanvasEditor({
     () => selection.filter((id) => pages.some((p) => p.id === id)),
     [pages, selection],
   )
-  const frameParams = useFrameParams(artifactId, version, pages)
+  const focusedPage = focused ? pages.find((p) => p.id === focused) : undefined
+  // The frame Tweak changes: the opened one, or the one selected.
+  const tweakPage =
+    focusedPage ??
+    (shownSelection.length === 1 ? pages.find((p) => p.id === shownSelection[0]) : undefined)
+  const frameParams = useFrameParams(artifactId, version, pages, tweakPage?.id ?? null)
   const indexInDoc = useCallback(
     (id: string) => (doc ? doc.pages.findIndex((q) => q.id === id) : -1),
     [doc],
@@ -735,11 +740,6 @@ export const CanvasEditor = memo(function CanvasEditor({
 
   // Opening a frame moves the camera in; closing it goes back to where the camera was.
   const lastOpened = useRef<string | null>(null)
-  const focusedPage = focused ? pages.find((p) => p.id === focused) : undefined
-  // The frame Tweak changes: the opened one, or the one selected.
-  const tweakPage =
-    focusedPage ??
-    (shownSelection.length === 1 ? pages.find((p) => p.id === shownSelection[0]) : undefined)
   // Before and after, on the frame opened or else the one selected, when the agent's latest
   // version changed it; leaving the frame keeps it selected, so what shows stays.
   const compareSelection = useMemo(

@@ -676,6 +676,8 @@ export interface HostBridgeCreateSessionParams {
   permissionMode?: WorkflowPermissionMode | null
   /** Optional relative file/folder allowlist constraining auto-approved edits on the remote session. */
   allowedPaths?: string[]
+  /** Optional authorized grant roots that must contain the resolved `projectPath` via realpath. */
+  authorizedRoots?: string[]
 }
 
 /** A cross-host bridge call from the agent host to main or the daemon. */

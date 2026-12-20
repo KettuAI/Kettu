@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   access,
@@ -35,10 +35,13 @@ import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
 import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
+import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
-import type { SdkMessage } from './claude/sdk'
+import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
 import { DshConnection } from './dsh/connection'
+import { ZCodeTurnMapper } from './zcode/mapper'
+import { evaluateZCodePreToolUse } from './zcode/permission-bridge'
 import {
   AgentRequestError,
   RewindPointMissingError,
@@ -56,6 +59,7 @@ import { createGitService } from './git/service'
 import { agentInboxFile, AgentInboxStore } from './inbox/store'
 import type { HostedContext } from './driver'
 import { OpenCodeFolders } from './opencode/folders'
+import { SessionMapper as OpenCodeSessionMapper } from './opencode/mapper'
 import type { RunningServer } from './opencode/server'
 import { FakeServer } from './opencode/testing'
 import type { LastRequest, OutsideReader } from './outside-sessions'
@@ -68,7 +72,7 @@ import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
-import { SYNTHETIC_MODE_ID } from './session-updates'
+import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
 import {
   carriedBoundaryIndex,
   CONTINUE_COLD_CACHE_IDLE_MS,
@@ -119,8 +123,12 @@ import { decodeThreadLoad, ThreadStoreError, type ThreadStore } from './threads/
 import type { WorktreeInspection } from './worktrees/api'
 import type { WorktreeManager } from './worktrees/manager'
 
+const RM_TEMP_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const
+
 let dir: string
 const managers: SessionManager[] = []
+const cleanups: Array<() => Promise<void> | void> = []
+const extraTempDirs: string[] = []
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'kettu-sessions-'))
@@ -130,7 +138,9 @@ afterEach(async () => {
   const created = managers.splice(0)
   for (const sessions of created) sessions.shutdown()
   await Promise.all(created.map((sessions) => sessions.flush()))
-  await rm(dir, { recursive: true, force: true })
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()))
+  const dirsToRemove = [dir, ...extraTempDirs.splice(0)]
+  await Promise.all(dirsToRemove.map((target) => rm(target, RM_TEMP_OPTIONS)))
 })
 
 const log = () => {}
@@ -291,6 +301,16 @@ function manager(
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
+  if (projects instanceof Projects) {
+    cleanups.push(async () => {
+      projects.dispose()
+      await projects.flush()
+    })
+  }
+  if (extra.attachments) {
+    const attachments = extra.attachments
+    cleanups.push(() => attachments.flush())
+  }
   return { sessions, added, agents: deps.agents, file: deps.file }
 }
 
@@ -1611,6 +1631,7 @@ describe('storing a thread again', () => {
     await file.flush()
 
     const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    cleanups.push(() => inbox.flush())
     await inbox.load()
     inbox.add({
       sessionId: 's1',
@@ -2452,7 +2473,7 @@ describe('preparing and adopting sub-sessions under a worktree parent', () => {
     await prepared.load()
     const agent = fakeAgent()
     const remove = vi.fn(async () => {
-      await rm(wtPath, { recursive: true, force: true })
+      await rm(wtPath, RM_TEMP_OPTIONS)
       return { branchDeleted: false }
     })
     const recreate = vi.fn(async (_project: string, record: { path: string }) => {
@@ -20957,7 +20978,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
   function toolRequest(
     toolEntryId: string,
     extra: {
-      toolKind?: 'execute' | 'edit' | 'delete' | 'move' | 'read' | 'other'
+      toolKind?: 'execute' | 'edit' | 'delete' | 'move' | 'read' | 'search' | 'other'
       rawInput?: string
       risk?: 'safe' | 'risky' | 'destructive'
       locations?: { path: string }[]
@@ -22328,6 +22349,658 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       locations: [{ path: path.join(repo, 'src/app.ts') }],
     })
     await optionsStore.flush()
+  })
+
+  it('fails closed on empty locations for edit/delete/move and enforces allowedPaths on OpenCode patch/apply_patch (#8118)', async () => {
+    const repo = path.join(dir, 'repo-8118-allowed-paths')
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'guide.md'), '# guide\n')
+    await writeFile(path.join(repo, 'src', 'app.ts'), 'export const app = 1\n')
+
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const connection = {
+      newSession: vi.fn(async () => ({
+        sessionId: `opencode-8118-${++seq}`,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'build', name: 'Build' },
+            ],
+          },
+        ],
+      })),
+      setConfigOption: vi.fn(async () => []),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'OpenCode',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: () => ({
+        agentId: 'opencode' as const,
+        init: { capabilities: { closeSession: true } },
+        connection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'opencode' as const,
+        init: { capabilities: { closeSession: true } },
+        connection,
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    const fullStep = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      allowedPaths: ['docs/guide.md'],
+      prompt: 'Edit docs only',
+      title: 'Task · Fail Closed Full Access',
+      task: { taskId: 't-8118-full', stepId: 'docs', roundId: 'r1' },
+    })
+    const fullTarget = targets.get((await sessions.open(fullStep.id)).session.acpSessionId!)!
+
+    const autoStep = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'auto' },
+      allowedPaths: ['docs/guide.md'],
+      prompt: 'Edit docs only',
+      title: 'Task · Fail Closed Auto',
+      task: { taskId: 't-8118-auto', stepId: 'docs', roundId: 'r1' },
+    })
+    const autoTarget = targets.get((await sessions.open(autoStep.id)).session.acpSessionId!)!
+
+    const expectBlockedTool = async (
+      sessionId: string,
+      target: SessionTarget,
+      toolId: string,
+      extra: Parameters<typeof toolRequest>[1],
+    ) => {
+      const pending = target.requestPermission(
+        toolRequest(toolId, extra),
+        new AbortController().signal,
+      )
+      const snap = await sessions.snapshot(sessionId)
+      const entry = snap?.entries.find((e) => e.id === toolId)
+      expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      if (entry?.kind !== 'tool' || !entry.permission) {
+        throw new Error(`Expected ${toolId} to fail closed and wait for manual approval`)
+      }
+      await sessions.respond(sessionId, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
+    }
+
+    // 1. Empty or blank locations on edit/delete/move fail closed under both full-access and auto.
+    for (const toolKind of ['edit', 'delete', 'move'] as const) {
+      await expectBlockedTool(fullStep.id, fullTarget, `full-empty-${toolKind}`, {
+        toolKind,
+        locations: [],
+      })
+      await expectBlockedTool(autoStep.id, autoTarget, `auto-empty-${toolKind}`, {
+        toolKind,
+        locations: [],
+      })
+    }
+    await expectBlockedTool(fullStep.id, fullTarget, 'full-blank-loc', {
+      toolKind: 'edit',
+      locations: [{ path: '   ' }],
+    })
+
+    // 2. Non-file-mutating tools with empty locations stay unaffected.
+    for (const toolKind of ['read', 'search', 'execute', 'other'] as const) {
+      expect(
+        await fullTarget.requestPermission(
+          toolRequest(`full-nonedit-${toolKind}`, { toolKind, locations: [] }),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+    }
+    expect(
+      await autoTarget.requestPermission(
+        toolRequest('auto-exec-empty', {
+          toolKind: 'execute',
+          rawInput: 'echo ok',
+          locations: [],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // 3. OpenCode mapper -> SessionManager permission gate end-to-end for patch / apply_patch.
+    const mapper = new OpenCodeSessionMapper(repo)
+    const runOpenCodePatch = async (
+      callId: string,
+      toolName: 'patch' | 'apply_patch',
+      input: Record<string, unknown>,
+      resources: string[],
+      expectAllowed: boolean,
+    ) => {
+      const startOut = mapper.event(
+        {
+          type: 'session.tool.input.started',
+          data: { sessionID: 'oc', assistantMessageID: 'm1', id: callId, name: toolName },
+        },
+        fullTarget.context(),
+      )
+      if (startOut) fullTarget.apply(startOut)
+      const callOut = mapper.event(
+        {
+          type: 'session.tool.called',
+          data: { sessionID: 'oc', assistantMessageID: 'm1', id: callId, input },
+        },
+        fullTarget.context(),
+      )
+      if (callOut) fullTarget.apply(callOut)
+      const ctx = fullTarget.context()
+      const asked = mapper.asked(
+        {
+          id: `per_${callId}`,
+          sessionID: 'oc',
+          action: 'edit',
+          resources,
+          source: { type: 'tool', messageID: 'm1', id: callId },
+        },
+        ctx,
+      )
+      const entryId = toolEntryId(ctx, asked.callId)
+      const pending = fullTarget.requestPermission(
+        {
+          toolCallId: asked.callId,
+          toolEntryId: entryId,
+          output: asked.output,
+          options: [
+            { id: 'allow-once', name: 'Allow', kind: 'allow_once' },
+            { id: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        },
+        new AbortController().signal,
+      )
+      if (expectAllowed) {
+        expect(await pending).toEqual({ optionId: 'allow-once' })
+        return
+      }
+      const snap = await sessions.snapshot(fullStep.id)
+      const entry = snap?.entries.find((e) => e.id === entryId)
+      expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      if (entry?.kind !== 'tool' || !entry.permission) {
+        throw new Error(`Expected OpenCode ${toolName} (${callId}) to require manual approval`)
+      }
+      await sessions.respond(fullStep.id, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
+    }
+
+    // In-scope apply_patch and unified patch auto-approve cleanly.
+    await runOpenCodePatch(
+      'oc-in-apply',
+      'apply_patch',
+      {
+        patchText:
+          '*** Begin Patch\n*** Update File: docs/guide.md\n@@\n-# guide\n+# updated\n*** End Patch',
+      },
+      ['docs/guide.md'],
+      true,
+    )
+    await runOpenCodePatch(
+      'oc-in-unified',
+      'patch',
+      { patch: '--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-# guide\n+# two\n' },
+      ['docs/guide.md'],
+      true,
+    )
+
+    // Out-of-scope, multi-file, move, and unparseable patches fail closed to manual approval.
+    await runOpenCodePatch(
+      'oc-out-apply',
+      'apply_patch',
+      {
+        patchText:
+          '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-export const app = 1\n+export const app = 2\n*** End Patch',
+      },
+      ['src/app.ts'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-out-multi',
+      'apply_patch',
+      {
+        patchText: [
+          '*** Begin Patch',
+          '*** Update File: docs/guide.md',
+          '@@',
+          '-# guide',
+          '+# updated',
+          '*** Delete File: src/app.ts',
+          '*** End Patch',
+        ].join('\n'),
+      },
+      ['docs/guide.md'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-out-move',
+      'apply_patch',
+      {
+        patchText: [
+          '*** Begin Patch',
+          '*** Update File: docs/guide.md',
+          '*** Move to: src/moved.md',
+          '@@',
+          '-# guide',
+          '+# moved',
+          '*** End Patch',
+        ].join('\n'),
+      },
+      ['docs/guide.md'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-out-move-from-outside',
+      'apply_patch',
+      {
+        patchText: [
+          '*** Begin Patch',
+          '*** Update File: src/app.ts',
+          '*** Move to: docs/guide.md',
+          '@@',
+          '-export const app = 1',
+          '+export const app = 2',
+          '*** End Patch',
+        ].join('\n'),
+      },
+      ['docs/guide.md'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-unparseable',
+      'apply_patch',
+      { patchText: 'opaque unparseable patch payload' },
+      ['docs/guide.md'],
+      false,
+    )
+
+    await optionsStore.flush()
+  })
+
+  it('enforces workflow allowedPaths end-to-end across Claude Code bypassPermissions/acceptEdits and ZCode yolo/edit modes (#8162, #8166, #8168)', async () => {
+    if (process.getuid?.() === 0) return
+    const repo = path.join(dir, 'repo-native-allowed-paths')
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'readme.md'), '# docs\n')
+    await writeFile(path.join(repo, 'src', 'outside.ts'), 'export const outside = 1\n')
+
+    const sdk = new FakeClaudeSdk()
+    const claudeEntry = path.join(dir, 'claude-sdk.mjs')
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const claudeConn = await claudeSdkDriver(() => Promise.resolve(sdk)).connect({
+      def: CLAUDE_CODE,
+      hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      spec: {
+        command: claudeEntry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: claudeEntry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      kettuDir: path.join(dir, 'kettu-claude'),
+      claudeSettingsDir: path.join(dir, 'claude-settings'),
+      platform:
+        process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin',
+      spawn: () => new FakeChild() as unknown as ChildProcess,
+    })
+
+    let zSeq = 0
+    const zCodeSessions = new Map<
+      string,
+      {
+        mode: string
+        stepAllowedPaths?: readonly string[]
+        target?: SessionTarget
+        mapper: ZCodeTurnMapper
+      }
+    >()
+    const zCodeConn = {
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `zcode-step-${++zSeq}`
+        const mode = opts?.fullAccess ? 'yolo' : 'build'
+        zCodeSessions.set(sessionId, {
+          mode,
+          stepAllowedPaths: opts?.stepAllowedPaths,
+          mapper: new ZCodeTurnMapper(),
+        })
+        return {
+          sessionId,
+          config: [
+            {
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode' as const,
+              type: 'select' as const,
+              value: mode,
+              choices: [
+                { value: 'build', name: 'Build' },
+                { value: 'edit', name: 'Edit' },
+                { value: 'plan', name: 'Plan' },
+                { value: 'guarded', name: 'Guarded' },
+                { value: 'yolo', name: 'YOLO' },
+              ],
+            },
+          ],
+        }
+      }),
+      resumeSession: vi.fn(async (sessionId: string, _cwd: string, opts?: SessionOptions) => {
+        const existing = zCodeSessions.get(sessionId)
+        const mode = existing?.mode ?? (opts?.fullAccess ? 'yolo' : 'build')
+        zCodeSessions.set(sessionId, {
+          mode,
+          stepAllowedPaths: opts?.stepAllowedPaths,
+          target: existing?.target,
+          mapper: existing?.mapper ?? new ZCodeTurnMapper(),
+        })
+        return {
+          config: [
+            {
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode' as const,
+              type: 'select' as const,
+              value: mode,
+              choices: [
+                { value: 'build', name: 'Build' },
+                { value: 'edit', name: 'Edit' },
+                { value: 'plan', name: 'Plan' },
+                { value: 'guarded', name: 'Guarded' },
+                { value: 'yolo', name: 'YOLO' },
+              ],
+            },
+          ],
+        }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const state = zCodeSessions.get(sessionId)!
+        if (optionId === 'mode') state.mode = value
+        return [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: state.mode,
+            choices: [
+              { value: 'build', name: 'Build' },
+              { value: 'edit', name: 'Edit' },
+              { value: 'plan', name: 'Plan' },
+              { value: 'guarded', name: 'Guarded' },
+              { value: 'yolo', name: 'YOLO' },
+            ],
+          },
+        ]
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        const state = zCodeSessions.get(sessionId)
+        if (state) state.target = target
+      },
+      unregister: () => {},
+      isClosed: false,
+    }
+
+    const claudeInit = await claudeConn.initialize('0.1.0')
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === ZCODE.id,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) => (id === ZCODE.id ? 'ZCode' : 'Claude Code'),
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: string) =>
+        id === 'claude-code'
+          ? { agentId: id, init: claudeInit, connection: claudeConn }
+          : {
+              agentId: id,
+              init: {
+                capabilities: { resumeSession: true, closeSession: true, deleteSession: true },
+              },
+              connection: zCodeConn,
+            },
+      ensureReady: async (id: string) =>
+        id === 'claude-code'
+          ? { agentId: id, init: claudeInit, connection: claudeConn }
+          : {
+              agentId: id,
+              init: {
+                capabilities: { resumeSession: true, closeSession: true, deleteSession: true },
+              },
+              connection: zCodeConn,
+            },
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    try {
+      // 1. Claude Code Full access (bypassPermissions) + allowedPaths: ['docs/']
+      const claudeStep = await sessions.createStep({
+        agentId: 'claude-code',
+        projectPath: repo,
+        worktree: null,
+        prepare: false,
+        options: {},
+        permission: { source: 'explicit', level: 'full-access' },
+        allowedPaths: ['docs/'],
+        prompt: 'Update docs only',
+        title: 'Task · Claude Scoped Full',
+        task: { taskId: 't-8162', stepId: 'docs', roundId: 'r1' },
+      })
+      await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThanOrEqual(1))
+      const claudeQuery = sdk.last
+      expect(claudeQuery.options.permissionMode).toBe('bypassPermissions')
+      const claudePreTool = claudeQuery.options.hooks?.PreToolUse?.find(
+        (entry) => entry.matcher === '^(?:Write|Edit|MultiEdit|NotebookEdit)$',
+      )?.hooks[0]
+      expect(claudePreTool).toBeDefined()
+
+      // In-scope edit auto-approves with zero permission cards via PreToolUse and canUseTool.
+      const preIn: PreToolUseHookInput = {
+        hook_event_name: 'PreToolUse',
+        session_id: claudeQuery.options.sessionId!,
+        tool_name: 'Edit',
+        tool_input: { file_path: path.join(repo, 'docs', 'readme.md') },
+        tool_use_id: 'c_in_1',
+      }
+      expect(
+        await claudePreTool!(preIn, 'c_in_1', { signal: new AbortController().signal }),
+      ).toEqual({})
+      expect(
+        await claudeQuery.options.canUseTool!(
+          'Edit',
+          { file_path: path.join(repo, 'docs', 'readme.md') },
+          { signal: new AbortController().signal, toolUseID: 'c_in_2' },
+        ),
+      ).toMatchObject({ behavior: 'allow', toolUseID: 'c_in_2' })
+
+      // Out-of-scope edit opens a real manual permission card in SessionManager (even under Full access)
+      // without offering KETTU_ALLOW_SESSION_OPTION_ID, and denies when rejected.
+      const claudeOutPending = claudePreTool!(
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: claudeQuery.options.sessionId!,
+          tool_name: 'Edit',
+          tool_input: { file_path: path.join(repo, 'src', 'outside.ts') },
+          tool_use_id: 'c_out_1',
+        },
+        'c_out_1',
+        { signal: new AbortController().signal },
+      )
+      let claudeOutEntry: ThreadEntry | undefined
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(claudeStep.id)
+        claudeOutEntry = snap?.entries.find(
+          (e) => e.kind === 'tool' && e.id === 't:c_out_1' && e.permission !== null,
+        )
+        expect(claudeOutEntry).toBeDefined()
+      })
+      if (claudeOutEntry?.kind !== 'tool' || !claudeOutEntry.permission) {
+        throw new Error('Expected Claude out-of-scope edit to open permission card')
+      }
+      expect(
+        claudeOutEntry.permission.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
+      ).toBe(false)
+      // Re-selecting Full access must NOT auto-approve a pending out-of-scope permission card.
+      await sessions.setConfigOption(claudeStep.id, 'mode', 'bypassPermissions')
+      const snapAfterSwitch = await sessions.snapshot(claudeStep.id)
+      const stillPending = snapAfterSwitch?.entries.find((e) => e.id === 't:c_out_1')
+      expect(stillPending?.kind === 'tool' && stillPending.permission !== null).toBe(true)
+
+      await sessions.respond(claudeStep.id, claudeOutEntry.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await claudeOutPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      // 2. ZCode Full access (yolo) and edit mode + allowedPaths: ['docs/']
+      const zStep = await sessions.createStep({
+        agentId: ZCODE.id,
+        projectPath: repo,
+        worktree: null,
+        prepare: false,
+        options: { mode: 'yolo' },
+        permission: { source: 'explicit', level: 'full-access', agentId: ZCODE.id, mode: 'yolo' },
+        allowedPaths: ['docs/'],
+        prompt: 'Update docs with ZCode',
+        title: 'Task · ZCode Scoped Full',
+        task: { taskId: 't-8166', stepId: 'docs', roundId: 'r1' },
+      })
+      const zOpen = await sessions.open(zStep.id)
+      const zState = zCodeSessions.get(zOpen.session.acpSessionId!)!
+      expect(zState.stepAllowedPaths).toEqual(['docs/'])
+      await vi.waitFor(() => expect(zState.mode).toBe('yolo'))
+
+      const evalZCode = (toolName: string, toolCallId: string, toolInput: unknown, mode: string) =>
+        evaluateZCodePreToolUse(
+          { toolName, toolCallId, toolInput, mode },
+          {
+            target: zState.target!,
+            announceTool: (id, name, rawInput, ctx) =>
+              zState.mapper.announceTool(id, name, rawInput, ctx),
+            autoAllowedTools: new Set(),
+            alwaysAllowedTools: new Set(),
+            serverNames: new Map(),
+            stepAllowedPaths: zState.stepAllowedPaths,
+            cwd: repo,
+            platform:
+              process.platform === 'win32'
+                ? 'win32'
+                : process.platform === 'linux'
+                  ? 'linux'
+                  : 'darwin',
+            signal: new AbortController().signal,
+          },
+        )
+
+      // In yolo mode: in-scope Edit auto-allows ({}), out-of-scope Edit pauses in SessionManager.
+      expect(await evalZCode('Edit', 'z_in_yolo', { file_path: 'docs/readme.md' }, 'yolo')).toEqual(
+        {},
+      )
+      const zOutYoloPending = evalZCode(
+        'Edit',
+        'z_out_yolo',
+        { file_path: 'src/outside.ts' },
+        'yolo',
+      )
+      let zOutYoloPerm: string | null = null
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(zStep.id)
+        const entry = snap?.entries.find(
+          (e) =>
+            e.kind === 'tool' &&
+            e.locations.some((l) => l.path === 'src/outside.ts') &&
+            e.permission !== null,
+        )
+        zOutYoloPerm = entry?.kind === 'tool' ? (entry.permission?.requestId ?? null) : null
+        expect(zOutYoloPerm).not.toBeNull()
+      })
+      await sessions.respond(zStep.id, zOutYoloPerm!, { optionId: 'reject' })
+      expect(await zOutYoloPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      // Switch ZCode step to edit mode (#8168): in-scope passes ({}), out-of-scope pauses in SessionManager.
+      await sessions.setConfigOption(zStep.id, 'mode', 'edit')
+      expect(zState.mode).toBe('edit')
+      expect(await evalZCode('Edit', 'z_in_edit', { file_path: 'docs/readme.md' }, 'edit')).toEqual(
+        {},
+      )
+      const zOutEditPending = evalZCode(
+        'Edit',
+        'z_out_edit',
+        { file_path: 'src/outside.ts' },
+        'edit',
+      )
+      let zOutEditPerm: string | null = null
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(zStep.id)
+        const entry = snap?.entries.find((e) => e.kind === 'tool' && e.permission !== null)
+        zOutEditPerm = entry?.kind === 'tool' ? (entry.permission?.requestId ?? null) : null
+        expect(zOutEditPerm).not.toBeNull()
+      })
+      await sessions.respond(zStep.id, zOutEditPerm!, { optionId: 'allow' })
+      expect(await zOutEditPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+      })
+    } finally {
+      claudeConn.close()
+      await optionsStore.flush()
+    }
   })
 
   it('upgrades ranked-harness session mode on Always allow without remembering globally, and falls back truthfully when mode switch fails', async () => {
@@ -28223,7 +28896,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
       expect(wf2Index).toBeGreaterThanOrEqual(0)
       expect(reportIndex).toBe(wf2Index + 1)
     } finally {
-      await rm(workspace, { recursive: true, force: true })
+      await rm(workspace, RM_TEMP_OPTIONS)
     }
   })
 })
@@ -28746,7 +29419,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       extra,
       outside,
       makeToolReq,
-      cleanup: () => rm(base, { recursive: true, force: true }),
+      cleanup: () => rm(base, RM_TEMP_OPTIONS),
     }
   }
 
@@ -29147,7 +29820,7 @@ describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
         outcome: { kind: 'saved' },
       })
     } finally {
-      await rm(workspace, { recursive: true, force: true })
+      await rm(workspace, RM_TEMP_OPTIONS)
     }
   })
 })
@@ -34322,6 +34995,150 @@ describe('toolSkills and dsh slash commands', () => {
     await sessions.dropPreparedForBot('bot-a')
     expect(removedHidden.length).toBeGreaterThan(removedBeforeDrop)
     sessions.shutdown()
+  })
+
+  it('probes and pre-warms Antigravity Bot workspaces with plugin-provided skills tagged as kind=skill on the first read (#7234)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kettu-bot-agy-plugin-7234-'))
+    const botWorkspace = path.join(root, 'bot-workspace')
+    const home = path.join(root, 'home')
+    const pluginDir = path.join(home, '.gemini', 'config', 'plugins', 'bot-plugin')
+    await mkdir(botWorkspace, { recursive: true })
+    await mkdir(path.join(pluginDir, 'skills', 'release-check'), { recursive: true })
+    await writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'bot-plugin' }))
+    await writeFile(
+      path.join(pluginDir, 'skills', 'release-check', 'SKILL.md'),
+      '---\nname: release-check\ndescription: Verify release readiness\n---\nBody',
+    )
+
+    let nextId = 0
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, resume: {} } },
+      }))
+      .onRequest(methods.agent.session.new, async (ctx) => {
+        const sessionId = `agy-bot-${++nextId}`
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'compact', description: 'Compact conversation' },
+              { name: 'release-check', description: 'Verify release readiness' },
+            ],
+          },
+        })
+        return { sessionId }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      env: { HOME: home },
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+      agyTailReader: null,
+      agyCleaner: async () => {},
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = {
+        agentId: 'antigravity' as const,
+        connection,
+        init,
+        kettu: true,
+      } as unknown as AgentRuntime
+
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            has: (id: AgentId) => id === 'antigravity',
+            ids: () => ['antigravity' as const],
+            ensureReady: async () => runtime,
+            start: async () => runtime,
+            runtime: () => runtime,
+            name: () => 'Google Antigravity',
+            signedIn: () => {},
+            status: () => ({
+              disabled: false,
+              state: 'ready',
+              signIn: 'ok',
+              capabilities: init.capabilities,
+            }),
+          },
+          toolSkills: () => [
+            {
+              name: 'kettu-market-skill',
+              description: 'Kettu Marketplace skill',
+              dir: '/kettu/skills/kettu-market-skill',
+            },
+          ],
+        },
+      )
+      await sessions.load()
+
+      // Cold bots.listCommands probe must receive plugin skills already tagged `kind: 'skill'`.
+      const listed = await sessions.listCommandsForFolder({
+        agentId: 'antigravity',
+        projectPath: botWorkspace,
+        bot: {
+          botId: 'bot-agy-7234',
+          role: 'main',
+          homeHostId: null,
+          botName: 'Release Bot',
+          botHandle: 'release-bot',
+        },
+      })
+      expect(listed).toEqual([
+        { name: 'compact', description: 'Compact conversation' },
+        { name: 'release-check', description: 'Verify release readiness', kind: 'skill' },
+        {
+          name: 'kettu-market-skill',
+          description: 'Kettu Marketplace skill',
+          kind: 'skill',
+          source: { kind: 'kettu' },
+        },
+      ])
+
+      // Pre-warmed blank Bot chat summary carries the same tagged plugin skills immediately.
+      const prepared = await sessions.prepareBotMainSession(
+        {
+          bot: {
+            id: 'bot-agy-7234',
+            name: 'Release Bot',
+            handle: 'release-bot',
+            agentId: 'antigravity' as const,
+            model: null,
+            effort: null,
+            description: '',
+            instructions: '',
+            grants: [],
+            limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+            paused: false,
+            mainSessionId: null,
+            createdAt: 1,
+            updatedAt: 1,
+          } as never,
+          workspaceDir: botWorkspace,
+          workspaceScoped: false,
+          level: 'commands',
+          inheritAgentMode: true,
+          autoTitle: true,
+        },
+        'port-7234',
+      )
+      expect(prepared.prepared?.commands).toEqual(listed)
+      await sessions.dropPreparedForBot('bot-agy-7234')
+      sessions.shutdown()
+    } finally {
+      connection.close()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 
@@ -40695,6 +41512,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await mkdir(workspace, { recursive: true })
 
     const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    cleanups.push(() => inbox.flush())
     await inbox.load()
 
     const targets = new Map<string, SessionTarget>()
@@ -41149,7 +41967,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     } finally {
       await gitService.dispose()
       runner.killAll()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, RM_TEMP_OPTIONS)
     }
   })
 
@@ -41433,15 +42251,9 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
 })
 
 describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
-  const dirs: string[] = []
-
-  afterEach(async () => {
-    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
-  })
-
   it('forwards selected branchLeafId through forkAttachOptions and retains it on whole-session fork while clearing on cut (#5980)', async () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'kettu-pi-fork-branch-'))
-    dirs.push(repo)
+    extraTempDirs.push(repo)
     let target: SessionTarget | null = null
     const forkCalls: Array<{
       sessionId: string
@@ -41638,7 +42450,7 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
 
   it('preserves image attachments when cancel requeues steered messages and rebuilds them on resend (#5981)', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'kettu-pi-requeue-img-'))
-    dirs.push(root)
+    extraTempDirs.push(root)
     const repo = path.join(root, 'repo')
     await mkdir(repo, { recursive: true })
     const attachments = new Attachments({
@@ -48533,7 +49345,7 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
       sessions.shutdown()
     } finally {
       connection.close()
-      await rm(agyHome, { recursive: true, force: true }).catch(() => {})
+      await rm(agyHome, RM_TEMP_OPTIONS).catch(() => {})
     }
   })
 })

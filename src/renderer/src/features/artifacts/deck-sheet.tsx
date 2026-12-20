@@ -77,7 +77,7 @@ import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { CompareDock, type CompareSwitch } from './compare-dock'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { sheetSave } from './sheet-save'
-import { useUnsaved } from './unsaved'
+import { useSheetUnsaved } from './unsaved'
 import { SaveChip } from './tool-parts'
 import { FitMenu } from './fit-menu'
 import { FrameLink } from './frame-link'
@@ -381,7 +381,19 @@ export function DeckSheet({
   const pendingKeptRef = useRef<readonly DeckKept[] | null>(null)
   const saveStateRef = useRef<DeckSaveState | null>(null)
   const dirtyNotesRef = useRef<{ slide: number; text: string; version: number } | null>(null)
-  useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
+  const { reportSaveState, resetUnsaved } = useSheetUnsaved({
+    id,
+    slot: 'slides',
+    failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
+    onRetry: () => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'retry' }),
+    onDiscard: () => {
+      pendingKeptRef.current = null
+      saveStateRef.current = null
+      dirtyNotesRef.current = null
+      setSave(null)
+      dropUnsaved(id, 'slides')
+    },
+  })
   // Texts typed that did not confirm saved before the viewer was left, to verify or restore.
   const keptTexts = useArtifactUnsavedStore((s) => {
     const failed = s.byId[id]?.slides
@@ -409,6 +421,7 @@ export function DeckSheet({
     pendingKeptRef.current = null
     saveStateRef.current = null
     dirtyNotesRef.current = null
+    resetUnsaved()
     return () => {
       const currentState = saveStateRef.current
       const pendingFromFrame =
@@ -427,7 +440,7 @@ export function DeckSheet({
       const merged = mergeDeckKept(pendingFromFrame, notesEntry)
       if (merged.length > 0) keepPendingDeck(id, merged)
     }
-  }, [id, reloads])
+  }, [id, reloads, resetUnsaved])
 
   const onReport = useRef<(report: DeckReport) => void>(() => {})
   useEffect(() => {
@@ -490,6 +503,7 @@ export function DeckSheet({
             pendingKeptRef.current = report.kept.length > 0 ? report.kept : null
             if (report.kept.length === 0) dropUnsaved(id, 'slides')
           }
+          reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0))
       }
     }
   })

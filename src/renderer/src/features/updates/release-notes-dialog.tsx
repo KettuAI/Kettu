@@ -13,6 +13,7 @@ import {
 import {
   compareReleaseVersions,
   releaseUrl,
+  resolveReleaseNotesErrorBodyKind,
   type ReleaseHighlightLang,
   type ReleaseHighlightTheme,
   type ReleaseNotes,
@@ -71,6 +72,7 @@ export interface ReleaseNotesDialogViewProps {
   open: boolean
   version: string
   fromVersion?: string | null
+  currentVersion?: string | null
   context: ReleaseNotesContext
   canRestart: boolean
   overDialog?: boolean
@@ -88,6 +90,7 @@ export function ReleaseNotesDialogView({
   open,
   version,
   fromVersion,
+  currentVersion = null,
   context,
   canRestart,
   overDialog = false,
@@ -137,9 +140,18 @@ export function ReleaseNotesDialogView({
     t,
     context,
     canRestart,
+    version: normalizedVersion,
     normalizedFrom,
+    currentVersion,
     releaseCount: entries.length,
     dateLabel: activeDateLabel,
+  })
+  const errorBodyKind = resolveReleaseNotesErrorBodyKind({
+    context,
+    canRestart,
+    version: normalizedVersion,
+    fromVersion: normalizedFrom,
+    currentVersion,
   })
 
   const shownImageUrl = compactHeight ? null : highlightImageUrl
@@ -249,9 +261,11 @@ export function ReleaseNotesDialogView({
                 <span className="k-alert__body">
                   <b>{t('releaseNotes.errorLoadTitle', { version: normalizedVersion })}</b>
                   <small>
-                    {context === 'pending' && canRestart
+                    {errorBodyKind === 'pending'
                       ? t('releaseNotes.errorLoadBodyPending')
-                      : t('releaseNotes.errorLoadBody')}
+                      : errorBodyKind === 'available'
+                        ? t('releaseNotes.errorLoadBodyAvailable')
+                        : t('releaseNotes.errorLoadBody')}
                   </small>
                 </span>
                 <span className="rn-err__act">
@@ -336,6 +350,7 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
   const readyVersion = useUpdatesStore((s) =>
     s.status?.state.kind === 'ready' ? s.status.state.version : null,
   )
+  const currentVersion = useUpdatesStore((s) => s.status?.current ?? null)
   const normalized = releaseNotesCacheKey(target.version)
   const normalizedFrom = useMemo(() => {
     if (!target.fromVersion) return null
@@ -440,6 +455,7 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
       open
       version={normalized}
       fromVersion={normalizedFrom}
+      currentVersion={currentVersion}
       context={target.context}
       canRestart={canRestart}
       overDialog={target.overDialog}

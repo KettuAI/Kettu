@@ -168,6 +168,12 @@ export class HostedAccount {
   private access: { token: string; expiresAt: number } | null = null
   private refreshing: Promise<string | null> | null = null
   private refreshBackoffAbort: AbortController | null = null
+  private pendingPersist: {
+    accountId: string
+    expectedStorageToken: string
+    stored: Stored
+  } | null = null
+  private flushingPendingPersist: Promise<void> | null = null
   private signedOut: { reason: SignedOutReason | null; failure: SignInFailure | null } = {
     reason: null,
     failure: null,
@@ -193,6 +199,7 @@ export class HostedAccount {
   /** Reads what is kept; on the callback's page, finishes the sign-in first. Where to go next. */
   async load(): Promise<string | null> {
     this.stored = await this.read()
+    this.pendingPersist = null
     if (this.env.page.pathname !== CALLBACK_PATH) return null
     return this.finish(new URL(this.env.page.href))
   }
@@ -303,15 +310,31 @@ export class HostedAccount {
       ) {
         return
       }
+      const pending = this.pendingPersist
+      const effectiveRefreshToken =
+        pending &&
+        kept.profile.id === pending.accountId &&
+        kept.refreshToken === pending.expectedStorageToken
+          ? pending.stored.refreshToken
+          : kept.refreshToken
       if (
         sameRelayGroups(kept.relayGroups, normalized) &&
-        sameRelayGroups(this.stored.relayGroups, normalized)
+        sameRelayGroups(this.stored.relayGroups, normalized) &&
+        effectiveRefreshToken === kept.refreshToken
       ) {
         return
       }
-      const next: Stored = { ...kept, relayGroups: normalized }
-      if (!sameRelayGroups(kept.relayGroups, normalized)) {
+      const next: Stored = {
+        ...kept,
+        refreshToken: effectiveRefreshToken,
+        relayGroups: normalized,
+      }
+      if (
+        !sameRelayGroups(kept.relayGroups, normalized) ||
+        effectiveRefreshToken !== kept.refreshToken
+      ) {
         await this.env.record.put(next)
+        if (this.pendingPersist === pending) this.pendingPersist = null
       }
       this.stored = next
       this.emit()
@@ -321,8 +344,13 @@ export class HostedAccount {
   private async ensureAccessToken(refused: string | null): Promise<string | null> {
     if (!this.stored) return null
     if (!this.refreshing) {
-      if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
-        return this.access.token
+      const access = this.access
+      if (access && access.token !== refused && access.expiresAt > this.now()) {
+        if (this.pendingPersist) {
+          await this.flushPendingPersist()
+          if (!this.stored || this.access?.token !== access.token) return null
+        }
+        return access.token
       }
       const run = (async () => {
         try {
@@ -345,11 +373,20 @@ export class HostedAccount {
   async signOut(): Promise<AccountStatus> {
     this.refreshBackoffAbort?.abort()
     await this.refreshing?.catch(() => undefined)
+    await this.flushingPendingPersist?.catch(() => undefined)
     const stored = this.stored
     if (stored) {
       await this.env.lock(async () => {
         const kept = await this.read()
-        await this.api.revoke(WEB_CLIENT, kept?.refreshToken ?? stored.refreshToken).catch(() => {})
+        const pending = this.pendingPersist
+        const refreshToken =
+          pending &&
+          kept &&
+          kept.profile.id === pending.accountId &&
+          kept.refreshToken === pending.expectedStorageToken
+            ? pending.stored.refreshToken
+            : (kept?.refreshToken ?? stored.refreshToken)
+        await this.api.revoke(WEB_CLIENT, refreshToken).catch(() => {})
       })
     }
     await this.forget(null)
@@ -395,11 +432,13 @@ export class HostedAccount {
   private async refresh(refused: string | null): Promise<string | null> {
     return this.env.lock(async () => {
       if (this.access && this.access.token !== refused && this.access.expiresAt > this.now()) {
+        if (this.pendingPersist) await this.flushPendingPersistLocked()
         return this.access.token
       }
       // Another tab may have used the token since this one read it.
       const kept = await this.read()
       if (!kept) {
+        this.pendingPersist = null
         this.stored = null
         this.emit()
         return null
@@ -407,12 +446,27 @@ export class HostedAccount {
       const abort = new AbortController()
       this.refreshBackoffAbort = abort
       let latest = kept
+      let storageTokenAtRead = kept.refreshToken
       let tokens: TokenSet | null
       try {
         tokens = await retryRefresh(
           async () => {
             const current = await this.read()
-            if (!current) return null
+            if (!current) {
+              this.pendingPersist = null
+              return null
+            }
+            storageTokenAtRead = current.refreshToken
+            const pending = this.pendingPersist
+            if (
+              pending &&
+              current.profile.id === pending.accountId &&
+              current.refreshToken === pending.expectedStorageToken
+            ) {
+              latest = pending.stored
+              return this.api.refresh(WEB_CLIENT, pending.stored.refreshToken)
+            }
+            this.pendingPersist = null
             latest = current
             return this.api.refresh(WEB_CLIENT, current.refreshToken)
           },
@@ -427,16 +481,51 @@ export class HostedAccount {
         if (this.refreshBackoffAbort === abort) this.refreshBackoffAbort = null
       }
       if (!tokens) {
+        this.pendingPersist = null
         this.stored = null
         this.access = null
         this.emit()
         return null
       }
-      // Persist the rotated refresh token to storage before updating in-memory access state or
-      // releasing the lock, so concurrent callers and reloads never reuse the old refresh token.
       const prevRelayGroups = this.stored?.relayGroups
+      const currentAfterRefresh = await this.read()
+      if (!currentAfterRefresh || currentAfterRefresh.profile.id !== latest.profile.id) {
+        this.pendingPersist = null
+        this.stored = null
+        this.access = null
+        this.emit()
+        return null
+      }
+      if (
+        currentAfterRefresh.refreshToken !== storageTokenAtRead &&
+        currentAfterRefresh.refreshToken !== latest.refreshToken &&
+        currentAfterRefresh.refreshToken !== tokens.refreshToken
+      ) {
+        // Another tab wrote a newer token while refresh was in flight; adopt it instead of clobbering.
+        this.pendingPersist = null
+        this.stored = currentAfterRefresh
+        this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
+        if (!sameRelayGroups(prevRelayGroups, currentAfterRefresh.relayGroups)) this.emit()
+        return tokens.accessToken
+      }
+      // Persist the rotated refresh token to storage before updating in-memory access state or
+      // releasing the lock. If storage rejects transiently, retain the rotated pair in memory so
+      // subsequent refreshes never resend the already-consumed token.
       const next: Stored = { ...latest, refreshToken: tokens.refreshToken }
-      await this.env.record.put(next)
+      if (currentAfterRefresh.refreshToken === tokens.refreshToken) {
+        this.pendingPersist = null
+      } else {
+        try {
+          await this.env.record.put(next)
+          this.pendingPersist = null
+        } catch {
+          this.pendingPersist = {
+            accountId: next.profile.id,
+            expectedStorageToken: storageTokenAtRead,
+            stored: next,
+          }
+        }
+      }
       this.stored = next
       this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
       if (!sameRelayGroups(prevRelayGroups, next.relayGroups)) this.emit()
@@ -444,12 +533,57 @@ export class HostedAccount {
     })
   }
 
+  private flushPendingPersist(): Promise<void> {
+    if (!this.pendingPersist) return Promise.resolve()
+    if (this.flushingPendingPersist) return this.flushingPendingPersist
+    const run = this.env
+      .lock(() => this.flushPendingPersistLocked())
+      .finally(() => {
+        if (this.flushingPendingPersist === run) this.flushingPendingPersist = null
+      })
+    this.flushingPendingPersist = run
+    return run
+  }
+
+  private async flushPendingPersistLocked(): Promise<void> {
+    const pending = this.pendingPersist
+    if (!pending) return
+    const current = await this.read()
+    if (this.pendingPersist !== pending) return
+    if (!current || current.profile.id !== pending.accountId) {
+      this.pendingPersist = null
+      return
+    }
+    if (current.refreshToken === pending.stored.refreshToken) {
+      this.pendingPersist = null
+      return
+    }
+    if (current.refreshToken !== pending.expectedStorageToken) {
+      this.pendingPersist = null
+      this.stored = current
+      return
+    }
+    try {
+      await this.env.record.put(pending.stored)
+      if (this.pendingPersist === pending) this.pendingPersist = null
+    } catch {
+      // Retain pending rotated credentials in memory for a later flush attempt.
+    }
+  }
+
   /** Persists fresh `/api/v1/me` profile fields while preserving any refresh token rotated by another tab. */
   private async updateProfile(me: Me): Promise<void> {
     await this.env.lock(async () => {
       const kept = await this.read()
       if (!kept || !this.stored || kept.profile.id !== me.account.id) return
-      await this.keep(kept.refreshToken, me, kept.relayGroups)
+      const pending = this.pendingPersist
+      const refreshToken =
+        pending &&
+        kept.profile.id === pending.accountId &&
+        kept.refreshToken === pending.expectedStorageToken
+          ? pending.stored.refreshToken
+          : kept.refreshToken
+      await this.keep(refreshToken, me, kept.relayGroups)
     })
   }
 
@@ -472,6 +606,7 @@ export class HostedAccount {
       ...(relayGroups ? { relayGroups } : {}),
     }
     await this.env.record.put(next)
+    this.pendingPersist = null
     this.stored = next
     this.emit()
   }
@@ -486,6 +621,7 @@ export class HostedAccount {
 
   private async forget(reason: SignedOutReason | null): Promise<void> {
     this.refreshBackoffAbort?.abort()
+    this.pendingPersist = null
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     await this.env.record.remove().catch(() => undefined)
     this.stored = null
