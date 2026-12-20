@@ -36,6 +36,7 @@ import { countdown, planReset, planResetShort } from '@renderer/features/sidebar
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
   balanceLabel,
+  calendarDate,
   clockTime,
   limitLength,
   longAgo,
@@ -1106,14 +1107,21 @@ function QuotaCardFooter({
           ? decimalFormat.format(balance.amount)
           : planBalance(balance.amount, balance.currency, formatUnit(balance.currency, t))
         const depleted = balance.amount <= 0
-        let note: string | null = null
+        const expiryNote =
+          balance.expiresAt != null && balance.expiresAt > 0
+            ? t(balance.expiresAt <= now ? 'limits.expiredOn' : 'limits.expiresOn', {
+                date: calendarDate(balance.expiresAt),
+              })
+            : null
+        let statusNote: string | null = null
         if (card.harnessId === 'codex' && isCredits) {
           if (depleted) {
-            note = hasUncoveredReached ? t('quota.creditsOutWaiting') : t('limits.reached')
+            statusNote = hasUncoveredReached ? t('quota.creditsOutWaiting') : t('limits.reached')
           } else {
-            note = t('quota.creditsNote')
+            statusNote = t('quota.creditsNote')
           }
         }
+        const note = [statusNote, expiryNote].filter(Boolean).join(' · ') || null
         return (
           <div key={`${balance.label}/${balance.currency}`} className="contents">
             <span className="k-u-qfoot__l">{label}</span>

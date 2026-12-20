@@ -214,6 +214,8 @@
     "workspaceAiCredits": "Workspace AI Credits",
     "rechargeBalance": "Recharge balance",
     "bonusBalance": "Bonus balance",
+    "expiresOn": "Expires {{date}}",
+    "expiredOn": "Expired {{date}}",
     "units": {
       "credits": "credits",
       "premiumRequests": "premium requests"

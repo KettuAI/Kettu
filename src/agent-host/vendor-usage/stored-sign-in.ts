@@ -83,6 +83,8 @@ export interface VendorRequest {
   body?: string
   /** How long the vendor may take, when a read is worth less than the default wait. */
   timeoutMs?: number
+  /** Maximum response size in bytes before refusing the reply; defaults to 64 KiB. */
+  maxBytes?: number
 }
 
 /**
@@ -128,7 +130,7 @@ export async function askVendor(request: VendorRequest, place: SignInPlace): Pro
     }
     let text: string
     try {
-      text = await readBody(response)
+      text = await readBody(response, request.maxBytes)
     } catch {
       throw new UsageReadError(t('usageRead.replyUnreadable', { vendor }))
     }
