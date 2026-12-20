@@ -37,6 +37,7 @@ import {
   useNewVersionItems,
   usePublishedStore,
   useRelist,
+  useUnlist,
 } from './published-hooks'
 import { FindingsList } from './published-findings'
 import { previewItem } from './published-keys'
@@ -111,6 +112,7 @@ function ListingDetail({
   const { hostId } = useHostScope()
   const [dialog, setDialog] = useState<ListingDialog | null>(null)
   const relist = useRelist()
+  const unlist = useUnlist()
   const versionItems = useNewVersionItems(listing, published, openPublishFolder)
   const { convert, converting } = useConvertListing(openPublishFolder)
   const closed = isClosed(listing)
@@ -128,6 +130,7 @@ function ListingDetail({
     t,
     (next) => setDialog(next.kind === 'delete' ? { ...next, onDeleted: back } : next),
     () => relist(listing),
+    () => unlist(listing),
   )
 
   const visibilityLabel =

@@ -52,7 +52,6 @@ function useStore() {
 export type ListingDialog =
   | { kind: 'profile'; handle: string }
   | { kind: 'details'; listing: MineListing }
-  | { kind: 'unlist'; listing: MineListing }
   | { kind: 'delete'; listing: MineListing; onDeleted?: () => void }
   | { kind: 'withdraw'; listing: MineListing; version: string }
   | { kind: 'files'; listing: MineListing; version: string }
@@ -91,25 +90,6 @@ export function ListingDialogs({
           )}
         </SettingsDialogContent>
       </Dialog>
-      <ConfirmDialog
-        open={dialog?.kind === 'unlist'}
-        onOpenChange={close}
-        title={t('published.dialogs.unlist.title', { name: listing?.name ?? '' })}
-        body={t('published.dialogs.unlist.body', { count: listing?.installs.total ?? 0 })}
-        confirm={t('published.dialogs.unlist.confirm')}
-        variant="default"
-        action={async () => {
-          if (!listing) return
-          await scope.request('market.updateListing', {
-            id: listing.id,
-            change: { visibility: 'unlisted' },
-          })
-          toast(t('published.toast.unlisted', { name: listing.name }), undefined, {
-            tone: 'success',
-          })
-          reload()
-        }}
-      />
       <ConfirmDialog
         open={dialog?.kind === 'delete'}
         onOpenChange={close}

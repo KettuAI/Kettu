@@ -176,9 +176,8 @@ function ask(question: ArchiveQuestion): void {
 
 /**
  * How to archive these sessions, null being not at all. `subSessions` is the menu's choice; without
- * one, sessions with sub-sessions in the list ask whether they go too. A choice of all whose
- * sub-sessions run asks again, as keeping them is then the way not to stop them; any other archive
- * that stops running work, which archiving stops along with their terminals, asks to confirm it.
+ * one, sub-sessions archive with their parent immediately when nothing is running and the check is
+ * verified, and ask only when archiving would stop running work (or could not verify it).
  *
  * Overlapping calls for any session already in flight return `null` immediately without sending a
  * duplicate `sessions.runningWork` request or stacking confirmation dialogs.
@@ -234,11 +233,7 @@ export async function confirmArchive(
     const decided = { subSessions: subs.length === 0 || subSessions !== false }
     const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
     const title = only ? sessionTitle(only) : null
-    if (
-      subs.length === 0 ||
-      subSessions === false ||
-      (subSessions === true && all.length === 0 && !unverifiedAll)
-    ) {
+    if (subs.length === 0 || subSessions === false || (all.length === 0 && !unverifiedAll)) {
       const items = decided.subSessions ? all : alone
       const unverified = decided.subSessions ? unverifiedAll : unverifiedAlone
       if (items.length === 0 && !unverified) return decided

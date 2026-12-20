@@ -44,6 +44,7 @@ import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
+import { toast } from '@renderer/components/ui/toast'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
@@ -193,14 +194,41 @@ function MultiRelayCard() {
     void api.remote.reorderRelays(nextOrder).catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
-  const executeToggleSlot = (entry: RelayChainEntry, next: boolean): void => {
+  const relayEntryLabel = (entry: RelayChainEntry): string =>
+    entry.kind === 'official'
+      ? t('remote.relay.combo.officialShort')
+      : entry.kind === 'community'
+        ? t('remote.relay.combo.communityShort')
+        : entry.name?.trim() || (entry.url ? relayHostLabel(entry.url) : '')
+
+  const notifyRelayDisabled = (entry: RelayChainEntry): void => {
+    const name = relayEntryLabel(entry)
+    if (!name) return
+    toast(
+      entry.kind === 'own'
+        ? t('remote.relay.combo.disabledOwnToast', { name })
+        : t('remote.relay.combo.disabledBuiltinToast', { name }),
+      {
+        label: t('common:actions.undo'),
+        onClick: () => executeToggleSlot(entry, true),
+      },
+    )
+  }
+
+  const executeToggleSlot = (
+    entry: RelayChainEntry,
+    next: boolean,
+    options?: { notifyOnDisable?: boolean },
+  ): void => {
     setActionError(null)
     if (entry.kind === 'official') {
       apply({ remote: { officialRelay: next } })
+      if (!next && options?.notifyOnDisable) notifyRelayDisabled(entry)
       return
     }
     if (entry.kind === 'community') {
       apply({ remote: { communityRelay: next } })
+      if (!next && options?.notifyOnDisable) notifyRelayDisabled(entry)
       return
     }
     setBusySlot(entry.slot)
@@ -209,6 +237,8 @@ function MultiRelayCard() {
       .then((res) => {
         if (!res.ok) {
           setActionError(t(`remote.relay.own.problem.${res.problem}`))
+        } else if (!next && options?.notifyOnDisable) {
+          notifyRelayDisabled(entry)
         }
       })
       .catch((e: unknown) => setActionError(errorMessage(e)))
@@ -228,11 +258,11 @@ function MultiRelayCard() {
       devices,
       onlineIds,
     })
-    if (warning) {
+    if (warning?.leavesNone) {
       setConfirmDisable(warning)
       return
     }
-    executeToggleSlot(entry, false)
+    executeToggleSlot(entry, false, { notifyOnDisable: enabledSlots.length > 1 })
   }
 
   const requestRemoveOwn = (entry: OwnRelayConfig): void => {

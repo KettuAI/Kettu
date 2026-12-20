@@ -10,7 +10,8 @@
     "done": "完成",
     "hidePassword": "隐藏密码",
     "retry": "重试",
-    "showPassword": "显示密码"
+    "showPassword": "显示密码",
+    "undo": "撤销"
   },
   "untitledSession": "未命名会话",
   "loading": "正在加载",

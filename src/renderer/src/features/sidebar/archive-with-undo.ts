@@ -101,6 +101,14 @@ function archiveNow(
   // Read before archiving: the question names the sessions as they were.
   const { byId } = useSessionsStore.getState()
   const before = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
+  const subCount = ids.length === 1 && subSessions ? listedSubSessions(byId, ids[0]!).length : 0
+  const effectiveTitle =
+    ids.length === 1 && subCount > 0 && before[0]
+      ? i18n.t('sidebar:row.archivedWithSubs', {
+          title: sessionTitle(before[0]),
+          count: subCount,
+        })
+      : title
   const waves = subSessions ? [rootSessionIds(ids, byId)] : archiveWavesForAlone(ids, byId)
   const total = waves.reduce((sum, wave) => sum + wave.length, 0)
   const run = async (): Promise<{ done: string[]; errors: unknown[] }> => {
@@ -122,7 +130,7 @@ function archiveNow(
     if (quick && !failure) {
       // The row leaves now, whatever the confirmation took.
       quickQuietUntil = performance.now() + QUICK_QUIET_MS
-      quickArchiveToast(done, title)
+      quickArchiveToast(done, effectiveTitle)
       void offerWorktreeRemoval(
         before.filter((s) => done.includes(s.id)),
         'archived',
@@ -131,7 +139,7 @@ function archiveNow(
     }
     const archived = failure
       ? i18n.t('sidebar:row.archivedSome', { done: done.length, total, error: failure })
-      : title
+      : effectiveTitle
     toast(
       archived,
       {

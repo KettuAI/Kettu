@@ -1285,7 +1285,7 @@
       "viewAsOthers": "View as others",
       "viewAsOthersLine": "Its page as other people see it",
       "viewAsOthersPrivate": "Only you can see it",
-      "unlist": "Unlist…",
+      "unlist": "Unlist",
       "unlistLine": "People who have it keep it",
       "listAgain": "List again",
       "delete": "Delete…",
@@ -1311,7 +1311,7 @@
     "toast": {
       "published": "Published {{name}} {{version}}",
       "held": "{{name}} {{version}} is waiting for review",
-      "unlisted": "Unlisted {{name}}",
+      "unlisted": "Unlisted “{{name}}”",
       "listed": "{{name}} is listed again",
       "deleted": "Deleted {{name}}",
       "withdrawn": "Withdrew {{version}} of {{name}}",

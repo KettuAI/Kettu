@@ -10,7 +10,8 @@
     "done": "Done",
     "hidePassword": "Hide password",
     "retry": "Retry",
-    "showPassword": "Show password"
+    "showPassword": "Show password",
+    "undo": "Undo"
   },
   "untitledSession": "Untitled session",
   "loading": "Loading",

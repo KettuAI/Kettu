@@ -191,7 +191,7 @@
     "exporting": "正在导出“{{title}}”…",
     "exported": "已导出“{{title}}”",
     "exportFailed": "无法导出“{{title}}”：{{error}}",
-    "deleted": "已将“{{title}}”移到最近删除",
+    "deleted": "已把「{{title}}」移到最近删除",
     "undo": "撤销",
     "reference": "在消息里引用"
   },
@@ -240,7 +240,7 @@
     "cancel": "取消",
     "hostOfflineNamed": "{{host}} 已离线。",
     "hostOfflineLocal": "智能体后台进程已离线。",
-    "movedToTrash_other": "已将 {{count}} 个产物移入最近删除",
+    "movedToTrash_other": "已把 {{count}} 个产物移到最近删除",
     "movedToTrashPartial": "已将 {{done}} / {{total}} 个产物移入最近删除（跳过 {{skipped}} 个不可删除项）",
     "deleteFailed": "没能将选中的产物移入最近删除",
     "restored_other": "已恢复 {{count}} 个产物",

@@ -171,7 +171,7 @@
       "archiveFinished": "Archive finished sessions ({{count}})",
       "showArchived": "Show archived",
       "worktreeSettings": "Worktree settings…",
-      "archive": "Archive project…",
+      "archive": "Archive project",
       "remove": "Remove project…"
     },
     "archivedFinished_one": "Archived {{count}} finished session",
@@ -439,6 +439,8 @@
     "archiveBotWorkRunningHint": "Stop first",
     "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",
     "archived": "Archived “{{title}}”",
+    "archivedWithSubs_one": "Archived “{{title}}” and 1 sub-session",
+    "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions",
     "undo": "Undo",
     "openInSplit": "Open in split view",
     "splitRight": "To the right",

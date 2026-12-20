@@ -1258,7 +1258,7 @@
       "viewAsOthers": "以别人的视角看",
       "viewAsOthersLine": "别人看到的条目页",
       "viewAsOthersPrivate": "只有你能看到它",
-      "unlist": "下架…",
+      "unlist": "下架",
       "unlistLine": "装了的人照常能用",
       "listAgain": "重新上架",
       "delete": "删除…",
@@ -1284,7 +1284,7 @@
     "toast": {
       "published": "已发布 {{name}} {{version}}",
       "held": "{{name}} {{version}} 等待审核",
-      "unlisted": "已下架 {{name}}",
+      "unlisted": "已下架「{{name}}」",
       "listed": "{{name}} 已重新上架",
       "deleted": "已删除 {{name}}",
       "withdrawn": "已撤回 {{name}} 的 {{version}}",

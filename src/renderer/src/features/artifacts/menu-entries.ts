@@ -91,13 +91,17 @@ export function exportWith(
 
 /** Confirms a delete, whose card or viewer is gone: Undo brings it back from Recently deleted. */
 export function deletedToast(id: string, title: string): void {
-  toast(i18n.t('artifacts:menu.deleted', { title }), {
-    label: i18n.t('artifacts:menu.undo'),
-    onClick: () =>
-      void restoreArtifact(id).catch((error: unknown) =>
-        toast(errorMessage(error), undefined, { tone: 'warning' }),
-      ),
-  })
+  toast(
+    i18n.t('artifacts:menu.deleted', { title }),
+    {
+      label: i18n.t('artifacts:menu.undo'),
+      onClick: () =>
+        void restoreArtifact(id).catch((error: unknown) =>
+          toast(errorMessage(error), undefined, { tone: 'warning' }),
+        ),
+    },
+    { icon: Delete02Icon },
+  )
 }
 
 /** What an artifact's menu acts on. */

@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Archive01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { Project } from '@shared/agent-host'
-import { archiveProject, unarchiveProject } from '@renderer/app/actions'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,8 +13,6 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
-import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   archivedHostKey,
@@ -25,8 +21,9 @@ import {
 } from '@renderer/stores/archived-sessions'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { projectGroupSummaries, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { archiveProjectNow, type ProjectArchiveWorkState } from './archive-project-actions'
 import { useHostLabel } from './host-label'
-import { EMPTY_WORK_AT_STAKE, workAtStake, type WorkAtStake } from './running-work'
+import { EMPTY_WORK_AT_STAKE, workAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { isRunning } from './session-menu-model'
 
@@ -38,10 +35,12 @@ export function ArchiveProjectDialog({
   project,
   open,
   onOpenChange,
+  initialWork,
 }: {
   project: Project
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialWork?: ProjectArchiveWorkState
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
   const hostId = hostOfPath(project.path)
@@ -73,13 +72,14 @@ export function ArchiveProjectDialog({
     }),
   )
   const sessions = activeSessions + (archivedStats?.byProject[project.path] ?? 0)
-  const [workState, setWorkState] = useState<{ key: string; stake: WorkAtStake }>({
+  const [workState, setWorkState] = useState<ProjectArchiveWorkState>({
     key: '',
     stake: EMPTY_WORK_AT_STAKE,
   })
 
   useEffect(() => {
     if (!open || !sessionIdsKey) return
+    if (initialWork && initialWork.key === sessionIdsKey) return
     const ids = sessionIdsKey.split('\n')
     let cancelled = false
     void workAtStake(ids)
@@ -102,33 +102,23 @@ export function ArchiveProjectDialog({
     return () => {
       cancelled = true
     }
-  }, [open, sessionIdsKey, hostId])
+  }, [open, sessionIdsKey, hostId, initialWork])
 
   const stake =
-    open && sessionIdsKey && workState.key === sessionIdsKey ? workState.stake : EMPTY_WORK_AT_STAKE
+    !open || !sessionIdsKey
+      ? EMPTY_WORK_AT_STAKE
+      : workState.key === sessionIdsKey
+        ? workState.stake
+        : initialWork?.key === sessionIdsKey
+          ? initialWork.stake
+          : EMPTY_WORK_AT_STAKE
   const work = stake.items
   const workUnverified = stake.unverified
   const stopsRunning = running > 0 || work.length > 0
 
   const archive = async () => {
     onOpenChange(false)
-    try {
-      await archiveProject(project.path)
-      toast(
-        t('project.archive.archived', { name: project.name }),
-        {
-          label: t('row.undo'),
-          onClick: () => {
-            void unarchiveProject(project.path).catch((error: unknown) =>
-              toast(errorMessage(error)),
-            )
-          },
-        },
-        { icon: Archive01Icon },
-      )
-    } catch (error) {
-      toast(errorMessage(error))
-    }
+    await archiveProjectNow(project)
   }
 
   return (

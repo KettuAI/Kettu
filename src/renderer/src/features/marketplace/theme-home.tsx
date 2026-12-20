@@ -112,6 +112,7 @@ import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
@@ -960,12 +961,27 @@ function ThemeHomeInner({
       icon: isWeb ? Copy01Icon : FolderOpenIcon,
       onSelect: revealInFiles,
     })
+    const marketplaceListingId = baseInstalled?.marketplace?.listingId
     overflowItems.push({
-      label: t('settings:appearance.theme.remove'),
+      label: marketplaceListingId
+        ? t('settings:appearance.theme.removeImmediate')
+        : t('settings:appearance.theme.remove'),
       icon: Delete02Icon,
       danger: true,
       divider: true,
-      onSelect: () => setRemoveOpen(true),
+      onSelect: () => {
+        if (marketplaceListingId) {
+          void uninstallMarketplaceTheme({
+            id,
+            name: themeName,
+            listingId: marketplaceListingId,
+            formatReason: reason,
+            onRemoved: back,
+          })
+          return
+        }
+        setRemoveOpen(true)
+      },
     })
   }
 

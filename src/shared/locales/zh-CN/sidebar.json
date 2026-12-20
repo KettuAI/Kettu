@@ -162,7 +162,7 @@
       "archiveFinished": "归档已完成会话（{{count}}）",
       "showArchived": "显示已归档",
       "worktreeSettings": "工作树设置…",
-      "archive": "归档项目…",
+      "archive": "归档项目",
       "remove": "移除项目…"
     },
     "archivedFinished": "已归档 {{count}} 个已完成会话",
@@ -421,6 +421,7 @@
     "archiveBotWorkRunningHint": "需先停止",
     "archiveBotWorkRunningTooltip": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
     "archived": "已归档「{{title}}」",
+    "archivedWithSubs_other": "已归档「{{title}}」和 {{count}} 个子会话",
     "undo": "撤销",
     "openInSplit": "在分屏中打开",
     "splitRight": "放在右侧",

@@ -65,7 +65,6 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -298,7 +297,6 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   away,
   onToggleCollapse,
   onCreateGroup,
-  onDissolveGroup,
   renderProject,
 }: {
   hostId: string | null
@@ -308,7 +306,6 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   away: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const { t } = useTranslation('sidebar')
@@ -594,7 +591,6 @@ export const GroupedProjectList = memo(function GroupedProjectList({
               onMoveUp={() => moveGroupByDelta(group.id, -1)}
               onMoveDown={() => moveGroupByDelta(group.id, 1)}
               onCreateGroup={() => onCreateGroup(hostId)}
-              onDissolveGroup={(memberCount) => onDissolveGroup(hostId, group, memberCount)}
               renderProject={renderProject}
             />
           ))}
@@ -674,7 +670,6 @@ export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectLi
   away,
   onToggleCollapse,
   onCreateGroup,
-  onDissolveGroup,
   renderProject,
   renderNoProject,
 }: {
@@ -684,7 +679,6 @@ export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectLi
   away: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   renderProject: (project: Project) => ReactNode
   renderNoProject: () => ReactNode
 }) {
@@ -728,7 +722,6 @@ export const ActivityGroupedProjectList = memo(function ActivityGroupedProjectLi
             onMoveUp={NOOP}
             onMoveDown={NOOP}
             onCreateGroup={() => onCreateGroup(hostId)}
-            onDissolveGroup={(memberCount) => onDissolveGroup(hostId, entry.group, memberCount)}
             renderProject={(project) => renderProject(project)}
           />
         )
@@ -795,7 +788,6 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   onMoveUp,
   onMoveDown,
   onCreateGroup,
-  onDissolveGroup,
   renderProject,
 }: {
   hostId: string | null
@@ -817,7 +809,6 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   onMoveUp: () => void
   onMoveDown: () => void
   onCreateGroup: () => void
-  onDissolveGroup: (memberCount: number) => void
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const { t } = useTranslation('sidebar')
@@ -891,23 +882,8 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
     [dragHandleRef],
   )
 
-  const totalMembers = useMemo(
-    () =>
-      allProjects.filter(
-        (project) =>
-          hostOfPath(project.path) === hostId &&
-          project.archivedAt == null &&
-          project.groupId === group.id,
-      ).length,
-    [allProjects, group.id, hostId],
-  )
-
   const handleDissolve = () => {
-    if (totalMembers === 0) {
-      void dissolveGroupAndCleanup(hostId, group)
-    } else {
-      onDissolveGroup(totalMembers)
-    }
+    void dissolveGroupAndCleanup(hostId, group)
   }
 
   const toggle = () => onToggleCollapse(collapseKey)
