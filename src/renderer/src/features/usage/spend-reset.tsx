@@ -27,12 +27,15 @@ export function SpendResetDialog({
   account,
   resets,
   each,
+  onSpent,
   onClose,
 }: {
   /** What tells the account: its email, else the card's name. */
   account: string
   resets: CardResets
   each: NonNullable<CardResets['each']>
+  /** Called after a reset credit is spent so the card can re-read its limits immediately. */
+  onSpent?: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['usage', 'common'])
@@ -46,6 +49,7 @@ export function SpendResetDialog({
     try {
       const { code } = await spendReset(resets.hostId, resets.agentId, picked, requestId)
       toast(t(`resets.result.${code}`, { account }))
+      if (code === 'reset') onSpent?.()
       onClose()
     } catch (error) {
       toast(errorMessage(error))

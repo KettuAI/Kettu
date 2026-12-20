@@ -1,22 +1,25 @@
-// Usage as a grid: the head with what is counted, the range and Sync, then the plan limits, four
-// figures, the trend beside its breakdown, the year's activity beside the time of day, and a line
-// on what the numbers rest on.
+// Usage page: a single header, two summary tiles switching between usage statistics and plan
+// quota, a sticky view-specific toolbar, and the active view below.
 
 import {
   lazy,
   memo,
   Suspense,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
+  ArrowRight01Icon,
   Cancel01Icon,
   ChartLineData01Icon,
   CodeIcon,
@@ -40,6 +43,7 @@ import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { useRefresh } from '@renderer/components/refresh'
+import { Trans } from '@renderer/components/trans'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { chosenHost } from '@renderer/features/account/model'
@@ -47,18 +51,17 @@ import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-
 import { Notice } from '@renderer/features/routines/kit'
 import { useCornered } from '@renderer/features/shell/corner'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { basename, bytes, longAgo, tokens } from '@renderer/lib/format'
+import { basename, bytes, longAgo, tokens, usd } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
-import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { openReport } from '@renderer/stores/report'
 import {
@@ -66,6 +69,7 @@ import {
   setUsageFilters,
   setUsageHostFilter,
   setUsageUi,
+  setUsageView,
   syncUsage,
   usageDayTurned,
   usagePageShown,
@@ -74,7 +78,9 @@ import {
   useUsageStore,
   type UsageBreakdownGrouping,
   type UsagePage as PageData,
+  type UsageTileSnapshot,
   type UsageTrendLegendState,
+  type UsageViewMode,
 } from '@renderer/stores/usage'
 import { returnedTo, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
@@ -92,10 +98,13 @@ import {
   hourBars,
   hourValues,
   hoursSoFar,
+  isSingleAgentFilter,
+  matchesAgentFilter,
   metricKind,
   oneDay,
   presets,
   RANGE_KINDS,
+  TILE_SPARK_DAYS,
   trend,
   type AgentFilter,
   type DayTotal,
@@ -104,11 +113,12 @@ import {
   type TrendBar,
   type TrendUnit,
 } from './model'
-import { PlanLimits } from './plan-limits'
+import { QuotaSummaryTile, QuotaToolbar, QuotaView } from './plan-limits'
+import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { usageAgentName } from './series'
+import { useRangeText } from './text'
 import { TimeOfDay } from './time-of-day'
 import { TrendCard } from './trend'
-import { useRangeText } from './text'
 import './usage.css'
 
 /** A scan with less than this to read is over before its progress is worth showing. */
@@ -116,8 +126,12 @@ const IMPORT_SHOWN = 50_000_000
 const DAY_MS = 86_400_000
 /** The computer choice for every host added up; host ids never take this form. */
 const ALL_HOSTS = '\nall'
+const NO_USED: Readonly<Record<string, readonly AgentId[]>> = {}
+const NO_TOTALS: DayTotal[] = []
+/** A quicker read shows no loading, so a range switch does not flash. */
+const LOADING_AFTER_MS = 200
 
-// 自定义日期选择器连同内联样式体积较大，按需懒加载以免拖慢默认切入用量页的首屏解析。
+// Lazy-load the custom date picker to avoid bloating initial Usage page evaluation.
 let dateRangePickerPromise: Promise<{
   default: typeof import('@renderer/components/affect/date-range-picker').DateRangePicker
 }> | null = null
@@ -140,7 +154,7 @@ function OverlayGeometryNotifier({ active }: { active: boolean }) {
   return null
 }
 
-/** 日期选择器尚未加载前的轻量占位触发按钮，外观与默认收起态日历方按钮保持一致。 */
+/** Lightweight square calendar trigger before the date picker chunk finishes loading. */
 function CalendarStubButton({
   label,
   expanded,
@@ -173,8 +187,8 @@ function CalendarStubButton({
 }
 
 /**
- * 用量页：按页内独立选择的设备（默认全部电脑）、Agent 与时间范围展示用量统计与计划限额。
- * 状态与设置作用域跟随页内选中的单台远程主机，在「全部电脑」或本机模式下为本机作用域。
+ * Usage page scoped to its own computer picker (defaulting to all computers), independent from
+ * the sidebar and window host selection.
  */
 export default function UsagePage() {
   const host = useUsageHost()
@@ -196,9 +210,12 @@ function Page() {
   const fromComputer = useStatusStore((s) => !!s.status?.fromComputer)
   const settingsFromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   const effectiveFromComputer = fromComputer || settingsFromComputer
+
+  const view = useUsageStore((s) => s.view)
   const page = useUsageStore((s) => s.page)
+  const tile = useUsageStore((s) => s.tile)
   const error = useUsageStore((s) => s.error)
-  // Kettu only or an active drill-down filter can be empty while overall logs are not; keep filters.
+  const rangeKind = useUsageStore((s) => s.filters.range.kind)
   const narrowed = useUsageStore(
     (s) =>
       (s.filters.scope === 'kettu' && effectiveFromComputer) ||
@@ -208,11 +225,40 @@ function Page() {
   const awayHost = useUsageHostAway()
   const away = awayHost !== null
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.usage)
+  const cornered = useCornered()
+  const cornerControlsWidth = useToolbarStore((s) => s.cornerControlsWidth)
+  const rangeText = useRangeText()
+
   const scroller = useRef<HTMLDivElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
+  const usageTabRef = useRef<HTMLButtonElement>(null)
+  const quotaTabRef = useRef<HTMLButtonElement>(null)
   const pendingRestore = useRef<number | null>(null)
   const scrollTopRef = useRef<number | null>(null)
   const prevResetSeqRef = useRef(resetSeq)
+  const [stuck, setStuck] = useState(false)
+
+  const idPrefix = useId()
+  const usageTabId = `${idPrefix}-tab-usage`
+  const quotaTabId = `${idPrefix}-tab-quota`
+  const panelId = `${idPrefix}-panel`
+
   const hasPage = page !== null
+  const quota = usePlanQuota(page?.used ?? NO_USED, view)
+  const waiting = useWaiting(page) && !away
+
+  const allDays = useMemo(
+    () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
+    [page],
+  )
+  const used = useMemo(
+    () => new Set(allDays.filter((d) => d.total > 0).map((d) => d.day)),
+    [allDays],
+  )
+
+  // Track midnight rollover even while looking at the quota view so today's summary tile updates.
+  const day = useClock(dayOf)
+  useEffect(() => usageDayTurned(day), [day])
 
   useEffect(() => {
     usagePageShown(true)
@@ -227,48 +273,68 @@ function Page() {
     }
   }, [])
 
-  // 从其他会话或页面切回用量页时恢复滚动位置，并对异步撑开高度做短暂补位。
+  // Detect when the sticky toolbar touches the top edge of the scroller so its hairline appears.
+  useEffect(() => {
+    const root = scroller.current
+    const sentinel = sentinelRef.current
+    if (!root || !sentinel || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0]
+        if (!entry) return
+        setStuck(
+          !entry.isIntersecting &&
+            entry.boundingClientRect.top <= root.getBoundingClientRect().top + 1,
+        )
+      },
+      { root, threshold: 0 },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [])
+
+  // Restore scroll position when returning from another page or session.
   useLayoutEffect(() => {
-    const view = scroller.current
-    if (!view || !hasPage) return
+    const el = scroller.current
+    if (!el || !hasPage) return
     pendingRestore.current = null
     if (!returnedTo({ kind: 'usage' })) return
     const savedTop = scrollTopRef.current ?? useUsageStore.getState().ui.scrollTop
     if (savedTop <= 0) return
-    view.scrollTo({ top: savedTop })
-    if (view.scrollTop >= savedTop - 2) return
+    el.scrollTo({ top: savedTop })
+    if (el.scrollTop >= savedTop - 2) return
 
     pendingRestore.current = savedTop
     const stop = () => {
       pendingRestore.current = null
       observer?.disconnect()
       window.clearTimeout(timer)
-      view.removeEventListener('wheel', stop)
-      view.removeEventListener('pointerdown', stop)
-      view.removeEventListener('touchstart', stop)
-      view.removeEventListener('keydown', stop)
+      el.removeEventListener('wheel', stop)
+      el.removeEventListener('pointerdown', stop)
+      el.removeEventListener('touchstart', stop)
+      el.removeEventListener('keydown', stop)
     }
     const tryRestore = () => {
       if (pendingRestore.current === null) return
-      view.scrollTo({ top: savedTop })
-      if (view.scrollTop >= savedTop - 2) stop()
+      el.scrollTo({ top: savedTop })
+      if (el.scrollTop >= savedTop - 2) stop()
     }
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(tryRestore) : null
     if (observer) {
-      observer.observe(view)
-      for (const child of view.children) {
+      observer.observe(el)
+      for (const child of el.children) {
         if (child instanceof HTMLElement) observer.observe(child)
       }
     }
-    view.addEventListener('wheel', stop, { passive: true })
-    view.addEventListener('pointerdown', stop, { passive: true })
-    view.addEventListener('touchstart', stop, { passive: true })
-    view.addEventListener('keydown', stop)
+    el.addEventListener('wheel', stop, { passive: true })
+    el.addEventListener('pointerdown', stop, { passive: true })
+    el.addEventListener('touchstart', stop, { passive: true })
+    el.addEventListener('keydown', stop)
     const timer = window.setTimeout(stop, 1500)
     return stop
   }, [hasPage])
 
-  // 在用量页内再次点击侧边栏「用量」入口时滚回顶部（保留已选指标与时间范围筛选）。
+  // Re-clicking Usage in the sidebar scrolls back to top while keeping view and filters.
   useEffect(() => {
     if (resetSeq === prevResetSeqRef.current) return
     prevResetSeqRef.current = resetSeq
@@ -278,58 +344,69 @@ function Page() {
     scroller.current?.scrollTo({ top: 0 })
   }, [resetSeq])
 
+  const switchView = (next: UsageViewMode, moveFocus = false) => {
+    setUsageView(next)
+    if (moveFocus) {
+      const target = next === 'usage' ? usageTabRef.current : quotaTabRef.current
+      target?.focus()
+    }
+  }
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      switchView(view === 'usage' ? 'quota' : 'usage', true)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      switchView('usage', true)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      switchView('quota', true)
+    }
+  }
+
   const empty = !!page && page.summary.first === null && !narrowed
-  let body: ReactNode
-  if (away) {
-    // 选中的远程主机离线时展示其上次缓存数据（灰显只读），从未读过时展示离线提示。
-    body = page ? (
-      <Dashboard page={page} notice={null} awayHostId={awayHost.id} />
-    ) : (
+  const usageBare = (away && !page) || unavailable || empty
+  const showToolbar = view === 'usage' ? !usageBare : quota.summary.kind !== 'none'
+  const cornerStyle =
+    cornered && cornerControlsWidth != null
+      ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
+      : undefined
+
+  let panelBody: ReactNode
+  if (view === 'quota') {
+    panelBody = (
       <>
-        <Head page={null} used={NO_DAYS} bare />
-        <div className="k-u__alone">
-          <WindowHostAway hostId={awayHost.id} read={false} />
-        </div>
+        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
+        <AwayContent away={away}>
+          <QuotaView quota={quota} away={away} />
+        </AwayContent>
       </>
     )
+  } else if (away && !page) {
+    panelBody = <WindowHostAway hostId={awayHost.id} read={false} />
   } else if (unavailable) {
-    body = (
-      <>
-        <Head page={null} used={NO_DAYS} bare />
-        <div className="k-u__alone">
-          <PlanLimits used={NO_USED} />
-          <Unavailable />
-        </div>
-      </>
-    )
+    panelBody = <Unavailable />
   } else if (empty) {
-    // A first import fills the page as it goes; until then its progress stands in for it.
-    body = (
-      <>
-        <Head page={null} used={NO_DAYS} bare />
-        <div className="k-u__alone">
-          <PlanLimits used={NO_USED} />
-          {importing ? <ImportProgress alone /> : <FirstRun />}
-        </div>
-      </>
-    )
+    panelBody = importing ? <ImportProgress alone /> : <FirstRun />
   } else {
-    // The figures stay until a read replaces them, so a failure shows above them; the plan limits
-    // show as the agents report them, whether the figures came or not.
-    body = (
-      <Dashboard
-        page={page}
-        loading={!page && !error}
-        notice={
-          <>
-            {error && <ReadFailed error={error} kept={!!page} />}
-            {page && importing && <ImportProgress alone={false} />}
-            {page && <ExternalLogsBanner />}
-          </>
-        }
-      />
+    panelBody = (
+      <>
+        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read />}
+        {error && <ReadFailed error={error} kept={!!page} />}
+        {page && importing && <ImportProgress alone={false} />}
+        {page && <ExternalLogsBanner />}
+        <AwayContent away={away}>
+          {page ? (
+            <Body page={page} allDays={allDays} waiting={waiting} />
+          ) : (
+            !error && <LoadingState />
+          )}
+        </AwayContent>
+      </>
     )
   }
+
   return (
     <div
       ref={scroller}
@@ -340,108 +417,331 @@ function Page() {
         scrollTopRef.current = top
       }}
     >
-      <h1 className="sr-only">{t('page.title')}</h1>
-      {body}
+      <div aria-hidden className="k-u__drag app-region-drag" />
+
+      <header className="k-u__top" data-cornered={cornered || undefined} style={cornerStyle}>
+        <div className="k-u__top-lead">
+          <h1 className="ui-as-page-title">{t('page.title')}</h1>
+          {view === 'usage' && waiting && <Spinner className="k-u__wait" />}
+        </div>
+        <div className="k-u__top-end">
+          <ComputerPicker />
+          {view === 'quota' ? (
+            <QuotaRefreshControl quota={quota} away={away} />
+          ) : (
+            <UsageSyncControl away={away} />
+          )}
+        </div>
+      </header>
+
+      <div className="k-u-tiles" role="tablist" aria-label={t('tabs.label')}>
+        <UsageSummaryTile
+          tile={tile}
+          loading={!tile && !unavailable && !empty && !error && !away}
+          selected={view === 'usage'}
+          id={usageTabId}
+          panelId={panelId}
+          buttonRef={usageTabRef}
+          onSelect={() => switchView('usage')}
+          onKeyDown={handleTabKeyDown}
+        />
+        <QuotaSummaryTile
+          quota={quota}
+          selected={view === 'quota'}
+          id={quotaTabId}
+          panelId={panelId}
+          buttonRef={quotaTabRef}
+          onSelect={() => switchView('quota')}
+          onKeyDown={handleTabKeyDown}
+        />
+      </div>
+
+      <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
+
+      {showToolbar && (
+        <div
+          className="k-u-bar"
+          data-stuck={stuck || undefined}
+          data-cornered={cornered || undefined}
+          style={cornerStyle}
+        >
+          {view === 'usage' ? (
+            <>
+              <div
+                className="k-u-bar__inner"
+                inert={away || undefined}
+                data-away={away || undefined}
+              >
+                <RangeChoice page={page} used={used} />
+                <span aria-hidden className="k-u-vr" />
+                <AgentFilterControl page={page} />
+                <SourcePicker />
+                <span className="k-u-bar__end">
+                  {page && rangeKind !== 'custom' && (
+                    <span className="k-u-bar__span k-num">
+                      {rangeText(page.range.from, page.range.to)}
+                    </span>
+                  )}
+                  <ExportMenu page={page} waiting={waiting} />
+                </span>
+              </div>
+              <DrillFilterBar away={away} />
+            </>
+          ) : (
+            <QuotaToolbar quota={quota} away={away} />
+          )}
+        </div>
+      )}
+
+      <div
+        role="tabpanel"
+        id={panelId}
+        aria-labelledby={view === 'usage' ? usageTabId : quotaTabId}
+        className="k-u__content"
+      >
+        {panelBody}
+      </div>
     </div>
   )
 }
 
-const NO_DAYS: ReadonlySet<number> = new Set()
-const NO_USED: Readonly<Record<string, readonly AgentId[]>> = {}
-const NO_TOTALS: DayTotal[] = []
-/** A quicker read shows no loading, so a range switch does not flash. */
-const LOADING_AFTER_MS = 200
+/** Splits a formatted compact count like "1.9B" into its digits and unit suffix. */
+function splitCompactCount(value: string): { num: string; unit: string | null } {
+  const match = /^([0-9.,]+)\s*([^\d.,\s].*)$/.exec(value.trim())
+  if (!match) return { num: value, unit: null }
+  return { num: match[1]!, unit: match[2]! }
+}
 
-/**
- * The sticky head: a top bar with the title, what is counted (the agents, the computers and the
- * source) and Sync, and a toolbar row below with the metric and the range. On macOS with the
- * sidebar collapsed the top bar leaves room for the controls in the corner. With nothing read yet
- * only the title and computers show; while the host is away, nothing but the computers can be
- * chosen.
- */
-function Head({
-  page,
-  used,
-  bare = false,
-  away = false,
-  waiting = false,
+/** Usage summary tile: today's tokens, last-30-days total and est. cost, and a 30-day sparkline. */
+function UsageSummaryTile({
+  tile,
+  loading,
+  selected,
+  id,
+  panelId,
+  buttonRef,
+  onSelect,
+  onKeyDown,
 }: {
-  page: PageData | null
-  used: ReadonlySet<number>
-  /** Only the title and the computers, with nothing to filter yet. */
-  bare?: boolean
-  /** The figures are what was last read from a host that is away, so nothing can be chosen. */
-  away?: boolean
-  /** The figures of the range just chosen are being read. */
-  waiting?: boolean
+  tile: UsageTileSnapshot | null
+  loading: boolean
+  selected: boolean
+  id: string
+  panelId: string
+  buttonRef?: RefObject<HTMLButtonElement | null>
+  onSelect: () => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
   const { t } = useTranslation('usage')
-  const cornered = useCornered()
-  const cornerControlsWidth = useToolbarStore((s) => s.cornerControlsWidth)
+  const tokenUnit = useTokenUnit()
+
+  let num: ReactNode
+  let foot: ReactNode
+  let viz: ReactNode
+
+  if (loading) {
+    num = <span aria-hidden className="k-u-tile__sknum" />
+    foot = <span aria-hidden className="k-u-tile__skfoot" />
+    viz = (
+      <span aria-hidden className="k-u-spark" data-skeleton="">
+        {Array.from({ length: TILE_SPARK_DAYS }, (_, i) => (
+          <i key={i} style={{ height: `${24 + ((i * 19) % 52)}%` }} />
+        ))}
+      </span>
+    )
+  } else {
+    const todayCount = tile?.todayTokens ?? 0
+    const last30Tokens = tile?.last30Tokens ?? 0
+    const last30Cost = tile?.last30Cost ?? null
+    const bars = tile?.bars ?? Array.from<number>({ length: TILE_SPARK_DAYS }).fill(0)
+    const max = Math.max(0, ...bars)
+    const { num: digits, unit } = splitCompactCount(tokens(todayCount, tokenUnit))
+
+    num = (
+      <>
+        <span>
+          {digits}
+          {unit && <small>{unit}</small>}
+        </span>
+        <em>{t('tabs.todayTokens')}</em>
+      </>
+    )
+    if (last30Tokens === 0) {
+      foot = t('tabs.noRecentUsage')
+    } else if (last30Cost !== null && last30Cost > 0) {
+      foot = (
+        <Trans
+          t={t}
+          i18nKey="tabs.last30Cost"
+          values={{ tokens: tokens(last30Tokens, tokenUnit), cost: usd(last30Cost) }}
+          components={{ b: <b /> }}
+        />
+      )
+    } else {
+      foot = (
+        <Trans
+          t={t}
+          i18nKey="tabs.last30"
+          values={{ tokens: tokens(last30Tokens, tokenUnit) }}
+          components={{ b: <b /> }}
+        />
+      )
+    }
+    viz = (
+      <span aria-hidden className="k-u-spark">
+        {bars.map((val, i) => {
+          const pct = max > 0 ? Math.max(6, (val / max) * 100) : 6
+          return (
+            <i
+              key={i}
+              style={{ height: `${pct.toFixed(1)}%` }}
+              data-today={i === bars.length - 1 ? '' : undefined}
+            />
+          )
+        })}
+      </span>
+    )
+  }
+
   return (
-    <header
-      className="k-u__head"
-      data-cornered={cornered || undefined}
-      style={
-        cornered && cornerControlsWidth != null
-          ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
-          : undefined
-      }
+    <button
+      ref={buttonRef}
+      type="button"
+      role="tab"
+      id={id}
+      aria-selected={selected}
+      aria-controls={panelId}
+      tabIndex={selected ? 0 : -1}
+      className="k-u-tile"
+      onClick={onSelect}
+      onKeyDown={onKeyDown}
     >
-      <div className="k-u__bar app-region-drag">
-        <span className="k-u__lead">
-          {cornered && <CornerControlsSpace />}
-          <span aria-hidden className="k-u__title">
-            {t('page.title')}
-          </span>
-          {waiting && <Spinner className="k-u__wait" />}
+      <span className="k-u-tile__txt">
+        <span className="k-u-tile__head">
+          <Icon icon={ChartLineData01Icon} size={15} />
+          <b>{t('tabs.usage')}</b>
         </span>
-        <span className="k-u__actions">
-          {bare ? (
-            <ComputerPicker />
-          ) : (
-            <>
-              <span className="k-u__group">
-                <span
-                  className="k-u__group"
-                  inert={away || undefined}
-                  data-away={away || undefined}
-                >
-                  <AgentPicker page={page} />
-                </span>
-                <ComputerPicker />
-                <span
-                  className="k-u__group"
-                  inert={away || undefined}
-                  data-away={away || undefined}
-                >
-                  <SourcePicker />
-                </span>
-              </span>
-              <SyncButton away={away} />
-            </>
-          )}
+        <span className="k-u-tile__num k-num">{num}</span>
+        <span className="k-u-tile__foot">{foot}</span>
+      </span>
+      <span className="k-u-tile__viz">{viz}</span>
+      {!selected && (
+        <span aria-hidden className="k-u-tile__go">
+          <Icon icon={ArrowRight01Icon} size={14} />
         </span>
-      </div>
-      {!bare && (
-        <>
-          <div className="k-u__toolbar" inert={away || undefined} data-away={away || undefined}>
-            <MetricSwitch />
-            <span className="k-u__group k-u__range">
-              <span className="k-u__group">
-                <RangeChoice page={page} used={used} />
-              </span>
-              <ExportMenu page={page} waiting={waiting} />
-            </span>
-          </div>
-          <DrillFilterBar away={away} />
-        </>
       )}
-    </header>
+    </button>
   )
 }
 
-/** A filter's button, sized to its active choice with ellipsis for very long labels. */
+/** Quota freshness timestamp and refresh button in the page header. */
+function QuotaRefreshControl({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+  const { t } = useTranslation('usage')
+  const state = quota.reading
+    ? t('quota.readingTime')
+    : quota.readAt > 0
+      ? t('limits.read', { ago: longAgo(quota.readAt, quota.now) })
+      : null
+  return (
+    <span className="k-u__fresh" inert={away || undefined} data-away={away || undefined}>
+      {state && <span className="k-u-synced">{state}</span>}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              className="k-u-ibtn k-u__sync"
+              aria-label={state ? `${t('quota.refresh')}: ${state}` : t('quota.refresh')}
+              aria-busy={quota.reading || undefined}
+              data-turning={quota.reading || undefined}
+              disabled={quota.reading || away}
+              onClick={() => void quota.refreshAll()}
+            />
+          }
+        >
+          <Icon icon={RefreshIcon} size={15} />
+        </TooltipTrigger>
+        <TooltipContent className="max-w-80 flex-col items-start">
+          <b>{t('quota.refresh')}</b>
+          {state && <span>{state}</span>}
+        </TooltipContent>
+      </Tooltip>
+    </span>
+  )
+}
+
+/** Usage sync timestamp and sync/refresh button in the page header. */
+function UsageSyncControl({ away }: { away: boolean }) {
+  const { t } = useTranslation('usage')
+  const { hostId, useUsageStore: useStatusStore } = useHostScope()
+  const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
+  const synced = useStatusStore(
+    (s) =>
+      s.status?.logs.reduce<number | null>(
+        (latest, log) =>
+          log.syncedAt !== null && (latest === null || log.syncedAt > latest)
+            ? log.syncedAt
+            : latest,
+        null,
+      ) ?? null,
+  )
+  const reading = useStatusStore((s) => s.status?.scanning != null)
+  const now = useNow()
+  const refresh = useRefresh({ busy: reading })
+  const [failed, setFailed] = useState<string | null>(null)
+  const scanning = refresh.phase === 'turning'
+  const state =
+    failed && !scanning
+      ? t('page.syncFailed')
+      : scanning
+        ? t('page.syncing')
+        : fromComputer && synced !== null
+          ? t('page.synced', { ago: longAgo(synced, now) })
+          : null
+
+  return (
+    <span className="k-u__fresh" inert={away || undefined} data-away={away || undefined}>
+      {state && (
+        <span className="k-u-synced" data-failed={(failed && !scanning) || undefined}>
+          {state}
+        </span>
+      )}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              className="k-u-ibtn k-u__sync"
+              aria-label={state ? `${t('page.sync')}: ${state}` : t('page.sync')}
+              aria-busy={scanning || undefined}
+              data-turning={scanning || undefined}
+              data-failed={(failed && !scanning) || undefined}
+              disabled={scanning || away}
+              onClick={() => {
+                setFailed(null)
+                void refresh
+                  .run(() => (fromComputer ? syncUsage(hostId) : loadUsagePage()))
+                  .catch((e: unknown) => setFailed(errorMessage(e)))
+              }}
+            />
+          }
+        >
+          <Icon icon={RefreshIcon} size={15} />
+        </TooltipTrigger>
+        <TooltipContent className="max-w-80 flex-col items-start">
+          <b>{t('page.sync')}</b>
+          {state && <span>{state}</span>}
+          {failed && !scanning && <span>{failed}</span>}
+        </TooltipContent>
+      </Tooltip>
+      <span role="status" className="sr-only">
+        {failed && !scanning ? t('page.syncFailed') : ''}
+      </span>
+    </span>
+  )
+}
+
+/** A quiet toolbar picker button sized to its active choice with ellipsis for very long labels. */
 function Picker<T extends string>({
   icon,
   label,
@@ -450,7 +750,6 @@ function Picker<T extends string>({
   onChange,
 }: {
   icon: Parameters<typeof Icon>[0]['icon']
-  /** What the filter chooses, for those who cannot see its icon. */
   label: string
   value: T
   choices: readonly (Omit<MenuItem, 'checked' | 'onSelect'> & { value: T })[]
@@ -498,35 +797,105 @@ function PickerTrigger({
   return (
     <button
       type="button"
-      className="ui-as-tool ui-as-tool--label k-u-pick"
+      className="k-u-qpick"
       aria-label={ariaLabel}
       aria-expanded={open}
       aria-haspopup="menu"
+      data-open={open || undefined}
       onClick={toggle}
     >
       <Icon icon={icon} size={14} />
-      <span aria-hidden className="k-u-pick__value">
+      <span aria-hidden className="k-u-qpick__value">
         {logo}
-        <span className="k-u-pick__label">{text}</span>
+        <b className="k-u-qpick__label">{text}</b>
       </span>
-      <Icon icon={ArrowDown01Icon} size={13} />
+      <span aria-hidden className="k-u-qpick__chev">
+        <Icon icon={ArrowDown01Icon} size={13} />
+      </span>
     </button>
   )
 }
 
-/** The agents with usage, once there are two or more; with one, All is the only choice. */
-function AgentPicker({ page }: { page: PageData | null }) {
+/**
+ * Agent filter in the Usage toolbar: a plain picker when showing all agents, or an active account
+ * / agent chip with a clear button when filtered to a single agent or plan account.
+ */
+function AgentFilterControl({ page }: { page: PageData | null }) {
   const { t } = useTranslation('usage')
   const agent = useUsageStore((s) => s.filters.agent)
+  const accountChip = useUsageStore((s) => s.accountChip)
   const agents = page?.summary.agents ?? []
-  // A chosen agent stays a choice once its usage is gone, as after clearing the record.
-  const choices = agent === 'all' || agents.includes(agent) ? agents : [...agents, agent]
+
+  // Keep any currently filtered agent(s) in the dropdown even if the current range has zero rows.
+  const activeIds: AgentId[] =
+    agent === 'all' ? [] : isSingleAgentFilter(agent) ? [agent] : [...agent]
+  const choices: AgentId[] = [...agents]
+  for (const id of activeIds) {
+    if (!choices.includes(id)) choices.push(id)
+  }
+
+  const menuItems: MenuItem[] = [
+    {
+      label: t('page.allAgents'),
+      checked: agent === 'all',
+      onSelect: () => setUsageFilters({ agent: 'all' }),
+    },
+    ...choices.map((id, i) => ({
+      label: usageAgentName(id, choices),
+      logo: <AgentMark agent={id} size={16} />,
+      divider: i === 0,
+      checked: isSingleAgentFilter(agent) && agent === id,
+      onSelect: () => setUsageFilters({ agent: id }),
+    })),
+  ]
+
+  if (agent !== 'all') {
+    const firstId = activeIds[0]
+    const chipAgentId = accountChip?.agentId ?? firstId
+    const chipHostId = accountChip?.hostId ?? null
+    const chipName =
+      accountChip?.name ??
+      (isSingleAgentFilter(agent)
+        ? usageAgentName(agent, choices)
+        : activeIds.map((id) => usageAgentName(id, choices)).join(' · '))
+    const chipTier = accountChip?.tier ?? null
+
+    return (
+      <span className="k-u-achip">
+        <Dropdown
+          align="start"
+          items={menuItems}
+          trigger={({ open, toggle }) => (
+            <AgentChipTrigger
+              open={open}
+              toggle={toggle}
+              agentId={chipAgentId}
+              hostId={chipHostId}
+              name={chipName}
+              tier={chipTier}
+              ariaLabel={`${t('page.agents')}: ${chipName}`}
+            />
+          )}
+        />
+        <button
+          type="button"
+          className="k-u-achip__x"
+          aria-label={t('drill.clearAgent')}
+          onClick={() => setUsageFilters({ agent: 'all' })}
+        >
+          <Icon icon={Cancel01Icon} size={12} />
+        </button>
+      </span>
+    )
+  }
+
   if (choices.length <= 1) return null
+
   return (
-    <Picker<AgentFilter>
+    <Picker<string>
       icon={FilterIcon}
       label={t('page.agents')}
-      value={agent}
+      value="all"
       choices={[
         { value: 'all', label: t('page.allAgents') },
         ...choices.map((id, i) => ({
@@ -536,19 +905,56 @@ function AgentPicker({ page }: { page: PageData | null }) {
           divider: i === 0,
         })),
       ]}
-      onChange={(next) => setUsageFilters({ agent: next })}
+      onChange={(next) => setUsageFilters({ agent: next === 'all' ? 'all' : (next as AgentId) })}
     />
   )
 }
 
-/** 用量页独立的设备筛选下拉框（仅影响当前用量视图，不修改左侧边栏和窗口全局主机范围）。 */
+function AgentChipTrigger({
+  open,
+  toggle,
+  agentId,
+  hostId,
+  name,
+  tier,
+  ariaLabel,
+}: {
+  open: boolean
+  toggle: () => void
+  agentId: AgentId | undefined
+  hostId: string | null
+  name: string
+  tier: string | null
+  ariaLabel: string
+}) {
+  useOverlayPresence(open, { dismissible: true })
+  return (
+    <button
+      type="button"
+      className="k-u-achip__main"
+      aria-label={ariaLabel}
+      aria-expanded={open}
+      aria-haspopup="menu"
+      data-open={open || undefined}
+      onClick={toggle}
+    >
+      {agentId && <AgentMark agent={agentId} hostId={hostId} size={14} />}
+      <b className="k-u-achip__name">{name}</b>
+      {tier && <span className="k-u-achip__tier">· {tier}</span>}
+      <span aria-hidden className="k-u-qpick__chev">
+        <Icon icon={ArrowDown01Icon} size={13} />
+      </span>
+    </button>
+  )
+}
+
+/** Computer picker scoped to the Usage page; both tiles and both views follow it. */
 function ComputerPicker() {
   const { t } = useTranslation('usage')
   const names = useNamesHosts()
   const hosts = useOtherHosts()
   const filter = useUsageStore((s) => s.hostFilter)
   const hostName = useHostName()
-  // The web client is one host's, which it never switches.
   if (!names || isWeb) return null
   const value =
     chosenHost(
@@ -608,26 +1014,6 @@ function SourcePicker() {
   )
 }
 
-function MetricSwitch() {
-  const { t } = useTranslation('usage')
-  const metric = useUsageStore((s) => s.filters.metric)
-  const scope = useUsageStore((s) => s.filters.scope)
-  return (
-    <SegmentedControl<Metric>
-      aria-label={t('page.metric')}
-      variant="tray"
-      size="md"
-      value={metric}
-      onChange={(next) => setUsageFilters({ metric: next })}
-      options={[
-        { value: 'tokens', label: t('metrics.tokens') },
-        { value: 'requests', label: t(`metrics.${metricKind('requests', scope)}`) },
-        { value: 'cost', label: t('metrics.cost') },
-      ]}
-    />
-  )
-}
-
 /** The ranges by length, then a calendar for any other, which names the range it holds. */
 function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<number> }) {
   const { t } = useTranslation('usage')
@@ -669,7 +1055,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
     />
   )
   return (
-    <>
+    <span className="k-u-bar__range">
       <SegmentedControl<RangeKind>
         aria-label={t('page.range')}
         variant="tray"
@@ -690,7 +1076,7 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
         <Suspense fallback={calendarFallback}>
           <LazyDateRangePicker
             className={custom ? 'k-u__cal k-u__cal--custom' : 'k-u__cal'}
-            align="end"
+            align="start"
             compare={false}
             open={calendarOpen}
             onOpenChange={setCalendarOpen}
@@ -728,11 +1114,11 @@ function RangeChoice({ page, used }: { page: PageData | null; used: ReadonlySet<
       ) : (
         calendarFallback
       )}
-    </>
+    </span>
   )
 }
 
-/** Export dropdown in the toolbar: downloads complete CSV details or full JSON summary. */
+/** Export dropdown in the Usage toolbar: downloads complete CSV details or full JSON summary. */
 function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean }) {
   const { t } = useTranslation('usage')
   const filters = useUsageStore((s) => s.filters)
@@ -774,33 +1160,26 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
   }
 
   return (
-    <span className="k-u__group" data-ruled="">
-      <Dropdown
-        align="end"
-        items={[
-          {
-            label: t('export.csv'),
-            icon: GridTableIcon,
-            disabled,
-            onSelect: () => runExport('csv'),
-          },
-          {
-            label: t('export.json'),
-            icon: CodeIcon,
-            disabled,
-            onSelect: () => runExport('json'),
-          },
-        ]}
-        trigger={({ open, toggle }) => (
-          <ExportTrigger
-            open={open}
-            toggle={toggle}
-            disabled={disabled}
-            label={t('export.button')}
-          />
-        )}
-      />
-    </span>
+    <Dropdown
+      align="end"
+      items={[
+        {
+          label: t('export.csv'),
+          icon: GridTableIcon,
+          disabled,
+          onSelect: () => runExport('csv'),
+        },
+        {
+          label: t('export.json'),
+          icon: CodeIcon,
+          disabled,
+          onSelect: () => runExport('json'),
+        },
+      ]}
+      trigger={({ open, toggle }) => (
+        <ExportTrigger open={open} toggle={toggle} disabled={disabled} label={t('export.button')} />
+      )}
+    />
   )
 }
 
@@ -819,21 +1198,24 @@ function ExportTrigger({
   return (
     <button
       type="button"
-      className="ui-as-tool ui-as-tool--label k-u-pick k-u-export"
+      className="k-u-qpick k-u-export"
       aria-label={label}
       aria-expanded={open}
       aria-haspopup="menu"
+      data-open={open || undefined}
       disabled={disabled}
       onClick={toggle}
     >
       <Icon icon={Download04Icon} size={14} />
-      <span className="k-u-pick__label">{label}</span>
-      <Icon icon={ArrowDown01Icon} size={13} />
+      <span className="k-u-qpick__label">{label}</span>
+      <span aria-hidden className="k-u-qpick__chev">
+        <Icon icon={ArrowDown01Icon} size={13} />
+      </span>
     </button>
   )
 }
 
-/** Active breakdown drill-down tags under the toolbar; clicking a tag clears that filter. */
+/** Active breakdown drill-down tags under the Usage toolbar; clicking a tag clears that filter. */
 function DrillFilterBar({ away }: { away: boolean }) {
   const { t } = useTranslation('usage')
   const model = useUsageStore((s) => s.filters.model)
@@ -894,80 +1276,6 @@ function DrillFilterBar({ away }: { away: boolean }) {
   )
 }
 
-/**
- * Sync: reads the agents' logs now, the last read in its tooltip and a failure on it. Kettu's
- * record alone has nothing to read, so it shows none then.
- */
-function SyncButton({ away }: { away: boolean }) {
-  const { t } = useTranslation('usage')
-  const { hostId, useUsageStore: useStatusStore } = useHostScope()
-  const fromComputer = useStatusStore((s) => s.status?.fromComputer ?? false)
-  const synced = useStatusStore(
-    (s) =>
-      s.status?.logs.reduce<number | null>(
-        (latest, log) =>
-          log.syncedAt !== null && (latest === null || log.syncedAt > latest)
-            ? log.syncedAt
-            : latest,
-        null,
-      ) ?? null,
-  )
-  const reading = useStatusStore((s) => s.status?.scanning != null)
-  const now = useNow()
-  const refresh = useRefresh({ busy: reading })
-  const [failed, setFailed] = useState<string | null>(null)
-  if (!fromComputer) return null
-  const scanning = refresh.phase === 'turning'
-  const state =
-    failed && !scanning
-      ? t('page.syncFailed')
-      : scanning
-        ? t('page.syncing')
-        : synced !== null
-          ? t('page.synced', { ago: longAgo(synced, now) })
-          : null
-  return (
-    <span
-      className="k-u__group"
-      data-ruled=""
-      inert={away || undefined}
-      data-away={away || undefined}
-    >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              className="ui-as-tool k-u__sync"
-              aria-label={state ? `${t('page.sync')}: ${state}` : t('page.sync')}
-              aria-busy={scanning || undefined}
-              data-turning={scanning || undefined}
-              data-failed={(failed && !scanning) || undefined}
-              disabled={scanning}
-              onClick={() => {
-                setFailed(null)
-                void refresh
-                  .run(() => syncUsage(hostId))
-                  .catch((e: unknown) => setFailed(errorMessage(e)))
-              }}
-            />
-          }
-        >
-          <Icon icon={RefreshIcon} size={15} />
-        </TooltipTrigger>
-        <TooltipContent className="max-w-80 flex-col items-start">
-          <b>{t('page.sync')}</b>
-          {state && <span>{state}</span>}
-          {failed && !scanning && <span>{failed}</span>}
-        </TooltipContent>
-      </Tooltip>
-      <span role="status" className="sr-only">
-        {failed && !scanning ? t('page.syncFailed') : ''}
-      </span>
-    </span>
-  )
-}
-
 /** Dismissible banner explaining why external CLI/IDE usage is excluded when local log scanning is off. */
 function ExternalLogsBanner() {
   const { t } = useTranslation('usage')
@@ -984,7 +1292,6 @@ function ExternalLogsBanner() {
 
   if (dismissed) return null
 
-  // Multi-host "All computers" view: flag online hosts whose local log scanning is still off.
   if (host.kind === 'all' && scope === 'computer') {
     const missing: string[] = []
     if (!LOCAL_SCOPE.useSettingsStore.getState().settings.usage.fromComputer) {
@@ -1163,10 +1470,7 @@ function LoadingState() {
       <span role="status" className="sr-only">
         {t('page.loading')}
       </span>
-      {well(3, 112)}
-      {well(3, 112)}
-      {well(3, 112)}
-      {well(3, 112)}
+      {well(12, 118)}
       {well(8, 300)}
       {well(4, 300)}
       {well(8, 236)}
@@ -1202,50 +1506,6 @@ function FirstRun() {
   )
 }
 
-function Dashboard({
-  page,
-  notice,
-  loading = false,
-  awayHostId = null,
-}: {
-  page: PageData | null
-  notice: ReactNode
-  /** 首次读取用量数据时展示骨架占位。 */
-  loading?: boolean
-  /** 当用量页聚焦到离线远程主机时传入其 hostId，用于提示并灰显上次缓存读数。 */
-  awayHostId?: string | null
-}) {
-  const away = awayHostId !== null
-  const allDays = useMemo(
-    () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
-    [page],
-  )
-  const used = useMemo(
-    () => new Set(allDays.filter((d) => d.total > 0).map((d) => d.day)),
-    [allDays],
-  )
-  const waiting = useWaiting(page) && !away
-  return (
-    <>
-      <Head page={page} used={used} away={away} waiting={waiting} />
-      <div className="k-u__content">
-        {awayHostId !== null && <WindowHostAway hostId={awayHostId} read />}
-        {notice}
-        <AwayContent away={away}>
-          <div className="k-u__stack">
-            <PlanLimits used={page?.used ?? NO_USED} />
-            {page ? (
-              <Body page={page} allDays={allDays} waiting={waiting} />
-            ) : (
-              loading && <LoadingState />
-            )}
-          </div>
-        </AwayContent>
-      </div>
-    </>
-  )
-}
-
 /**
  * Whether the figures shown were read for another range or source than the one chosen, once the
  * read for it has taken a moment; a failed read says so itself.
@@ -1275,6 +1535,7 @@ const MemoBreakdownCard = memo(BreakdownCard)
 const MemoActivity = memo(Activity)
 const MemoTimeOfDay = memo(TimeOfDay)
 
+const handleMetricChange = (metric: Metric) => setUsageFilters({ metric })
 const handleTrendLegendChange = (trendLegend: UsageTrendLegendState) => setUsageUi({ trendLegend })
 const handleBreakdownGroupingChange = (breakdownGrouping: UsageBreakdownGrouping) =>
   setUsageUi({ breakdownGrouping })
@@ -1318,19 +1579,12 @@ function Body({
       },
     [page.hours, agent],
   )
-  // The heatmap always ends today, so a new day reads the figures again, whether or not usage
-  // arrives.
-  const day = useClock(dayOf)
-  useEffect(() => usageDayTurned(day), [day])
-  // In tokens whatever the metric: the kinds of token and the cost.
   const facts = useMemo(() => figures(days, range), [days, range])
-  // Re-renders as an hour begins; a range of days never does.
   const begun = useClock((now) => (hours ? hoursSoFar(hours.starts, now).to : 0))
   const main = useMemo(
     () => periods(hours, days, range, page.firstDay, metric, scope),
     [hours, days, range, page.firstDay, metric, scope],
   )
-  // For today, each hour's daily average over the days the hours of the day cover.
   const hourAverage = useMemo(() => {
     if (!oneDay(range)) return null
     const spanDays = Math.max(1, Math.round((page.clock.to - page.clock.from) / DAY_MS))
@@ -1347,6 +1601,8 @@ function Body({
         begun={begun}
         agent={agent}
         scope={scope}
+        metric={metric}
+        onMetricChange={handleMetricChange}
       />
       <MemoTrendCard
         className="k-u-span-8"
@@ -1442,7 +1698,7 @@ function Footnote({
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
-    if (agent !== 'all' && id !== agent) continue
+    if (!matchesAgentFilter(id, agent)) continue
     bySource.set(source, [...(bySource.get(source) ?? []), id])
   }
   const sources = (['log', 'kettu'] as const).flatMap((source) => {
