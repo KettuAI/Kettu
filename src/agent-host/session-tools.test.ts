@@ -10381,6 +10381,7 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
     sessions: Record<string, ToolSession>
     directUserTurns?: ReadonlySet<string>
     omitDirectTurnCheck?: boolean
+    starterRank?: ModeRank | null | ((id: string) => ModeRank | null)
     limits?: { working: number | null; reports: number | null; unarchived: number | null }
     remoteTarget?: HostBridgeTarget
     botDispatch?: SessionToolsDeps['botDispatch']
@@ -10467,6 +10468,26 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
                 models: null,
                 efforts: null,
               },
+              {
+                id: 'codex' as const,
+                name: 'Codex',
+                harnessId: 'codex' as const,
+                harnessName: 'Codex',
+                status: 'ready' as const,
+                offersFullAccess: true,
+                models: null,
+                efforts: null,
+              },
+              {
+                id: 'antigravity' as const,
+                name: 'Antigravity',
+                harnessId: 'antigravity' as const,
+                harnessName: 'Antigravity',
+                status: 'ready' as const,
+                offersFullAccess: true,
+                models: null,
+                efforts: null,
+              },
             ],
             roles: [],
           }),
@@ -10513,11 +10534,31 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
           harnessName: 'Claude Code',
           signIn: 'signed_in',
         } as unknown as AgentStatus,
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          signIn: 'signed_in',
+        } as unknown as AgentStatus,
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          harnessId: 'antigravity',
+          harnessName: 'Antigravity',
+          signIn: 'signed_in',
+        } as unknown as AgentStatus,
       ],
       roles: async () => [],
       role: async () => null,
       mode: async () => ({ id: 'default', name: 'Default' }),
-      starterRank: () => 2,
+      offersFullAccess: () => true,
+      starterRank: (id) =>
+        typeof options.starterRank === 'function'
+          ? options.starterRank(id)
+          : options.starterRank !== undefined
+            ? options.starterRank
+            : 2,
       startMode: () => undefined,
       ...(dispatcher ? { dispatcher } : {}),
       ...(options.botDispatch
@@ -10824,6 +10865,213 @@ describe('start_session detach mode and depth-1 boundary (#7787)', () => {
       { origin: 'task' as const, isDerived: false },
     ]) {
       expect(startPropsOf(role)?.keys).not.toContain('detach')
+    }
+  })
+
+  it('aligns scopeOf() fallback with direct user turns on derived Full-access sessions without weakening non-direct or lower-rank boundaries (#8100)', async () => {
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'host-remote',
+      name: 'Remote Mac',
+      platform: 'darwin',
+      online: true,
+      self: false,
+      projects: [{ path: '/remote/app', name: 'app' }],
+      agents: [],
+      load: null,
+    }
+    const modeIdsOf = (
+      res: Awaited<ReturnType<SessionTools['call']>>,
+      agentId: string,
+    ): string[] => {
+      const agents = (
+        res.structuredContent as { agents: Array<{ id: string; modes: Array<{ id: string }> }> }
+      ).agents
+      return agents.find((item) => item.id === agentId)?.modes.map((m) => m.id) ?? []
+    }
+
+    // Notice `makeDetachHarness` omits `inheritanceScope`, exercising the `scopeOf()` fallback.
+    const h = makeDetachHarness({
+      sessions: {
+        root: { ...session('root', null), origin: 'user' },
+        'derived-full': {
+          ...session('derived-full', 'root'),
+          parentId: 'root',
+          origin: 'user',
+        },
+        'remote-derived-full': {
+          ...session('remote-derived-full', 'remote:host-b:parent-1'),
+          parentId: null,
+          origin: 'user',
+        },
+        'derived-unattended': {
+          ...session('derived-unattended', 'root'),
+          parentId: 'root',
+          origin: 'user',
+        },
+        'derived-auto': {
+          ...session('derived-auto', 'root'),
+          parentId: 'root',
+          origin: 'user',
+        },
+        'derived-readonly': {
+          ...session('derived-readonly', 'root'),
+          parentId: 'root',
+          origin: 'user',
+        },
+        'bot-work-child': {
+          ...session('bot-work-child', 'bot-main'),
+          origin: 'bot_work',
+          botId: 'bot-1',
+        },
+      },
+      directUserTurns: new Set([
+        'derived-full',
+        'remote-derived-full',
+        'derived-auto',
+        'derived-readonly',
+        // Even if a non-user origin appeared in directUserTurns, scopeOf() must stay cross-scope.
+        'bot-work-child',
+      ]),
+      starterRank: (id) => {
+        if (id === 'derived-auto') return 3
+        if (id === 'derived-readonly') return 1
+        return 4
+      },
+      remoteTarget: remoteHost,
+    })
+
+    // 1. Adopted derived Full-access sessions (local + remote-started) in a direct user turn:
+    //    local + remote list_agents expose Full access, and remote start_session(detach: true)
+    //    omitting mode inherits Full access.
+    for (const callerId of ['derived-full', 'remote-derived-full'] as const) {
+      const localList = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'list_agents',
+        {},
+      )
+      expect(modeIdsOf(localList, 'codex')).toContain('agent-full-access')
+      expect(modeIdsOf(localList, 'antigravity')).toContain('dangerously-skip-permissions')
+      expect(modeIdsOf(localList, 'claude-code')).toContain('bypassPermissions')
+
+      const remoteList = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'list_agents',
+        { host: 'host-remote' },
+      )
+      expect(modeIdsOf(remoteList, 'codex')).toContain('agent-full-access')
+      expect(modeIdsOf(remoteList, 'antigravity')).toContain('dangerously-skip-permissions')
+      expect(modeIdsOf(remoteList, 'claude-code')).toContain('bypassPermissions')
+
+      const remoteDetach = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'start_session',
+        {
+          host: 'host-remote',
+          project: '/remote/app',
+          agent: 'antigravity',
+          prompt: 'Detached remote Full-access topic',
+          detach: true,
+        },
+      )
+      expect(remoteDetach.isError).toBeUndefined()
+      expect(h.startRemoteFromTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          originSessionId: callerId,
+          agentId: 'antigravity',
+          detach: true,
+          options: expect.objectContaining({ mode: 'dangerously-skip-permissions' }),
+          permissionMode: 'full-access',
+        }),
+      )
+    }
+
+    // 2. Negative/security case: same derived Full-access session during a non-direct turn
+    //    (and non-user origins) stays cross-scope with Full access filtered out.
+    for (const callerId of ['derived-unattended', 'bot-work-child'] as const) {
+      const localList = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'list_agents',
+        {},
+      )
+      expect(modeIdsOf(localList, 'codex')).not.toContain('agent-full-access')
+      expect(modeIdsOf(localList, 'antigravity')).not.toContain('dangerously-skip-permissions')
+      expect(modeIdsOf(localList, 'claude-code')).not.toContain('bypassPermissions')
+
+      const remoteList = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'list_agents',
+        { host: 'host-remote' },
+      )
+      expect(modeIdsOf(remoteList, 'codex')).not.toContain('agent-full-access')
+      expect(modeIdsOf(remoteList, 'antigravity')).not.toContain('dangerously-skip-permissions')
+      expect(modeIdsOf(remoteList, 'claude-code')).not.toContain('bypassPermissions')
+    }
+
+    // 3. Fail-closed when isDirectUserTurn is omitted.
+    const omittedDirect = makeDetachHarness({
+      sessions: {
+        'derived-full': {
+          ...session('derived-full', 'root'),
+          parentId: 'root',
+          origin: 'user',
+        },
+      },
+      omitDirectTurnCheck: true,
+      starterRank: 4,
+      remoteTarget: remoteHost,
+    })
+    const localOmitted = await omittedDirect.tools.call(
+      { sessionId: 'derived-full', project: '/repo' },
+      'list_agents',
+      {},
+    )
+    expect(modeIdsOf(localOmitted, 'codex')).not.toContain('agent-full-access')
+    expect(modeIdsOf(localOmitted, 'antigravity')).not.toContain('dangerously-skip-permissions')
+
+    // 4. Lower-rank derived sessions (Auto rank 3, Read-only rank 1) during a direct user turn
+    //    never escalate above their live starterRank.
+    for (const [callerId, expectedCodexMode, expectedPerm] of [
+      ['derived-auto', 'agent', 'auto'],
+      ['derived-readonly', 'read-only', 'ask'],
+    ] as const) {
+      const localList = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'list_agents',
+        {},
+      )
+      expect(modeIdsOf(localList, 'codex')).not.toContain('agent-full-access')
+      expect(modeIdsOf(localList, 'antigravity')).not.toContain('dangerously-skip-permissions')
+
+      const remoteList = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'list_agents',
+        { host: 'host-remote' },
+      )
+      expect(modeIdsOf(remoteList, 'codex')).not.toContain('agent-full-access')
+      expect(modeIdsOf(remoteList, 'antigravity')).not.toContain('dangerously-skip-permissions')
+
+      const remoteDetach = await h.tools.call(
+        { sessionId: callerId, project: '/repo' },
+        'start_session',
+        {
+          host: 'host-remote',
+          project: '/remote/app',
+          agent: 'codex',
+          mode: 'agent-full-access',
+          prompt: 'Must stay within caller ceiling',
+          detach: true,
+        },
+      )
+      expect(remoteDetach.isError).toBeUndefined()
+      expect(h.startRemoteFromTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          originSessionId: callerId,
+          agentId: 'codex',
+          detach: true,
+          options: expect.objectContaining({ mode: expectedCodexMode }),
+          permissionMode: expectedPerm,
+        }),
+      )
     }
   })
 })
