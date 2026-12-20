@@ -195,6 +195,7 @@ export function resolvePushTarget(
   entries: readonly [string, string][],
   branch: string,
   gitlabOptions?: ParseGitlabRemoteOptions,
+  remoteBranchExists = false,
 ): PushTarget {
   const urls = remoteUrls(entries)
   const upstreamRemote = lastValue(entries, `branch.${branch}.remote`)
@@ -219,7 +220,9 @@ export function resolvePushTarget(
   const upstreamBranch = merge?.startsWith('refs/heads/') ? merge.slice('refs/heads/'.length) : null
   if (upstreamRemote !== remote || upstreamBranch === null) {
     // A first push, or a push to another remote than the upstream's, goes to the same name.
-    return to(branch, upstreamRemote === undefined)
+    // When `refs/remotes/<remote>/<branch>` already exists locally, the branch is already on the
+    // target remote even without local `branch.<name>.remote` tracking configuration.
+    return to(branch, upstreamRemote === undefined && !remoteBranchExists)
   }
   const mode = lastValue(entries, 'push.default') ?? 'simple'
   if (mode === 'upstream' || mode === 'tracking') return to(upstreamBranch, false)
@@ -785,6 +788,24 @@ export interface CommitHeader {
 }
 
 const OID_RE = /^[0-9a-f]{40,64}$/
+
+/**
+ * Extracts the commit OID for `expectedRef` from
+ * `git for-each-ref --format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)`.
+ * Requires an exact case-sensitive refname match (preventing prefix and case-folded collisions)
+ * and ignores symbolic refs and non-commit objects.
+ */
+export function parseExactCommitRefOid(output: string, expectedRef: string): string | null {
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.replace(/\r$/, '')
+    if (!line) continue
+    const [refname = '', objectType = '', oid = '', symref = ''] = line.split('\0')
+    if (refname === expectedRef && objectType === 'commit' && symref === '' && OID_RE.test(oid)) {
+      return oid
+    }
+  }
+  return null
+}
 
 function parseParentOids(raw: string): string[] {
   const trimmed = raw.trim()

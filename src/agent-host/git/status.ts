@@ -5,10 +5,18 @@ import { lstat, stat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CommitSummary, GitStatus } from '@shared/git'
-import { CommandError, expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
+import {
+  CommandError,
+  expectOk,
+  GIT_TIMEOUT_MS,
+  type Exec,
+  type ExecPriority,
+  type ExecResult,
+} from './exec'
 import { readGlabConfigFileHosts } from './glab'
 import {
   parseConfigEntries,
+  parseExactCommitRefOid,
   parseGithubRemote,
   parseGitlabRemote,
   parseLeftRightCount,
@@ -96,8 +104,26 @@ export function emptyStatus(projectPath: string, now: number): GitStatus {
   }
 }
 
+export const GIT_CONFIG_PATTERN =
+  '^(remote\\..+\\.url|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$'
+
+/** Remote branch inferred from `refs/remotes/<remote>/<branch>` when no upstream is configured. */
+export interface InferredUpstream {
+  remote: string
+  branch: string
+  oid: string
+}
+
+export interface RemoteBranchUpstream {
+  ref: string
+  oid: string
+  upstream: NonNullable<GitStatus['upstream']>
+}
+
 export interface StatusRead {
   status: GitStatus
+  /** Set when `status.upstream` was inferred from `refs/remotes/<remote>/<branch>` without local tracking config. */
+  inferredUpstream: InferredUpstream | null
   /**
    * Changes whenever a changed or untracked file does, though the counts in `status` may not:
    * a rewritten line, or one file swapped for another.
@@ -109,12 +135,70 @@ export interface StatusRead {
   changedCount: number
 }
 
+/**
+ * Checks whether `refs/remotes/<remote>/<branch>` exists as a commit ref and computes its
+ * ahead/behind counts against `HEAD`. Returns null when the remote-tracking ref is absent.
+ */
+export async function readRemoteBranchUpstream(
+  exec: Exec,
+  cwd: string,
+  remote: string,
+  branch: string,
+  headOid: string,
+  priority?: ExecPriority,
+): Promise<RemoteBranchUpstream | null> {
+  if (!remote || remote.startsWith('-') || !branch || branch === 'HEAD' || branch.startsWith('-')) {
+    return null
+  }
+  const ref = `refs/remotes/${remote}/${branch}`
+  const execOpts = {
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+    ...(priority !== undefined ? { priority } : {}),
+  }
+  let listed: ExecResult
+  try {
+    listed = await exec(
+      'git',
+      ['for-each-ref', '--format=%(refname)%00%(objecttype)%00%(objectname)%00%(symref)', ref],
+      execOpts,
+    )
+  } catch {
+    return null
+  }
+  if (listed.failure !== null || listed.code !== 0) return null
+  const oid = parseExactCommitRefOid(listed.stdout, ref)
+  if (oid === null) return null
+  const name = `${remote}/${branch}`
+  if (oid === headOid) {
+    return { ref, oid, upstream: { name, ahead: 0, behind: 0 } }
+  }
+  let counted: ExecResult
+  try {
+    counted = await exec(
+      'git',
+      ['rev-list', '--left-right', '--count', `${oid}...HEAD`, '--'],
+      execOpts,
+    )
+  } catch {
+    return null
+  }
+  if (counted.failure !== null || counted.code !== 0) return null
+  try {
+    const { left, right } = parseLeftRightCount(counted.stdout)
+    return { ref, oid, upstream: { name, ahead: right, behind: left } }
+  } catch {
+    return null
+  }
+}
+
 /** Runs one refresh. Throws a CommandError when git fails; a non-repository is a result. */
 export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const info = await resolveRepo(ctx)
   if (!info) {
     return {
       status: emptyStatus(ctx.projectPath, ctx.now()),
+      inferredUpstream: null,
       fingerprint: '',
       statusDurationMs: 0,
       changedCount: 0,
@@ -137,10 +221,6 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const unborn = parsed.oid === null
   // An unborn branch has a name in git's output but no commit to show or compare.
   const branch = unborn ? null : parsed.branch
-  const upstream =
-    parsed.upstream !== null && parsed.ahead !== null
-      ? { name: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind }
-      : null
 
   const knownHosts =
     repoGlabHosts.length > 0
@@ -153,6 +233,38 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     url: remoteInfo.url,
     github: parseGithubRemote(remoteInfo.url),
     gitlab: parseGitlabRemote(remoteInfo.url, gitlabOptions),
+  }
+
+  let push = branch === null ? null : resolvePushTarget(config, branch, gitlabOptions)
+  let upstream =
+    parsed.upstream !== null && parsed.ahead !== null
+      ? { name: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind }
+      : null
+  let inferredUpstream: InferredUpstream | null = null
+  let upstreamRef: string | null = upstream?.name ?? null
+  let upstreamOid: string | null = null
+
+  if (
+    parsed.oid !== null &&
+    parsed.upstream === null &&
+    branch !== null &&
+    push?.kind === 'remote' &&
+    push.setUpstream
+  ) {
+    const inferred = await readRemoteBranchUpstream(
+      ctx.exec,
+      ctx.projectPath,
+      push.remote,
+      push.branch,
+      parsed.oid,
+    )
+    if (inferred !== null) {
+      upstream = inferred.upstream
+      inferredUpstream = { remote: push.remote, branch: push.branch, oid: inferred.oid }
+      upstreamRef = inferred.oid
+      upstreamOid = inferred.oid
+      push = resolvePushTarget(config, branch, gitlabOptions, true)
+    }
   }
 
   const hasTrackedChanges = parsed.staged + parsed.unstaged + parsed.conflicted > 0
@@ -176,6 +288,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       parsed.oid,
       branch,
       upstream,
+      upstreamOid,
       remote?.name ?? null,
       lastFetchedAt,
     )
@@ -212,7 +325,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       const comparedBase = onBase ? null : baseRef
       ;[base, commits] = await Promise.all([
         comparedBase === null ? null : readBase(ctx, comparedBase),
-        readCommits(ctx, comparedBase, upstream),
+        readCommits(ctx, comparedBase, upstream, upstreamRef),
       ])
       const finalFilesSig = ctx.watcherAlive
         ? null
@@ -235,11 +348,12 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       commits,
       remote,
       defaultBranch: baseRef === null ? null : branchOfRef(baseRef, remote?.name),
-      push: branch === null ? null : resolvePushTarget(config, branch, gitlabOptions),
+      push,
       lastFetchedAt,
       updatedAt: ctx.now(),
       stale: false,
     },
+    inferredUpstream,
     fingerprint,
     statusDurationMs,
     changedCount,
@@ -371,10 +485,13 @@ function refsCacheBaseKey(
   headOid: string | null,
   branch: string | null,
   upstream: GitStatus['upstream'],
+  upstreamOid: string | null,
   remoteName: string | null,
   lastFetchedAt: number | null,
 ): string {
-  const upstreamKey = upstream ? `${upstream.name}:${upstream.ahead}:${upstream.behind}` : ''
+  const upstreamKey = upstream
+    ? `${upstream.name}:${upstream.ahead}:${upstream.behind}:${upstreamOid ?? ''}`
+    : ''
   return [
     info.gitDir,
     info.commonDir,
@@ -430,16 +547,10 @@ export async function readCachedConfig(
     await Promise.all([join(info.commonDir, 'config'), ...globalConfigFiles()].map(fileSignature))
   ).join('|')
   if (ctx.cache.config?.signature === signature) return ctx.cache.config
-  const result = await ctx.exec(
-    'git',
-    [
-      'config',
-      '-z',
-      '--get-regexp',
-      '^(remote\\..+\\.url|branch\\..+\\.(remote|merge|pushremote)|remote\\.pushdefault|push\\.default)$',
-    ],
-    { cwd: ctx.projectPath, timeoutMs: GIT_TIMEOUT_MS },
-  )
+  const result = await ctx.exec('git', ['config', '-z', '--get-regexp', GIT_CONFIG_PATTERN], {
+    cwd: ctx.projectPath,
+    timeoutMs: GIT_TIMEOUT_MS,
+  })
   // Exit code 1 means no entry matched.
   if (result.failure === null && result.code === 1) {
     ctx.cache.config = { signature, entries: [] }
@@ -540,9 +651,11 @@ async function readCommits(
   ctx: StatusContext,
   baseRef: string | null,
   upstream: GitStatus['upstream'],
+  upstreamRef: string | null = upstream?.name ?? null,
 ): Promise<CommitSummary[]> {
-  const range = baseRef ? `${baseRef}..HEAD` : upstream ? `${upstream.name}..HEAD` : 'HEAD'
-  const listUnpushed = baseRef !== null && upstream !== null && upstream.ahead > 0
+  const range = baseRef ? `${baseRef}..HEAD` : upstreamRef ? `${upstreamRef}..HEAD` : 'HEAD'
+  const listUnpushed =
+    baseRef !== null && upstream !== null && upstream.ahead > 0 && upstreamRef !== null
   const [log, unpushed] = await Promise.all([
     git(ctx, [
       'log',
@@ -555,7 +668,7 @@ async function readCommits(
       '--',
     ]),
     listUnpushed
-      ? git(ctx, ['rev-list', `--max-count=${UNPUSHED_LIMIT}`, `${upstream.name}..HEAD`, '--'])
+      ? git(ctx, ['rev-list', `--max-count=${UNPUSHED_LIMIT}`, `${upstreamRef}..HEAD`, '--'])
       : null,
   ])
   const notPushed = new Set(

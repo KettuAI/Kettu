@@ -22,6 +22,7 @@ import {
   viewMergeRequestArgs,
 } from './gitlab'
 import {
+  parseExactCommitRefOid,
   parseGitlabRemote,
   parseGitRemote,
   parseGlabVersion,
@@ -922,12 +923,16 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
   function createFakeGitExec(options: {
     remoteUrl: string
     branch: string
+    configuredUpstream?: boolean
+    remoteBranchOid?: string | null
+    remoteBranchCounts?: string
     glabVersion?: ExecResult
     glabMrList?: (args: readonly string[], env?: NodeJS.ProcessEnv) => ExecResult
     glabMrView?: (args: readonly string[], env?: NodeJS.ProcessEnv) => ExecResult
   }): { exec: Exec; glabCalls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> } {
     const glabCalls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
     const oid = 'a'.repeat(40)
+    const configuredUpstream = options.configuredUpstream ?? true
     const exec: Exec = async (cmd, args, opts) => {
       if (cmd === 'git') {
         if (args[0] === '--version') return ok('git version 2.47.0\n')
@@ -939,8 +944,9 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
             [
               `# branch.oid ${oid}`,
               `# branch.head ${options.branch}`,
-              `# branch.upstream origin/${options.branch}`,
-              '# branch.ab +0 -0',
+              ...(configuredUpstream
+                ? [`# branch.upstream origin/${options.branch}`, '# branch.ab +0 -0']
+                : []),
               '',
             ].join('\0'),
           )
@@ -949,18 +955,33 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
           return ok(
             [
               `remote.origin.url\n${options.remoteUrl}`,
-              `branch.${options.branch}.remote\norigin`,
-              `branch.${options.branch}.merge\nrefs/heads/${options.branch}`,
+              ...(configuredUpstream
+                ? [
+                    `branch.${options.branch}.remote\norigin`,
+                    `branch.${options.branch}.merge\nrefs/heads/${options.branch}`,
+                  ]
+                : []),
               '',
             ].join('\0'),
           )
         }
         if (args[0] === 'for-each-ref') {
+          const targetRef = `refs/remotes/origin/${options.branch}`
+          if (args.includes(targetRef)) {
+            return options.remoteBranchOid
+              ? ok(`${targetRef}\0commit\0${options.remoteBranchOid}\0\n`)
+              : ok('')
+          }
           return ok(
             'refs/remotes/origin/HEAD\0refs/remotes/origin/main\nrefs/remotes/origin/main\0\n',
           )
         }
-        if (args[0] === 'rev-list') return ok('0\t1\n')
+        if (args[0] === 'rev-list') {
+          if (options.remoteBranchCounts && args.some((arg) => arg.includes('...HEAD'))) {
+            return ok(options.remoteBranchCounts)
+          }
+          return ok('0\t1\n')
+        }
         if (args[0] === 'log') return ok(`${oid}\x00feat: work\x001730000000\n`)
         return ok('')
       }
@@ -1161,5 +1182,170 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
     } finally {
       await service.dispose()
     }
+  })
+
+  it('detects a pushed GitLab branch without local upstream tracking as published alongside its open MR (#7707)', async () => {
+    const oid = 'a'.repeat(40)
+    const mrPayload = {
+      iid: 77,
+      title: 'Pushed without -u',
+      state: 'opened',
+      draft: false,
+      web_url: 'https://git.acme.internal/platform/service/-/merge_requests/77',
+      source_branch: 'feat/no-u',
+      target_branch: 'main',
+      sha: oid,
+      created_at: '2026-12-20T01:00:00Z',
+      updated_at: '2026-12-20T01:05:00Z',
+      detailed_merge_status: 'mergeable',
+      changes_count: '1',
+      head_pipeline: {
+        id: 101,
+        status: 'success',
+        web_url: 'https://git.acme.internal/platform/service/-/pipelines/101',
+      },
+    }
+    const { exec } = createFakeGitExec({
+      remoteUrl: 'https://git.acme.internal/platform/service.git',
+      branch: 'feat/no-u',
+      configuredUpstream: false,
+      remoteBranchOid: oid,
+      glabMrList: () => ok(JSON.stringify([mrPayload])),
+      glabMrView: () => ok(JSON.stringify(mrPayload)),
+    })
+
+    const service = createGitService(
+      { env: { GITLAB_HOST: 'git.acme.internal' }, log: () => {} },
+      { exec },
+    )
+    try {
+      const status = await service.status('/fake-gitlab-repo')
+      expect(status.upstream).toEqual({ name: 'origin/feat/no-u', ahead: 0, behind: 0 })
+      expect(status.push).toMatchObject({
+        kind: 'remote',
+        remote: 'origin',
+        branch: 'feat/no-u',
+        setUpstream: false,
+      })
+      expect(status.commits).toEqual([expect.objectContaining({ oid, pushed: true })])
+
+      const mr = await service.currentPullRequest('/fake-gitlab-repo')
+      expect(mr).not.toBeNull()
+      expect(mr!.number).toBe(77)
+      expect(isPullRequestReadyToMerge(mr!)).toBe(true)
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('keeps an unpushed local branch without remote-tracking ref marked unpublished (#7707)', async () => {
+    const oid = 'a'.repeat(40)
+    const { exec } = createFakeGitExec({
+      remoteUrl: 'https://git.acme.internal/platform/service.git',
+      branch: 'feat/local-only',
+      configuredUpstream: false,
+      remoteBranchOid: null,
+    })
+
+    const service = createGitService(
+      { env: { GITLAB_HOST: 'git.acme.internal' }, log: () => {} },
+      { exec },
+    )
+    try {
+      const status = await service.status('/fake-gitlab-repo')
+      expect(status.upstream).toBeNull()
+      expect(status.push).toMatchObject({
+        kind: 'remote',
+        remote: 'origin',
+        branch: 'feat/local-only',
+        setUpstream: true,
+      })
+      expect(status.commits).toEqual([expect.objectContaining({ oid, pushed: false })])
+    } finally {
+      await service.dispose()
+    }
+  })
+})
+
+describe('resolvePushTarget and parseExactCommitRefOid without upstream tracking (#7707)', () => {
+  it('sets setUpstream: false when remoteBranchExists is true without local branch tracking config', () => {
+    const entries: [string, string][] = [
+      ['remote.origin.url', 'https://gitlab.example.com/org/repo.git'],
+    ]
+    expect(resolvePushTarget(entries, 'feat/no-u')).toMatchObject({
+      kind: 'remote',
+      remote: 'origin',
+      branch: 'feat/no-u',
+      setUpstream: true,
+    })
+    expect(resolvePushTarget(entries, 'feat/no-u', undefined, true)).toMatchObject({
+      kind: 'remote',
+      remote: 'origin',
+      branch: 'feat/no-u',
+      setUpstream: false,
+    })
+
+    // Triangular pushDefault without branch.<name>.remote also respects remoteBranchExists.
+    const triangular: [string, string][] = [
+      ['remote.origin.url', 'https://github.com/upstream/repo.git'],
+      ['remote.fork.url', 'https://github.com/me/repo.git'],
+      ['remote.pushdefault', 'fork'],
+    ]
+    expect(resolvePushTarget(triangular, 'feat/fork', undefined, false)).toMatchObject({
+      kind: 'remote',
+      remote: 'fork',
+      github: { owner: 'me', repo: 'repo' },
+      branch: 'feat/fork',
+      setUpstream: true,
+    })
+    expect(resolvePushTarget(triangular, 'feat/fork', undefined, true)).toMatchObject({
+      kind: 'remote',
+      remote: 'fork',
+      github: { owner: 'me', repo: 'repo' },
+      branch: 'feat/fork',
+      setUpstream: false,
+    })
+
+    // Explicit mismatched upstream tracking still follows push.default even if remoteBranchExists is true.
+    const mismatched: [string, string][] = [
+      ['remote.origin.url', 'https://github.com/octo/repo.git'],
+      ['branch.feat/x.remote', 'origin'],
+      ['branch.feat/x.merge', 'refs/heads/main'],
+    ]
+    expect(resolvePushTarget(mismatched, 'feat/x', undefined, true)).toEqual({
+      kind: 'otherName',
+      upstream: 'origin/main',
+    })
+  })
+
+  it('extracts only exact case-sensitive commit ref OIDs and rejects prefixes, case mismatches, and symrefs', () => {
+    const sha1 = '1'.repeat(40)
+    const sha256 = '2'.repeat(64)
+    expect(
+      parseExactCommitRefOid(
+        [
+          `refs/remotes/origin/feat/sub\0commit\0${sha1}\0`,
+          `refs/remotes/origin/Feat\0commit\0${sha1}\0`,
+          `refs/remotes/origin/feat\0tag\0${sha1}\0`,
+          `refs/remotes/origin/feat\0commit\0${sha1}\0refs/remotes/origin/main`,
+        ].join('\n'),
+        'refs/remotes/origin/feat',
+      ),
+    ).toBeNull()
+
+    expect(
+      parseExactCommitRefOid(
+        [
+          `refs/remotes/origin/feat/sub\0commit\0${sha1}\0`,
+          `refs/remotes/origin/feat\0commit\0${sha256}\0\r`,
+        ].join('\n'),
+        'refs/remotes/origin/feat',
+      ),
+    ).toBe(sha256)
+
+    // Non-matching or malformed output (such as partial ref format without objecttype/oid) yields null.
+    expect(
+      parseExactCommitRefOid('refs/remotes/origin/main\0\n', 'refs/remotes/origin/main'),
+    ).toBeNull()
   })
 })

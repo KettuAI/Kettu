@@ -106,6 +106,7 @@ import {
   emptyStatus,
   readCachedConfig,
   readStatus,
+  type InferredUpstream,
   type RepoCache,
 } from './status'
 import { createGitDirWatchPool, type GitDirChange, type GitDirWatch, type WatchFn } from './watch'
@@ -231,6 +232,8 @@ interface ProjectState {
   mergedInto: ProjectState | null
   cache: RepoCache
   status: GitStatus | null
+  /** Set when `status.upstream` was inferred from `refs/remotes/<remote>/<branch>` without tracking config. */
+  inferredUpstream: InferredUpstream | null
   /** Tells apart edits that leave `status` the same; see `readStatus`. */
   fingerprint: string
   seq: number
@@ -713,6 +716,7 @@ export function createGitService(
       mergedInto: null,
       cache: createRepoCache(),
       status: null,
+      inferredUpstream: null,
       fingerprint: '',
       seq: 0,
       refsEpoch: 0,
@@ -1087,6 +1091,7 @@ export function createGitService(
     const startWorktreeEpoch = current.worktreeEpoch
     const watcherAlive = current.watcher?.alive === true
     let next: GitStatus
+    let inferredUpstream: InferredUpstream | null = current.inferredUpstream
     let fingerprint = current.fingerprint
     let statusDurationMs = 0
     let changedCount = 0
@@ -1102,6 +1107,7 @@ export function createGitService(
         knownGitlabHosts: await knownGitlabHosts.read(env),
       })
       next = read.status
+      inferredUpstream = read.inferredUpstream
       fingerprint = read.fingerprint
       statusDurationMs = read.statusDurationMs
       changedCount = read.changedCount
@@ -1126,6 +1132,7 @@ export function createGitService(
     return commitStatus(
       current,
       next,
+      inferredUpstream,
       fingerprint,
       startRefsEpoch,
       startWorktreeEpoch,
@@ -1164,6 +1171,7 @@ export function createGitService(
   function commitStatus(
     state: ProjectState,
     next: GitStatus,
+    inferredUpstream: InferredUpstream | null,
     fingerprint: string,
     startRefsEpoch: number,
     startWorktreeEpoch: number,
@@ -1220,6 +1228,7 @@ export function createGitService(
     }
     target.statusAt = failed ? 0 : finishedAt
     target.status = normalized
+    if (!failed) target.inferredUpstream = inferredUpstream
     target.fingerprint = fingerprint
     target.seq += 1
 
@@ -1467,9 +1476,11 @@ export function createGitService(
         !sameJson(previous.remote?.gitlab ?? null, next.remote?.gitlab ?? null))
     if (branchChanged || remoteHostChanged) resetPullRequest(state)
     const pushed =
-      previous?.upstream != null &&
-      next.upstream?.name === previous.upstream.name &&
-      next.upstream.ahead < previous.upstream.ahead
+      next.upstream != null &&
+      ((previous?.upstream != null &&
+        next.upstream.name === previous.upstream.name &&
+        next.upstream.ahead < previous.upstream.ahead) ||
+        (previous !== null && previous.upstream === null))
     if (previous === null || branchChanged || remoteHostChanged || pushed) {
       background(requestPoll(state, true))
     }
@@ -2005,7 +2016,7 @@ export function createGitService(
   function lockedOnState<T>(
     state: ProjectState,
     projectPath: string,
-    run: (status: GitStatus) => Promise<T>,
+    run: (status: GitStatus, current: ProjectState) => Promise<T>,
   ): Promise<{ status: GitStatus; value: T }> {
     const active = resolveState(state)
     if (active.operation || active.fetching) return Promise.reject(busy())
@@ -2013,7 +2024,7 @@ export function createGitService(
       const before = (await invalidateRefresh(active)).status
       const current = resolveState(active)
       try {
-        const value = await run(before)
+        const value = await run(before, current)
         bumpRefsEpoch(current)
         bumpWorktreeEpoch(current)
         const after = await invalidateRefresh(current)
@@ -2042,7 +2053,7 @@ export function createGitService(
 
   function locked<T>(
     projectPath: string,
-    run: (status: GitStatus) => Promise<T>,
+    run: (status: GitStatus, current: ProjectState) => Promise<T>,
   ): Promise<{ status: GitStatus; value: T }> {
     let initial: ProjectState
     let key: string
@@ -2062,7 +2073,7 @@ export function createGitService(
 
   function exclusive(
     projectPath: string,
-    run: (status: GitStatus) => Promise<string>,
+    run: (status: GitStatus, current: ProjectState) => Promise<string>,
   ): Promise<GitOperation> {
     return locked(projectPath, run).then(({ status, value }) => ({ status, log: value }))
   }
@@ -2424,13 +2435,19 @@ export function createGitService(
     },
 
     pull(projectPath) {
-      return exclusive(projectPath, (status) => {
+      return exclusive(projectPath, (status, current) => {
         checkBranch(status)
         if (!status.upstream) throw new Error(t('git.noUpstream'))
         if (status.upstream.ahead > 0 && status.upstream.behind > 0) {
           throw new Error(t('git.diverged', { upstream: status.upstream.name }))
         }
-        return pull(exec, status.projectPath)
+        const source =
+          current.inferredUpstream &&
+          status.upstream.name ===
+            `${current.inferredUpstream.remote}/${current.inferredUpstream.branch}`
+            ? { remote: current.inferredUpstream.remote, branch: current.inferredUpstream.branch }
+            : null
+        return pull(exec, status.projectPath, source)
       })
     },
 
@@ -2687,7 +2704,13 @@ export function createGitService(
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       const active = resolveState(state)
-      const ref = from === 'upstream' ? status.upstream?.name : status.base?.name
+      const inferred =
+        active.inferredUpstream &&
+        status.upstream?.name ===
+          `${active.inferredUpstream.remote}/${active.inferredUpstream.branch}`
+          ? active.inferredUpstream.oid
+          : null
+      const ref = from === 'upstream' ? (inferred ?? status.upstream?.name) : status.base?.name
       if (!status.repo || !ref || status.head.oid === null) return []
       const epoch = active.refsEpoch
       const entryKey = `${from}\0${ref}\0${status.head.oid}`
