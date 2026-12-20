@@ -113,8 +113,18 @@ export function PanoramaView({
 
   const [jobFilter, setJobFilter] = useState<LiveJobFilter>('all')
   const [tickNow, setTickNow] = useState(() => Date.now())
-  const [busyJobId, setBusyJobId] = useState<string | null>(null)
-  const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null)
+  const [busyJobIds, setBusyJobIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [runningRoutineIds, setRunningRoutineIds] = useState<ReadonlySet<string>>(() => new Set())
+  const busyJobIdsRef = useRef<Set<string>>(new Set())
+  const runningRoutineIdsRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Tick every second only when there are live jobs so elapsed durations advance smoothly.
   const hasRunningJobs = liveJobs.some((j) => j.state === 'running' || j.state === 'needs-you')
@@ -387,9 +397,54 @@ export function PanoramaView({
       .slice(0, 3)
   }, [routinesById, now, hostFilter])
 
+  const addBusyJob = (jobId: string): boolean => {
+    if (busyJobIdsRef.current.has(jobId)) return false
+    busyJobIdsRef.current.add(jobId)
+    setBusyJobIds((prev) => {
+      if (prev.has(jobId)) return prev
+      const next = new Set(prev)
+      next.add(jobId)
+      return next
+    })
+    return true
+  }
+
+  const removeBusyJob = (jobId: string): void => {
+    busyJobIdsRef.current.delete(jobId)
+    if (!mountedRef.current) return
+    setBusyJobIds((prev) => {
+      if (!prev.has(jobId)) return prev
+      const next = new Set(prev)
+      next.delete(jobId)
+      return next
+    })
+  }
+
+  const addRunningRoutine = (routineId: string): boolean => {
+    if (runningRoutineIdsRef.current.has(routineId)) return false
+    runningRoutineIdsRef.current.add(routineId)
+    setRunningRoutineIds((prev) => {
+      if (prev.has(routineId)) return prev
+      const next = new Set(prev)
+      next.add(routineId)
+      return next
+    })
+    return true
+  }
+
+  const removeRunningRoutine = (routineId: string): void => {
+    runningRoutineIdsRef.current.delete(routineId)
+    if (!mountedRef.current) return
+    setRunningRoutineIds((prev) => {
+      if (!prev.has(routineId)) return prev
+      const next = new Set(prev)
+      next.delete(routineId)
+      return next
+    })
+  }
+
   const handleStopOrPauseJob = async (job: PanoramaLiveJob) => {
-    if (busyJobId) return
-    setBusyJobId(job.id)
+    if (!addBusyJob(job.id)) return
     try {
       if (job.kind === 'workflow') {
         await host('tasks.cancel', { taskId: job.targetId })
@@ -402,19 +457,18 @@ export function PanoramaView({
     } catch (caught) {
       toast(errorMessage(caught))
     } finally {
-      setBusyJobId(null)
+      removeBusyJob(job.id)
     }
   }
 
   const handleResumeJob = async (job: PanoramaLiveJob) => {
-    if (busyJobId || !job.sessionId) return
-    setBusyJobId(job.id)
+    if (!job.sessionId || !addBusyJob(job.id)) return
     try {
       await host('sessions.resumeInterrupted', { sessionId: job.sessionId })
     } catch (caught) {
       toast(errorMessage(caught))
     } finally {
-      setBusyJobId(null)
+      removeBusyJob(job.id)
     }
   }
 
@@ -437,15 +491,14 @@ export function PanoramaView({
   }
 
   const handleRunRoutineNow = async (routineId: string, name: string) => {
-    if (runningRoutineId) return
-    setRunningRoutineId(routineId)
+    if (!addRunningRoutine(routineId)) return
     try {
       await useRoutinesStore.getState().runNow(routineId)
       toast(t('workbench.panorama.routines.startedToast', { name }))
     } catch (caught) {
       toast(errorMessage(caught))
     } finally {
-      setRunningRoutineId(null)
+      removeRunningRoutine(routineId)
     }
   }
 
@@ -690,7 +743,7 @@ export function PanoramaView({
                 const bot = job.botId ? botsById[job.botId] : undefined
                 const elapsedMs = Math.max(0, tickNow - job.startedAt)
                 const remoteLabel = namesHosts && hostFilter === null ? hostName(job.hostId) : null
-                const rowBusy = busyJobId === job.id
+                const rowBusy = busyJobIds.has(job.id)
 
                 return (
                   <div key={job.id} className="k-ov-live-row">
@@ -1058,7 +1111,7 @@ export function PanoramaView({
                       ? basename(hostPath(rt.projectPath))
                       : ts('project.noProject')
                     const runningNow =
-                      runningRoutineId === rt.id ||
+                      runningRoutineIds.has(rt.id) ||
                       Boolean(rt.activeRun && isActiveRun(rt.activeRun.status))
 
                     return (

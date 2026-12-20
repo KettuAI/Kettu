@@ -298,6 +298,7 @@ export default function OverviewPage() {
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const holdEpochRef = useRef(0)
   const undoInFlightEpochRef = useRef<number | null>(null)
+  const archivingReportsRef = useRef(false)
   const mountedRef = useRef(true)
   const msgSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevResetSeqRef = useRef(resetSeq)
@@ -1070,23 +1071,102 @@ export default function OverviewPage() {
     [msgBusyId, setQueueFilter, setTab, setPicked, t],
   )
 
-  const handleArchiveReports = useCallback(async () => {
-    if (archivingReports || archivableReportsCount === 0) return
-    setArchivingReports(true)
-    try {
-      const targetHostId = overviewHostFilterTarget(effectiveHostFilter)
-      const count = await useAgentInboxStore
-        .getState()
-        .archiveReports(targetHostId === undefined ? {} : { hostId: targetHostId })
-      if (count > 0) {
-        toast(t('workbench.topbar.archivedReportsToast', { count }))
+  const runArchiveReports = useCallback(
+    async function execute(target?: {
+      hostId?: string | null
+      hostIds?: ReadonlyArray<string | null>
+    }) {
+      if (archivingReportsRef.current) return
+      archivingReportsRef.current = true
+      if (mountedRef.current) setArchivingReports(true)
+      try {
+        const options =
+          target !== undefined
+            ? target
+            : (() => {
+                const targetHostId = overviewHostFilterTarget(effectiveHostFilter)
+                return targetHostId === undefined ? {} : { hostId: targetHostId }
+              })()
+        const result = await useAgentInboxStore.getState().archiveReports(options)
+        if (result.failedHosts.length === 0) {
+          if (result.archived > 0) {
+            toast(t('workbench.topbar.archivedReportsToast', { count: result.archived }))
+          }
+          return
+        }
+        const failed = result.failedHosts
+        const failedHostIds = failed.map((entry) => entry.hostId)
+        const retryAction = {
+          label: t('inbox.retry'),
+          onClick: () => void execute({ hostIds: failedHostIds }),
+        }
+        if (result.archived > 0) {
+          if (failed.length === 1) {
+            const only = failed[0]!
+            const detail = only.error.trim()
+            toast(
+              t('workbench.topbar.archiveReportsPartialHostToast', {
+                count: result.archived,
+                host: hostName(only.hostId),
+              }),
+              retryAction,
+              {
+                tone: 'warning',
+                ...(detail ? { description: detail } : {}),
+              },
+            )
+          } else {
+            toast(
+              t('workbench.topbar.archiveReportsPartialHostsToast', {
+                archived: result.archived,
+                count: failed.length,
+              }),
+              retryAction,
+              {
+                tone: 'warning',
+                description: failed.map((entry) => hostName(entry.hostId)).join(t('separator')),
+              },
+            )
+          }
+          return
+        }
+        if (failed.length === 1) {
+          const only = failed[0]!
+          const detail = only.error.trim()
+          const title =
+            namesHosts || only.hostId !== null
+              ? t('workbench.topbar.archiveReportsFailedHostToast', {
+                  host: hostName(only.hostId),
+                })
+              : t('workbench.topbar.archiveReportsFailedToast')
+          toast(title, retryAction, {
+            tone: 'warning',
+            ...(detail ? { description: detail } : {}),
+          })
+        } else {
+          toast(
+            t('workbench.topbar.archiveReportsFailedHostsToast', { count: failed.length }),
+            retryAction,
+            {
+              tone: 'warning',
+              description: failed.map((entry) => hostName(entry.hostId)).join(t('separator')),
+            },
+          )
+        }
+      } catch (caught) {
+        toast(errorMessage(caught), undefined, { tone: 'warning' })
+      } finally {
+        archivingReportsRef.current = false
+        if (mountedRef.current) setArchivingReports(false)
       }
-    } catch (caught) {
-      toast(errorMessage(caught))
-    } finally {
-      setArchivingReports(false)
-    }
-  }, [archivingReports, archivableReportsCount, effectiveHostFilter, t])
+    },
+    [effectiveHostFilter, hostName, namesHosts, t],
+  )
+
+  const handleArchiveReports = useCallback(async () => {
+    if (archivingReportsRef.current || archivableReportsCount === 0) return
+    await runArchiveReports()
+  }, [archivableReportsCount, runArchiveReports])
 
   const handleRefreshPanorama = useCallback(() => {
     const targetHosts = resolveOverviewRefreshHosts(
