@@ -1457,11 +1457,12 @@ export function registerIpcHandlers({
   handle('sharing:refresh', 0, () => sharing.refresh())
   handle('sharing:connect', 2, (_, token, accountId) => sharing.connect(token, accountId))
   handle('sharing:remove', 0, () => sharing.remove())
-  handle('sharing:publish', 4, (_, id, version, target, access) =>
-    sharing.publish(id, version, target, access),
+  handle('sharing:publish', 5, (_, id, version, target, access, code) =>
+    sharing.publish(id, version, target, access, code),
   )
   handle('sharing:update', 2, (_, id, version) => sharing.update(id, version))
-  handle('sharing:set-access', 2, (_, id, access) => sharing.setAccess(id, access))
+  handle('sharing:set-access', 3, (_, id, access, code) => sharing.setAccess(id, access, code))
+  handle('sharing:set-code', 2, (_, id, code) => sharing.setCode(id, code))
   handle('sharing:new-code', 1, (_, id) => sharing.newCode(id))
   handle('sharing:open-link', 1, (_, id) => sharing.openLink(id))
   handle('sharing:visitors', 1, (_, id) => sharing.visitors(id))

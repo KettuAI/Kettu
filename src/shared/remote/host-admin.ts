@@ -1105,11 +1105,21 @@ export interface HostAdminContract {
   }
   'sharing.remove': { params: undefined; result: SharingStatus }
   'sharing.publish': {
-    params: { id: string; version: number; target: SharingTarget; access: ShareAccess }
+    params: {
+      id: string
+      version: number
+      target: SharingTarget
+      access: ShareAccess
+      code?: string | null
+    }
     result: SharingResult
   }
   'sharing.update': { params: { id: string; version: number }; result: SharingResult }
-  'sharing.setAccess': { params: { id: string; access: ShareAccess }; result: SharingResult }
+  'sharing.setAccess': {
+    params: { id: string; access: ShareAccess; code?: string | null }
+    result: SharingResult
+  }
+  'sharing.setCode': { params: { id: string; code: string }; result: SharingResult }
   'sharing.newCode': { params: { id: string }; result: SharingResult }
   'sharing.openLink': { params: { id: string }; result: SharingOpenResult }
   /** How many people look at the artifact's page on Kettu now; null when nobody can say. */
@@ -1353,6 +1363,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sharing.unpublish': true,
   'sharing.setAuto': true,
   'sharing.setAccess': true,
+  'sharing.setCode': true,
   'sharing.newCode': true,
   'sharing.openLink': true,
   'sharing.visitors': true,

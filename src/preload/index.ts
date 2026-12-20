@@ -503,10 +503,11 @@ const api: KettuApi = {
     refresh: () => invoke('sharing:refresh'),
     connect: (token, accountId) => invoke('sharing:connect', token, accountId),
     remove: () => invoke('sharing:remove'),
-    publish: (id, version, target, access) =>
-      invoke('sharing:publish', id, version, target, access),
+    publish: (id, version, target, access, code) =>
+      invoke('sharing:publish', id, version, target, access, code ?? null),
     update: (id, version) => invoke('sharing:update', id, version),
-    setAccess: (id, access) => invoke('sharing:set-access', id, access),
+    setAccess: (id, access, code) => invoke('sharing:set-access', id, access, code ?? null),
+    setCode: (id, code) => invoke('sharing:set-code', id, code),
     newCode: (id) => invoke('sharing:new-code', id),
     openLink: (id) => invoke('sharing:open-link', id),
     visitors: (id) => invoke('sharing:visitors', id),

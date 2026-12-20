@@ -272,9 +272,16 @@ export interface AdminSharing {
   refresh(): Promise<SharingStatus>
   connect(token: unknown, accountId: unknown): Promise<SharingConnectResult>
   remove(): SharingStatus
-  publish(id: unknown, version: unknown, target: unknown, access: unknown): Promise<SharingResult>
+  publish(
+    id: unknown,
+    version: unknown,
+    target: unknown,
+    access: unknown,
+    code?: unknown,
+  ): Promise<SharingResult>
   update(id: unknown, version: unknown): Promise<SharingResult>
-  setAccess(id: unknown, access: unknown): Promise<SharingResult>
+  setAccess(id: unknown, access: unknown, code?: unknown): Promise<SharingResult>
+  setCode(id: unknown, code: unknown): Promise<SharingResult>
   newCode(id: unknown): Promise<SharingResult>
   openLink(id: unknown): Promise<SharingOpenResult>
   visitors(id: unknown): Promise<number | null>
@@ -1060,16 +1067,20 @@ export class HostAdmin {
       case 'sharing.remove':
         return this.sharing().remove()
       case 'sharing.publish': {
-        const { id, version, target, access } = fields(params)
-        return this.sharing().publish(id, version, target, access)
+        const { id, version, target, access, code } = fields(params)
+        return this.sharing().publish(id, version, target, access, code)
       }
       case 'sharing.update': {
         const { id, version } = fields(params)
         return this.sharing().update(id, version)
       }
       case 'sharing.setAccess': {
-        const { id, access } = fields(params)
-        return this.sharing().setAccess(id, access)
+        const { id, access, code } = fields(params)
+        return this.sharing().setAccess(id, access, code)
+      }
+      case 'sharing.setCode': {
+        const { id, code } = fields(params)
+        return this.sharing().setCode(id, code)
       }
       case 'sharing.newCode':
         return this.sharing().newCode(fields(params).id)
