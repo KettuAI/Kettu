@@ -208,6 +208,8 @@ import {
   extractBotMentionHandles,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
+  resolveArchivedBotWorkRetentionDays,
+  shouldExcludeArchivedBotWorkFromSearch,
   type Bot,
   type BotChangeAction,
   type BotGrantAsk,
@@ -224,6 +226,11 @@ import {
   type BotWorkPermissionAnswer,
   type BotWorkVisibility,
 } from '@shared/bots'
+import {
+  parseArchivedBotWorkRetentionDays,
+  type ArchivedBotWorkPruneOptions,
+  type ArchivedBotWorkPruneSummary,
+} from '@shared/storage-cleanup'
 import {
   BOT_WORKSPACE_LEVEL,
   botTurnLevel,
@@ -901,6 +908,11 @@ import {
   type TurnCostSample,
   type TurnUsage,
 } from '@shared/turn-usage'
+import {
+  evaluateArchivedBotWorkRetention,
+  isBotWorkSearchExcluded,
+  RETENTION_DAY_MS,
+} from './sessions/bot-work-retention'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { markPageDigested } from './threads/digest'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
@@ -1505,6 +1517,10 @@ export interface SessionManagerDeps {
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
+  /** Fail-closed BotManager retention guard for a local `bot_work` session. */
+  botWorkProtectedForRetention?(sessionId: string): boolean
+  /** Notifies host/BotManager after expired archived `bot_work` sessions were pruned. */
+  onBotWorkPruned?(sessionIds: readonly string[]): Promise<void>
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
@@ -3599,6 +3615,8 @@ export class SessionManager {
   private readonly turnUndos = new Map<string, Promise<void>>()
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
+  /** Serializes host-side archived `bot_work` retention pruning passes. */
+  private botWorkPruneQueue: Promise<void> = Promise.resolve()
   /** A look at the idle limit is due once the current work is done. */
   private limitCheck = false
   /** Sessions let go for idleness since this host started, whose resume the cache guard checks. */
@@ -12104,6 +12122,7 @@ export class SessionManager {
   detachSession(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     if (!record || record.origin !== 'bot_work') return false
+    const wasSearchExcluded = this.isSearchIndexExcluded(record)
     record.origin = 'user'
     delete record.bot
     delete record.botDelivery
@@ -12128,6 +12147,19 @@ export class SessionManager {
       this.touch(record.id)
     }
     this.saveIndex(record.id)
+    if (wasSearchExcluded) {
+      const reIncludedIds = [record, ...this.descendants(record.id)]
+        .filter((item) => !this.isSearchIndexExcluded(item))
+        .map((item) => item.id)
+      if (reIncludedIds.length > 0) {
+        this.deps.threads?.includeSearchSessions?.(reIncludedIds)?.catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not re-include detached session in search index: ${(error as Error).message}`,
+          )
+        })
+      }
+    }
     return true
   }
 
@@ -14732,8 +14764,37 @@ export class SessionManager {
   }
 
   /**
-   * Whether a session list shows the session: not a sub-agent's, not prepared or missing, and not
-   * archived (itself, under an archived parent, or inside an archived project) unless requested.
+   * Whether `record` is excluded from the derived full-text search index (`search-*.db`).
+   * Archived `bot_work` sessions (and their archived subagents) are excluded by default while
+   * user sessions, Bot main/sibling chats, routines, workflow tasks, and active sessions stay indexed.
+   */
+  isSearchIndexExcluded(record: SessionRecord): boolean {
+    return isBotWorkSearchExcluded(record, {
+      excludeArchivedBotWork: shouldExcludeArchivedBotWorkFromSearch(this.deps.settings().bots),
+      isArchived: (item) => this.isArchived(item),
+      parentOf: (parentId) => this.live.get(parentId)?.record ?? this.records.get(parentId),
+    })
+  }
+
+  /** All loaded session IDs that should be excluded from the derived full-text search index. */
+  searchExcludedSessionIds(): string[] {
+    const out: string[] = []
+    for (const record of this.records.values()) {
+      if (this.isSearchIndexExcluded(record)) out.push(record.id)
+    }
+    return out
+  }
+
+  /** Syncs the authoritative search-index exclusion set into the thread store's indexer. */
+  async syncSearchIndexExclusions(): Promise<void> {
+    if (!this.deps.threads?.setSearchExcludedSessions) return
+    await this.deps.threads.setSearchExcludedSessions(this.searchExcludedSessionIds())
+  }
+
+  /**
+   * Whether a session list shows the session: not a sub-agent's, not prepared or missing, not
+   * excluded from search indexing, and not archived (itself, under an archived parent, or inside
+   * an archived project) unless requested.
    */
   private searchable(sessionId: string, includeArchived = false): boolean {
     const live = this.live.get(sessionId)
@@ -14742,6 +14803,7 @@ export class SessionManager {
       record !== undefined &&
       record.origin !== 'subagent' &&
       !(record.origin === 'bot_work' && this.botWorkVisibilityOf(record) !== 'project') &&
+      !this.isSearchIndexExcluded(record) &&
       !live?.prepared &&
       !this.missing.has(sessionId) &&
       (includeArchived || (!this.isArchived(record) && !this.isProjectArchived(record)))
@@ -42730,6 +42792,17 @@ export class SessionManager {
       this.deps.projects.refreshActivity?.()
       this.saveRecord(sessionId)
       if (clearedAnyInterrupted) this.writeIndexNow()
+      const excludedIds = all
+        .filter((item) => this.isSearchIndexExcluded(item))
+        .map((item) => item.id)
+      if (excludedIds.length > 0) {
+        this.deps.threads?.excludeSearchSessions?.(excludedIds)?.catch((error: unknown) => {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not exclude archived bot_work session(s) from search index: ${(error as Error).message}`,
+          )
+        })
+      }
       this.deps.events.ended(all.map((item) => item.id))
     } finally {
       leaveTeardown()
@@ -46939,6 +47012,9 @@ export class SessionManager {
       if (!archived) return
       record = archived
     }
+    if (this.isTeardownPending(record.id)) {
+      throw new HostError('conflict', 'Session is currently being removed')
+    }
     // An archived chat of a Bot that still keeps it comes back as that chat; any other detaches
     // into a standalone scratch user session, so the Bot's folder never becomes a project.
     if (record.origin === 'bot_main') {
@@ -46995,6 +47071,21 @@ export class SessionManager {
     this.takeBackSubSessions(record)
     this.saveRecord(record.id)
     this.emitRestoredDescendants(record.id)
+    const reIncludedIds = [record, ...this.descendants(record.id)]
+      .filter(
+        (item) =>
+          (item.origin === 'bot_work' || item.origin === 'subagent') &&
+          !this.isSearchIndexExcluded(item),
+      )
+      .map((item) => item.id)
+    if (reIncludedIds.length > 0) {
+      this.deps.threads?.includeSearchSessions?.(reIncludedIds)?.catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not re-include unarchived session(s) in search index: ${(error as Error).message}`,
+        )
+      })
+    }
   }
 
   markUnread(sessionId: string, unread: boolean): void {
@@ -47640,6 +47731,176 @@ export class SessionManager {
         `Could not remove stored threads: ${(error as Error).message}`,
       )
     })
+  }
+
+  /**
+   * Prunes expired archived `bot_work` history beyond the retention window from `threads.db`,
+   * `search-*.db`, and `sessions.json`, without waking upstream agent processes or touching
+   * usage history or Bot memory. Strictly preserves user sessions, Bot main/sibling chats,
+   * active/unarchived sessions, and any session with pending delivery, active worktrees, or
+   * protected descendants.
+   */
+  pruneArchivedBotWork(
+    options?: ArchivedBotWorkPruneOptions,
+  ): Promise<ArchivedBotWorkPruneSummary> {
+    const next = this.botWorkPruneQueue.then(() => this.runPruneArchivedBotWork(options))
+    this.botWorkPruneQueue = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  private async runPruneArchivedBotWork(
+    options?: ArchivedBotWorkPruneOptions,
+  ): Promise<ArchivedBotWorkPruneSummary> {
+    let retentionDays: number | null
+    if (options?.retentionDays !== undefined) {
+      const parsed = parseArchivedBotWorkRetentionDays(options.retentionDays)
+      if (parsed === null) {
+        throw invalidParams('retentionDays must be an integer between 1 and 365')
+      }
+      retentionDays = parsed
+    } else {
+      retentionDays = resolveArchivedBotWorkRetentionDays(this.deps.settings().bots)
+    }
+    if (retentionDays === null) {
+      return {
+        retentionDays: null,
+        prunedSessionIds: [],
+        prunedThreadCount: 0,
+        reclaimedPages: 0,
+      }
+    }
+    const cutoffMs = this.now() - retentionDays * RETENTION_DAY_MS
+    const makeContext = (heldTeardownIds?: ReadonlySet<string>) => ({
+      cutoffMs,
+      hasRecord: (id: string) => this.records.has(id),
+      isArchived: (record: SessionRecord) => this.isArchived(record),
+      isLive: (id: string) => this.live.has(id),
+      isActive: (id: string) => this.isWorkSessionActive(id),
+      isTransitioning: (id: string) => {
+        if (this.reviving.has(id) || this.releasing.has(id)) return true
+        const pending = this.teardownPending.get(id) ?? 0
+        return heldTeardownIds?.has(id) ? pending > 1 : pending > 0
+      },
+      isWatched: (id: string) =>
+        (this.watchers.get(id)?.size ?? 0) > 0 || (this.deps.showingPorts?.(id).length ?? 0) > 0,
+      isProtectedByBotManager: (id: string) =>
+        Boolean(
+          this.deps.botWorkProtectedForRetention?.(id) ||
+          this.deps.botWorkHasActiveRequest?.(id) ||
+          this.deps.botWorkHasUnfinishedRequest?.(id),
+        ),
+    })
+
+    const initialContext = makeContext()
+    const candidates = [...this.records.values()]
+      .filter((record) => record.origin === 'bot_work' && record.archivedAt !== undefined)
+      .sort(
+        (a, b) =>
+          (a.archivedAt ?? Number.MAX_SAFE_INTEGER) - (b.archivedAt ?? Number.MAX_SAFE_INTEGER),
+      )
+      .filter(
+        (record) =>
+          evaluateArchivedBotWorkRetention(record, this.descendants(record.id), initialContext)
+            .eligible,
+      )
+
+    const prunedSessionIds: string[] = []
+    let prunedThreadCount = 0
+
+    for (const candidate of candidates) {
+      if (this.stopped) break
+      const current = this.records.get(candidate.id)
+      if (!current) continue
+      const descendants = this.descendants(current.id)
+      const group = [...descendants, current]
+      const groupIds = group.map((item) => item.id)
+      const heldSet = new Set(groupIds)
+      const releases = groupIds.map((id) => this.enterTeardown(id))
+      try {
+        const verified = this.records.get(current.id)
+        if (!verified) continue
+        const verifiedDescendants = this.descendants(verified.id)
+        if (verifiedDescendants.length !== descendants.length) continue
+        const verifiedGroup = [...verifiedDescendants, verified]
+        if (verifiedGroup.some((item) => !heldSet.has(item.id))) continue
+        const verdict = evaluateArchivedBotWorkRetention(
+          verified,
+          verifiedDescendants,
+          makeContext(heldSet),
+        )
+        if (!verdict.eligible) continue
+
+        // Remove stored threads and derived search rows first so a database error never leaves
+        // orphaned rows after removing session metadata from sessions.json.
+        if (this.deps.threads?.remove) {
+          try {
+            await this.deps.threads.remove(groupIds)
+          } catch (error) {
+            this.deps.diagnostics.log(
+              'warn',
+              `Skipped archived bot_work retention prune for ${verified.id}: ${(error as Error).message}`,
+            )
+            continue
+          }
+        }
+
+        for (const item of verifiedGroup) {
+          this.clearContinueTimer(item.id)
+          this.continueRetries.delete(item.id)
+          this.limitRelayChain.delete(item.id)
+          this.autoSwitchingLimit.delete(item.id)
+          void this.deps.fileAccess?.removeSessionCopies(item.id)
+          this.deps.onThreadHistoryChanged?.(item.id)
+        }
+        this.deps.events.ended(groupIds)
+        void this.deps.attachments?.release(queuedAttachments(verifiedGroup))
+        for (const item of verifiedGroup) {
+          this.forget(item.id)
+        }
+        this.deps.agentInbox?.removeForSessions(groupIds)
+        prunedSessionIds.push(verified.id)
+        prunedThreadCount += groupIds.length
+      } finally {
+        for (const release of releases) release()
+      }
+    }
+
+    let reclaimedPages = 0
+    if (prunedSessionIds.length > 0) {
+      this.saveIndex([])
+      await this.deps.file.flush()
+      if (this.deps.onBotWorkPruned) {
+        try {
+          await this.deps.onBotWorkPruned(prunedSessionIds)
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not sync Bot requests after archived bot_work prune: ${(error as Error).message}`,
+          )
+        }
+      }
+      if (this.deps.threads?.reclaimSpace) {
+        try {
+          const reclaimed = await this.deps.threads.reclaimSpace()
+          reclaimedPages = reclaimed.reclaimedPages
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Could not reclaim threads.db pages after archived bot_work prune: ${(error as Error).message}`,
+          )
+        }
+      }
+    }
+
+    return {
+      retentionDays,
+      prunedSessionIds,
+      prunedThreadCount,
+      reclaimedPages,
+    }
   }
 
   private forget(sessionId: string, portIds?: readonly string[]): void {

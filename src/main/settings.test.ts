@@ -5558,6 +5558,41 @@ describe('notifications.botWork setting (#5503)', () => {
       DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
     )
   })
+
+  it('validates and forwards optional bots search exclusion and archived work retention settings', () => {
+    const patch = validateSettingsPatch({
+      bots: {
+        excludeArchivedWorkFromSearch: false,
+        archivedWorkRetentionDays: 30,
+      },
+    })
+    const updated = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(updated.bots.excludeArchivedWorkFromSearch).toBe(false)
+    expect(updated.bots.archivedWorkRetentionDays).toBe(30)
+    expect(hostSettings(updated, 'en').bots).toMatchObject({
+      excludeArchivedWorkFromSearch: false,
+      archivedWorkRetentionDays: 30,
+    })
+    expect(hostSettingsPart(updated).bots).toMatchObject({
+      excludeArchivedWorkFromSearch: false,
+      archivedWorkRetentionDays: 30,
+    })
+
+    // Null disables retention pruning cleanly.
+    const disabled = mergeSettings(
+      updated,
+      validateSettingsPatch({ bots: { archivedWorkRetentionDays: null } }),
+    )
+    expect(disabled.bots.archivedWorkRetentionDays).toBeNull()
+
+    // Invalid retention values or non-boolean search exclusion flags are rejected.
+    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 0 } })).toThrow()
+    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 366 } })).toThrow()
+    expect(() => validateSettingsPatch({ bots: { archivedWorkRetentionDays: 14.5 } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ bots: { excludeArchivedWorkFromSearch: 'yes' } }),
+    ).toThrow()
+  })
 })
 
 describe('mergeSettings structural sharing and changedSections detection', () => {

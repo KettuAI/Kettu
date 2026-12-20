@@ -2,6 +2,8 @@
 // Only regenerable data (rotated logs, caches, stale update installers, derived search index)
 // may be cleaned; threads.db conversation history and tool outputs are strictly read-only.
 
+import { BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS, BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS } from './bots'
+
 export const CLEANABLE_STORAGE_CATEGORIES = [
   'rotatedLogs',
   'caches',
@@ -87,4 +89,46 @@ export interface StorageCleanResult {
   items: StorageCleanItemResult[]
   /** Fresh scan snapshot taken right after cleanup finishes. */
   scan: StorageScanResult
+}
+
+export interface ArchivedBotWorkPruneOptions {
+  /** Override retention window in days (1-365); omitted uses host setting or default (14 days). */
+  retentionDays?: number
+}
+
+export interface ArchivedBotWorkPruneSummary {
+  /** Effective retention window in days used for this run, or null when retention is disabled. */
+  retentionDays: number | null
+  /** Root `bot_work` session IDs pruned in this pass. */
+  prunedSessionIds: string[]
+  /** Total stored threads removed (pruned `bot_work` sessions plus their archived subagents). */
+  prunedThreadCount: number
+  /** SQLite freelist pages reclaimed from threads.db after pruning. */
+  reclaimedPages: number
+}
+
+export interface ArchivedBotWorkPruneResult extends ArchivedBotWorkPruneSummary {
+  prunedAt: number
+  beforeThreadsBytes: number
+  afterThreadsBytes: number
+  /** Net bytes reclaimed on disk in threads.db (clamped to >= 0). */
+  freedBytes: number
+  /** Fresh scan snapshot taken right after pruning finishes. */
+  scan: StorageScanResult
+}
+
+/**
+ * Validates an explicit archived `bot_work` retention override in days (integer 1-365).
+ * Returns null when `value` is not a valid positive integer in range.
+ */
+export function parseArchivedBotWorkRetentionDays(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS ||
+    value > BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS
+  ) {
+    return null
+  }
+  return value
 }

@@ -200,6 +200,7 @@ export interface DaemonStorageCleanupOptions {
   bundleDir: string
   isUpdateBusy: () => boolean
   rebuildSearchIndex: () => Promise<void>
+  pruneArchivedBotWork?: StorageCleanupOptions['pruneArchivedBotWork']
   logsDir?: () => string | null
   platform?: StorageCleanupOptions['platform']
   daemonTmpDir?: string | null
@@ -229,6 +230,7 @@ export function createDaemonStorageCleanup(options: DaemonStorageCleanupOptions)
     ...(options.now ? { now: options.now } : {}),
     isUpdateBusy: options.isUpdateBusy,
     rebuildSearchIndex: options.rebuildSearchIndex,
+    ...(options.pruneArchivedBotWork ? { pruneArchivedBotWork: options.pruneArchivedBotWork } : {}),
     log: options.log ?? createLogger('storage-cleanup'),
   })
 }
@@ -1552,6 +1554,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         )
       },
       rebuildSearchIndex: () => running.rebuildSearchIndex(),
+      pruneArchivedBotWork: (pruneOptions) => running.pruneArchivedBotWork(pruneOptions),
     })
     admin = await startDaemonAdmin({
       dataPath: options.dataPath,

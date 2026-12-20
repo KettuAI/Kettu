@@ -15,7 +15,7 @@ import { prepareTransferable } from './transfer'
  * answers each request in the order it arrives.
  */
 export function startThreadService(
-  { file, contentDir, reader }: ThreadWorkerData,
+  { file, contentDir, reader, deferSearchIndex, excludedSearchSessions }: ThreadWorkerData,
   reply: (message: ThreadReply, transfer?: readonly ArrayBuffer[]) => void,
   now?: () => number,
   indexing?: IndexerOptions,
@@ -37,13 +37,18 @@ export function startThreadService(
   let indexer: Indexer | null = null
   let reads: IndexReads | null = null
   let diffCompactor: DiffCompactor | null = null
+  let closed = false
   if (db) {
     try {
       if (!reader) {
         const index = SearchIndex.open(indexFile, log)
         SearchIndex.removeObsolete(path.dirname(file))
-        indexer = new Indexer(db, index, indexFile, log, indexing)
-        indexer.start()
+        const indexerOptions: IndexerOptions =
+          excludedSearchSessions !== undefined
+            ? { ...indexing, excludedSessionIds: excludedSearchSessions }
+            : (indexing ?? {})
+        indexer = new Indexer(db, index, indexFile, log, indexerOptions)
+        if (!deferSearchIndex) indexer.start()
       }
       reads = new IndexReads(indexFile, db, log, indexer)
     } catch (error) {
@@ -77,7 +82,7 @@ export function startThreadService(
         })
         return
       }
-      void indexer.rebuild().then(
+      void indexer.rebuild(request.excludedSessionIds).then(
         () => {
           reply({ type: 'result', id: request.id, value: null })
         },
@@ -95,6 +100,26 @@ export function startThreadService(
       )
       return
     }
+    if (request.op === 'reclaimSpace') {
+      void reclaimThreadDbSpace(db, () => closed).then(
+        (result) => {
+          reply({ type: 'result', id: request.id, value: result })
+        },
+        (error: unknown) => {
+          const known = error instanceof ThreadDbError ? error : null
+          reply({
+            type: 'error',
+            id: request.id,
+            message: (error as Error).message,
+            code: known?.code ?? null,
+            ...(known?.data ? { data: known.data } : {}),
+            ...(known?.text ? { text: known.text } : {}),
+          })
+        },
+      )
+      return
+    }
+    if (request.op === 'close') closed = true
     try {
       const answered = run(db, request, indexer, reads, diffCompactor)
       reply(
@@ -134,7 +159,7 @@ interface RunResult {
 
 function run(
   db: ThreadDb,
-  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' }>,
+  request: Exclude<ThreadRequest, { op: 'rebuildSearchIndex' } | { op: 'reclaimSpace' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
   diffCompactor: DiffCompactor | null,
@@ -184,7 +209,11 @@ function runPlain(
   db: ThreadDb,
   request: Exclude<
     ThreadRequest,
-    { op: 'load' } | { op: 'window' } | { op: 'blob' } | { op: 'rebuildSearchIndex' }
+    | { op: 'load' }
+    | { op: 'window' }
+    | { op: 'blob' }
+    | { op: 'rebuildSearchIndex' }
+    | { op: 'reclaimSpace' }
   >,
   indexer: Indexer | null,
   reads: IndexReads | null,
@@ -277,6 +306,15 @@ function runPlain(
     case 'closeSearchReader':
       reads?.close()
       return null
+    case 'setSearchExcluded':
+      indexer?.setExcluded(request.sessionIds, true)
+      return null
+    case 'excludeSearchSessions':
+      indexer?.exclude(request.sessionIds)
+      return null
+    case 'includeSearchSessions':
+      indexer?.include(request.sessionIds)
+      return null
     case 'close':
       diffCompactor?.stop()
       indexer?.stop()
@@ -337,4 +375,31 @@ function artifact(db: ThreadDb, call: ArtifactCall): unknown {
     case 'briefs':
       return db.artifactBriefs()
   }
+}
+
+const RECLAIM_PAGES_PER_SLICE = 500
+const RECLAIM_MAX_SLICES = 200
+const RECLAIM_SLICE_REST_MS = 5
+
+async function reclaimThreadDbSpace(
+  db: ThreadDb,
+  isClosed: () => boolean,
+): Promise<{ reclaimedPages: number }> {
+  if (!db.isWritable() || isClosed()) return { reclaimedPages: 0 }
+  let reclaimedPages = 0
+  for (let slice = 0; slice < RECLAIM_MAX_SLICES; slice++) {
+    if (isClosed() || !db.isWritable()) break
+    const { autoVacuum, before, after } = db.reclaimPages(RECLAIM_PAGES_PER_SLICE)
+    if (autoVacuum !== 2) break
+    const reclaimed = Math.max(0, before - after)
+    reclaimedPages += reclaimed
+    if (after <= 0 || reclaimed === 0) break
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, RECLAIM_SLICE_REST_MS).unref()
+    })
+  }
+  if (reclaimedPages > 0 && !isClosed() && db.isWritable()) {
+    db.checkpointPassive()
+  }
+  return { reclaimedPages }
 }

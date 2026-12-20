@@ -678,12 +678,22 @@ export interface BotLimits {
   maxUnattendedRounds: number | null
 }
 
-/** 持久化在 SettingsFile.bots 中的整机全局 Bot 配置。 */
+/** Host-wide Bot configuration persisted in SettingsFile.bots. */
 export interface BotGlobalSettings {
-  /** 本机所有 Bot 合起来最多同时运行的工作会话数；null 表示无限制。 */
+  /** Maximum concurrent Bot work sessions across this host; null means unlimited. */
   maxConcurrent: number | null
-  /** 普通会话中的智能体是否允许调用 handoff_to_bot。 */
+  /** Whether agents in regular sessions may call handoff_to_bot. */
   allowAgentHandoff: boolean
+  /**
+   * Whether archived `bot_work` sessions are excluded from the derived full-text search index.
+   * Omitted defaults to true.
+   */
+  excludeArchivedWorkFromSearch?: boolean
+  /**
+   * Retention window in days before archived `bot_work` history becomes eligible for cleanup
+   * (1-365). Omitted uses `DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS` (14); null disables cleanup.
+   */
+  archivedWorkRetentionDays?: number | null
 }
 
 export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
@@ -944,6 +954,42 @@ export const BOT_MAX_ROUNDS_MIN = 1
 export const BOT_MAX_ROUNDS_MAX = 50
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
+/** Default retention window (days) before archived `bot_work` history may be pruned. */
+export const DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS = 14
+export const BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS = 1
+export const BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS = 365
+
+/** Whether `value` is a valid archived `bot_work` retention setting (null or 1-365 days). */
+export function isArchivedBotWorkRetentionDays(value: unknown): value is number | null {
+  return (
+    value === null ||
+    (typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS &&
+      value <= BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS)
+  )
+}
+
+/** Resolves the effective retention window in days (null disables retention pruning). */
+export function resolveArchivedBotWorkRetentionDays(
+  bots?: Pick<BotGlobalSettings, 'archivedWorkRetentionDays'> | null,
+): number | null {
+  if (bots?.archivedWorkRetentionDays === null) return null
+  if (
+    typeof bots?.archivedWorkRetentionDays === 'number' &&
+    isArchivedBotWorkRetentionDays(bots.archivedWorkRetentionDays)
+  ) {
+    return bots.archivedWorkRetentionDays
+  }
+  return DEFAULT_BOT_ARCHIVED_WORK_RETENTION_DAYS
+}
+
+/** Whether archived `bot_work` sessions are excluded from full-text search indexing (default true). */
+export function shouldExcludeArchivedBotWorkFromSearch(
+  bots?: Pick<BotGlobalSettings, 'excludeArchivedWorkFromSearch'> | null,
+): boolean {
+  return bots?.excludeArchivedWorkFromSearch !== false
+}
 export const BOT_IDLE_DAYS = 30
 export const BOT_IDLE_MS = BOT_IDLE_DAYS * 24 * 60 * 60 * 1000
 export const BOT_AVATAR_MAX_BYTES = 64 * 1024
@@ -4430,7 +4476,11 @@ export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings 
         Number.isInteger(o.maxConcurrent) &&
         o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
         o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX)) &&
-    typeof o.allowAgentHandoff === 'boolean'
+    typeof o.allowAgentHandoff === 'boolean' &&
+    (o.excludeArchivedWorkFromSearch === undefined ||
+      typeof o.excludeArchivedWorkFromSearch === 'boolean') &&
+    (o.archivedWorkRetentionDays === undefined ||
+      isArchivedBotWorkRetentionDays(o.archivedWorkRetentionDays))
   )
 }
 

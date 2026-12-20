@@ -83,6 +83,7 @@ import type {
   SettingsPatch,
   TerminalSettings,
 } from './settings'
+import type { ArchivedBotWorkPruneOptions, ArchivedBotWorkPruneSummary } from './storage-cleanup'
 import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
@@ -396,6 +397,12 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
+  // Ask agent-host to prune expired archived bot_work sessions beyond the retention window.
+  | {
+      type: 'host:storage-prune-bot-work-request'
+      requestId: number
+      options?: ArchivedBotWorkPruneOptions
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -850,6 +857,14 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // Answer to host:storage-prune-bot-work-request after agent-host finishes pruning expired archived bot_work history.
+  | {
+      type: 'host:storage-prune-bot-work'
+      requestId: number
+      ok: boolean
+      summary?: ArchivedBotWorkPruneSummary
+      error?: string
+    }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
