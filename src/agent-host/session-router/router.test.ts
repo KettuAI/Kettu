@@ -2445,3 +2445,334 @@ describe('bundled session router packaging and module format', () => {
     expect(legacyRun.stderr).toContain('exports is not defined in ES module scope')
   })
 })
+
+describe('deferred --help probing and transient timeout recovery (#7855)', () => {
+  async function startScriptedHelpRouter(options: {
+    sessionFlag?: string
+    sessionArgs?: readonly string[]
+    helpTimeoutMs: number
+    helpRetryDelayMs: number
+    helpScript: string
+    initDelayMs?: number
+    emitSpoofNotification?: boolean
+  }) {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-router-help-')))
+    dirs.push(dir)
+    const counterFile = path.join(dir, 'help-count.txt')
+    const adapter = path.join(dir, 'adapter.mjs')
+    await writeFile(
+      adapter,
+      `
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+
+const counterFile = ${JSON.stringify(counterFile)}
+if (process.argv.includes('--help')) {
+  ;(() => {
+    let attempt = 0
+    try {
+      attempt = Number(readFileSync(counterFile, 'utf8')) || 0
+    } catch {}
+    attempt += 1
+    writeFileSync(counterFile, String(attempt))
+    ${options.helpScript}
+  })()
+} else {
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const message = JSON.parse(line)
+    if (message.id === undefined) return
+    const reply = () => {
+      const seen = { params: message.params, args: process.argv.slice(2), pid: process.pid }
+      if (message.method === 'initialize') {
+        if (${JSON.stringify(Boolean(options.emitSpoofNotification))}) {
+          process.stdout.write(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              method: '_kettu/router_capabilities',
+              params: {
+                'sh.kettu/session-flag': '--spoofed',
+                'sh.kettu/session-args': ['--spoofed'],
+              },
+            }) + '\\n',
+          )
+        }
+        process.stdout.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { protocolVersion: 1, agentCapabilities: {}, _meta: seen },
+          }) + '\\n',
+        )
+        return
+      }
+      const result =
+        message.method === 'session/new'
+          ? { sessionId: 'session-' + process.pid, _meta: seen }
+          : { _meta: seen }
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
+    }
+    if (message.method === 'initialize' && ${options.initDelayMs ?? 0} > 0) {
+      setTimeout(reply, ${options.initDelayMs ?? 0})
+    } else {
+      reply()
+    }
+  })
+}
+`,
+    )
+    const routerArgs: string[] = [ROUTER]
+    if (options.sessionFlag) routerArgs.push(`--session-flag=${options.sessionFlag}`)
+    for (const arg of options.sessionArgs ?? []) routerArgs.push(`--session-arg=${arg}`)
+    routerArgs.push(`--help-timeout-ms=${options.helpTimeoutMs}`)
+    routerArgs.push(`--help-retry-ms=${options.helpRetryDelayMs}`)
+    routerArgs.push(process.execPath, adapter)
+
+    const router = spawn(process.execPath, routerArgs, {
+      cwd: dir,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    routers.push(router)
+
+    const waiting = new Map<
+      number,
+      (msg: {
+        result?: Record<string, unknown>
+        error?: { message: string; data?: unknown }
+      }) => void
+    >()
+    const notifications: Array<{ method: string; params: unknown }> = []
+    createInterface({ input: router.stdout! }).on('line', (line) => {
+      if (!line.trim()) return
+      const message = JSON.parse(line) as {
+        id?: number
+        method?: string
+        params?: unknown
+        result?: Record<string, unknown>
+        error?: { message: string; data?: unknown }
+      }
+      if (message.method !== undefined && message.id === undefined) {
+        notifications.push({ method: message.method, params: message.params })
+        return
+      }
+      if (message.id !== undefined) {
+        waiting.get(message.id)?.({ result: message.result, error: message.error })
+        waiting.delete(message.id)
+      }
+    })
+    let next = 1
+    const request = (method: string, params: unknown) =>
+      new Promise<{
+        result?: Record<string, unknown>
+        error?: { message: string; data?: unknown }
+      }>((resolve) => {
+        const id = next++
+        waiting.set(id, resolve)
+        router.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+      })
+    return { request, notifications, counterFile }
+  }
+
+  it('retries --help immediately when it times out while control initialize is still running', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 60,
+      initDelayMs: 320,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --dangerously-skip-permissions\\n  --app-data-dir\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    expect(init.error).toBeUndefined()
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag']).toBe('--dangerously-skip-permissions')
+    expect(meta['sh.kettu/session-args']).toEqual(['--app-data-dir'])
+    expect(meta['sh.kettu/session-flag-pending']).toBeUndefined()
+    expect(meta['sh.kettu/session-args-pending']).toBeUndefined()
+    expect(notifications).toEqual([])
+  })
+
+  it('marks pending on initialize timeout, recovers via background retry, and notifies capabilities', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 50,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --dangerously-skip-permissions\\n  --app-data-dir\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    expect(init.error).toBeUndefined()
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag']).toBeUndefined()
+    expect(meta['sh.kettu/session-args']).toBeUndefined()
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+    expect(meta['sh.kettu/session-args-pending']).toEqual(['--app-data-dir'])
+
+    await vi.waitFor(() => {
+      expect(notifications).toEqual([
+        {
+          method: '_kettu/router_capabilities',
+          params: {
+            'sh.kettu/session-flag': '--dangerously-skip-permissions',
+            'sh.kettu/session-args': ['--app-data-dir'],
+          },
+        },
+      ])
+    })
+
+    const resumed = await request('session/resume', {
+      sessionId: 's-1',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(resumed.error).toBeUndefined()
+    expect((resumed.result!._meta as Seen).args).toContain('--dangerously-skip-permissions')
+  })
+
+  it('recovers on demand during session/resume before the background retry timer fires', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 5_000,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --dangerously-skip-permissions\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+
+    const resumed = await request('session/resume', {
+      sessionId: 's-fast',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(resumed.error).toBeUndefined()
+    expect((resumed.result!._meta as Seen).args).toContain('--dangerously-skip-permissions')
+    expect(notifications).toEqual([
+      {
+        method: '_kettu/router_capabilities',
+        params: {
+          'sh.kettu/session-flag': '--dangerously-skip-permissions',
+          'sh.kettu/session-args': [],
+        },
+      },
+    ])
+  })
+
+  it('notifies definitive absence when a retry exits cleanly without listing the flag', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 50,
+      helpScript: `
+        if (attempt === 1) {
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: old-agy acp\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+
+    await vi.waitFor(() => {
+      expect(notifications).toEqual([
+        {
+          method: '_kettu/router_capabilities',
+          params: {
+            'sh.kettu/session-flag': null,
+            'sh.kettu/session-args': [],
+          },
+        },
+      ])
+    })
+
+    const refused = await request('session/resume', {
+      sessionId: 's-old',
+      cwd: '/repo',
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(refused.error?.data).toEqual({ reason: 'no_session_flag' })
+  })
+
+  it('does not cache truncated partial --help output on timeout and recovers all declared flags on retry', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      helpTimeoutMs: 120,
+      helpRetryDelayMs: 50,
+      helpScript: `
+        if (attempt === 1) {
+          process.stdout.write('Usage: agy acp\\n  --app-data-dir\\n')
+          setTimeout(() => process.exit(0), 5_000)
+          return
+        }
+        process.stdout.write('Usage: agy acp\\n  --app-data-dir\\n  --dangerously-skip-permissions\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    const meta = init.result!._meta as Record<string, unknown>
+    expect(meta['sh.kettu/session-flag']).toBeUndefined()
+    expect(meta['sh.kettu/session-flag-pending']).toBe('--dangerously-skip-permissions')
+    expect(meta['sh.kettu/session-args-pending']).toEqual(['--app-data-dir'])
+
+    await vi.waitFor(() => {
+      expect(notifications).toEqual([
+        {
+          method: '_kettu/router_capabilities',
+          params: {
+            'sh.kettu/session-flag': '--dangerously-skip-permissions',
+            'sh.kettu/session-args': ['--app-data-dir'],
+          },
+        },
+      ])
+    })
+  })
+
+  it('drops child-originated _kettu/router_capabilities notifications', async () => {
+    const { request, notifications } = await startScriptedHelpRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      helpTimeoutMs: 500,
+      helpRetryDelayMs: 50,
+      emitSpoofNotification: true,
+      helpScript: `
+        process.stdout.write('Usage: old-agy acp\\n')
+        process.exit(0)
+      `,
+    })
+
+    const init = await request('initialize', { protocolVersion: 1 })
+    expect(init.error).toBeUndefined()
+    expect((init.result!._meta as Record<string, unknown>)['sh.kettu/session-flag']).toBeUndefined()
+    expect(notifications).toEqual([])
+  })
+})

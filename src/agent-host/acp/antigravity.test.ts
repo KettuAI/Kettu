@@ -2890,6 +2890,126 @@ describe("agy's full access", () => {
     ]).toEqual(['claude', 'medium', FULL])
     connection.close()
   })
+
+  it('preserves fullAccess and app-data-dir routing on transient readHelp timeout and refreshes live via _kettu/router_capabilities (#7855)', async () => {
+    let clientCtx: AgentContext | null = null
+    const resumeMetas: Array<Record<string, unknown> | undefined> = []
+    const ignored: string[] = []
+
+    const makePendingAgy = (version: string) => {
+      const app = agent({ name: 'agy-pending' })
+        .onRequest(methods.agent.initialize, (ctx) => {
+          clientCtx = ctx.client
+          return {
+            protocolVersion: 1,
+            agentCapabilities: {
+              loadSession: true,
+              sessionCapabilities: { resume: {}, close: {}, fork: {} },
+            },
+            agentInfo: { name: 'Antigravity ACP Server', version },
+            authMethods: [],
+            _meta: {
+              'sh.kettu/session-flag-pending': '--dangerously-skip-permissions',
+              'sh.kettu/session-args-pending': ['--app-data-dir'],
+            },
+          }
+        })
+        .onRequest(methods.agent.session.new, () => ({
+          sessionId: 's-pending',
+          configOptions: [agyModes('default')],
+        }))
+        .onRequest(methods.agent.session.resume, (ctx) => {
+          resumeMetas.push(ctx.params._meta as Record<string, unknown> | undefined)
+          return { configOptions: [agyModes('default')] }
+        })
+      return AcpConnection.connect(inProcessTransport(app), {
+        traffic: () => {},
+        account: () => {},
+        ignored: (_sessionId, detail) => ignored.push(detail),
+        log: () => {},
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        agyAppDataDir: async (id) => (id === 'ide-1' ? 'antigravity' : 'antigravity-cli'),
+      })
+    }
+
+    // Old agy (< 1.5.9) still never offers fullAccess even when the router probe is pending.
+    const oldConn = makePendingAgy('1.5.8')
+    await oldConn.initialize('1.0.0')
+    expect(oldConn.offersFullAccess?.()).toBe(false)
+    oldConn.close()
+
+    // agy >= 1.5.9 stays usable with Full access and --app-data-dir while help probe is pending.
+    resumeMetas.length = 0
+    const conn = makePendingAgy('1.6.1')
+    try {
+      await conn.initialize('1.0.0')
+      expect(conn.offersFullAccess?.()).toBe(true)
+
+      const resumed = await conn.resumeSession('ide-1', '/repo', { fullAccess: true })
+      expect(resumeMetas[0]).toEqual({
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+        'sh.kettu/session-flag': true,
+      })
+      expect(valueOf(resumed.config, 'mode')).toBe(FULL)
+      expect(resumed.config.find((o) => o.id === 'mode')?.choices?.map((c) => c.value)).toContain(
+        FULL,
+      )
+
+      // Open a non-full session and register a target to observe live mode menu refresh.
+      const opened = await conn.newSession('/repo')
+      const { target } = threadTarget()
+      target.apply({
+        patches: [{ op: 'session.update', changes: { config: opened.config } }],
+        effects: [],
+      })
+      conn.register(opened.sessionId, target)
+      expect(
+        target
+          .context()
+          .thread.session.config.find((o) => o.id === 'mode')
+          ?.choices?.map((c) => c.value),
+      ).toContain(FULL)
+
+      // When a deferred --help probe finishes cleanly without the flag, capabilities and menu update live.
+      await clientCtx!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': null,
+        'sh.kettu/session-args': [],
+      })
+      await vi.waitFor(() => {
+        expect(conn.offersFullAccess?.()).toBe(false)
+        expect(
+          target
+            .context()
+            .thread.session.config.find((o) => o.id === 'mode')
+            ?.choices?.map((c) => c.value),
+        ).not.toContain(FULL)
+      })
+      expect(ignored).toEqual([])
+
+      // Subsequent IDE resume omits --app-data-dir and --dangerously-skip-permissions once cleared.
+      resumeMetas.length = 0
+      await conn.resumeSession('ide-1', '/repo', { fullAccess: true })
+      expect(resumeMetas[0]).toBeUndefined()
+
+      // Confirming capabilities later re-enables fullAccess and restores the Full access menu choice.
+      await clientCtx!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': '--dangerously-skip-permissions',
+        'sh.kettu/session-args': ['--app-data-dir'],
+      })
+      await vi.waitFor(() => {
+        expect(conn.offersFullAccess?.()).toBe(true)
+        expect(
+          target
+            .context()
+            .thread.session.config.find((o) => o.id === 'mode')
+            ?.choices?.map((c) => c.value),
+        ).toContain(FULL)
+      })
+    } finally {
+      conn.close()
+    }
+  })
 })
 
 describe("agy's system prompt", () => {
