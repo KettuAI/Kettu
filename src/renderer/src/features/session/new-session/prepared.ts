@@ -427,6 +427,7 @@ export function sessionStarted(
  * changed, or the one that replaced it after the agent's settings changed.
  */
 export function receivePrepared(summary: SessionSummary, hostId: string | null): void {
+  if (summary.origin === 'bot_main' || summary.bot !== null) return
   const current = useAgentOptionsStore.getState().prepared
   if (!current || current.hostId !== hostId || current.agentId !== summary.agentId) return
   if (summary.status !== 'ready') return

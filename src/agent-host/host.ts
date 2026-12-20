@@ -4072,6 +4072,10 @@ export class AgentHost {
         true,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
+        prepareMainSession: (params, portId) => this.sessions.prepareBotMainSession(params, portId),
+        discardPreparedBotSession: (botId, portId, preparedId) =>
+          this.sessions.discardPreparedBotSession(botId, portId, preparedId),
+        dropPreparedForBot: (botId) => this.sessions.dropPreparedForBot(botId),
         listCommands: (params) => this.sessions.listCommandsForFolder(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
@@ -11055,6 +11059,8 @@ export class AgentHost {
         this.bots.sendMain(params, { portId, device: fromDevice(device) }),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
       'bots.newChat': ({ botId }) => this.bots.newChat(botId),
+      'bots.prepareChat': (params, { portId }) => this.bots.prepareChat(params, portId),
+      'bots.discardPrepared': (params, { portId }) => this.bots.discardPrepared(params, portId),
       'bots.listCommands': ({ botId, agentId, model }) =>
         this.bots.listCommands(botId, {
           ...(agentId !== undefined ? { agentId } : {}),

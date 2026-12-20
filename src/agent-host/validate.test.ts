@@ -5784,6 +5784,86 @@ describe('static model provider requests', () => {
     rejects(() => posix['bots.listCommands']({ botId: 'bot-aabbcc112233', model: 123 }))
   })
 
+  it('validates bots.prepareChat, bots.discardPrepared, and optional preparedId on send (#7744)', () => {
+    expect(posix['bots.prepareChat']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.prepareChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        start: {
+          agentId: 'antigravity',
+          model: 'gemini-4-carbon',
+          effort: 'high',
+          mode: 'auto',
+        },
+        replace: true,
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      chatId: 'chat-1',
+      start: {
+        agentId: 'antigravity',
+        model: 'gemini-4-carbon',
+        effort: 'high',
+        mode: 'auto',
+      },
+      replace: true,
+    })
+    rejects(() => posix['bots.prepareChat']({ botId: '' }))
+    rejects(() => posix['bots.prepareChat']({ botId: 'bot-aabbcc112233', replace: 'yes' }))
+    rejects(() => posix['bots.prepareChat']({ botId: 'bot-aabbcc112233', start: { mode: 42 } }))
+
+    expect(posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233', preparedId: 'prep-1' }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      preparedId: 'prep-1',
+    })
+    rejects(() => posix['bots.discardPrepared']({ botId: '' }))
+    rejects(() => posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233', preparedId: '' }))
+
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        preparedId: 'prep-main-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      text: 'Hello',
+      preparedId: 'prep-main-1',
+    })
+    expect(
+      posix['bots.sendChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        text: 'Hello',
+        preparedId: 'prep-chat-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      chatId: 'chat-1',
+      text: 'Hello',
+      preparedId: 'prep-chat-1',
+    })
+    rejects(() =>
+      posix['bots.sendMain']({ botId: 'bot-aabbcc112233', text: 'Hello', preparedId: '' }),
+    )
+    rejects(() =>
+      posix['bots.sendChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        text: 'Hello',
+        preparedId: 123,
+      }),
+    )
+  })
+
   it('validates optional scope on sessions.pin while staying backward-compatible', () => {
     expect(posix['sessions.pin']({ sessionId: 's1', pinned: true })).toEqual({
       sessionId: 's1',

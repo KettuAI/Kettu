@@ -599,7 +599,30 @@ export interface BotSessionBridge {
     autoTitle?: boolean
     /** Holds the newly opened chat until its caller finishes submitting the first prompt. */
     holdOpening?: true
+    /** Port initiating the send, used to adopt a matching ready or in-flight Bot prepared session. */
+    portId?: string
+    /** Explicit prepared session id returned by `bots.prepareChat`. */
+    preparedId?: string
   }): Promise<{ sessionId: string }>
+  /** Pre-warms a Bot blank-chat session in the Bot's workspace before its first message. */
+  prepareMainSession?(
+    params: {
+      bot: Bot
+      workspaceDir: string
+      workspaceScoped: boolean
+      level?: BotGrantLevel
+      inheritAgentMode?: boolean
+      mode?: string | null
+      outside?: true
+      autoTitle?: boolean
+      replace?: boolean
+    },
+    portId: string,
+  ): Promise<SessionSummary>
+  /** Discards an un-adopted prepared Bot chat session on a specific port. */
+  discardPreparedBotSession?(botId: string, portId: string, preparedId?: string): Promise<void>
+  /** Drops every un-adopted prepared session belonging to `botId` across all ports. */
+  dropPreparedForBot?(botId: string): Promise<void>
   /** Lists agent slash commands and skills available in a Bot workspace before its first turn. */
   listCommands?(params: {
     agentId: AgentId
@@ -2523,6 +2546,7 @@ export class BotManager {
       for (const sessionId of this.openChatSessions(bot)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
+      void this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
     return true
   }
@@ -4074,6 +4098,74 @@ export class BotManager {
   }
 
   /** The three parts of a Bot's space, for its panel. */
+  /** Pre-warms a blank Bot chat session so the first send adopts it without cold-start blocking. */
+  async prepareChat(
+    params: {
+      botId: string
+      chatId?: string
+      start?: BotChatStart
+      replace?: boolean
+    },
+    portId: string,
+  ): Promise<{ preparedId: string | null; commands?: SlashCommand[] }> {
+    await this.load()
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    if (bot.paused || !this.deps.sessions.prepareMainSession) {
+      return { preparedId: null }
+    }
+    const chat = params.chatId
+      ? botChats(bot).find((item) => item.id === params.chatId)
+      : (botDefaultChat(bot) ?? botChats(bot)[0])
+    if (params.chatId) {
+      if (!chat || chat.archived || chat.sessionId !== null) return { preparedId: null }
+    } else if (bot.mainSessionId !== null || (chat && (chat.archived || chat.sessionId !== null))) {
+      return { preparedId: null }
+    }
+    const startBot = this.chatStartBot(bot, params.start)
+    const workspaceDir = await this.storage.ensureWorkspace(bot.id)
+    const level = botChatLevel(bot, chat)
+    const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, chat)
+    const autoTitle = chat ? this.isAutoTitleEligibleChat(chat) : true
+    const summary = await this.deps.sessions.prepareMainSession(
+      {
+        bot: startBot,
+        workspaceDir,
+        workspaceScoped: WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId)),
+        level,
+        inheritAgentMode,
+        ...(params.start?.mode !== undefined ? { mode: params.start.mode } : {}),
+        ...(chat && isBotOutsideChat(chat) ? { outside: true as const } : {}),
+        ...(autoTitle ? { autoTitle: true as const } : {}),
+        ...(params.replace ? { replace: true } : {}),
+      },
+      portId,
+    )
+    // Already adopted by a concurrent send before `prepareMainSession` answered.
+    if (!summary.prepared) return { preparedId: null }
+    const latest = this.bots.get(params.botId)
+    if (!latest || latest.paused) {
+      await this.deps.sessions
+        .discardPreparedBotSession?.(params.botId, portId, summary.id)
+        .catch(() => {})
+      return { preparedId: null }
+    }
+    const commands = summary.prepared.commands
+    return {
+      preparedId: summary.id,
+      ...(commands && commands.length > 0 ? { commands } : {}),
+    }
+  }
+
+  /** Discards an un-adopted prepared Bot chat session owned by `portId`. */
+  async discardPrepared(
+    params: { botId: string; preparedId?: string },
+    portId: string,
+  ): Promise<void> {
+    await this.load()
+    await this.deps.sessions.discardPreparedBotSession?.(params.botId, portId, params.preparedId)
+  }
+
   /** Lists agent slash commands and skills for a blank Bot chat before its first message. */
   async listCommands(
     botId: string,
@@ -4697,6 +4789,7 @@ export class BotManager {
     for (const sessionId of this.openChatSessions(bot)) {
       this.deps.sessions.markBotContextDirty?.(sessionId)
     }
+    void this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     await this.emitBotChanged(bot)
   }
 
@@ -4707,6 +4800,7 @@ export class BotManager {
       for (const sessionId of this.openChatSessions(bot)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
+      void this.deps.sessions.dropPreparedForBot?.(bot.id).catch(() => {})
     }
   }
 
@@ -5867,6 +5961,19 @@ export class BotManager {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
     }
+    if (
+      next.paused ||
+      writeOutcome.roleWritten ||
+      writeOutcome.roleExternalChanged ||
+      nextGrants !== null ||
+      next.name !== current.name ||
+      next.handle !== current.handle ||
+      next.description !== current.description ||
+      next.chatLevel !== current.chatLevel ||
+      next.agentId !== current.agentId
+    ) {
+      await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
+    }
     await this.channels.syncAll()
     // 若本次未改 ROLE.md，返回视图前顺带校验磁盘新鲜度，及时暴露外部手工编辑后的最新角色内容。
     const view = await this.emitBotChanged(next, {
@@ -6264,6 +6371,7 @@ export class BotManager {
     if (!bot) return
 
     this.invalidateMainSessionOpening(botId)
+    await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
     const retiringSessionIds = new Set<string>()
@@ -6345,6 +6453,7 @@ export class BotManager {
     this.mainTurnArmed.delete(botId)
     this.memoryProposals.delete(botId)
     this.invalidateMainSessionOpening(botId)
+    await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
@@ -10102,7 +10211,13 @@ export class BotManager {
   async ensureMainSession(
     botId: string,
     initialTitle?: string,
-    options?: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean },
+    options?: {
+      emit?: boolean
+      start?: BotChatStart
+      autoTitle?: boolean
+      portId?: string
+      preparedId?: string
+    },
   ): Promise<string> {
     const { sessionId } = await this.ensureMainSessionCore(botId, initialTitle, options, false)
     return sessionId
@@ -10112,7 +10227,13 @@ export class BotManager {
   private ensureMainSessionForSend(
     botId: string,
     initialTitle?: string,
-    options?: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean },
+    options?: {
+      emit?: boolean
+      start?: BotChatStart
+      autoTitle?: boolean
+      portId?: string
+      preparedId?: string
+    },
   ): Promise<{ sessionId: string; release: () => void }> {
     return this.ensureMainSessionCore(botId, initialTitle, options, true)
   }
@@ -10120,7 +10241,15 @@ export class BotManager {
   private async ensureMainSessionCore(
     botId: string,
     initialTitle: string | undefined,
-    options: { emit?: boolean; start?: BotChatStart; autoTitle?: boolean } | undefined,
+    options:
+      | {
+          emit?: boolean
+          start?: BotChatStart
+          autoTitle?: boolean
+          portId?: string
+          preparedId?: string
+        }
+      | undefined,
     holdForSend: boolean,
   ): Promise<{ sessionId: string; release: () => void }> {
     const noop = (): void => {}
@@ -10173,6 +10302,8 @@ export class BotManager {
         ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
         ...(holdForSend ? { holdOpening: true as const } : {}),
+        ...(options?.portId !== undefined ? { portId: options.portId } : {}),
+        ...(options?.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
       })
       createdSessionId = sessionId
       try {
@@ -10266,6 +10397,7 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     this.invalidateMainSessionOpening(botId)
+    await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
     const previousMainSessionId = bot.mainSessionId
@@ -10393,8 +10525,9 @@ export class BotManager {
     chatId: string,
     initialTitle: string | undefined,
     start: BotChatStart | undefined,
+    prepare?: { portId?: string; preparedId?: string },
   ): Promise<{ sessionId: string; release: () => void }> {
-    return this.ensureChatSessionCore(botId, chatId, initialTitle, start, true)
+    return this.ensureChatSessionCore(botId, chatId, initialTitle, start, true, prepare)
   }
 
   private async ensureChatSessionCore(
@@ -10403,6 +10536,7 @@ export class BotManager {
     initialTitle: string | undefined,
     start: BotChatStart | undefined,
     holdForSend: boolean,
+    prepare?: { portId?: string; preparedId?: string },
   ): Promise<{ sessionId: string; release: () => void }> {
     const noop = (): void => {}
     const bot = this.bots.get(botId)
@@ -10441,6 +10575,8 @@ export class BotManager {
         ...(isBotOutsideChat(chat) ? { outside: true as const } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
         ...(holdForSend ? { holdOpening: true as const } : {}),
+        ...(prepare?.portId !== undefined ? { portId: prepare.portId } : {}),
+        ...(prepare?.preparedId !== undefined ? { preparedId: prepare.preparedId } : {}),
       })
       createdSessionId = sessionId
       try {
@@ -10497,6 +10633,7 @@ export class BotManager {
       text: string
       content?: UserContent[]
       start?: BotChatStart
+      preparedId?: string
     },
     sender?: { portId?: string; device?: FromDevice },
   ): Promise<{ sessionId: string; bot: BotView }> {
@@ -10508,6 +10645,7 @@ export class BotManager {
       return this.sendMainInternal(params, {
         trackAsOther: true,
         start: params.start,
+        ...(params.preparedId !== undefined ? { preparedId: params.preparedId } : {}),
         ...(sender ? { sender } : {}),
       })
     }
@@ -10518,6 +10656,12 @@ export class BotManager {
       chat.id,
       openingText,
       params.start,
+      sender?.portId !== undefined || params.preparedId !== undefined
+        ? {
+            ...(sender?.portId !== undefined ? { portId: sender.portId } : {}),
+            ...(params.preparedId !== undefined ? { preparedId: params.preparedId } : {}),
+          }
+        : undefined,
     )
     this.bindShownChatForPort(bot.id, sender?.portId, sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')
@@ -11141,6 +11285,8 @@ export class BotManager {
     if (sessionId && !chat.archived) {
       await this.deps.sessions.setBotChatLevel?.(sessionId, level)
       this.deps.sessions.markBotContextDirty?.(sessionId)
+    } else if (!sessionId) {
+      await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
     return this.emitBotChanged(next)
   }
@@ -11274,12 +11420,14 @@ export class BotManager {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     },
     sender?: { portId?: string; device?: FromDevice },
   ): Promise<{ sessionId: string; bot: BotView }> {
     return this.sendMainInternal(params, {
       trackAsOther: true,
       ...(params.start ? { start: params.start } : {}),
+      ...(params.preparedId !== undefined ? { preparedId: params.preparedId } : {}),
       ...(sender ? { sender } : {}),
     })
   }
@@ -11295,6 +11443,7 @@ export class BotManager {
     options: {
       trackAsOther: boolean
       start?: BotChatStart
+      preparedId?: string
       sender?: { portId?: string; device?: FromDevice }
     },
   ): Promise<{ sessionId: string; bot: BotView }> {
@@ -11306,6 +11455,8 @@ export class BotManager {
     const { sessionId, release } = await this.ensureMainSessionForSend(bot.id, openingText, {
       emit: false,
       ...(options.start ? { start: options.start } : {}),
+      ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
+      ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
     })
     this.bindShownChatForPort(bot.id, options.sender?.portId, sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')

@@ -32,12 +32,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { highestGrantLevel } from '@shared/bot-grants'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
   BOT_WORKING_STATUSES,
   botChatCeiling,
+  botChatLevel,
   botChats,
   botDefaultChat,
   botRequestChatSession,
@@ -125,6 +127,15 @@ import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import {
+  botChatSessionStarted,
+  claimBotPreparedForSend,
+  enterBotEmptyComposer,
+  leaveBotEmptyComposer,
+  noteBotPreparedActivity,
+  prepareBotChatFor,
+  useBotPreparedOpening,
+} from './bot-prepared'
 import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import {
@@ -2293,6 +2304,7 @@ export function BotEmptyComposer({
     [bot, savedStart],
   )
   const updateStart = (updater: (current: BotEmptyComposerStart) => BotEmptyComposerStart) => {
+    noteBotPreparedActivity()
     const next = updater(start)
     if (isDefaultBotEmptyStart(bot, next)) clearEmptyStart(chatKey)
     else setEmptyStart(chatKey, next)
@@ -2378,17 +2390,89 @@ export function BotEmptyComposer({
     noProject: true,
     hostId,
     disabled,
+    onActivity: noteBotPreparedActivity,
   })
   const { attachments, artifacts, editor } = box
+  const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
   const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[start.agentId])
   const agentSignIn = !!agentStatus && agentNeed(agentStatus) === 'sign-in'
+  const agentUnusable =
+    !!agentStatus &&
+    (agentStatus.disabled ||
+      agentStatus.state === 'not-installed' ||
+      agentStatus.state === 'node-missing' ||
+      agentStatus.state === 'node-outdated')
+  const hasProviderModel =
+    typeof start.model === 'string' && decodeProviderModelChoice(start.model) !== null
+  const agentNeedsOfficialSignIn = agentSignIn && !hasProviderModel
+  const chatLevel = botChatLevel(bot, shownChat)
+  const canPrepare =
+    !offline &&
+    !bot.paused &&
+    !shownChat.archived &&
+    shownChat.sessionId === null &&
+    agentsRead &&
+    !agentUnusable &&
+    !agentNeedsOfficialSignIn
+  const prepareTarget = useMemo(
+    () =>
+      canPrepare
+        ? {
+            hostId,
+            botId: composerTarget.botId,
+            chatId: shownChat.id,
+            agentId: start.agentId,
+            model: start.model,
+            effort: start.effort,
+            mode: start.mode,
+            level: chatLevel,
+          }
+        : null,
+    [
+      canPrepare,
+      hostId,
+      composerTarget.botId,
+      shownChat.id,
+      start.agentId,
+      start.model,
+      start.effort,
+      start.mode,
+      chatLevel,
+    ],
+  )
   const botCommands = useBotCommands(hostId, composerTarget.botId, start.agentId)
+  const preparedOpening = useBotPreparedOpening(hostId, composerTarget.botId, start.agentId)
   const kettuCommands = useKettuCommands(hostId)
   useEffect(() => {
-    if (offline) return
+    enterBotEmptyComposer()
+    return () => leaveBotEmptyComposer()
+  }, [])
+  useEffect(() => {
+    const botsState = useBotsStore.getState()
+    const pendingInStore = isMain
+      ? Boolean(botsState.pendingMain?.[bot.id] ?? botsState.pendingChat?.[shownChat.id])
+      : Boolean(botsState.pendingChat?.[shownChat.id])
+    if (sendingRef.current || pendingInStore) return
+    if (offline) {
+      prepareBotChatFor(null)
+      return
+    }
     void loadKettuCommands(hostId)
-    void loadBotCommands(hostId, composerTarget.botId, start.agentId, start.model)
-  }, [offline, hostId, composerTarget.botId, start.agentId, start.model, agentSignIn])
+    prepareBotChatFor(prepareTarget)
+    if (!prepareTarget) {
+      void loadBotCommands(hostId, composerTarget.botId, start.agentId, start.model)
+    }
+  }, [
+    offline,
+    hostId,
+    bot.id,
+    shownChat.id,
+    isMain,
+    composerTarget.botId,
+    start.agentId,
+    start.model,
+    prepareTarget,
+  ])
   const commands = useMemo(
     () => botDraftSlashCommands({ kettu: kettuCommands, agent: botCommands.commands }),
     [kettuCommands, botCommands.commands],
@@ -2396,7 +2480,7 @@ export function BotEmptyComposer({
   const commandsNote: SlashNote | null =
     offline || bot.paused || agentSignIn
       ? null
-      : botCommands.loading && !botCommands.loaded
+      : (botCommands.loading || preparedOpening) && !botCommands.loaded
         ? 'loading'
         : null
   const stash = usePromptStash({ box, hostId, disabled })
@@ -2421,10 +2505,11 @@ export function BotEmptyComposer({
     const taken = box.take()
     const { text, content } = buildBotFirstPromptContent(taken)
     if (content.length === 0) return
+    const claimedPreparedId = claimBotPreparedForSend(hostId, composerTarget.botId)
     sendingRef.current = true
     setSending(true)
     setPendingPrompt({ key: chatKey, content, startedAt: Date.now() })
-    // 仅发送相对 Bot 默认配置发生变化的项（含用户手动切换的原生权限模式）。
+    // Only send overrides that differ from the Bot's defaults (including explicit native mode).
     const picked =
       start.agentId !== bot.agentId ||
       start.model !== bot.model ||
@@ -2439,10 +2524,15 @@ export function BotEmptyComposer({
         : undefined
     try {
       const res = isMain
-        ? await sendMain(bot.id, text, { content, ...(picked ? { start: picked } : {}) })
+        ? await sendMain(bot.id, text, {
+            content,
+            ...(picked ? { start: picked } : {}),
+            ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
+          })
         : await sendChat(bot.id, shownChat.id, text, {
             content,
             ...(picked ? { start: picked } : {}),
+            ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
           })
       const createdSessionId = resolveBotChatSessionId(
         { mainSessionId: res.bot.mainSessionId, chats: botChats(res.bot) },
@@ -2450,12 +2540,14 @@ export function BotEmptyComposer({
         res.sessionId,
       )
       if (createdSessionId) {
+        botChatSessionStarted(hostId, composerTarget.botId, createdSessionId, claimedPreparedId)
         migrateStashedPromptsScope(draft, createdSessionId)
       }
     } catch (error) {
       setPendingPrompt(null)
       box.restore(taken)(error)
       toast(errorMessage(error), undefined, { tone: 'warning' })
+      if (prepareTarget) prepareBotChatFor(prepareTarget)
     } finally {
       sendingRef.current = false
       setSending(false)
