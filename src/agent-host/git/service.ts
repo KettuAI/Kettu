@@ -15,6 +15,7 @@ import {
   type BranchGraphPage,
   type BranchList,
   type ChangedFile,
+  type ChangeTarget,
   type CommitDetails,
   type FileDiff,
   type GitLabRepository,
@@ -94,6 +95,7 @@ import {
   publishRepository,
   pull,
   push,
+  resolveChangeTargets,
   switchBranch,
 } from './operations'
 import { readUnpushedTags } from './push-tags'
@@ -2095,35 +2097,27 @@ export function createGitService(
   }
 
   /**
-   * The current changes `paths` name, each by its path or by a rename's old path, as the host
-   * reads them now; refuses a path that names none, a conflicted file, a nested repository and
-   * a submodule.
+   * The current changes `targets` name (by path or `{ path, status }`), as the host reads them now;
+   * refuses a missing/stale entry, an ambiguous path matching multiple records, a conflicted file,
+   * a nested repository, and a submodule.
    */
-  async function selectChanges(status: GitStatus, paths: string[]): Promise<ChangedFile[]> {
-    const { files: changes, submodules } = await readChanges(
-      exec,
-      status.projectPath,
-      status.head.oid === null,
-    )
-    const byPath = new Map(changes.map((file) => [file.path, file]))
-    const byOldPath = new Map(
-      changes.flatMap((file) =>
-        file.status === 'renamed' && file.oldPath !== null ? [[file.oldPath, file] as const] : [],
-      ),
-    )
-    const selected = new Set<ChangedFile>()
-    for (const path of paths) {
-      const file = byPath.get(path) ?? byOldPath.get(path)
-      if (!file) throw new Error(t('git.notAChange', { path }))
-      if (file.status === 'conflicted') throw new Error(t('git.conflicts'))
-      // git status lists a repository inside the working tree as its folder. A submodule is one
-      // too: removing a new one's entry would delete its working tree, uncommitted work included.
-      if ((file.status === 'untracked' && file.path.endsWith('/')) || submodules.has(file.path)) {
-        throw new Error(t('git.nestedRepository', { path: file.path }))
-      }
-      selected.add(file)
+  async function selectChanges(
+    status: GitStatus,
+    targets: readonly ChangeTarget[],
+    options?: { lineCounts?: boolean },
+  ): Promise<{ files: ChangedFile[]; stagedDeletedWithUntracked: Set<string> }> {
+    const {
+      files: changes,
+      submodules,
+      stagedDeletedWithUntracked,
+    } = await readChanges(exec, status.projectPath, status.head.oid === null, {
+      limit: null,
+      lineCounts: options?.lineCounts ?? false,
+    })
+    return {
+      files: resolveChangeTargets(changes, submodules, targets),
+      stagedDeletedWithUntracked,
     }
-    return [...selected]
   }
 
   /** The status's push target, or why there is none, as the interface says it. */
@@ -2534,14 +2528,16 @@ export function createGitService(
     commitChanges(projectPath, message, paths) {
       return exclusive(projectPath, async (status) => {
         const root = checkWorkingTree(status)
-        return commitFiles(exec, root, message, await selectChanges(status, paths))
+        const { files } = await selectChanges(status, paths)
+        return commitFiles(exec, root, message, files)
       })
     },
 
-    discardChanges(projectPath, paths) {
+    discardChanges(projectPath, targets) {
       return exclusive(projectPath, async (status) => {
         const root = checkWorkingTree(status)
-        return discardFiles(exec, root, await selectChanges(status, paths))
+        const { files, stagedDeletedWithUntracked } = await selectChanges(status, targets)
+        return discardFiles(exec, root, files, { stagedDeletedWithUntracked })
       })
     },
 
@@ -2678,7 +2674,7 @@ export function createGitService(
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
-      const files = await selectChanges(status, paths)
+      const { files } = await selectChanges(status, paths, { lineCounts: true })
       await assertRenameOldPathsSafe(status.repo.root, files, 'commit')
       return readCommitContext(exec, status.repo.root, files, status.head.oid === null)
     },

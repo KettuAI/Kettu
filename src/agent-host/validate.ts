@@ -159,11 +159,13 @@ import {
   type PublishListingText,
 } from '@shared/market-publish'
 import {
+  changeEntryKey,
   GIT_GRAPH_MAX_LIMIT,
   GIT_GRAPH_MAX_SKIP,
   GITHUB_LOGIN,
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
+  isChangeStatus,
   isProjectNewSessionWorkspace,
   isRepositoryName,
   isValidStashOid,
@@ -171,6 +173,7 @@ import {
   isValidTagName,
   MAX_PUSH_TAGS,
   MAX_STASH_MESSAGE_LENGTH,
+  type ChangeSelection,
   type CheckRun,
   type ProjectWorktreeSettings,
   type PullRequest,
@@ -818,6 +821,29 @@ function gitPaths(o: Fields, key: string): string[] {
   })
   if (new Set(paths).size !== paths.length) throw invalidParams(`${key} names a path twice`)
   return paths
+}
+
+function gitChangeEntries(o: Fields, key: string): ChangeSelection[] {
+  const value = o[key]
+  if (!Array.isArray(value) || value.length === 0 || value.length > GIT_PATHS) {
+    throw invalidParams(`${key} must be an array of 1 to ${GIT_PATHS} entries`)
+  }
+  const seen = new Set<string>()
+  return value.map((item: unknown, index) => {
+    const at = `${key}[${index}]`
+    if (!isRecord(item)) throw invalidParams(`${at} must be an object`)
+    const path = gitPath({ [`${at}.path`]: item.path }, `${at}.path`)
+    const status = item.status
+    if (!isChangeStatus(status)) {
+      throw invalidParams(`${at}.status must be a valid change status`)
+    }
+    const dedupeKey = changeEntryKey({ path, status })
+    if (seen.has(dedupeKey)) {
+      throw invalidParams(`${key} names ${path} (${status}) twice`)
+    }
+    seen.add(dedupeKey)
+    return { path, status }
+  })
 }
 
 // A remote or branch name that cannot read as an option or carry a refspec's punctuation.
@@ -6212,7 +6238,23 @@ export function createValidators(platform: Platform): Validators {
     },
     'git.discardChanges': (params) => {
       const o = fields(params)
-      return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
+      const projectPath = absolutePath(o, 'projectPath', platform)
+      const entries = o.entries !== undefined ? gitChangeEntries(o, 'entries') : undefined
+      if (entries !== undefined) {
+        const paths = o.paths !== undefined ? gitPaths(o, 'paths') : undefined
+        if (paths !== undefined) {
+          const entryPaths = new Set(entries.map((entry) => entry.path))
+          if (paths.length !== entryPaths.size || paths.some((p) => !entryPaths.has(p))) {
+            throw invalidParams('paths must match the unique paths in entries')
+          }
+        }
+        return {
+          projectPath,
+          ...(paths !== undefined ? { paths } : {}),
+          entries,
+        }
+      }
+      return { projectPath, paths: gitPaths(o, 'paths') }
     },
     'git.stashes': project,
     'git.stashPush': (params) => {

@@ -11,6 +11,7 @@ import {
   isReferenceCacheStale,
   isReferenceErrorKind,
   REFERENCE_NETWORK_ERROR_RETRY_MS,
+  type ChangeSelection,
   type GitLabRepository,
   type GitOperation,
   type GitStatus,
@@ -76,7 +77,7 @@ export type GitOperationRequest =
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
   | { kind: 'switch'; branch: string; create: boolean }
   | { kind: 'commit'; message: string; paths: string[] }
-  | { kind: 'discard'; paths: string[] }
+  | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
   | { kind: 'stashApply'; ref: string; oid?: string }
   | { kind: 'stashPop'; ref: string; oid?: string }
@@ -95,7 +96,7 @@ export type GitDialog =
       /** Local tags on unpushed commits not yet present on the target remote. */
       tags: PushTag[]
     }
-  | { kind: 'discard'; paths: string[] }
+  | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | { kind: 'dropStash'; entry: StashEntry }
   | {
       kind: 'dirtyConflict'
@@ -1687,7 +1688,11 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         paths: request.paths,
       })
     case 'discard':
-      return host('git.discardChanges', { projectPath, paths: request.paths })
+      return host('git.discardChanges', {
+        projectPath,
+        ...(request.paths ? { paths: request.paths } : {}),
+        ...(request.entries ? { entries: request.entries } : {}),
+      })
     case 'stashPush':
       return host('git.stashPush', {
         projectPath,

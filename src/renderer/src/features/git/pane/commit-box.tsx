@@ -89,11 +89,9 @@ export function CommitBox({
 
   const write = async (): Promise<void> => {
     if (busy || ticked.length === 0) return
-    await generateCommitMessage(
-      projectPath,
-      ticked.map((file) => file.path),
-      { isVisible: () => alive.current },
-    )
+    await generateCommitMessage(projectPath, [...new Set(ticked.map((file) => file.path))], {
+      isVisible: () => alive.current,
+    })
   }
 
   const reason = blocked
@@ -109,7 +107,7 @@ export function CommitBox({
     if (reason !== null || busy || writing || !files) return
     setBusy(then)
     updateCommitBox(projectPath, { problem: null })
-    const paths = ticked.map((file) => file.path)
+    const paths = [...new Set(ticked.map((file) => file.path))]
     const done = await runStep(
       projectPath,
       { kind: 'commit', message, paths },

@@ -1,7 +1,15 @@
 // Which changed files the next commit takes. A file is ticked unless the user left it out, so a
 // file an agent writes meanwhile joins the commit; a conflicted file never can.
 
-import type { ChangedFile } from '@shared/git'
+import { changeEntryKey, type ChangedFile } from '@shared/git'
+
+/** True when `file` is excluded by `leftOut` (matching either its typed entry key or legacy path). */
+export function isFileLeftOut(
+  file: Pick<ChangedFile, 'path' | 'status'>,
+  leftOut: ReadonlySet<string>,
+): boolean {
+  return leftOut.has(changeEntryKey(file)) || leftOut.has(file.path)
+}
 
 /** The files a commit can take: everything changed but a conflicted file. */
 export function committable(files: readonly ChangedFile[]): ChangedFile[] {
@@ -14,11 +22,11 @@ export function tickedFiles(
   leftOut: readonly string[],
 ): ChangedFile[] {
   const out = new Set(leftOut)
-  return committable(files).filter((file) => !out.has(file.path))
+  return committable(files).filter((file) => !isFileLeftOut(file, out))
 }
 
 /**
- * The paths to leave out so that only `only` is ticked; with none given, every file is ticked.
+ * The entry keys to leave out so that only `only` is ticked; with none given, every file is ticked.
  * Conflicted files are not listed, since they cannot be ticked anyway.
  */
 export function leftOutExcept(
@@ -28,8 +36,8 @@ export function leftOutExcept(
   if (only === null) return []
   const keep = new Set(only)
   return committable(files)
-    .filter((file) => !keep.has(file.path))
-    .map((file) => file.path)
+    .filter((file) => !keep.has(file.path) && !keep.has(changeEntryKey(file)))
+    .map(changeEntryKey)
 }
 
 export type TickState = 'all' | 'some' | 'none'
@@ -41,19 +49,23 @@ export function tickState(files: readonly ChangedFile[], leftOut: readonly strin
   return ticked === 0 ? 'none' : ticked === all ? 'all' : 'some'
 }
 
-/** `leftOut` with `path` ticked or left out. */
-export function toggled(leftOut: readonly string[], path: string, ticked: boolean): string[] {
-  const rest = leftOut.filter((other) => other !== path)
-  return ticked ? rest : [...rest, path]
+/** `leftOut` with `key` ticked or left out. */
+export function toggled(leftOut: readonly string[], key: string, ticked: boolean): string[] {
+  const rest = leftOut.filter((other) => other !== key)
+  return ticked ? rest : [...rest, key]
 }
 
-/** `leftOut` after the ticked files were committed: only paths that are still changed stay in. */
+/** `leftOut` after the ticked files were committed: only entries that are still changed stay in. */
 export function afterCommit(
   files: readonly ChangedFile[],
   leftOut: readonly string[],
   committed: readonly string[],
 ): string[] {
   const done = new Set(committed)
-  const remaining = new Set(files.filter((file) => !done.has(file.path)).map((file) => file.path))
-  return leftOut.filter((path) => remaining.has(path))
+  const remaining = new Set(
+    files
+      .filter((file) => !done.has(file.path) && !done.has(changeEntryKey(file)))
+      .flatMap((file) => [file.path, changeEntryKey(file)]),
+  )
+  return leftOut.filter((key) => remaining.has(key))
 }

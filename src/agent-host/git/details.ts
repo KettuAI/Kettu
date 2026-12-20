@@ -60,25 +60,38 @@ export async function readCommitDetails(
   }
 }
 
-/** The working tree's changed files against `HEAD`, at most 500, and which are submodules. */
+export interface ReadChangesOptions {
+  /** Max entries to return; pass `null` to read the complete working-tree status without truncation. */
+  limit?: number | null
+  /** Whether to run `git diff --numstat HEAD` for line counts. Defaults to `true`. */
+  lineCounts?: boolean
+}
+
+/** The working tree's changed files against `HEAD`, at most 500 by default, and which are submodules. */
 export async function readChanges(
   exec: Exec,
   cwd: string,
   unborn: boolean,
+  options?: ReadChangesOptions,
 ): Promise<PorcelainFiles> {
+  const limit = options?.limit === undefined ? CHANGES_LIMIT : options.limit
+  const includeLineCounts = options?.lineCounts ?? true
   const [status, numbers] = await Promise.all([
     git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
-    unborn
+    unborn || !includeLineCounts
       ? null
       : git(exec, cwd, ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--']),
   ])
-  const { files, submodules } = parsePorcelainFiles(expectOk('git status', status).stdout)
-  const listed = files.slice(0, CHANGES_LIMIT)
+  const { files, submodules, stagedDeletedWithUntracked } = parsePorcelainFiles(
+    expectOk('git status', status).stdout,
+  )
+  const listed = limit === null ? files : files.slice(0, limit)
   return {
     files: numbers
       ? withLineCounts(listed, parseNumstat(expectOk('git diff', numbers).stdout))
       : listed,
     submodules,
+    stagedDeletedWithUntracked,
   }
 }
 

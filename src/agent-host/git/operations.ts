@@ -9,12 +9,14 @@ import {
   isRepositoryName,
   isValidTagName,
   type ChangedFile,
+  type ChangeTarget,
   type PullRequest,
   type RepositoryVisibility,
 } from '@shared/git'
 import { t } from '../i18n'
 import { insideRoot } from './details'
 import { expectOk, failureText, type Exec, type ExecResult } from './exec'
+import { parsePorcelainFiles } from './parse'
 
 export const SYNC_TIMEOUT_MS = 60_000
 export const PUBLISH_TIMEOUT_MS = 120_000
@@ -401,24 +403,151 @@ async function readStagedAddedPaths(exec: Exec, root: string): Promise<string[]>
 }
 
 /**
+ * Resolves `targets` (either path strings or explicit `{ path, status }` entries) against live
+ * `changes`, refusing missing, stale, ambiguous, conflicted, nested-repository, and submodule
+ * targets before any write command runs.
+ */
+export function resolveChangeTargets(
+  changes: readonly ChangedFile[],
+  submodules: ReadonlySet<string>,
+  targets: readonly ChangeTarget[],
+): ChangedFile[] {
+  const byPath = new Map<string, ChangedFile[]>()
+  const byOldPath = new Map<string, ChangedFile[]>()
+  for (const file of changes) {
+    const bucket = byPath.get(file.path)
+    if (bucket) bucket.push(file)
+    else byPath.set(file.path, [file])
+
+    if (file.status === 'renamed' && file.oldPath !== null) {
+      const oldBucket = byOldPath.get(file.oldPath)
+      if (oldBucket) oldBucket.push(file)
+      else byOldPath.set(file.oldPath, [file])
+    }
+  }
+
+  const selected = new Set<ChangedFile>()
+  for (const target of targets) {
+    let file: ChangedFile
+    if (typeof target === 'string') {
+      const exactMatches = byPath.get(target)
+      if (exactMatches && exactMatches.length > 0) {
+        if (exactMatches.length > 1) {
+          throw new Error(t('git.ambiguousChange', { path: target }))
+        }
+        file = exactMatches[0]!
+      } else {
+        const oldMatches = byOldPath.get(target)
+        if (!oldMatches || oldMatches.length === 0) {
+          throw new Error(t('git.notAChange', { path: target }))
+        }
+        if (oldMatches.length > 1) {
+          throw new Error(t('git.ambiguousChange', { path: target }))
+        }
+        file = oldMatches[0]!
+      }
+    } else {
+      const { path, status } = target
+      const exactMatches =
+        byPath.get(path)?.filter((candidate) => candidate.status === status) ?? []
+      if (exactMatches.length === 1) {
+        file = exactMatches[0]!
+      } else if (exactMatches.length > 1) {
+        throw new Error(t('git.ambiguousChange', { path }))
+      } else if ((byPath.get(path)?.length ?? 0) > 0) {
+        throw new Error(t('git.changeStatusChanged', { path }))
+      } else {
+        const oldMatches =
+          status === 'renamed'
+            ? (byOldPath.get(path)?.filter((candidate) => candidate.status === 'renamed') ?? [])
+            : []
+        if (oldMatches.length === 1) {
+          file = oldMatches[0]!
+        } else if (oldMatches.length > 1) {
+          throw new Error(t('git.ambiguousChange', { path }))
+        } else {
+          throw new Error(t('git.notAChange', { path }))
+        }
+      }
+    }
+
+    if (file.status === 'conflicted') throw new Error(t('git.conflicts'))
+    // git status lists a repository inside the working tree as its folder. A submodule is one
+    // too: removing a new one's entry would delete its working tree, uncommitted work included.
+    if ((file.status === 'untracked' && file.path.endsWith('/')) || submodules.has(file.path)) {
+      throw new Error(t('git.nestedRepository', { path: file.path }))
+    }
+    selected.add(file)
+  }
+  return [...selected]
+}
+
+async function inspectDeletedDiskEntry(
+  root: string,
+  targetPath: string,
+): Promise<'missing' | 'directory' | 'non-directory' | 'ancestor-blocked'> {
+  insideRoot(root, targetPath)
+  const segments = targetPath.split('/')
+  for (let i = 0; i < segments.length; i++) {
+    const full = join(root, ...segments.slice(0, i + 1))
+    let info
+    try {
+      info = await lstat(full)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+      throw error
+    }
+    if (i < segments.length - 1) {
+      if (!info.isDirectory()) return 'ancestor-blocked'
+      continue
+    }
+    return info.isDirectory() ? 'directory' : 'non-directory'
+  }
+  return 'missing'
+}
+
+async function readStagedDeletedWithUntrackedPaths(
+  exec: Exec,
+  root: string,
+  paths: readonly string[],
+): Promise<Set<string>> {
+  const uniquePaths = [...new Set(paths)]
+  if (uniquePaths.length === 0) return new Set()
+  const result = await exec(
+    'git',
+    literal('status', '--porcelain=v2', '-z', '--untracked-files=all', '--', ...uniquePaths),
+    { cwd: root, timeoutMs: DISCARD_TIMEOUT_MS },
+  )
+  return parsePorcelainFiles(expectOk('git status', result).stdout).stagedDeletedWithUntracked
+}
+
+/**
  * Ensures restoring `restoreTargets` from HEAD will neither overwrite/delete an unselected file,
  * symlink, or directory on disk nor drop an unselected staged file/directory conflict in the index.
+ * `stagedOnlyTargets` only restore the index entry (`--staged`), so their on-disk untracked files
+ * are intentionally preserved while index-only D/F conflicts are still refused.
  */
 async function assertDiscardRestorePathsSafe(
   exec: Exec,
   root: string,
   files: readonly ChangedFile[],
   restoreTargets: readonly DiscardRestoreTarget[],
+  stagedOnlyTargets: readonly DiscardRestoreTarget[] = [],
 ): Promise<void> {
-  if (restoreTargets.length === 0) return
+  if (restoreTargets.length === 0 && stagedOnlyTargets.length === 0) return
 
   const selected = buildSelectedPaths(files)
   for (const target of restoreTargets) {
     await inspectTargetOccupancy(root, target.targetPath, selected, discardTargetErrors(target))
   }
+  for (const target of stagedOnlyTargets) {
+    insideRoot(root, target.targetPath)
+  }
 
   // Also guard index-only D/F conflicts (e.g. a staged file deleted from the worktree) that
-  // `git restore --source=HEAD --staged --worktree` would otherwise drop silently from the index.
+  // `git restore --source=HEAD --staged` (with or without `--worktree`) would otherwise drop
+  // silently from the index.
+  const allTargets = [...restoreTargets, ...stagedOnlyTargets]
   const stagedAdded = await readStagedAddedPaths(exec, root)
   if (stagedAdded.length === 0) return
 
@@ -434,7 +563,7 @@ async function assertDiscardRestorePathsSafe(
   }
   if (unselectedStaged.size === 0) return
 
-  for (const target of restoreTargets) {
+  for (const target of allTargets) {
     const errors = discardTargetErrors(target)
     const segments = target.targetPath.split('/')
     for (let i = 0; i < segments.length - 1; i++) {
@@ -509,16 +638,33 @@ async function untrackAgain(
   }
 }
 
-/** Puts `files` back as HEAD has them, from the repository root; new files are deleted. */
+export interface DiscardFilesOptions {
+  /**
+   * Optional pre-read set of non-submodule paths that simultaneously have a staged deletion
+   * (`1 D.`) in the index and an exact same-path untracked file (`?`) in the working tree.
+   * When omitted, `discardFiles` probes `git status` only for unselected deleted files whose
+   * path currently exists on disk as a non-directory.
+   */
+  stagedDeletedWithUntracked?: ReadonlySet<string>
+}
+
+/**
+ * Puts `files` back as HEAD has them, from the repository root; new files are deleted.
+ * When only a staged deletion (`1 D.`) is discarded while an unselected exact same-path untracked
+ * file (`?`) exists on disk, only the index entry is restored (`--staged`) so the working-tree
+ * file is preserved untouched.
+ */
 export async function discardFiles(
   exec: Exec,
   root: string,
   files: readonly ChangedFile[],
+  options?: DiscardFilesOptions,
 ): Promise<string> {
   const remove: string[] = []
   const restore: string[] = []
   const clean: string[] = []
   const restoreTargets: DiscardRestoreTarget[] = []
+  const deletedCandidates: ChangedFile[] = []
   for (const file of files) {
     switch (file.status) {
       case 'untracked':
@@ -537,16 +683,62 @@ export async function discardFiles(
         break
       case 'conflicted':
         throw new Error(t('git.discardConflicted', { path: file.path }))
+      case 'deleted':
+        deletedCandidates.push(file)
+        break
       default:
         restore.push(file.path)
         restoreTargets.push({ file, targetPath: file.path })
     }
   }
-  await assertDiscardRestorePathsSafe(exec, root, files, restoreTargets)
+
+  const selected = buildSelectedPaths(files)
+  const stagedOnlyCandidates: ChangedFile[] = []
+  for (const file of deletedCandidates) {
+    if (await isPathSelected(root, file.path, selected)) {
+      restore.push(file.path)
+      restoreTargets.push({ file, targetPath: file.path })
+      continue
+    }
+    const diskKind = await inspectDeletedDiskEntry(root, file.path)
+    if (diskKind === 'non-directory') {
+      stagedOnlyCandidates.push(file)
+    } else {
+      restore.push(file.path)
+      restoreTargets.push({ file, targetPath: file.path })
+    }
+  }
+
+  const restoreStagedOnly: string[] = []
+  const stagedOnlyTargets: DiscardRestoreTarget[] = []
+  if (stagedOnlyCandidates.length > 0) {
+    const pairedPaths =
+      options?.stagedDeletedWithUntracked ??
+      (await readStagedDeletedWithUntrackedPaths(
+        exec,
+        root,
+        stagedOnlyCandidates.map((file) => file.path),
+      ))
+    for (const file of stagedOnlyCandidates) {
+      if (pairedPaths.has(file.path)) {
+        restoreStagedOnly.push(file.path)
+        stagedOnlyTargets.push({ file, targetPath: file.path })
+      } else {
+        restore.push(file.path)
+        restoreTargets.push({ file, targetPath: file.path })
+      }
+    }
+  }
+
+  await assertDiscardRestorePathsSafe(exec, root, files, restoreTargets, stagedOnlyTargets)
   const logs: string[] = []
   const uniqueRemove = [...new Set(remove)]
   const uniqueRestore = [...new Set(restore)]
-  const uniqueClean = [...new Set(clean)]
+  const restoreSet = new Set(uniqueRestore)
+  const uniqueRestoreStagedOnly = [...new Set(restoreStagedOnly)].filter(
+    (target) => !restoreSet.has(target),
+  )
+  const uniqueClean = [...new Set(clean)].filter((target) => !restoreSet.has(target))
   if (uniqueRemove.length > 0) {
     logs.push(
       await run(
@@ -567,6 +759,10 @@ export async function discardFiles(
       '--',
       ...uniqueRestore,
     )
+    logs.push(await run(exec, root, 'git', args, DISCARD_TIMEOUT_MS))
+  }
+  if (uniqueRestoreStagedOnly.length > 0) {
+    const args = literal('restore', '--source=HEAD', '--staged', '--', ...uniqueRestoreStagedOnly)
     logs.push(await run(exec, root, 'git', args, DISCARD_TIMEOUT_MS))
   }
   if (uniqueClean.length > 0) {

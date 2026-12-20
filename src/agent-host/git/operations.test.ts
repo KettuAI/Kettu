@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
-import { commitFiles, discardFiles } from './operations'
+import { commitFiles, discardFiles, resolveChangeTargets } from './operations'
 import { createGitService } from './service'
 
 const ENV = {
@@ -32,6 +32,10 @@ const ENV = {
 
 function gitSync(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, env: ENV, encoding: 'utf8' }).trim()
+}
+
+function gitShortStatus(cwd: string): string {
+  return execFileSync('git', ['status', '--short'], { cwd, env: ENV, encoding: 'utf8' }).trimEnd()
 }
 
 function gitShow(cwd: string, spec: string): string | null {
@@ -1094,6 +1098,301 @@ describe('discarding deleted files with path occupancy conflicts (#7529)', () =>
     expect((await lstat(path.join(fixture.repo, 'folder', 'a'))).isFile()).toBe(true)
     expect(await readFile(path.join(fixture.repo, 'folder', 'a'), 'utf8')).toBe('orig-a\n')
     expect(await readFile(path.join(extTarget, 'stay'), 'utf8')).toBe('stay\n')
+  })
+})
+
+describe('staged deletion with coexisting same-name untracked file (#7530)', () => {
+  const cleanups: (() => Promise<void>)[] = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it('refuses ambiguous path-only actions and preserves the working-tree file when discarding only the staged deletion', async () => {
+    const fixture = await createRepoFixture({ a: 'original\n', other: 'other-orig\n' })
+    cleanups.push(() => fixture.cleanup())
+
+    gitSync(fixture.repo, 'rm', '--cached', '-q', 'a')
+    await writeFile(path.join(fixture.repo, 'a'), 'new\n')
+    await writeFile(path.join(fixture.repo, 'other'), 'other-mod\n')
+
+    expect(gitSync(fixture.repo, 'status', '--short')).toBe('D  a\n M other\n?? a')
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    // `changes()` reports both records with accurate line counts (not leaking deletion counts onto untracked).
+    const listed = await service.changes(fixture.repo)
+    const aEntries = listed.filter((file) => file.path === 'a')
+    expect(aEntries).toEqual([
+      expect.objectContaining({ path: 'a', status: 'deleted', insertions: 0, deletions: 1 }),
+      expect.objectContaining({
+        path: 'a',
+        status: 'untracked',
+        insertions: null,
+        deletions: null,
+      }),
+    ])
+
+    fixture.calls.length = 0
+
+    // Path-only discard, multi-file discard, commit, and commitContext all refuse ambiguous `'a'`.
+    await expect(service.discardChanges(fixture.repo, ['a'])).rejects.toThrow(
+      /matches multiple change entries/i,
+    )
+    await expect(service.discardChanges(fixture.repo, ['other', 'a'])).rejects.toThrow(
+      /matches multiple change entries/i,
+    )
+    await expect(service.commitChanges(fixture.repo, 'ambiguous', ['a'])).rejects.toThrow(
+      /matches multiple change entries/i,
+    )
+    await expect(service.commitContext(fixture.repo, ['a'])).rejects.toThrow(
+      /matches multiple change entries/i,
+    )
+
+    // Wrong status also fails closed without touching disk or index.
+    await expect(
+      service.discardChanges(fixture.repo, [{ path: 'a', status: 'modified' }]),
+    ).rejects.toThrow(/changed state/i)
+
+    const blockedWrites = fixture.calls.filter(
+      (call) =>
+        call.file === 'git' &&
+        call.args.some(
+          (arg) =>
+            arg === 'rm' ||
+            arg === 'restore' ||
+            arg === 'clean' ||
+            arg === 'add' ||
+            arg === 'commit',
+        ),
+    )
+    expect(blockedWrites).toEqual([])
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('new\n')
+    expect(await readFile(path.join(fixture.repo, 'other'), 'utf8')).toBe('other-mod\n')
+    expect(gitSync(fixture.repo, 'status', '--short')).toBe('D  a\n M other\n?? a')
+
+    // Discarding only `{ path: 'a', status: 'deleted' }` restores the index entry without touching worktree `a`.
+    fixture.calls.length = 0
+    await service.discardChanges(fixture.repo, [{ path: 'a', status: 'deleted' }])
+
+    const writeCalls = fixture.calls.filter(
+      (call) =>
+        call.file === 'git' &&
+        call.args.some((arg) => arg === 'rm' || arg === 'restore' || arg === 'clean'),
+    )
+    expect(writeCalls).toEqual([
+      {
+        file: 'git',
+        args: ['--literal-pathspecs', 'restore', '--source=HEAD', '--staged', '--', 'a'],
+      },
+    ])
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('new\n')
+    expect(gitShow(fixture.repo, ':a')).toBe('original')
+    expect(gitShortStatus(fixture.repo)).toBe(' M a\n M other')
+
+    // Replaying the stale `{ path: 'a', status: 'deleted' }` selection refuses instead of discarding ` M a`.
+    await expect(
+      service.discardChanges(fixture.repo, [{ path: 'a', status: 'deleted' }]),
+    ).rejects.toThrow(/changed state/i)
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('new\n')
+  })
+
+  it('handles unchanged staged deletion, untracked-only discard, and combined both-record discard cleanly', async () => {
+    // 1. Unchanged file after `git rm --cached a`: discarding staged deletion leaves repo clean and file intact.
+    const unchangedFixture = await createRepoFixture({ a: 'original\n' })
+    cleanups.push(() => unchangedFixture.cleanup())
+    gitSync(unchangedFixture.repo, 'rm', '--cached', '-q', 'a')
+    expect(gitSync(unchangedFixture.repo, 'status', '--short')).toBe('D  a\n?? a')
+
+    const unchangedService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: unchangedFixture.exec },
+    )
+    cleanups.push(() => unchangedService.dispose())
+
+    await unchangedService.discardChanges(unchangedFixture.repo, [{ path: 'a', status: 'deleted' }])
+    expect(await readFile(path.join(unchangedFixture.repo, 'a'), 'utf8')).toBe('original\n')
+    expect(gitSync(unchangedFixture.repo, 'status', '--short')).toBe('')
+
+    // 2. Discarding only `{ path: 'a', status: 'untracked' }` deletes the working-tree file and keeps `D  a`.
+    const untrackedOnlyFixture = await createRepoFixture({ a: 'original\n' })
+    cleanups.push(() => untrackedOnlyFixture.cleanup())
+    gitSync(untrackedOnlyFixture.repo, 'rm', '--cached', '-q', 'a')
+    await writeFile(path.join(untrackedOnlyFixture.repo, 'a'), 'new\n')
+
+    const untrackedOnlyService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: untrackedOnlyFixture.exec },
+    )
+    cleanups.push(() => untrackedOnlyService.dispose())
+
+    await untrackedOnlyService.discardChanges(untrackedOnlyFixture.repo, [
+      { path: 'a', status: 'untracked' },
+    ])
+    await expect(lstat(path.join(untrackedOnlyFixture.repo, 'a'))).rejects.toThrow()
+    expect(gitSync(untrackedOnlyFixture.repo, 'status', '--short')).toBe('D  a')
+    // Stale untracked selection now refuses without undoing `D  a`.
+    await expect(
+      untrackedOnlyService.discardChanges(untrackedOnlyFixture.repo, [
+        { path: 'a', status: 'untracked' },
+      ]),
+    ).rejects.toThrow(/changed state/i)
+    expect(gitSync(untrackedOnlyFixture.repo, 'status', '--short')).toBe('D  a')
+
+    // 3. Selecting both `{ path: 'a', status: 'deleted' }` and `{ path: 'a', status: 'untracked' }`
+    // restores `a` back to HEAD in both index and working tree (in either selection order).
+    for (const order of [
+      [
+        { path: 'a', status: 'deleted' as const },
+        { path: 'a', status: 'untracked' as const },
+      ],
+      [
+        { path: 'a', status: 'untracked' as const },
+        { path: 'a', status: 'deleted' as const },
+      ],
+    ]) {
+      const bothFixture = await createRepoFixture({ a: 'original\n' })
+      cleanups.push(() => bothFixture.cleanup())
+      gitSync(bothFixture.repo, 'rm', '--cached', '-q', 'a')
+      await writeFile(path.join(bothFixture.repo, 'a'), 'new\n')
+
+      const bothService = createGitService({ env: ENV, log: () => {} }, { exec: bothFixture.exec })
+      cleanups.push(() => bothService.dispose())
+
+      await bothService.discardChanges(bothFixture.repo, order)
+      expect(await readFile(path.join(bothFixture.repo, 'a'), 'utf8')).toBe('original\n')
+      expect(gitSync(bothFixture.repo, 'status', '--short')).toBe('')
+    }
+  })
+
+  it('protects direct discardFiles callers and supports mixed batches with staged-only and full restores', async () => {
+    const fixture = await createRepoFixture({ a: 'original-a\n', b: 'original-b\n' })
+    cleanups.push(() => fixture.cleanup())
+
+    gitSync(fixture.repo, 'rm', '--cached', '-q', 'a')
+    await writeFile(path.join(fixture.repo, 'a'), 'new-a\n')
+    await writeFile(path.join(fixture.repo, 'b'), 'modified-b\n')
+
+    await discardFiles(fixture.exec, fixture.repo, [
+      { path: 'a', oldPath: null, status: 'deleted', insertions: null, deletions: null },
+      { path: 'b', oldPath: null, status: 'modified', insertions: null, deletions: null },
+    ])
+
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('new-a\n')
+    expect(await readFile(path.join(fixture.repo, 'b'), 'utf8')).toBe('original-b\n')
+    expect(gitShortStatus(fixture.repo)).toBe(' M a')
+  })
+
+  it('handles nested glob-like paths, symlinks, index-only D/F conflicts, and >500-entry status lists safely', async () => {
+    // 1. Nested path with spaces and glob metacharacters.
+    const specialPath = 'dir/a [1]*?.txt'
+    const specialFixture = await createRepoFixture({ [specialPath]: 'orig\n' })
+    cleanups.push(() => specialFixture.cleanup())
+    gitSync(specialFixture.repo, 'rm', '--cached', '-q', '--', specialPath)
+    await writeFile(path.join(specialFixture.repo, ...specialPath.split('/')), 'new-special\n')
+
+    const specialService = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: specialFixture.exec },
+    )
+    cleanups.push(() => specialService.dispose())
+
+    await expect(specialService.discardChanges(specialFixture.repo, [specialPath])).rejects.toThrow(
+      /matches multiple change entries/i,
+    )
+    await specialService.discardChanges(specialFixture.repo, [
+      { path: specialPath, status: 'deleted' },
+    ])
+    expect(await readFile(path.join(specialFixture.repo, ...specialPath.split('/')), 'utf8')).toBe(
+      'new-special\n',
+    )
+    expect(gitShow(specialFixture.repo, `:${specialPath}`)).toBe('orig')
+
+    // 2. Symlink to external directory replacing `a` after `git rm --cached a`.
+    const extRoot = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-7530-ext-')))
+    cleanups.push(() => rm(extRoot, { recursive: true, force: true }))
+    await writeFile(path.join(extRoot, 'keep'), 'external-data\n')
+
+    const linkFixture = await createRepoFixture({ a: 'original\n' })
+    cleanups.push(() => linkFixture.cleanup())
+    gitSync(linkFixture.repo, 'rm', '--cached', '-q', 'a')
+    await rm(path.join(linkFixture.repo, 'a'))
+    await symlink(extRoot, path.join(linkFixture.repo, 'a'))
+
+    const linkService = createGitService({ env: ENV, log: () => {} }, { exec: linkFixture.exec })
+    cleanups.push(() => linkService.dispose())
+
+    await linkService.discardChanges(linkFixture.repo, [{ path: 'a', status: 'deleted' }])
+    expect((await lstat(path.join(linkFixture.repo, 'a'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(linkFixture.repo, 'a'))).toBe(extRoot)
+    expect(await readFile(path.join(extRoot, 'keep'), 'utf8')).toBe('external-data\n')
+    expect(gitShortStatus(linkFixture.repo)).toBe(' T a')
+
+    // 3. Index-only D/F conflict (`1 AD a/staged`) still blocks staged-only restore of `a`.
+    const dfFixture = await createRepoFixture({ a: 'original\n' })
+    cleanups.push(() => dfFixture.cleanup())
+    gitSync(dfFixture.repo, 'rm', '-q', 'a')
+    await mkdir(path.join(dfFixture.repo, 'a'))
+    await writeFile(path.join(dfFixture.repo, 'a', 'staged'), 'index-only\n')
+    gitSync(dfFixture.repo, 'add', 'a/staged')
+    await rm(path.join(dfFixture.repo, 'a'), { recursive: true })
+    await writeFile(path.join(dfFixture.repo, 'a'), 'new-file\n')
+
+    const dfService = createGitService({ env: ENV, log: () => {} }, { exec: dfFixture.exec })
+    cleanups.push(() => dfService.dispose())
+
+    await expect(
+      dfService.discardChanges(dfFixture.repo, [{ path: 'a', status: 'deleted' }]),
+    ).rejects.toThrow(/Cannot discard a alone.*a/i)
+    expect(await readFile(path.join(dfFixture.repo, 'a'), 'utf8')).toBe('new-file\n')
+    expect(gitShow(dfFixture.repo, ':a/staged')).toBe('index-only')
+
+    // 4. Past the 500-entry UI `changes()` limit, `selectChanges` still sees untracked `z` so
+    // ambiguity rejection and staged-only restore work without truncation.
+    const bulkFixture = await createRepoFixture({ z: 'original-z\n' })
+    cleanups.push(() => bulkFixture.cleanup())
+    await mkdir(path.join(bulkFixture.repo, 'bulk'))
+    await Promise.all(
+      Array.from({ length: 505 }, (_, i) =>
+        writeFile(path.join(bulkFixture.repo, 'bulk', `f-${String(i).padStart(3, '0')}`), 'x\n'),
+      ),
+    )
+    gitSync(bulkFixture.repo, 'rm', '--cached', '-q', 'z')
+    await writeFile(path.join(bulkFixture.repo, 'z'), 'new-z\n')
+
+    const bulkService = createGitService({ env: ENV, log: () => {} }, { exec: bulkFixture.exec })
+    cleanups.push(() => bulkService.dispose())
+
+    await expect(bulkService.discardChanges(bulkFixture.repo, ['z'])).rejects.toThrow(
+      /matches multiple change entries/i,
+    )
+    await bulkService.discardChanges(bulkFixture.repo, [{ path: 'z', status: 'deleted' }])
+    expect(await readFile(path.join(bulkFixture.repo, 'z'), 'utf8')).toBe('new-z\n')
+    expect(gitShow(bulkFixture.repo, ':z')).toBe('original-z')
+
+    // 5. Pure `resolveChangeTargets` disambiguates records and refuses mismatched/ambiguous inputs.
+    const sampleChanges = [
+      { path: 'a', oldPath: null, status: 'deleted' as const, insertions: 0, deletions: 1 },
+      { path: 'a', oldPath: null, status: 'untracked' as const, insertions: null, deletions: null },
+    ]
+    expect(() => resolveChangeTargets(sampleChanges, new Set(), ['a'])).toThrow(
+      /matches multiple change entries/i,
+    )
+    expect(
+      resolveChangeTargets(sampleChanges, new Set(), [{ path: 'a', status: 'deleted' }]),
+    ).toEqual([sampleChanges[0]])
+    expect(
+      resolveChangeTargets(sampleChanges, new Set(), [{ path: 'a', status: 'untracked' }]),
+    ).toEqual([sampleChanges[1]])
+    expect(
+      resolveChangeTargets(sampleChanges, new Set(), [
+        { path: 'a', status: 'deleted' },
+        { path: 'a', status: 'untracked' },
+      ]),
+    ).toEqual(sampleChanges)
   })
 })
 
