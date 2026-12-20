@@ -1504,5 +1504,25 @@ describe('Codex credit overage coverage and limit rejection classification (#681
         { code: 'agent_error', message: 'maximum context length exceeded' },
       ),
     ).toBe(false)
+    expect(
+      isCodexLimitRejectionError(
+        {
+          message:
+            'Error 429, Message: 请求内容命中上游限制规则，请调整后重试, Status: RESOURCE_EXHAUSTED',
+          data: { codexErrorInfo: 'rateLimitExceeded', status: 429 },
+        },
+        { code: 'agent_error', message: '请求内容命中上游限制规则，请调整后重试' },
+      ),
+    ).toBe(false)
+    expect(
+      isCodexLimitRejectionError(
+        {
+          message:
+            'Error 429, Message: Too many concurrent requests from your IP for this API key (limit: 2). Please retry later.',
+          data: { codexErrorInfo: 'rateLimitExceeded', status: 429 },
+        },
+        { code: 'agent_error', message: 'Too many concurrent requests' },
+      ),
+    ).toBe(false)
   })
 })

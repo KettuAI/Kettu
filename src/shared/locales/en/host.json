@@ -272,7 +272,25 @@
     "limitAutoSwitched": {
       "title": "Switched to {{to}} automatically",
       "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
-      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}})."
+      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}}).",
+      "descriptionPreSendLimit": "{{from}} has exhausted its {{limit}} limit; automatically switched to {{to}} on the same model ({{model}}) before sending.",
+      "descriptionPreSendNoLimit": "{{from}} has reached a plan limit; automatically switched to {{to}} on the same model ({{model}}) before sending.",
+      "descriptionDisabled": "{{from}} is disabled; automatically switched to {{to}} on the same model ({{model}}).",
+      "descriptionRevoked": "{{from}}'s credentials expired or were revoked; automatically switched to {{to}} on the same model ({{model}})."
+    },
+    "accountAutoSwitchFailed": {
+      "title": "Could not switch to backup account {{to}}",
+      "description": "Automatic switch from {{from}} to {{to}} failed: {{detail}}"
+    },
+    "contentRestricted": {
+      "title": "Request blocked by content restriction",
+      "description": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying.\n{{detail}}",
+      "descriptionNoDetail": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying."
+    },
+    "concurrencyLimit": {
+      "title": "Too many concurrent requests",
+      "description": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry.\n{{detail}}",
+      "descriptionNoDetail": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry."
     },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",

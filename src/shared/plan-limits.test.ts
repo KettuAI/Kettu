@@ -7,6 +7,7 @@ import zhCommon from './locales/zh-CN/common.json'
 import zhSidebar from './locales/zh-CN/sidebar.json'
 import zhTray from './locales/zh-CN/tray.json'
 import {
+  classifyTurnError,
   compactLimitScope,
   formatCompactWindowLabel,
   formatCountdown,
@@ -1398,5 +1399,154 @@ describe('isNonLimitTurnError', () => {
       ),
     ).toBe(true)
     expect(isNonLimitTurnError('RESOURCE_EXHAUSTED (code 429): quota reached')).toBe(false)
+  })
+})
+
+describe('classifyTurnError (#7359)', () => {
+  it('distinguishes quota exhaustion from content restrictions, concurrency limits, disabled/revoked accounts, and generic errors', () => {
+    // 1. Explicit quota exhaustion -> allowAccountSwitch: true
+    expect(
+      classifyTurnError(
+        'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h37m44s.',
+      ),
+    ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
+    expect(
+      classifyTurnError(
+        'Error 429, Message: API key 额度已用完, Status: RESOURCE_EXHAUSTED, Details: []',
+      ),
+    ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
+    expect(
+      classifyTurnError(
+        'API Error: 403 https://gateway.example: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)',
+      ),
+    ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
+    expect(classifyTurnError("You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)")).toEqual({
+      kind: 'quota_exhausted',
+      allowAccountSwitch: true,
+    })
+    expect(
+      parseAntigravityQuotaError(
+        'Error 429, Message: API key 额度已用完, Status: RESOURCE_EXHAUSTED, Details: []',
+        NOW,
+      ),
+    ).toEqual({ resetsAt: null, windowKind: null })
+
+    // 2. Content/policy/safety/copyright restrictions -> NEVER switch, NEVER classify as limit
+    const content429 =
+      'Error 429, Message: 请求内容命中上游限制规则，请调整后重试, Status: RESOURCE_EXHAUSTED, Details: []'
+    expect(classifyTurnError(content429)).toEqual({
+      kind: 'content_restricted',
+      allowAccountSwitch: false,
+    })
+    expect(isNonLimitTurnError(content429)).toBe(true)
+    expect(parseAntigravityQuotaError(content429, NOW)).toBeNull()
+
+    expect(
+      classifyTurnError({
+        message: 'HTTP 429 RESOURCE_EXHAUSTED',
+        data: { error: { code: 'content_policy_violation', type: 'invalid_request_error' } },
+      }),
+    ).toEqual({ kind: 'content_restricted', allowAccountSwitch: false })
+    expect(
+      classifyTurnError('API Error 400: {"error":{"code":"content_filter","message":"Blocked"}}'),
+    ).toEqual({ kind: 'content_restricted', allowAccountSwitch: false })
+    expect(classifyTurnError('Response blocked due to copyright restriction policy')).toEqual({
+      kind: 'content_restricted',
+      allowAccountSwitch: false,
+    })
+    expect(classifyTurnError('Prompt blocked by safety filter (PROHIBITED_CONTENT)')).toEqual({
+      kind: 'content_restricted',
+      allowAccountSwitch: false,
+    })
+
+    // 3. Concurrency and transient burst rate limits -> NEVER switch, NEVER classify as limit
+    const concurrency429 =
+      'Error 429, Message: Too many concurrent requests from your IP (IP redacted) for this API key (limit: 2). Please retry later.'
+    expect(classifyTurnError(concurrency429)).toEqual({
+      kind: 'concurrency_limit',
+      allowAccountSwitch: false,
+    })
+    expect(isNonLimitTurnError(concurrency429)).toBe(true)
+    expect(parseAntigravityQuotaError(concurrency429, NOW)).toBeNull()
+
+    expect(
+      classifyTurnError({
+        message: 'HTTP 429 RESOURCE_EXHAUSTED',
+        data: { error: { code: 'concurrency_limit_exceeded' } },
+      }),
+    ).toEqual({ kind: 'concurrency_limit', allowAccountSwitch: false })
+    expect(classifyTurnError('并发请求超限，请等待其他请求完成后重试')).toEqual({
+      kind: 'concurrency_limit',
+      allowAccountSwitch: false,
+    })
+    expect(classifyTurnError('HTTP 429: temporary overload')).toEqual({
+      kind: 'concurrency_limit',
+      allowAccountSwitch: false,
+    })
+    expect(classifyTurnError('Rate limit reached for requests per min (RPM): Limit 3')).toEqual({
+      kind: 'concurrency_limit',
+      allowAccountSwitch: false,
+    })
+
+    // 4. Disabled accounts and revoked/expired credentials -> allowAccountSwitch: true
+    expect(classifyTurnError('oauth2: "invalid_grant" Token has been expired or revoked')).toEqual({
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'revoked',
+    })
+    expect(
+      classifyTurnError({ code: 'auth_required', message: 'Authentication required' }),
+    ).toEqual({
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'revoked',
+    })
+    expect(classifyTurnError('HTTP 401: API key has been revoked')).toEqual({
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'revoked',
+    })
+    expect(
+      classifyTurnError('Your account has been disabled by your workspace administrator.'),
+    ).toEqual({
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'disabled',
+    })
+    expect(
+      classifyTurnError('Antigravity is turned off. Turn it on in Settings › Agents to use it.'),
+    ).toEqual({
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'disabled',
+    })
+    expect(classifyTurnError('账号已停用，请切换其他账号')).toEqual({
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'disabled',
+    })
+
+    // 5. Bare 429/RESOURCE_EXHAUSTED without quota cue, network errors, and generic errors -> generic
+    const bare429 = 'Error 429, Status: RESOURCE_EXHAUSTED, Details: []'
+    expect(classifyTurnError(bare429)).toEqual({ kind: 'generic', allowAccountSwitch: false })
+    expect(parseAntigravityQuotaError(bare429, NOW)).toBeNull()
+
+    expect(classifyTurnError('token refresh failed due to network error: EOF')).toEqual({
+      kind: 'generic',
+      allowAccountSwitch: false,
+    })
+    expect(
+      classifyTurnError(
+        'Kettu-managed permission modes are turned off for Pi. Turn them on in Settings › Agents › Pi to switch modes.',
+      ),
+    ).toEqual({ kind: 'generic', allowAccountSwitch: false })
+    expect(classifyTurnError('AI credits balance is too low. Please top up.')).toEqual({
+      kind: 'generic',
+      allowAccountSwitch: false,
+    })
+    expect(classifyTurnError('Internal server error')).toEqual({
+      kind: 'generic',
+      allowAccountSwitch: false,
+    })
   })
 })

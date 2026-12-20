@@ -236,38 +236,291 @@ export function limitsForModel(
     .map((entry) => entry.limit)
 }
 
-/** 明确的断网/网络/传输/代理/DNS/超时/EOF 类非限额报错特征。 */
+/** Explicit network, transport, proxy, DNS, timeout, or EOF errors that are never plan limits. */
 const NON_LIMIT_NETWORK_ERROR_RE =
   /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE|ERR_SOCKET_CLOSED|ERR_SSL|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_SOCKET)\b|\b(?:unexpected\s+eof|eof)\b|network\s+(?:error|is\s+unreachable|unreachable|changed|offline|timeout)|host\s+is\s+unreachable|no\s+route\s+to\s+host|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|getaddrinfo|dns\s+(?:lookup|resolution|error|fail)|dial\s+tcp|connection\s+(?:reset|refused|closed|aborted|timed\s*out|dropped|lost|failed|terminated)|socket\s+(?:hang\s+up|closed|reset|timeout)|broken\s+pipe|fetch\s+failed|error\s+connecting\s+to|timed\s+out|i\/o\s+timeout|tls\s+handshake\s+timeout|context\s+deadline\s+exceeded|client\.timeout|request\s+timeout|gateway\s+timeout|proxyconnect|proxy\s+(?:error|connection|timeout)|tunneling\s+socket\s+could\s+not\s+be\s+established|unable\s+to\s+verify\s+the\s+first\s+certificate|self[- ]signed\s+certificate|certificate\s+has\s+expired|internet\s+connection|网络连接|网络异常|网络错误|网络不可达|连接超时|请求超时|连接中断|连接已断开|连接被拒绝|无法连接|代理连接|没有在\s*\d+\s*秒内给出回复/i
 
-/** 明确的模型/执行器参数缺失、鉴权或上下文超限等非限额报错特征。 */
+/** Explicit model/executor config, context-window, or media-budget errors that are never limits. */
 const NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE =
   /plan\s+model\s+not\s+specified|you\s+must\s+specify\s+a\s+valid\s+model|failed\s+to\s+construct\s+executor|(?:plan\s+)?model\s+not\s+specified|no\s+model\s+specified|missing\s+model|invalid\s+model|unknown\s+model|authentication\s+required|\b(?:invalid_grant|unauthorized_client|invalid_client|deleted_client)\b|(?:please\s+)?sign\s+in\s+(?:again|first|with\s+your\s+account|to\s+(?:continue|use|view))|not\s+authenticated|not\s+logged\s+in|context_length_exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|mediaresolve|request\s+inline\s+media\s+budget\s+exceeded|request\s+media\s+exceeds\s+limit\s+\d+|inline\s+media\s+limit|尚未指定有效模型|未指定有效模型|缺少有效模型|模型参数无效|已登出|需要重新登录|内联媒体上限/i
 
-/**
- * 判断回合失败报错是否属于明确的断网/网络传输、模型参数缺失、鉴权或上下文溢出等非限额故障。
- * 命中后绝不应将该次失败归类为用量限额耗尽（`reason: 'limit'`），也不应调度限额后自动继续。
- */
-export function isNonLimitTurnError(message: string | null | undefined): boolean {
-  if (typeof message !== 'string') return false
-  const text = message.trim()
-  if (!text) return false
-  return NON_LIMIT_NETWORK_ERROR_RE.test(text) || NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text)
+export type TurnErrorKind =
+  | 'quota_exhausted'
+  | 'account_disabled_or_revoked'
+  | 'content_restricted'
+  | 'concurrency_limit'
+  | 'generic'
+
+export interface TurnErrorInput {
+  message?: string | null
+  code?: string | null
+  data?: unknown
+  rawMessage?: string | null
 }
+
+export interface TurnErrorClassification {
+  kind: TurnErrorKind
+  /** True only for explicit quota exhaustion or disabled/revoked account errors. */
+  allowAccountSwitch: boolean
+  /** Distinguishes disabled/turned-off accounts from revoked/expired credentials. */
+  accountIssue?: 'disabled' | 'revoked'
+}
+
+const CONTENT_RESTRICTED_CODE_RE =
+  /^(?:content_filter(?:ed)?|content_policy(?:_violation)?|policy_violation|safety(?:_filter|_block|_violation)?|prohibited_content|blocklist|recitation|copyright(?:_violation)?|moderation(?:_blocked)?|sensitive_content|input_blocked|output_blocked|harm_category|dangerous_content|invalid_prompt_safety)$/i
+
+const CONTENT_RESTRICTED_MESSAGE_RE =
+  /\bcontent[_\s-]?(?:filter(?:ed)?|policy|restriction|restricted|violation|moderation|blocked|safety)\b|\bpolicy[_\s-]?violation\b|\bviolat(?:es?|ed|ing)\s+(?:our\s+|the\s+)?(?:usage\s+|content\s+|safety\s+)?polic(?:y|ies)\b|\b(?:usage|content|safety|acceptable\s+use)\s+polic(?:y|ies)\s+(?:violation|restrict(?:ed|ion)?|block(?:ed)?)\b|\bprohibited[_\s-]?content\b|\b(?:blocked|rejected|flagged)\s+(?:by|for|due\s+to)\s+(?:the\s+|our\s+|upstream\s+)?(?:safety|content|policy|moderation|copyright)\b|\bsafety\s+(?:filter|settings?|block(?:ed)?|policy|restriction|violation|guidelines?)\b|\b(?:harm_category|block_reason|finish_reason)\s*[:=]\s*["']?(?:safety|recitation|prohibited_content|blocklist)\b|\bcopyright(?:ed)?\s+(?:material|content|restriction|violation|policy|claim|blocked|infringement)\b|\brecitation\s+(?:block(?:ed)?|filter(?:ed)?|check|limit|policy)\b|\bmoderation\s+(?:block(?:ed)?|filter(?:ed)?|rejected|flagged|policy)\b|\b(?:inappropriate|unsafe|disallowed|sensitive)\s+content\b|请求内容命中(?:上游)?限制规则|(?:请求|输入|输出)?内容(?:命中|触发|违反|不符合)[^\n]{0,24}(?:限制|安全|合规|审核|风控|政策|策略|规范|版权)|(?:请求)?内容(?:受限|违规|被拦截|被过滤|被拒绝)|命中(?:上游|内容|安全|审核|风控|合规)限制规则|版权(?:受限|限制|保护|违规|拦截)|(?:安全|内容|合规|敏感)(?:策略|审核|过滤|风控)(?:拦截|限制|拒绝|触发)/i
+
+const CONCURRENCY_LIMIT_CODE_RE =
+  /^(?:concurrency_limit(?:_exceeded)?|concurrent_requests?_exceeded|too_many_concurrent_requests|max_concurrency_exceeded|in_flight_limit|rpm_limit|tpm_limit|qps_limit|rps_limit|burst_limit|overloaded(?:_error)?|service_overloaded|server_overloaded|rate_limit_temporary)$/i
+
+const EXPLICIT_CONCURRENCY_LIMIT_RE =
+  /\btoo\s+many\s+concurrent\s+(?:requests?|connections?|calls?|streams?|sessions?|turns?)\b|\bconcurren(?:t|cy)\s+(?:requests?\s+)?(?:limit|cap|quota|threshold)\b|\b(?:max(?:imum)?|exceed(?:ed|s)?)\s+concurren(?:t|cy)\b|\bin[- ]?flight\s+(?:requests?\s+)?limit\b|\bactive\s+requests?\s+limit\b|并发(?:请求|连接|调用)?(?:数)?(?:超限|上限|已满|限制|过多|达到上限)|同时(?:请求|连接|调用)(?:数)?(?:过多|超限|上限)/i
+
+const TRANSIENT_RATE_LIMIT_RE =
+  /\b(?:requests?|tokens?)\s+per\s+(?:sec(?:ond)?|min(?:ute)?)\s*(?:\([a-z]+\)\s*)?(?:limit|exceeded|reached)?\b|\b(?:qps|rps|rpm|tpm)\s+(?:limit|exceeded|reached)\b|\btoo\s+many\s+requests?\s+(?:per\s+(?:sec(?:ond)?|min(?:ute)?)|in\s+a\s+short\s+(?:time|period)|from\s+your\s+ip)\b|\b(?:temporarily|temporary)\s+(?:rate[- ]?limit(?:ed)?|overload(?:ed)?|busy|unavailable)\b|\b(?:server|service|model|upstream)\s+(?:is\s+)?(?:temporarily\s+)?overload(?:ed)?\b|\boverloaded_error\b|请求过于频繁|请求频率(?:过高|超限|限制)|瞬时限流|并发限制/i
+
+const QUOTA_EXHAUSTED_CODE_RE =
+  /^(?:.*_quota_(?:exceeded|exhausted|reached)|quota_(?:exceeded|exhausted|reached)|insufficient_quota|.*_usage_limit_(?:reached|exceeded)|usage_limit_(?:reached|exceeded)|usageLimitExceeded|plan_limit_(?:reached|exceeded)|sessionBudgetExceeded|projectSpendLimitExceeded|organizationSpendLimitExceeded)$/i
+
+const EXPLICIT_QUOTA_EXHAUSTED_RE =
+  /\b(?:individual|third[- ]party|model|plan|weekly|daily|monthly|5[- ]?hour|usage|api\s*key)?\s*quota\s+(?:reached|exhausted|exceeded|depleted|limit\s+(?:reached|exceeded))\b|\b(?:you(?:'ve| have)\s+)?(?:hit|reached|exceeded)\s+(?:your\s+)?(?:(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage|current)\s+)?(?:usage\s+)?(?:limit|quota)\b|\b(?:5[- ]?hour|five[- ]?hour|weekly|7[- ]?day|seven[- ]?day|daily|monthly|plan|usage)\s+limit\s+(?:reached|exceeded|hit|exhausted)\b|(?:API\s*key|账号|套餐|模型|周期|今日|本周|本月|5\s*小时|五小时)?(?:额度|配额|用量限额|套餐限额)(?:已用完|已耗尽|耗尽|已达上限|达到上限|超限|用尽)|已达(?:到)?(?:套餐|使用|用量|周期|5\s*小时|每周)?限额/i
+
+const ACCOUNT_DISABLED_CODE_RE =
+  /^(?:account_disabled|account_suspended|account_deactivated|account_banned|account_terminated|account_closed|user_disabled|organization_disabled|api_key_disabled)$/i
+
+const ACCOUNT_REVOKED_CODE_RE =
+  /^(?:invalid_grant|token_revoked|token_expired|invalid_token|invalid_api_key|api_key_invalid|api_key_revoked|unauthorized_client|invalid_client|deleted_client|authentication_error|unauthenticated|auth_required|credentials?_revoked|credentials?_expired|credentials?_invalid)$/i
+
+const ACCOUNT_DISABLED_MESSAGE_RE =
+  /\b(?:account|user|workspace|organization|member)\s+(?:is\s+|has\s+been\s+)?(?:disabled|suspended|deactivated|banned|terminated|revoked|closed)\b|\b(?:account|user)_disabled\b|\bapi\s*key\s+(?:is\s+|has\s+been\s+)?(?:disabled|deactivated|suspended)\b|\bis\s+turned\s+off\.\s*turn\s+it\s+on\s+in\s+settings\b|(?:账号|智能体)(?:已)?(?:停用|禁用|关闭|封禁|注销|撤销)|API\s*Key\s*(?:已)?(?:禁用|停用)|已停用。到设置\s*›\s*智能体/i
+
+const AGENT_UNAVAILABLE_DISABLED_RE = /\b(?:disabled|turned\s+off)\b|已停用|已禁用/i
+
+const ACCOUNT_REVOKED_MESSAGE_RE =
+  /\b(?:invalid_grant|unauthorized_client|invalid_client|deleted_client|token_revoked|token_expired|invalid_api_key)\b|\b(?:oauth\s+)?(?:access\s+|refresh\s+)?token\s+(?:has\s+been\s+|is\s+)?(?:expired\s+or\s+)?(?:revoked|expired|invalid)\b|\bcredentials?\s+(?:have\s+been\s+|are\s+|is\s+)?(?:revoked|expired|invalid)\b|\b(?:revoked|expired|invalid)\s+(?:api\s*key|credentials?|(?:oauth|access|refresh)\s+token)\b|\bapi\s*key\s+(?:is\s+|has\s+been\s+)?(?:invalid|revoked|expired)\b|\bauthentication\s+required\b|\bnot\s+authenticated\b|\bnot\s+logged\s+in\b|(?:please\s+)?sign\s+in\s+(?:again|first|with\s+your\s+account|to\s+(?:continue|use|view))|(?:凭据|令牌|登录|授权)(?:已)?(?:失效|撤销|过期|无效)|API\s*Key\s*(?:已)?(?:失效|无效|撤销)|已登出|需要重新登录/i
 
 const AGY_OUT_OF_CREDIT_RE =
   /ai\s+credits?\s+balance\s+is\s+too\s+low|credit\s+balance\s+is\s+too\s+low|insufficient\s+balance/i
 
 const AGY_QUOTA_REACHED_RE =
-  /\b(?:individual|third[- ]party|model|plan|weekly|daily|5[- ]?hour|usage)?\s*quota\s+(?:reached|exhausted|exceeded|limit\s+(?:reached|exceeded))\b/i
+  /\b(?:individual|third[- ]party|model|plan|weekly|daily|5[- ]?hour|usage)?\s*quota\s+(?:reached|exhausted|exceeded|limit\s+(?:reached|exceeded))\b|(?:API\s*key|账号|套餐|模型)?(?:额度|配额)(?:已用完|已耗尽|耗尽|已达上限|达到上限|用尽)/i
 
 const AGY_RESOURCE_EXHAUSTED_RE = /\b(?:RESOURCE_EXHAUSTED|ResourceExhausted)\b/i
-const AGY_RESOURCE_EXHAUSTED_QUOTA_CUE_RE =
-  /\b(?:quota|resets?\s+(?:in|after)|429|upgrade\s+your\s+subscription)\b/i
-
 const AGY_HTTP_429_RE = /\b429\b/
-const AGY_HTTP_429_QUOTA_CUE_RE =
-  /\b(?:quota|RESOURCE_EXHAUSTED|ResourceExhausted|resets?\s+(?:in|after))\b/i
+const AGY_EXPLICIT_QUOTA_CUE_RE =
+  /\b(?:quota|resets?\s+(?:in|after)|upgrade\s+your\s+subscription)\b|额度|配额|用量限额|套餐限额/i
+
+const STRUCTURED_CODE_KEYS = [
+  'code',
+  'type',
+  'reason',
+  'finishReason',
+  'finish_reason',
+  'blockReason',
+  'block_reason',
+  'codexErrorInfo',
+] as const
+
+const STRUCTURED_TEXT_KEYS = ['message', 'detail', 'error_description'] as const
+
+function collectStructuredErrorMeta(
+  value: unknown,
+  out: { codes: string[]; texts: string[] },
+  depth = 0,
+): void {
+  if (depth > 4 || value === null || value === undefined) return
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed) out.texts.push(trimmed)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectStructuredErrorMeta(item, out, depth + 1)
+    return
+  }
+  if (typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  for (const key of STRUCTURED_CODE_KEYS) {
+    const field = record[key]
+    if (typeof field === 'string' && field.trim()) {
+      out.codes.push(field.trim())
+    } else if (typeof field === 'object' && field !== null) {
+      for (const nestedKey of Object.keys(field as Record<string, unknown>)) {
+        if (nestedKey.trim()) out.codes.push(nestedKey.trim())
+      }
+      collectStructuredErrorMeta(field, out, depth + 1)
+    }
+  }
+  for (const key of STRUCTURED_TEXT_KEYS) {
+    const field = record[key]
+    if (typeof field === 'string' && field.trim()) out.texts.push(field.trim())
+  }
+  for (const nestedKey of ['error', 'data', 'details', 'cause'] as const) {
+    if (record[nestedKey] !== undefined) {
+      collectStructuredErrorMeta(record[nestedKey], out, depth + 1)
+    }
+  }
+}
+
+function collectEmbeddedJsonMeta(text: string, out: { codes: string[]; texts: string[] }): void {
+  if (!text.includes('{')) return
+  let start = -1
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      if (depth > 0) inString = true
+      continue
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i
+      depth += 1
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1
+      if (depth === 0 && start !== -1) {
+        const candidate = text.slice(start, i + 1)
+        start = -1
+        try {
+          collectStructuredErrorMeta(JSON.parse(candidate) as unknown, out, 0)
+        } catch {
+          // Ignore non-JSON brace blocks and continue scanning.
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Classifies a turn/connect error into strict categories so account switching only happens on
+ * explicit quota exhaustion or disabled/revoked accounts, and never on content/policy/copyright
+ * restrictions, concurrency/transient rate limits, or unclassified generic errors.
+ */
+export function classifyTurnError(
+  input: string | TurnErrorInput | null | undefined,
+): TurnErrorClassification {
+  if (input === null || input === undefined) {
+    return { kind: 'generic', allowAccountSwitch: false }
+  }
+  const normalized: TurnErrorInput = typeof input === 'string' ? { message: input } : input
+  const meta = { codes: [] as string[], texts: [] as string[] }
+  if (typeof normalized.message === 'string' && normalized.message.trim()) {
+    meta.texts.push(normalized.message.trim())
+    collectEmbeddedJsonMeta(normalized.message, meta)
+  }
+  if (typeof normalized.rawMessage === 'string' && normalized.rawMessage.trim()) {
+    meta.texts.push(normalized.rawMessage.trim())
+    collectEmbeddedJsonMeta(normalized.rawMessage, meta)
+  }
+  if (normalized.data !== undefined) {
+    collectStructuredErrorMeta(normalized.data, meta, 0)
+  }
+
+  const combinedText = meta.texts.join('\n')
+  const hostCode = typeof normalized.code === 'string' ? normalized.code.trim().toLowerCase() : ''
+
+  // 1. Content/policy/safety/copyright restrictions never cross-account switch, even on HTTP 429
+  // or RESOURCE_EXHAUSTED responses.
+  if (
+    meta.codes.some((code) => CONTENT_RESTRICTED_CODE_RE.test(code)) ||
+    (combinedText !== '' && CONTENT_RESTRICTED_MESSAGE_RE.test(combinedText))
+  ) {
+    return { kind: 'content_restricted', allowAccountSwitch: false }
+  }
+
+  // 2. Explicit concurrency/in-flight limits never cross-account switch, even on HTTP 429 or
+  // RESOURCE_EXHAUSTED responses.
+  if (
+    meta.codes.some((code) => CONCURRENCY_LIMIT_CODE_RE.test(code)) ||
+    (combinedText !== '' && EXPLICIT_CONCURRENCY_LIMIT_RE.test(combinedText))
+  ) {
+    return { kind: 'concurrency_limit', allowAccountSwitch: false }
+  }
+
+  // 3. Explicit quota exhaustion takes precedence over generic HTTP 403/rate-limit wrappers, while
+  // keeping pay-as-you-go out-of-credit errors on their dedicated flow.
+  const isOutOfCreditMessage = combinedText !== '' && AGY_OUT_OF_CREDIT_RE.test(combinedText)
+  const isNetworkError = combinedText !== '' && NON_LIMIT_NETWORK_ERROR_RE.test(combinedText)
+  if (
+    !isOutOfCreditMessage &&
+    !isNetworkError &&
+    (meta.codes.some((code) => QUOTA_EXHAUSTED_CODE_RE.test(code)) ||
+      (combinedText !== '' &&
+        (EXPLICIT_QUOTA_EXHAUSTED_RE.test(combinedText) ||
+          (AGY_RESOURCE_EXHAUSTED_RE.test(combinedText) &&
+            AGY_EXPLICIT_QUOTA_CUE_RE.test(combinedText)) ||
+          (AGY_HTTP_429_RE.test(combinedText) && AGY_EXPLICIT_QUOTA_CUE_RE.test(combinedText)))))
+  ) {
+    return { kind: 'quota_exhausted', allowAccountSwitch: true }
+  }
+
+  // 4. Explicit disabled/suspended account or revoked/expired credentials (excluding transient
+  // network errors unless an explicit non-network auth/disabled code is present).
+  const hasExplicitDisabledCode =
+    meta.codes.some((code) => ACCOUNT_DISABLED_CODE_RE.test(code)) ||
+    (hostCode === 'agent_unavailable' &&
+      combinedText !== '' &&
+      AGENT_UNAVAILABLE_DISABLED_RE.test(combinedText))
+  const hasExplicitRevokedCode =
+    hostCode === 'auth_required' || meta.codes.some((code) => ACCOUNT_REVOKED_CODE_RE.test(code))
+  if (
+    hasExplicitDisabledCode ||
+    (!isNetworkError && combinedText !== '' && ACCOUNT_DISABLED_MESSAGE_RE.test(combinedText))
+  ) {
+    return {
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'disabled',
+    }
+  }
+  if (
+    hasExplicitRevokedCode ||
+    (!isNetworkError && combinedText !== '' && ACCOUNT_REVOKED_MESSAGE_RE.test(combinedText))
+  ) {
+    return {
+      kind: 'account_disabled_or_revoked',
+      allowAccountSwitch: true,
+      accountIssue: 'revoked',
+    }
+  }
+
+  // 5. Transient burst/frequency/overload rate limits stay on the original account.
+  if (!isNetworkError && combinedText !== '' && TRANSIENT_RATE_LIMIT_RE.test(combinedText)) {
+    return { kind: 'concurrency_limit', allowAccountSwitch: false }
+  }
+
+  return { kind: 'generic', allowAccountSwitch: false }
+}
+
+/**
+ * Whether a turn failure is an explicit non-limit error (network/transport, missing model, auth,
+ * context overflow, inline media budget, content restriction, concurrency/transient rate limit, or
+ * disabled/revoked account). Such failures must never be classified as `reason: 'limit'` or
+ * scheduled for `continueAfterLimit`.
+ */
+export function isNonLimitTurnError(message: string | null | undefined): boolean {
+  if (typeof message !== 'string') return false
+  const text = message.trim()
+  if (!text) return false
+  if (NON_LIMIT_NETWORK_ERROR_RE.test(text) || NON_LIMIT_CONFIG_OR_AUTH_ERROR_RE.test(text)) {
+    return true
+  }
+  const kind = classifyTurnError(text).kind
+  return (
+    kind === 'content_restricted' ||
+    kind === 'concurrency_limit' ||
+    kind === 'account_disabled_or_revoked'
+  )
+}
 
 const QUOTA_RESET_PHRASE_RE = /\b(?:resets?|reset)\s+(?:in|after)\s+([0-9a-z\s,]+?)(?=[.!\r\n]|$)/i
 
@@ -305,8 +558,8 @@ export interface AntigravityQuotaError {
 /**
  * Recognizes Antigravity plan-quota exhaustion errors directly from turn error text (for example
  * `Individual quota reached. ... Resets in 4h37m44s.`, `Third-party quota reached. ...`, or
- * `RESOURCE_EXHAUSTED` / HTTP 429 quota errors) so limit handling does not depend solely on cached
- * `/usage` polling catching up first.
+ * `RESOURCE_EXHAUSTED` / HTTP 429 errors carrying explicit quota cues) so limit handling does not
+ * depend solely on cached `/usage` polling catching up first.
  */
 export function parseAntigravityQuotaError(
   message: string | null | undefined,
@@ -317,8 +570,8 @@ export function parseAntigravityQuotaError(
   if (!text || isNonLimitTurnError(text) || AGY_OUT_OF_CREDIT_RE.test(text)) return null
   const matched =
     AGY_QUOTA_REACHED_RE.test(text) ||
-    (AGY_RESOURCE_EXHAUSTED_RE.test(text) && AGY_RESOURCE_EXHAUSTED_QUOTA_CUE_RE.test(text)) ||
-    (AGY_HTTP_429_RE.test(text) && AGY_HTTP_429_QUOTA_CUE_RE.test(text))
+    (AGY_RESOURCE_EXHAUSTED_RE.test(text) && AGY_EXPLICIT_QUOTA_CUE_RE.test(text)) ||
+    (AGY_HTTP_429_RE.test(text) && AGY_EXPLICIT_QUOTA_CUE_RE.test(text))
   if (!matched) return null
 
   const durationMs = parseQuotaResetDurationMs(text)

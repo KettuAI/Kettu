@@ -5,7 +5,13 @@
 import type { AgentState, AgentStatus, PlanLimit } from './agent-host'
 import { carriedLevel } from './effort'
 import { isLimitExhausted, limitsForModel, modelOptionForValue, windowParts } from './plan-limits'
-import { harnessOf, isConfigValue, type AgentId, type ConfigOption } from './thread'
+import {
+  harnessOf,
+  isConfigValue,
+  type AgentId,
+  type ConfigOption,
+  type SessionStatus,
+} from './thread'
 
 const OPAQUE_MODEL_ALIASES = new Set(['default', 'auto'])
 const SLASH_EFFORT_SUFFIX_RE = /\/(?:minimal|low|medium|high|xhigh|extra-high|max|none)$/i
@@ -164,6 +170,7 @@ export interface LimitBackupAccountCandidate {
   state: AgentState
   registered?: boolean
   disabled?: boolean
+  officialDisabled?: boolean
   hidden?: boolean
   uninstalled?: boolean
   signIn?: AgentStatus['signIn']
@@ -205,11 +212,76 @@ export interface SelectedLimitBackupAccount {
 /** Whether a candidate account is installed, enabled, signed-in, and ready to take over immediately. */
 export function isCandidateAccountReady(candidate: LimitBackupAccountCandidate): boolean {
   if (candidate.registered === false) return false
-  if (candidate.disabled || candidate.hidden || candidate.uninstalled) return false
+  if (
+    candidate.disabled ||
+    candidate.officialDisabled ||
+    candidate.hidden ||
+    candidate.uninstalled
+  ) {
+    return false
+  }
   if (candidate.startable === false) return false
   if (candidate.state !== 'ready' && candidate.state !== 'available') return false
   if (candidate.signIn === 'required' || candidate.credentialExpired === true) return false
   return true
+}
+
+export type PreSendAccountSwitchReason = 'limit' | 'disabled' | 'revoked'
+
+export interface PreSendAccountStateInput {
+  registered?: boolean
+  disabled?: boolean
+  status?: Pick<
+    AgentStatus,
+    'disabled' | 'officialDisabled' | 'signIn' | 'credentialExpired' | 'limits'
+  > | null
+  sessionStatus?: SessionStatus | null
+  model?: ConfigOption
+  now: number
+}
+
+export interface PreSendAccountSwitchDecision {
+  reason: PreSendAccountSwitchReason
+  /** Exhausted active limit window when `reason === 'limit'`; null for disabled/revoked accounts. */
+  limit: PlanLimit | null
+}
+
+/**
+ * Evaluates before sending a prompt whether the session's current account is already known to be
+ * unavailable due to being disabled/turned off, having revoked/expired credentials, or having an
+ * exhausted active plan-limit window for the target model.
+ */
+export function evaluatePreSendAccountSwitch(
+  input: PreSendAccountStateInput,
+): PreSendAccountSwitchDecision | null {
+  if (input.registered === false) return null
+  if (
+    input.disabled === true ||
+    input.status?.disabled === true ||
+    input.status?.officialDisabled === true
+  ) {
+    return { reason: 'disabled', limit: null }
+  }
+  if (
+    input.status?.signIn === 'required' ||
+    input.status?.credentialExpired === true ||
+    input.sessionStatus === 'auth_required'
+  ) {
+    return { reason: 'revoked', limit: null }
+  }
+  const limits = input.status?.limits ?? []
+  if (limits.length === 0) return null
+  const exhausted = limitsForModel(limits, input.model)
+    .filter((limit) => isLimitExhausted(limit, input.now))
+    .sort((a, b) => {
+      const reachedDiff = Number(b.state === 'reached') - Number(a.state === 'reached')
+      if (reachedDiff !== 0) return reachedDiff
+      const resetA = a.resetsAt ?? Infinity
+      const resetB = b.resetsAt ?? Infinity
+      return resetB - resetA
+    })[0]
+  if (!exhausted) return null
+  return { reason: 'limit', limit: exhausted }
 }
 
 const HEALTHY_BACKUP_REMAINING_PERCENT = 15
