@@ -334,6 +334,7 @@ export function parseMineListing(value: unknown): MineListing {
     ...base,
     current: text(fields.current),
     icon: parseIcon(fields.icon),
+    ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
     installs: {
       total: isCount(installs?.total) ? installs.total : 0,

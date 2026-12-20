@@ -1045,6 +1045,68 @@ steps:
       })
     })
 
+    it('passes MarketThemeSummary and themeImage through private theme listings in directory yours', async () => {
+      const privateImg: MarketIcon = {
+        url: '/api/v1/marketplace/listings/themeprv23/versions/1.0.0/preview',
+        type: 'image/png',
+        sha256: 'b'.repeat(64),
+      }
+      const privateThemeSummary = {
+        modes: ['dark'] as ('light' | 'dark')[],
+        preview: {
+          dark: { 'bg-app': '#101218' },
+        },
+        image: privateImg,
+        parts: ['colors'] as const,
+        contrast: { dark: 0 },
+        css: false,
+      }
+      const community = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => ACCOUNT,
+        kept: () => [],
+        themeImage: async (img) =>
+          img?.sha256 === privateImg.sha256 ? 'data:image/png;base64,BB==' : null,
+        call: (async (call: MarketCall) => {
+          if (call.kind === 'directory') return { items: [], next: null }
+          if (call.kind === 'mine') {
+            return {
+              publisher: { handle: 'amigoer', since: '2026-12-01' },
+              listings: [
+                {
+                  id: 'themeprv23',
+                  handle: 'amigoer',
+                  slug: 'my-private-theme',
+                  name: 'My Private Theme',
+                  kind: 'theme',
+                  description: 'Private theme with promo image',
+                  visibility: 'private',
+                  official: false,
+                  current: '1.0.0',
+                  icon: null,
+                  theme: privateThemeSummary,
+                  versions: [],
+                  installs: { total: 0, week: 0, days: [] },
+                  takenDown: null,
+                  createdAt: '2026-12-01',
+                  updatedAt: '2026-12-01',
+                },
+              ],
+              storage: { bytes: 0, limit: 1000 },
+            }
+          }
+          throw new Error(`unexpected ${call.kind}`)
+        }) as never,
+        installWorkflow: () => Promise.reject(new Error('not used')),
+      })
+
+      const dir = await community.directory({ kind: 'theme' }, true)
+      expect(dir.yours).toHaveLength(1)
+      expect(dir.yours[0]?.theme).toEqual(privateThemeSummary)
+      expect(dir.yours[0]?.themeImage).toBe('data:image/png;base64,BB==')
+    })
+
     it('returns an empty directory without error when an older service rejects kind=theme with 400', async () => {
       const community = new MarketCommunityService({
         userDataPath: root,
