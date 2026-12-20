@@ -414,6 +414,7 @@ export class Account {
    * the loopback port later, and the status follows.
    */
   async signIn(): Promise<AccountStatus> {
+    if (this.stopped) return this.status()
     if (this.stored) {
       this.options.log.debug('Ignored sign-in: already signed in')
       return this.status()
@@ -457,7 +458,7 @@ export class Account {
     } finally {
       this.startingSignIn = false
     }
-    if (this.stored || !this.options.cloud()) {
+    if (this.stopped || this.stored || !this.options.cloud()) {
       loopback.close()
       return this.status()
     }
@@ -508,6 +509,10 @@ export class Account {
       active.opening = false
     }
     if (this.signingIn !== active) return this.status()
+    if (!this.options.cloud()) {
+      this.cancelSignIn()
+      return this.status()
+    }
     void loopback.result.then((result) => this.cameBack(loopback, result, pkce.verifier))
     return this.status()
   }
@@ -749,72 +754,81 @@ export class Account {
     result: Awaited<Loopback['result']>,
     verifier: string,
   ): Promise<void> {
-    if (this.signingIn?.loopback !== loopback) return
-    // Kettu's services were turned off while the browser had the sign-in page.
-    if (!this.options.cloud()) {
-      this.cancelSignIn()
-      return
+    let answered = false
+    const answer = (reply: Parameters<Loopback['answer']>[0]): void => {
+      answered = true
+      loopback.answer(reply)
     }
-    this.signingIn.exchanging = true
-    switch (result.kind) {
-      case 'closed':
+    try {
+      if (this.signingIn?.loopback !== loopback) return
+      // Kettu's services were turned off while the browser had the sign-in page.
+      if (!this.options.cloud()) {
+        this.cancelSignIn()
         return
-      case 'timeout':
-        this.signingIn = null
-        this.fail('timeout')
-        return
-      case 'denied':
-        loopback.answer({ location: this.page('/signin/app/?cancelled=1') })
-        this.signingIn = null
-        this.emit()
-        this.options.bringToFront()
-        return
-      case 'error':
-        // The website hands this back when the user leaves its full-devices step.
-        if (result.error === DEVICE_LIMIT) {
-          loopback.answer({ location: this.page('/signin/app/?cancelled=1') })
+      }
+      this.signingIn.exchanging = true
+      switch (result.kind) {
+        case 'closed':
+          return
+        case 'timeout':
           this.signingIn = null
-          this.fail('device-limit')
+          this.fail('timeout')
+          return
+        case 'denied':
+          answer({ location: this.page('/signin/app/?cancelled=1') })
+          this.signingIn = null
+          this.emit()
           this.options.bringToFront()
           return
-        }
-        this.options.log.warn(`The sign-in came back with ${result.error}`)
-        loopback.answer({ status: 400, text: this.options.failureText() })
+        case 'error':
+          // The website hands this back when the user leaves its full-devices step.
+          if (result.error === DEVICE_LIMIT) {
+            answer({ location: this.page('/signin/app/?cancelled=1') })
+            this.signingIn = null
+            this.fail('device-limit')
+            this.options.bringToFront()
+            return
+          }
+          this.options.log.warn(`The sign-in came back with ${result.error}`)
+          answer({ status: 400, text: this.options.failureText() })
+          this.signingIn = null
+          this.fail('service')
+          this.options.bringToFront()
+          return
+        case 'code':
+          break
+      }
+      const { api } = this.options
+      let tokens: TokenSet | null = null
+      try {
+        tokens = await api.exchangeCode({
+          code: result.code,
+          redirectUri: loopback.redirectUri,
+          verifier,
+        })
+        const me = await api.me(tokens.accessToken)
+        // Cancelled while the code was exchanged: the new sign-in is ended at once.
+        if (this.signingIn?.loopback !== loopback) throw new SignedOut()
+        await this.keep(tokens, me)
+      } catch (error) {
+        if (tokens) void api.revoke(DESKTOP_CLIENT, tokens.refreshToken).catch(() => undefined)
+        if (error instanceof SignedOut) return
+        this.options.log.error('Could not finish signing in', error)
+        answer({ status: 502, text: this.options.failureText() })
         this.signingIn = null
-        this.fail('service')
+        this.fail(signInFailure(error))
         this.options.bringToFront()
         return
-      case 'code':
-        break
-    }
-    const { api } = this.options
-    let tokens: TokenSet | null = null
-    try {
-      tokens = await api.exchangeCode({
-        code: result.code,
-        redirectUri: loopback.redirectUri,
-        verifier,
-      })
-      const me = await api.me(tokens.accessToken)
-      // Cancelled while the code was exchanged: the new sign-in is ended at once.
-      if (this.signingIn?.loopback !== loopback) throw new SignedOut()
-      await this.keep(tokens, me)
-    } catch (error) {
-      if (tokens) void api.revoke(DESKTOP_CLIENT, tokens.refreshToken).catch(() => undefined)
-      if (error instanceof SignedOut) return
-      this.options.log.error('Could not finish signing in', error)
-      loopback.answer({ status: 502, text: this.options.failureText() })
+      }
+      answer({ location: this.page('/signin/app/?done=1') })
       this.signingIn = null
-      this.fail(signInFailure(error))
+      this.loadAvatar(true)
+      this.emit()
+      if (this.options.deviceName) void this.syncClientName()
       this.options.bringToFront()
-      return
+    } finally {
+      if (!answered) loopback.close()
     }
-    loopback.answer({ location: this.page('/signin/app/?done=1') })
-    this.signingIn = null
-    this.loadAvatar(true)
-    this.emit()
-    if (this.options.deviceName) void this.syncClientName()
-    this.options.bringToFront()
   }
 
   /** A page of the website, in the app's language. */

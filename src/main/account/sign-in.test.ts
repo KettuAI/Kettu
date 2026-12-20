@@ -1,4 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import http from 'node:http'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +9,7 @@ import type { IdentityCipher } from '../remote-identity'
 import { Account } from './index'
 import { encodeRelayBytes } from '@shared/remote/relay'
 import { AccountApi, type AccountFetch } from './service'
-import { accountFile, writeAccount } from './store'
+import { accountFile, readAccount, writeAccount } from './store'
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -31,6 +33,21 @@ function deferred<T = void>() {
   return { promise, resolve, reject }
 }
 
+function expectPortClosed(redirectUri: string): Promise<void> {
+  const { hostname, port } = new URL(redirectUri)
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: hostname, port: Number(port) })
+    socket.once('connect', () => {
+      socket.destroy()
+      reject(new Error(`Expected loopback port ${port} to refuse connections`))
+    })
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ECONNREFUSED') resolve()
+      else reject(error)
+    })
+  })
+}
+
 describe('Account.signIn', () => {
   let dir: string
   let file: string
@@ -40,7 +57,7 @@ describe('Account.signIn', () => {
   let statuses: ReturnType<Account['status']>[]
   let accounts: Account[]
 
-  const load = async (): Promise<Account> => {
+  const load = async (overrides?: { timeoutMs?: number }): Promise<Account> => {
     const account = await Account.load({
       file,
       api: new AccountApi('https://www.kettu.sh', fetchMock),
@@ -62,6 +79,7 @@ describe('Account.signIn', () => {
         statuses.push(status)
       },
       log: silent,
+      ...(overrides?.timeoutMs !== undefined ? { timeoutMs: overrides.timeoutMs } : {}),
     })
     accounts.push(account)
     return account
@@ -358,5 +376,111 @@ describe('Account.signIn', () => {
       state: 'signed-in',
       relayGroups: ['community'],
     })
+  })
+
+  it('closes the loopback port immediately after sign-in when the browser closes mid-callback', async () => {
+    const tokenGate = deferred<Response>()
+    fetchMock.mockImplementation(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') return tokenGate.promise
+      return json({
+        account: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+        subscription: { status: 'active' },
+      })
+    })
+    const account = await load({ timeoutMs: 600 })
+    await account.signIn()
+    const parsed = new URL(openBrowser.mock.calls[0]![0])
+    const redirectUri = parsed.searchParams.get('redirect_uri')!
+    const state = parsed.searchParams.get('state')!
+
+    const req = http.get(`${redirectUri}?code=auth-code-closed&state=${state}`)
+    req.on('error', () => {})
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    // Close the browser callback connection before the token exchange finishes.
+    const reqClosed = new Promise<void>((resolve) => req.once('close', () => resolve()))
+    req.destroy()
+    await reqClosed
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    tokenGate.resolve(
+      json({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 }),
+    )
+    await vi.waitFor(() => {
+      expect(account.status().state).toBe('signed-in')
+    })
+    expect(await readAccount(file, () => {})).toMatchObject({
+      profile: { id: 'acct-1', email: 'me@example.com' },
+    })
+
+    // The callback port must already refuse new connections without waiting for timeout or stop().
+    await expectPortClosed(redirectUri)
+  })
+
+  it('closes the loopback port when token exchange fails after the browser closes mid-callback', async () => {
+    const tokenGate = deferred<Response>()
+    fetchMock.mockImplementation(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') return tokenGate.promise
+      return new Response(null, { status: 200 })
+    })
+    const account = await load({ timeoutMs: 600 })
+    await account.signIn()
+    const parsed = new URL(openBrowser.mock.calls[0]![0])
+    const redirectUri = parsed.searchParams.get('redirect_uri')!
+    const state = parsed.searchParams.get('state')!
+
+    const req = http.get(`${redirectUri}?code=auth-code-fail&state=${state}`)
+    req.on('error', () => {})
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    const reqClosed = new Promise<void>((resolve) => req.once('close', () => resolve()))
+    req.destroy()
+    await reqClosed
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    tokenGate.resolve(new Response(JSON.stringify({ error: 'server_error' }), { status: 500 }))
+    await vi.waitFor(() => {
+      expect(account.status()).toMatchObject({ state: 'signed-out', failure: 'service' })
+    })
+
+    await expectPortClosed(redirectUri)
+  })
+
+  it('closes the loopback port if Account.stop() is called while sign-in is exchanging a code', async () => {
+    const tokenGate = deferred<Response>()
+    fetchMock.mockImplementation(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') return tokenGate.promise
+      return new Response(null, { status: 200 })
+    })
+    const account = await load({ timeoutMs: 5_000 })
+    await account.signIn()
+    const parsed = new URL(openBrowser.mock.calls[0]![0])
+    const redirectUri = parsed.searchParams.get('redirect_uri')!
+    const state = parsed.searchParams.get('state')!
+
+    const req = http.get(`${redirectUri}?code=auth-code-stop&state=${state}`)
+    req.on('error', () => {})
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    const reqClosed = new Promise<void>((resolve) => req.once('close', () => resolve()))
+    req.destroy()
+    await reqClosed
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    account.stop()
+    await expectPortClosed(redirectUri)
+
+    tokenGate.resolve(
+      json({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(account.status().state).toBe('signed-out')
+    await expectPortClosed(redirectUri)
   })
 })
