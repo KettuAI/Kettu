@@ -5,6 +5,8 @@ import type { Platform } from './platform'
 import type { HostInfo } from './remote/host-admin'
 import type { HostStatus, SshManageResult } from './remote/hosts'
 import {
+  canAnswerUpdateConfirmation,
+  isConfirmationOutcomeSatisfied,
   isPrereleaseVersion,
   parseReleaseVersion,
   type UpdateBusyTerminalDetail,
@@ -14,6 +16,8 @@ import {
   type UpdateHostConfirmation,
   type UpdateStatus,
 } from './updates'
+
+export { canAnswerUpdateConfirmation, isConfirmationOutcomeSatisfied }
 
 export interface FleetVersionByChannel {
   stable: string | null
@@ -391,57 +395,6 @@ export function evaluateRemoteUpdateResponse(
     }
   }
   return { kind: 'failed', error: FLEET_UPDATE_NOT_STARTED_ERROR }
-}
-
-/**
- * Whether this client device is allowed to answer a remote host's pending confirmation prompt.
- * When both `selfDeviceId` and `confirmation.initiator.deviceId` are known, they must match so
- * another paired device never renders action buttons that HostAdmin will reject as `forbidden`.
- */
-export function canAnswerUpdateConfirmation(
-  confirmation: UpdateConfirmationRequest | null | undefined,
-  selfDeviceId?: string | null,
-): boolean {
-  if (!confirmation || confirmation.initiator.kind !== 'remote') return false
-  if (selfDeviceId && confirmation.initiator.deviceId) {
-    return confirmation.initiator.deviceId === selfDeviceId
-  }
-  return true
-}
-
-/** Whether a remote host's live state satisfies the user's requested confirmation action. */
-export function isConfirmationOutcomeSatisfied(
-  action: UpdateConfirmationAction,
-  status: UpdateStatus | null | undefined,
-  hasActiveRestartOrCompleted: boolean,
-): boolean {
-  if (action === 'now') {
-    return (
-      hasActiveRestartOrCompleted ||
-      status?.phase === 'restarting' ||
-      status?.phase === 'awaiting_host_confirmation' ||
-      (status?.phase === 'accepted' && !status.confirmation)
-    )
-  }
-  if (action === 'whenIdle') {
-    return (
-      hasActiveRestartOrCompleted ||
-      status?.phase === 'waiting_for_idle' ||
-      (status?.restartWhenIdle ?? null) !== null ||
-      status?.phase === 'restarting' ||
-      status?.phase === 'awaiting_host_confirmation'
-    )
-  }
-  return (
-    !hasActiveRestartOrCompleted &&
-    status !== undefined &&
-    status !== null &&
-    !status.confirmation &&
-    status.phase !== 'waiting_for_idle' &&
-    status.restartWhenIdle === null &&
-    status.phase !== 'restarting' &&
-    status.phase !== 'awaiting_host_confirmation'
-  )
 }
 
 /**
