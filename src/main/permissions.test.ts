@@ -6,7 +6,7 @@ const APP_URL = 'http://localhost:5173/'
 const isOwnUrl = (url: string | undefined): boolean => !!url?.startsWith('http://localhost:5173')
 const own = { url: APP_URL, isMainFrame: true }
 
-// 除应用明确放行的权限外，其余 Electron 44 权限名称均应保持拒绝。
+// 除应用明确放行的权限外，其余 Electron 45 权限名称均应保持拒绝。
 const DENIED = [
   'ar',
   'automatic-fullscreen',
@@ -121,6 +121,8 @@ describe('isPermissionAllowed', () => {
 
   it('lets the app capture a window only while an agent uses the computer', () => {
     const capture = { ...own, mediaTypes: [] }
+    expect(isPermissionAllowed('display-capture', own, isOwnUrl, true)).toBe(true)
+    expect(isPermissionAllowed('display-capture', own, isOwnUrl, false)).toBe(false)
     expect(isPermissionAllowed('media', capture, isOwnUrl, true)).toBe(true)
     expect(isPermissionAllowed('media', capture, isOwnUrl, false)).toBe(false)
   })
@@ -139,13 +141,16 @@ describe('isPermissionAllowed', () => {
       { url: 'kettu-artifact://0123456789abcdef0123456789/', isMainFrame: false, mediaTypes: [] },
       { url: APP_URL, isMainFrame: false, mediaTypes: [] },
     ]) {
+      expect(isPermissionAllowed('display-capture', context, isOwnUrl, true)).toBe(false)
       expect(isPermissionAllowed('media', context, isOwnUrl, true)).toBe(false)
     }
   })
 
   it('grants nothing more while an agent uses the computer', () => {
     const capture = { ...own, mediaTypes: [] }
-    for (const permission of DENIED.filter((name) => name !== 'media')) {
+    for (const permission of DENIED.filter(
+      (name) => name !== 'media' && name !== 'display-capture',
+    )) {
       expect(isPermissionAllowed(permission, capture, isOwnUrl, true)).toBe(false)
     }
   })
@@ -205,19 +210,27 @@ describe('restrictPermissions', () => {
     let holding = false
     const { request, check } = installed(undefined, () => holding)
     const answers: boolean[] = []
-    const ask = (mediaTypes: string[]) =>
+    const askMedia = (mediaTypes: string[]) =>
       request(webContents, 'media', (granted: boolean) => answers.push(granted), {
         isMainFrame: true,
         requestingUrl: APP_URL,
         mediaTypes,
       })
-    ask([])
+    const askDisplay = () =>
+      request(webContents, 'display-capture', (granted: boolean) => answers.push(granted), {
+        isMainFrame: true,
+        requestingUrl: APP_URL,
+      })
+    askMedia([])
+    askDisplay()
     holding = true
-    ask([])
-    ask(['video'])
-    expect(answers).toEqual([false, true, false])
+    askMedia([])
+    askDisplay()
+    askMedia(['video'])
+    expect(answers).toEqual([false, false, true, true, false])
     const details = { isMainFrame: true, requestingUrl: APP_URL }
     expect(check(webContents, 'media', APP_URL, details)).toBe(false)
+    expect(check(webContents, 'display-capture', APP_URL, details)).toBe(false)
   })
 
   it('never grants a device', () => {
