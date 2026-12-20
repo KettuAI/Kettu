@@ -3904,6 +3904,9 @@ export class SessionTools {
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         targetId = session.id
+        if (session.origin === 'bot_main') {
+          throw notAllowed('You cannot archive a Bot main conversation.')
+        }
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
         const remotePolicy = this.checkAutoArchiveAllowed(session)
         if (!remotePolicy.allowed) {

@@ -723,6 +723,99 @@ describe('archive_session', () => {
     expect(selfAllowed.isError).toBeUndefined()
     expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
   })
+
+  it('allows a bot_main chat to self-archive while rejecting sibling, cross-bot, remote, and user-initiated bot_main archive (#7860)', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('bot-a-main', null), status: 'running', origin: 'bot_main', botId: 'bot-a' },
+      { ...session('bot-a-side', null), status: 'ready', origin: 'bot_main', botId: 'bot-a' },
+      { ...session('bot-b-main', null), status: 'ready', origin: 'bot_main', botId: 'bot-b' },
+      { ...session('user-root', null), status: 'running', origin: 'user', botId: null },
+    ]
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const archiveNow = vi.fn<SessionToolsDeps['archiveNow']>(async () => {})
+    const archiveRemoteSession = vi.fn(async () => {})
+    const remoteHost: HostBridgeTarget = {
+      hostId: 'remote-1',
+      name: 'Remote Mac',
+      platform: 'darwin',
+      online: true,
+      self: false,
+      projects: [],
+      agents: [],
+      load: { cpuPct: 10, memPct: 20, workingSessions: 0 },
+    }
+    const t = new SessionTools({
+      info: (sid: string) => sessions.find((item) => item.id === sid) ?? null,
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+      archiveNow,
+      autoArchiveSettings: () => ({ finishedSessions: true, finishedBotWork: true }),
+      botIdOfSession: (sid: string) => sessions.find((item) => item.id === sid)?.botId ?? null,
+      isOwnerDirectBot: () => true,
+      botUserSessionLevel: () => 'commands',
+      dispatcher: {
+        resolveHost: async (ref: string) => (ref === 'remote-1' ? remoteHost : null),
+        inspectRemoteSession: async (_hostId: string, sid: string) => ({
+          summary: {
+            id: sid,
+            title: sid,
+            agentId: 'claude-code' as const,
+            status: 'ready' as const,
+            attention: 'none' as const,
+            permissionCount: 0,
+            createdAt: 0,
+            updatedAt: 0,
+            parentId: null,
+            origin: 'bot_main' as ToolSessionOrigin,
+            routine: null,
+            bot: { botId: 'bot-a', role: 'main' as const, homeHostId: null },
+            description: null,
+            missing: false,
+            projectPath: '/bot',
+            archivedAt: null,
+            worktree: null,
+          },
+          mode: null,
+          choices: { model: null, effort: null },
+        }),
+        isRemoteStartedBy: () => false,
+        archiveRemoteSession,
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    const botACaller: Caller = { sessionId: 'bot-a-main', project: '/bot' }
+    const userCaller: Caller = { sessionId: 'user-root', project: '/repo' }
+
+    // 1. Self-archive of own bot_main session succeeds via archiveAfterTurn.
+    const selfRes = await t.call(botACaller, 'archive_session', {})
+    expect(selfRes.isError).toBeUndefined()
+    expect(selfRes.structuredContent).toEqual({ id: 'bot-a-main', archived: 'after_turn' })
+    expect(archiveAfterTurn).toHaveBeenCalledWith('bot-a-main', 'Claude Code')
+
+    // 2. Archiving a sibling bot_main chat or another Bot's bot_main chat is rejected.
+    for (const targetId of ['bot-a-side', 'bot-b-main']) {
+      const denied = await t.call(botACaller, 'archive_session', { id: targetId })
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({ code: 'not_allowed' })
+    }
+
+    // 3. Regular user session cannot archive a bot_main session.
+    const userDenied = await t.call(userCaller, 'archive_session', { id: 'bot-a-side' })
+    expect(userDenied.isError).toBe(true)
+    expect(userDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // 4. Bot cannot archive a remote bot_main session either.
+    const remoteDenied = await t.call(botACaller, 'archive_session', {
+      host: 'remote-1',
+      id: 'remote-bot-main',
+    })
+    expect(remoteDenied.isError).toBe(true)
+    expect(remoteDenied.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    expect(archiveNow).not.toHaveBeenCalled()
+    expect(archiveRemoteSession).not.toHaveBeenCalled()
+  })
 })
 
 function select(

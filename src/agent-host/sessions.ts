@@ -1496,6 +1496,8 @@ export interface SessionManagerDeps {
   grantBotMcpTool?(botId: string, server: string, tool: string): Promise<boolean | void>
   /** Brings an archived chat back as one of its Bot's chats; false when no Bot keeps it. */
   restoreBotChat?(sessionId: string): Promise<boolean>
+  /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
+  onBotChatArchived?(sessionId: string): Promise<boolean | void>
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
   botMainContext?(botId: string, sessionId: string): Promise<string | null>
   /** The hidden block for a Bot's work session: how its change is checked and delivered. */
@@ -43050,6 +43052,14 @@ export class SessionManager {
       this.deps.events.ended(all.map((item) => item.id))
     } finally {
       leaveTeardown()
+    }
+    if (record.origin === 'bot_main' && this.deps.onBotChatArchived) {
+      await this.deps.onBotChatArchived(record.id).catch((error: unknown) => {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not sync archived Bot chat ${record.id}: ${(error as Error).message}`,
+        )
+      })
     }
   }
 
