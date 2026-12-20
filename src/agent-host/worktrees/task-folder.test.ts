@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -348,9 +350,154 @@ describe('multi-repository task-folder worktrees', () => {
     expect(git(repoA, 'worktree', 'list', '--porcelain')).not.toContain('will-rollback')
     const leftover = await exists(rootDir)
     if (leftover) {
-      const { readdir } = await import('node:fs/promises')
       expect(await readdir(rootDir)).toEqual([])
     }
+  })
+
+  it('rolls back the failing sub-repo worktree registration and branch when post-checkout fails, allowing clean retry with the same branch (#7475)', async () => {
+    const ws = path.join(dir, 'post-checkout-rollback-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const repoC = await initRepo(path.join(ws, 'c'), 'main')
+    const repoD = await initRepo(path.join(ws, 'd'), 'main')
+    const rootDir = path.join(dir, 'post-checkout-rollback-root')
+    const wsReal = await realpath(ws)
+
+    const writeHook = async (repo: string, script: string): Promise<void> => {
+      const hooksDir = path.join(repo, '.git', 'hooks')
+      await mkdir(hooksDir, { recursive: true })
+      const hookPath = path.join(hooksDir, 'post-checkout')
+      await writeFile(hookPath, script, 'utf8')
+      await chmod(hookPath, 0o755)
+    }
+
+    await writeHook(repoB, '#!/bin/sh\necho checkout-error >&2\nexit 1\n')
+
+    await expect(
+      worktrees.create({
+        projectPath: wsReal,
+        projectRoot: wsReal,
+        projectRepositories: [repoA, repoB],
+        root: rootDir,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'hook fail demo',
+        branch: 'task-demo',
+      }),
+    ).rejects.toMatchObject({ code: 'git_error' })
+
+    // Both repo A and failing repo B must have clean worktree lists and no lingering `task-demo`.
+    for (const repo of [repoA, repoB]) {
+      const list = git(repo, 'worktree', 'list', '--porcelain')
+      expect(list).not.toContain('task-demo')
+      expect(list).not.toContain('prunable')
+      expect(git(repo, 'branch', '--list', 'task-demo').trim()).toBe('')
+    }
+    expect(await readdir(rootDir)).toEqual([])
+
+    // Fix repo B's hook and retry with the exact same branch name: must get `task-demo`, not `-2`.
+    await writeHook(repoB, '#!/bin/sh\nexit 0\n')
+    const retried = await worktrees.create({
+      projectPath: wsReal,
+      projectRoot: wsReal,
+      projectRepositories: [repoA, repoB],
+      root: rootDir,
+      base: 'main',
+      template: 'kettu/{slug}',
+      text: 'hook fail demo',
+      branch: 'task-demo',
+    })
+    expect(retried.branch).toBe('task-demo')
+    expect(retried.repositories).toHaveLength(2)
+    expect(git(retried.repositories![0]!.path, 'branch', '--show-current').trim()).toBe('task-demo')
+    expect(git(retried.repositories![1]!.path, 'branch', '--show-current').trim()).toBe('task-demo')
+
+    // Runtime addRepository with a failing post-checkout hook also rolls back registration + branch.
+    await writeHook(repoC, '#!/bin/sh\necho add-repo-hook-error >&2\nexit 1\n')
+    await expect(
+      worktrees.addRepository({
+        projectRoot: wsReal,
+        sessionCwd: wsReal,
+        record: retried,
+        repositoryPath: repoC,
+        base: 'main',
+      }),
+    ).rejects.toMatchObject({ code: 'git_error' })
+    expect(git(repoC, 'worktree', 'list', '--porcelain')).not.toContain('task-demo')
+    expect(git(repoC, 'branch', '--list', 'task-demo').trim()).toBe('')
+    expect(await exists(path.join(retried.path, 'c'))).toBe(false)
+
+    await writeHook(repoC, '#!/bin/sh\nexit 0\n')
+    const addedC = await worktrees.addRepository({
+      projectRoot: wsReal,
+      sessionCwd: wsReal,
+      record: retried,
+      repositoryPath: repoC,
+      base: 'main',
+    })
+    expect(git(addedC.path, 'branch', '--show-current').trim()).toBe('task-demo')
+
+    // Pre-existing branch in repo D must NEVER be deleted when addRepository fails because it exists.
+    const existingCommitD = await commit(repoD, 'existing.txt', 'keep me\n')
+    git(repoD, 'branch', 'task-demo', existingCommitD)
+    await expect(
+      worktrees.addRepository({
+        projectRoot: wsReal,
+        sessionCwd: wsReal,
+        record: retried,
+        repositoryPath: repoD,
+        base: 'main',
+      }),
+    ).rejects.toMatchObject({ code: 'git_error' })
+    expect(git(repoD, 'rev-parse', '--verify', 'refs/heads/task-demo').trim()).toBe(existingCommitD)
+    expect(await exists(path.join(retried.path, 'd'))).toBe(false)
+  })
+
+  it('preserves a concurrently created branch in a failing sub-repo while rolling back sibling repos (#7475)', async () => {
+    const ws = path.join(dir, 'concurrent-branch-rollback-ws')
+    const repoA = await initRepo(path.join(ws, 'a'), 'main')
+    const repoB = await initRepo(path.join(ws, 'b'), 'main')
+    const preExistingOidB = git(repoB, 'rev-parse', 'main').trim()
+    const rootDir = path.join(dir, 'concurrent-branch-rollback-root')
+    const wsReal = await realpath(ws)
+
+    const racingGit = createWorktreeGit({
+      exec: async (file, args, options) => {
+        if (
+          file === 'git' &&
+          options.cwd === repoB &&
+          args.includes('worktree') &&
+          args.includes('add')
+        ) {
+          git(repoB, 'branch', 'race-multi', preExistingOidB)
+        }
+        return exec(file, args, options)
+      },
+      platform: PLATFORM,
+      homeDir: path.join(dir, 'home'),
+    })
+
+    await expect(
+      racingGit.create({
+        projectPath: wsReal,
+        projectRoot: wsReal,
+        projectRepositories: [repoA, repoB],
+        root: rootDir,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'race multi',
+        branch: 'race-multi',
+      }),
+    ).rejects.toMatchObject({ code: 'git_error' })
+
+    // Sibling repo A was created by this attempt and must be rolled back completely.
+    expect(git(repoA, 'branch', '--list', 'race-multi').trim()).toBe('')
+    expect(git(repoA, 'worktree', 'list', '--porcelain')).not.toContain('race-multi')
+    // Failing repo B's pre-existing/concurrent branch must remain intact.
+    expect(git(repoB, 'rev-parse', '--verify', 'refs/heads/race-multi').trim()).toBe(
+      preExistingOidB,
+    )
+    expect(await readdir(rootDir)).toEqual([])
   })
 
   it('renames all repositories together only when every repository is untouched', async () => {
