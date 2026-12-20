@@ -3,6 +3,7 @@ import { BubbleChatIcon, File01Icon, Link01Icon } from '@hugeicons/core-free-ico
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { readTextThumb } from '@shared/attachments'
+import { ATTACHMENT_IMAGE_TILE_LAYOUT } from '@shared/attachment-tile-layout'
 import { splitSessionMentionsPrompt, type ParsedSessionMention } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
 import {
@@ -989,7 +990,11 @@ export function SentAttachments({
       className="ks-user__attachments flex max-w-[85%] flex-wrap justify-end gap-1.5"
     >
       {shown.map((attachment) => (
-        <div key={attachment.id} role="listitem" className="max-w-full min-w-0">
+        <div
+          key={attachment.id}
+          role="listitem"
+          className={ATTACHMENT_IMAGE_TILE_LAYOUT.large.wrapperClass}
+        >
           <SentAttachment
             sessionId={sessionId}
             attachment={attachment}
