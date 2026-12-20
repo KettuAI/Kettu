@@ -10061,6 +10061,103 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useKettuCommandsStore.getState().byHost['']).toEqual(localCommands)
       expect(useKettuCommandsStore.getState().byHost[REMOTE_HOST]).toEqual(remoteCommands)
     })
+
+    it('loads and isolates Bot blank-chat agent skills/commands across local and remote hosts and degrades cleanly on older hosts (#7486)', async () => {
+      const { resolveBotEmptyComposerTarget } = await import('@shared/sidebar-drafts')
+      const { botDraftSlashCommands } = await import('@shared/slash')
+      const { botCommandsKey, forgetHostBotCommands, loadBotCommands, useBotCommandsStore } =
+        await import('@renderer/stores/bot-commands')
+
+      const REMOTE_HOST = 'b'.repeat(32)
+      const REMOTE_BOT_KEY = `kettu-host:${REMOTE_HOST}:bot-remote7486`
+      const LOCAL_BOT_KEY = 'bot-local7486'
+
+      const localAgentCommands = [
+        { name: 'btw', description: 'Side question' },
+        { name: 'compact', description: 'Compact context' },
+        { name: 'local-skill', description: 'Local skill', kind: 'skill' as const },
+      ]
+      const remoteAgentCommands = [
+        { name: 'remote-skill', description: 'Remote skill', kind: 'skill' as const },
+      ]
+
+      useBotCommandsStore.setState({ byKey: {} })
+      hostAtMock.mockReset()
+      hostAtMock.mockImplementation(
+        async (targetHostId: string | null, method: string, params: unknown) => {
+          if (method === 'bots.listCommands') {
+            const payload = params as { botId: string; agentId?: string; model?: string | null }
+            if (targetHostId === REMOTE_HOST) {
+              return { commands: remoteAgentCommands, seen: payload }
+            }
+            return { commands: localAgentCommands, seen: payload }
+          }
+          return {}
+        },
+      )
+
+      const remoteMain = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-main',
+        isMain: true,
+        hostId: REMOTE_HOST,
+      })
+      const remoteSub = resolveBotEmptyComposerTarget({
+        botId: REMOTE_BOT_KEY,
+        chatId: 'chat-sub1',
+        isMain: false,
+        hostId: null,
+      })
+
+      // Both main and sibling blank Bot chats route bots.listCommands to the Bot's home host.
+      expect(remoteMain.hostId).toBe(REMOTE_HOST)
+      expect(remoteSub.hostId).toBe(REMOTE_HOST)
+      await loadBotCommands(remoteMain.hostId, remoteMain.botId, 'claude-code', 'claude-opus-4-6')
+      expect(hostAtMock).toHaveBeenCalledWith(REMOTE_HOST, 'bots.listCommands', {
+        botId: REMOTE_BOT_KEY,
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+      })
+
+      const remoteKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'claude-code')
+      expect(useBotCommandsStore.getState().byKey[remoteKey]).toEqual({
+        commands: remoteAgentCommands,
+        loaded: true,
+        loading: false,
+      })
+
+      // Local Bot blank chat stays isolated from remote cache and merges into slash commands without /btw.
+      await loadBotCommands(null, LOCAL_BOT_KEY, 'claude-code', null)
+      const localKey = botCommandsKey(null, LOCAL_BOT_KEY, 'claude-code')
+      expect(useBotCommandsStore.getState().byKey[localKey]).toEqual({
+        commands: localAgentCommands,
+        loaded: true,
+        loading: false,
+      })
+      const mergedLocal = botDraftSlashCommands({
+        kettu: [],
+        agent: useBotCommandsStore.getState().byKey[localKey]!.commands,
+      })
+      expect(mergedLocal).toEqual([
+        { name: 'compact', description: 'Compact context' },
+        { name: 'local-skill', description: 'Local skill', kind: 'skill' },
+      ])
+
+      // Disconnecting the remote host clears only remote Bot caches, preserving local caches.
+      forgetHostBotCommands(REMOTE_HOST)
+      expect(useBotCommandsStore.getState().byKey[remoteKey]).toBeUndefined()
+      expect(useBotCommandsStore.getState().byKey[localKey]?.commands).toEqual(localAgentCommands)
+
+      // Older hosts that reject bots.listCommands settle loaded=true, loading=false without throwing.
+      hostAtMock.mockRejectedValueOnce(new Error('Unknown method: bots.listCommands'))
+      await loadBotCommands(REMOTE_HOST, REMOTE_BOT_KEY, 'codex', null)
+      const fallbackKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'codex')
+      expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
+        commands: [],
+        loaded: true,
+        loading: false,
+      })
+    })
   })
 
   describe('QueueStack editQueuedMessage artifact and browser annotation restore (#7717)', () => {

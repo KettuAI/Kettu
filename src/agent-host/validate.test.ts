@@ -5753,6 +5753,37 @@ describe('static model provider requests', () => {
     )
   })
 
+  it('validates bots.listCommands params with optional agentId and model (#7486)', () => {
+    expect(posix['bots.listCommands']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.listCommands']({
+        botId: 'bot-aabbcc112233',
+        agentId: 'codex',
+        model: 'gpt-5.4',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      agentId: 'codex',
+      model: 'gpt-5.4',
+    })
+    expect(
+      posix['bots.listCommands']({
+        botId: 'bot-aabbcc112233',
+        agentId: 'claude-code',
+        model: null,
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      agentId: 'claude-code',
+      model: null,
+    })
+    rejects(() => posix['bots.listCommands']({ botId: '' }))
+    rejects(() => posix['bots.listCommands']({ botId: 'bot-aabbcc112233', agentId: 'bad agent!' }))
+    rejects(() => posix['bots.listCommands']({ botId: 'bot-aabbcc112233', model: 123 }))
+  })
+
   it('validates optional scope on sessions.pin while staying backward-compatible', () => {
     expect(posix['sessions.pin']({ sessionId: 's1', pinned: true })).toEqual({
       sessionId: 's1',

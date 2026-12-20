@@ -244,6 +244,7 @@ import type {
   FromWorkAsk,
   SessionInterrupted,
   SessionInterruptedReason,
+  SlashCommand,
   StopReason,
   ThreadEntry,
   ToolEntry,
@@ -599,6 +600,13 @@ export interface BotSessionBridge {
     /** Holds the newly opened chat until its caller finishes submitting the first prompt. */
     holdOpening?: true
   }): Promise<{ sessionId: string }>
+  /** Lists agent slash commands and skills available in a Bot workspace before its first turn. */
+  listCommands?(params: {
+    agentId: AgentId
+    projectPath: string
+    model?: string | null
+    bot: BotSessionRef
+  }): Promise<SlashCommand[]>
   /** Acquires a ref-counted hold on a live Bot chat until its opening/next prompt submits. */
   holdOpening?(sessionId: string): boolean
   /** Releases a ref-counted hold acquired via `createMainSession({ holdOpening: true })` or `holdOpening`. */
@@ -4066,6 +4074,38 @@ export class BotManager {
   }
 
   /** The three parts of a Bot's space, for its panel. */
+  /** Lists agent slash commands and skills for a blank Bot chat before its first message. */
+  async listCommands(
+    botId: string,
+    options?: { agentId?: AgentId; model?: string | null },
+  ): Promise<{ commands: SlashCommand[] }> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (!this.deps.sessions.listCommands) return { commands: [] }
+    const effectiveAgentId = options?.agentId ?? bot.agentId
+    const effectiveModel =
+      options?.model !== undefined
+        ? options.model
+        : effectiveAgentId === bot.agentId
+          ? bot.model
+          : null
+    const workspaceDir = await this.storage.ensureWorkspace(bot.id)
+    const commands = await this.deps.sessions.listCommands({
+      agentId: effectiveAgentId,
+      projectPath: workspaceDir,
+      model: effectiveModel,
+      bot: {
+        botId: bot.id,
+        role: 'main',
+        homeHostId: null,
+        botName: bot.name,
+        botHandle: bot.handle,
+      },
+    })
+    return { commands }
+  }
+
   async listSpace(botId: string): Promise<BotSpaceList> {
     await this.load()
     const bot = this.bots.get(botId)

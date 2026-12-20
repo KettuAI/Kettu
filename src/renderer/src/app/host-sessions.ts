@@ -21,6 +21,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
 import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { forgetHostBotCommands } from '@renderer/stores/bot-commands'
 import { clearHostFileClipboard } from '@renderer/stores/files'
 import { forgetHostGit } from '@renderer/stores/git'
 import {
@@ -140,6 +141,7 @@ function forget(hostId: string): void {
   forgetHostSessions(hostId)
   forgetHostAgents(hostId)
   forgetHostAgentOptions(hostId)
+  forgetHostBotCommands(hostId)
   forgetHostGit(hostId)
   clearHostSessionBrowserTabs(hostId)
   clearHostFileClipboard(hostId)

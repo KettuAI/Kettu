@@ -54,7 +54,8 @@ import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { pluginText } from '@shared/plugins'
 import { resolveBotChatSessionId } from '@shared/prompt-stash'
 import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
-import type { SlashCommand, UserContent } from '@shared/thread'
+import { botDraftSlashCommands } from '@shared/slash'
+import type { UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
@@ -113,7 +114,7 @@ import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
-import { PromptBox } from '@renderer/features/session/composer/prompt-box'
+import { PromptBox, type SlashNote } from '@renderer/features/session/composer/prompt-box'
 import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
 import { PromptStashTrigger } from '@renderer/features/session/composer/prompt-stash-trigger'
 import {
@@ -123,8 +124,8 @@ import {
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
-import { useSlashCommands } from '@renderer/features/session/composer/use-slash-commands'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { useStartConfig } from '@renderer/features/session/new-session/use-start-config'
 import {
   ColumnScroller,
@@ -150,7 +151,9 @@ import { isMod, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { agentName } from '@renderer/stores/agents'
+import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { loadBotCommands, useBotCommands } from '@renderer/stores/bot-commands'
+import { loadKettuCommands, useKettuCommands } from '@renderer/stores/kettu-commands'
 import { useBackLayersStore } from '@renderer/stores/back-layers'
 import {
   botPanelWidth,
@@ -228,7 +231,6 @@ import { ChannelMark } from './channel-mark'
 import { useChannelView } from './channel-view'
 import './bot-pages.css'
 
-const NO_COMMANDS: SlashCommand[] = []
 /** 传入 `useStartConfig` 的稳定空对象，隔离常规「新会话」的临时 picks，避免污染 Bot 空对话权限模式。 */
 const EMPTY_START_PICKS: Readonly<Record<string, never>> = {}
 /** 右侧 Bot 独立列纯合成器滑入/滑出动画时长（毫秒），与 CSS 动画保持一致。 */
@@ -2369,11 +2371,25 @@ export function BotEmptyComposer({
     disabled,
   })
   const { attachments, artifacts, editor } = box
-  const slashCommands = useSlashCommands(hostId, NO_COMMANDS, NO_COMMANDS)
+  const agentStatus = useAgentsStore((s) => agentsOn(s, hostId).byId[start.agentId])
+  const agentSignIn = !!agentStatus && agentNeed(agentStatus) === 'sign-in'
+  const botCommands = useBotCommands(hostId, composerTarget.botId, start.agentId)
+  const kettuCommands = useKettuCommands(hostId)
+  useEffect(() => {
+    if (offline) return
+    void loadKettuCommands(hostId)
+    void loadBotCommands(hostId, composerTarget.botId, start.agentId, start.model)
+  }, [offline, hostId, composerTarget.botId, start.agentId, start.model, agentSignIn])
   const commands = useMemo(
-    () => slashCommands.filter((command) => command.name !== 'btw'),
-    [slashCommands],
+    () => botDraftSlashCommands({ kettu: kettuCommands, agent: botCommands.commands }),
+    [kettuCommands, botCommands.commands],
   )
+  const commandsNote: SlashNote | null =
+    offline || bot.paused || agentSignIn
+      ? null
+      : botCommands.loading && !botCommands.loaded
+        ? 'loading'
+        : null
   const stash = usePromptStash({ box, hostId, disabled })
   const add = useAddMenu({
     box,
@@ -2553,6 +2569,12 @@ export function BotEmptyComposer({
             canAssignModel={!disabled}
             agentName={botAgentName}
             commands={commands}
+            commandsNote={commandsNote}
+            onSlashTyped={() => {
+              if (!offline) {
+                void loadBotCommands(hostId, composerTarget.botId, start.agentId, start.model)
+              }
+            }}
             placeholder={placeholder}
             label={placeholder}
             size={COMPOSER_EDITOR_SIZE}

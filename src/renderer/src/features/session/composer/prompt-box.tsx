@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -282,6 +283,7 @@ export const PromptBox = memo(function PromptBox({
   agentName,
   commands,
   commandsNote = null,
+  onSlashTyped,
   placeholder,
   suggestion = null,
   label,
@@ -302,6 +304,8 @@ export const PromptBox = memo(function PromptBox({
   commands: SlashCommand[]
   /** Said in the slash list while it has no commands, which then shows only this line. */
   commandsNote?: SlashNote | null
+  /** Called when the user opens a `/` slash word, allowing draft composers to refresh agent commands. */
+  onSlashTyped?: () => void
   placeholder: string
   /** A guess at the next message, offered in place of the placeholder; Tab fills it in. */
   suggestion?: string | null
@@ -466,8 +470,13 @@ export const PromptBox = memo(function PromptBox({
   }, [slashKey])
   // The user's own folder is read as the list opens, since nothing tells the host it changed.
   const slashTyped = slash !== null
+  const fireSlashTyped = useEffectEvent(() => {
+    onSlashTyped?.()
+  })
   useEffect(() => {
-    if (slashTyped) void loadKettuCommands(hostId)
+    if (!slashTyped) return
+    void loadKettuCommands(hostId)
+    fireSlashTyped()
   }, [slashTyped, hostId])
   if (slashDismissed !== null && slash?.start !== slashDismissed) setSlashDismissed(null)
   const slashMatches = useMemo(

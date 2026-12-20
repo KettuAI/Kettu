@@ -987,6 +987,10 @@ export interface SessionTimings {
   agyPoisonRetryBackoffMs: readonly number[]
   /** Single cancellable backoff delay (ms) before retrying an output-free concurrency-limited turn on the same account. */
   concurrencyRetryBackoffMs: number
+  /** How long a draft command probe waits after register() for async harness command updates. */
+  commandProbeWaitMs: number
+  /** How long cached draft command probe results stay fresh before re-probing. */
+  commandProbeTtlMs: number
 }
 
 /** The longest a thread's write waits after writes that failed. */
@@ -1064,6 +1068,8 @@ export const SESSION_TIMINGS: SessionTimings = {
   decisionUndoGraceMs: DECISION_UNDO_GRACE_MS,
   agyPoisonRetryBackoffMs: [2_000, 5_000],
   concurrencyRetryBackoffMs: 3_000,
+  commandProbeWaitMs: 2_000,
+  commandProbeTtlMs: 5 * 60_000,
 }
 
 /** Max automatic retries on the same account for an output-free concurrency/transient rate limit. */
@@ -2172,6 +2178,8 @@ interface Live {
   skippedClaudeHooks: boolean
   /** True once the attached connection has emitted a live `commands` update for this session. */
   commandsObserved: boolean
+  /** Skill/library generation captured when this session attached its commands. */
+  commandsGeneration: number
   /** Finished provider turn id awaiting a deferred native sample once this session returns to view. */
   unreadSuggestTurnId: string | null
 }
@@ -3496,6 +3504,15 @@ export class SessionManager {
   /** 为 true 时在下次序列化前清空片段缓存并全量重建（用于批量修改或未指明脏 ID 的兜底路径）。 */
   private dirtyAllSerialized = true
   private readonly live = new Map<string, Live>()
+  /** Monotonic per-agent skill/config generation used to invalidate cached draft command probes. */
+  private readonly skillGeneration = new Map<AgentId, number>()
+  /** Short-lived in-memory cache of probed agent-native commands keyed by agent, folder, and provider. */
+  private readonly commandProbeCache = new Map<
+    string,
+    { agentId: AgentId; commands: SlashCommand[]; generation: number; observedAt: number }
+  >()
+  /** In-flight command probes deduplicated by agent, folder, and provider key. */
+  private readonly commandProbes = new Map<string, Promise<SlashCommand[]>>()
   /** Monotonic per-host turn sequence for unique `Turn.turnId` generation. */
   private turnSeq = 0
   /** 按 parentId 维护的增量反向索引，将 children()/descendants() 从 O(N) 全表扫描降为 O(子节点数)。 */
@@ -15433,6 +15450,7 @@ export class SessionManager {
       applyingPendingSwitch: null,
       skippedClaudeHooks: false,
       commandsObserved: false,
+      commandsGeneration: this.skillGenOf(record.agentId),
       unreadSuggestTurnId: null,
     }
     this.live.set(record.id, live)
@@ -15447,6 +15465,7 @@ export class SessionManager {
     }
     live.connection = connection
     live.connectionAgentId = live.record.agentId
+    live.commandsGeneration = this.skillGenOf(live.record.agentId)
     this.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
     this.syncPromptSuggestionsPaused(live)
@@ -17530,8 +17549,11 @@ export class SessionManager {
   }
 
   /** Appends Kettu's `read_skill` skills for sessions whose agent does not load skill folders. */
-  private withToolSkills(live: Live, commands: readonly SlashCommand[]): SlashCommand[] {
-    const skills = this.deps.toolSkills?.(live.record)
+  private withToolSkillsForRecord(
+    record: SessionRecord,
+    commands: readonly SlashCommand[],
+  ): SlashCommand[] {
+    const skills = this.deps.toolSkills?.(record)
     if (!skills || skills.length === 0) return [...commands]
     const seen = new Set(commands.map((command) => command.name))
     const extra: SlashCommand[] = []
@@ -17546,6 +17568,281 @@ export class SessionManager {
       })
     }
     return extra.length > 0 ? [...commands, ...extra] : [...commands]
+  }
+
+  private withToolSkills(live: Live, commands: readonly SlashCommand[]): SlashCommand[] {
+    return this.withToolSkillsForRecord(live.record, commands)
+  }
+
+  private skillGenOf(agentId: AgentId): number {
+    return this.skillGeneration.get(agentId) ?? 0
+  }
+
+  private invalidateCommandProbeCache(agentId: AgentId): void {
+    this.skillGeneration.set(agentId, this.skillGenOf(agentId) + 1)
+    for (const [key, entry] of this.commandProbeCache) {
+      if (entry.agentId === agentId) this.commandProbeCache.delete(key)
+    }
+  }
+
+  /**
+   * Lists the agent's slash commands and skills for a folder (such as an uncreated Bot chat's
+   * isolated workspace) without allocating a user-facing or prepared session. Reuses any live
+   * session or fresh probe cache first, probes via a temporary unlisted session on cold start or
+   * after skill changes, and always merges Kettu's dynamic `read_skill` tool skills.
+   */
+  async listCommandsForFolder(params: {
+    agentId: AgentId
+    projectPath: string
+    model?: string | null
+    bot?: BotSessionRef
+  }): Promise<SlashCommand[]> {
+    if (!this.deps.agents.has(params.agentId)) {
+      throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    }
+    const status = this.deps.agents.status(params.agentId)
+    if (status.disabled) return []
+
+    let resolvedProvider: ReturnType<SessionManager['resolveInitialProvider']>
+    try {
+      resolvedProvider = this.resolveInitialProvider(
+        params.agentId,
+        undefined,
+        params.model ? { model: params.model } : undefined,
+      )
+    } catch {
+      resolvedProvider = { provider: null, explicitOfficial: false, options: {} }
+    }
+
+    const now = this.now()
+    const draftRecord: SessionRecord = {
+      id: `probe-${randomUUID()}`,
+      agentId: params.agentId,
+      acpSessionId: '',
+      projectPath: params.projectPath,
+      title: null,
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      parentId: null,
+      origin: params.bot ? 'bot_main' : 'user',
+      ...(params.bot ? { bot: params.bot } : {}),
+      description: null,
+      branch: null,
+      ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
+      ...(resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
+    }
+
+    const folderKey = pathKey(params.projectPath, this.deps.platform)
+    const providerKey = resolvedProvider.provider?.providerId ?? ''
+    const probeKey = `${params.agentId}\0${folderKey}\0${providerKey}`
+    const gen = this.skillGenOf(params.agentId)
+
+    for (const live of this.live.values()) {
+      if (
+        !live.closing &&
+        live.connection !== null &&
+        live.record.origin !== 'subagent' &&
+        live.record.agentId === params.agentId &&
+        live.commandsObserved &&
+        live.commandsGeneration === gen &&
+        !live.thread.session.projectConfigSkipped?.settings &&
+        (live.record.provider?.providerId ?? '') === providerKey &&
+        live.thread.session.commands.length > 0 &&
+        samePath(live.record.projectPath, params.projectPath, this.deps.platform)
+      ) {
+        return this.withToolSkillsForRecord(
+          draftRecord,
+          stripKettuToolSkills(live.thread.session.commands),
+        )
+      }
+    }
+
+    const cachedProbe = this.commandProbeCache.get(probeKey)
+    if (
+      cachedProbe &&
+      cachedProbe.generation === gen &&
+      this.now() - cachedProbe.observedAt < this.timings.commandProbeTtlMs
+    ) {
+      return this.withToolSkillsForRecord(draftRecord, cachedProbe.commands)
+    }
+
+    const binaryMissing =
+      status.state === 'not-installed' ||
+      status.state === 'node-missing' ||
+      status.state === 'node-outdated'
+    const officialSignInBlocked = !resolvedProvider.provider && status.signIn === 'required'
+    if (binaryMissing || officialSignInBlocked || this.stopped) {
+      const fallback = this.cachedCommandsOf(params.agentId, folderKey) ?? []
+      return this.withToolSkillsForRecord(draftRecord, fallback)
+    }
+
+    let run = this.commandProbes.get(probeKey)
+    if (!run) {
+      const nextRun = this.deps.agents
+        .whileOpening(
+          params.agentId,
+          this.probeCommandsForFolder(draftRecord, folderKey, probeKey, gen),
+        )
+        .finally(() => {
+          if (this.commandProbes.get(probeKey) === nextRun) {
+            this.commandProbes.delete(probeKey)
+          }
+        })
+      this.commandProbes.set(probeKey, nextRun)
+      run = nextRun
+    }
+    const native = await run
+    return this.withToolSkillsForRecord(draftRecord, native)
+  }
+
+  private async probeCommandsForFolder(
+    draftRecord: SessionRecord,
+    folderKey: string,
+    probeKey: string,
+    genBefore: number,
+  ): Promise<SlashCommand[]> {
+    const { agentId, projectPath } = draftRecord
+    const fallback = (): SlashCommand[] => this.cachedCommandsOf(agentId, folderKey) ?? []
+    if (this.stopped) return fallback()
+
+    let providerLaunch: SessionOptions['providerLaunch']
+    let runtime: AgentRuntime | null = null
+    let openedSessionId: string | null = null
+    let target: SessionTarget | null = null
+    try {
+      await this.deps.agentProviders?.ensureAddedAgentConfig?.(agentId)
+      await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(agentId, draftRecord.provider)
+      if (this.stopped) return fallback()
+      runtime = await this.deps.agents.ensureReady(agentId)
+      if (this.stopped || runtime.connection.isClosed) return fallback()
+      if (!runtime.connection.unpromptedSessions && !runtime.init.capabilities.closeSession) {
+        return fallback()
+      }
+
+      const reached = Boolean(this.deps.mcp && runtime.init.capabilities.mcpHttp && runtime.kettu)
+      const skills = (await this.deps.skills?.(draftRecord, reached)) ?? {}
+      const harness = harnessOf(agentId)
+      let officialProviderIsolation: boolean | undefined
+      if (draftRecord.provider && this.deps.agentProviders) {
+        const preparedLaunch = await this.deps.agentProviders.prepareSessionLaunch({
+          agentId,
+          providerId: draftRecord.provider.providerId,
+          model: draftRecord.provider.model,
+          projectTrusted: false,
+        })
+        providerLaunch = preparedLaunch.launch
+      } else if (
+        draftRecord.explicitOfficial === true &&
+        harness === 'claude-code' &&
+        this.shouldIsolateOfficialClaude(agentId)
+      ) {
+        officialProviderIsolation = true
+      } else if (harness === 'codex' && this.shouldIsolateOfficialCodex(agentId)) {
+        officialProviderIsolation = true
+      }
+      if (this.stopped || runtime.connection.isClosed) return fallback()
+
+      const probeAttach: SessionOptions = {
+        ...skills,
+        ...(providerLaunch ? { providerLaunch } : {}),
+        ...(officialProviderIsolation ? { officialProviderIsolation } : {}),
+      }
+      const setup = await runtime.connection.newSession(projectPath, probeAttach)
+      openedSessionId = setup.sessionId
+      this.deps.prepared?.add({ agentId, acpSessionId: openedSessionId, cwd: projectPath })
+
+      const probeThread = threadFromSnapshot({
+        session: { ...this.closedView(draftRecord), status: 'starting' },
+        entries: [],
+        seq: 0,
+      })
+      const probeScope = newTurnScope()
+      let counter = 0
+      let observed: SlashCommand[] | null = null
+      let resolveObserved: (() => void) | null = null
+      const observedPromise = new Promise<void>((resolve) => {
+        resolveObserved = resolve
+      })
+
+      target = {
+        context: () => ({
+          thread: probeThread,
+          hasEntry: () => false,
+          replaying: false,
+          cancelling: false,
+          scope: probeScope,
+          now: this.now(),
+          nextId: () => `probe-${++counter}`,
+          sessionIdFor: () => null,
+        }),
+        apply: (output) => {
+          for (const patch of output.patches) {
+            if (patch.op === 'session.update' && Array.isArray(patch.changes.commands)) {
+              observed = patch.changes.commands
+              if (observed.length > 0) resolveObserved?.()
+            }
+          }
+        },
+        requestPermission: async () => 'cancelled',
+        send: () => {},
+        startMode: () => startModeIn(this.deps.settings(), agentId) ?? null,
+      }
+
+      runtime.connection.register(openedSessionId, target)
+      if (!observed || (observed as SlashCommand[]).length === 0) {
+        let timer: ReturnType<typeof setTimeout> | null = null
+        await Promise.race([
+          observedPromise,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, this.timings.commandProbeWaitMs)
+            timer.unref?.()
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer)
+        })
+      }
+
+      const found = observed as SlashCommand[] | null
+      const native = found && found.length > 0 ? stripKettuToolSkills(found) : []
+      if (native.length > 0) {
+        this.recordCachedCommands(agentId, native, folderKey)
+        if (this.skillGenOf(agentId) === genBefore) {
+          this.commandProbeCache.set(probeKey, {
+            agentId,
+            commands: native,
+            generation: genBefore,
+            observedAt: this.now(),
+          })
+        }
+        return native
+      }
+      const cached = fallback()
+      if (this.skillGenOf(agentId) === genBefore) {
+        this.commandProbeCache.set(probeKey, {
+          agentId,
+          commands: cached,
+          generation: genBefore,
+          observedAt: this.now(),
+        })
+      }
+      return cached
+    } catch (error) {
+      if (!this.stopped) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not probe slash commands for ${agentId} in ${projectPath}: ${agentError(error).message}`,
+        )
+      }
+      return fallback()
+    } finally {
+      if (runtime && openedSessionId !== null) {
+        if (target) runtime.connection.unregister(openedSessionId, target)
+        await this.removeUnlisted(draftRecord.id, runtime, openedSessionId).catch(() => {})
+        this.deps.prepared?.remove(agentId, openedSessionId)
+      }
+      providerLaunch?.bridgeLease?.release()
+    }
   }
 
   private applyOutput(live: Live, output: MapperOutput): void {
@@ -17654,6 +17951,17 @@ export class SessionManager {
           ? undefined
           : pathKey(live.record.projectPath, this.deps.platform)
         this.recordCachedCommands(live.record.agentId, observedRawCommands, folderKey)
+        if (folderKey !== undefined) {
+          const native = stripKettuToolSkills(observedRawCommands)
+          const providerKey = live.record.provider?.providerId ?? ''
+          const probeKey = `${live.record.agentId}\0${folderKey}\0${providerKey}`
+          this.commandProbeCache.set(probeKey, {
+            agentId: live.record.agentId,
+            commands: native,
+            generation: this.skillGenOf(live.record.agentId),
+            observedAt: this.now(),
+          })
+        }
       }
     }
     const modelAfter = live.replaying
@@ -23235,6 +23543,7 @@ export class SessionManager {
   /** The agent's configuration folder changed: its prepared sessions belong to the old one. */
   private configChanged(agentId: AgentId): void {
     this.clearModelsRefreshed(agentId)
+    this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId === agentId && live.prepared) void this.dropPrepared(live)
     }
@@ -23297,7 +23606,11 @@ export class SessionManager {
    * for which `changed` holds started with the old ones. Open sessions keep theirs.
    */
   libraryChanged(changed: (agentId: AgentId) => boolean): void {
-    const agentIds = new Set([...this.live.values()].map((live) => live.record.agentId))
+    const agentIds = new Set<AgentId>([
+      ...[...this.live.values()].map((live) => live.record.agentId),
+      ...[...this.commandProbeCache.values()].map((entry) => entry.agentId),
+      ...(typeof this.deps.agents.ids === 'function' ? this.deps.agents.ids() : []),
+    ])
     for (const agentId of agentIds) if (changed(agentId)) this.configChanged(agentId)
     this.libraryNotices()
   }
@@ -23671,6 +23984,7 @@ export class SessionManager {
    * the agent, so a crash never brings back sessions no one is using.
    */
   private agentExited(agentId: AgentId, info?: ExitInfo): void {
+    this.invalidateCommandProbeCache(agentId)
     const name = this.deps.agents.name(agentId)
     const notice = stoppedNotice(name, this.exitDetailOf(agentId, info))
     const held: SessionRecord[] = []
@@ -23828,6 +24142,7 @@ export class SessionManager {
    */
   private async accountChanged(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.invalidateCommandProbeCache(agentId)
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId || live.record.origin === 'subagent') continue
@@ -24052,6 +24367,7 @@ export class SessionManager {
   }
 
   private agentSignedIn(agentId: AgentId): void {
+    this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId) continue
       this.settleSignInNotices(live)
@@ -49784,6 +50100,8 @@ export class SessionManager {
     this.updateAutoResuming.clear()
     this.updateAutoResumeLaunching.clear()
     for (const sync of this.upstreamTitleSyncs.values()) sync.pending = null
+    this.commandProbeCache.clear()
+    this.commandProbes.clear()
     this.stopped = true
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
