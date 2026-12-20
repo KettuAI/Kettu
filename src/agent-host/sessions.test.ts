@@ -154,6 +154,7 @@ function manager(
     appVersion?: string
     hostId?: string
     agents?: Record<string, unknown>
+    agentProviders?: SessionManagerDeps['agentProviders']
     outside?: OutsideReader
     cacheTtl?: SessionManagerDeps['cacheTtl']
     idleRelease?: SessionManagerDeps['idleRelease']
@@ -246,6 +247,7 @@ function manager(
     diagnostics: extra.diagnostics ?? new Diagnostics(),
     git: extra.git ?? (() => null),
     ...(extra.agentInbox ? { agentInbox: extra.agentInbox } : {}),
+    ...(extra.agentProviders ? { agentProviders: extra.agentProviders } : {}),
     events: new Proxy(extra.events ?? {}, {
       get: (target, prop) => Reflect.get(target, prop) ?? (() => {}),
     }) as SessionEvents,
@@ -49501,6 +49503,463 @@ describe('remote Bot work session create deduplication (#7705)', () => {
       expect(s1.id).toBe(s2.id)
       expect(newSessionCalls).toBe(1)
       expect(sessions.list().filter((s) => s.bot?.requestId === 'req-dedup-7705')).toHaveLength(1)
+      sessions.shutdown()
+    } finally {
+      connection.close()
+    }
+  })
+})
+
+describe('Codex compaction failure model switch recovery (#7200)', () => {
+  it('renews the Codex thread with carried history when switching models after a stopped or failed compaction', async () => {
+    const server = new FakeAppServer()
+    let threadSeq = 0
+    server.on('thread/start', (params) => {
+      const id = `thread-cmp-${++threadSeq}`
+      const model = typeof params.model === 'string' && params.model ? params.model : 'gpt-6.1-sol'
+      return {
+        thread: {
+          id,
+          parentThreadId: null,
+          preview: '',
+          ephemeral: Boolean(params.ephemeral),
+          model,
+          reasoningEffort: 'high',
+          createdAt: 1_700_000_000,
+          updatedAt: 1_700_000_000,
+          status: { type: 'idle' },
+          cwd: (params.cwd as string) ?? '/repo',
+          agentNickname: null,
+          agentRole: null,
+          name: null,
+          turns: [],
+        },
+        model,
+        modelProvider: 'openai',
+        serviceTier: null,
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'auto_review',
+        sandbox: {
+          type: 'workspaceWrite',
+          writableRoots: [],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false,
+        },
+        reasoningEffort: 'high',
+      }
+    })
+    server.on('thread/inject_items', () => ({}))
+
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const codexRuntime = { agentId: 'codex' as const, init, connection }
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            ids: () => ['codex'] as AgentId[],
+            has: (id: AgentId) => id === 'codex',
+            name: () => 'Codex',
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => codexRuntime,
+            ensureReady: async () => codexRuntime,
+          },
+        },
+      )
+      await sessions.load()
+
+      // 1. Turn 1 succeeds on model A (gpt-6.1-sol).
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        prompt: [{ type: 'text', text: 'Work on auth refactor' }],
+      })
+      const initial = await sessions.open(created.id)
+      const threadA = initial.session.acpSessionId!
+      expect(threadA).toBe('thread-cmp-1')
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      server.notify('turn/started', { threadId: threadA, turn: codexTurn('turn-1') })
+      server.notify('item/completed', {
+        threadId: threadA,
+        turnId: 'turn-1',
+        item: { type: 'agentMessage', id: 'msg-1', text: 'Auth refactor step 1 done', phase: null },
+      })
+      server.notify('turn/completed', { threadId: threadA, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 2. Turn 2 triggers compaction on model A, hangs with 502, and user clicks Stop.
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Continue step 2' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      server.notify('turn/started', { threadId: threadA, turn: codexTurn('turn-2') })
+      server.notify('item/started', {
+        threadId: threadA,
+        turnId: 'turn-2',
+        item: { type: 'contextCompaction', id: 'cmp-a-1' },
+      })
+      await sessions.cancel(created.id)
+      server.notify('turn/completed', {
+        threadId: threadA,
+        turn: codexTurn('turn-2', 'interrupted'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // Uncompleted compaction entry settles to cancelled instead of staying stuck in_progress.
+      const afterCancel = await sessions.open(created.id)
+      const cancelledCompaction = afterCancel.entries.find((entry) => entry.kind === 'compaction')
+      expect(cancelledCompaction).toMatchObject({ kind: 'compaction', status: 'cancelled' })
+
+      // 3. Staying on model A reuses the existing thread (no unnecessary reset).
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Retry on same model' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(3))
+      expect(server.sent('turn/start')[2]).toMatchObject({
+        threadId: threadA,
+        model: 'gpt-6.1-sol',
+      })
+      server.notify('turn/started', { threadId: threadA, turn: codexTurn('turn-3') })
+      server.notify('item/started', {
+        threadId: threadA,
+        turnId: 'turn-3',
+        item: { type: 'contextCompaction', id: 'cmp-a-2' },
+      })
+      await sessions.cancel(created.id)
+      server.notify('turn/completed', {
+        threadId: threadA,
+        turn: codexTurn('turn-3', 'interrupted'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 4. Switching to model B (gpt-5.6-luna) and sending a prompt detaches the stuck thread,
+      //    opens a fresh Codex thread directly on model B, injects carried history, and sends
+      //    turn/start on the new thread with model B.
+      await sessions.setConfigOption(created.id, 'model', 'gpt-5.6-luna')
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Proceed on model B' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(4))
+
+      expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: threadA })
+      expect(server.sent('thread/start')).toHaveLength(2)
+      expect(server.sent('thread/start')[1]).toMatchObject({
+        cwd: '/repo',
+        model: 'gpt-5.6-luna',
+      })
+      const threadB = 'thread-cmp-2'
+      expect(server.sent('thread/inject_items')).toHaveLength(1)
+      expect(server.sent('thread/inject_items')[0]).toMatchObject({
+        threadId: threadB,
+      })
+      const injectedText = JSON.stringify(server.sent('thread/inject_items')[0])
+      expect(injectedText).toContain('Work on auth refactor')
+      expect(injectedText).toContain('Auth refactor step 1 done')
+      expect(injectedText).not.toContain('Proceed on model B')
+
+      expect(server.sent('turn/start')[3]).toMatchObject({
+        threadId: threadB,
+        model: 'gpt-5.6-luna',
+        collaborationMode: {
+          mode: 'default',
+          settings: { model: 'gpt-5.6-luna' },
+        },
+        input: [{ type: 'text', text: 'Proceed on model B', text_elements: [] }],
+      })
+
+      server.notify('turn/started', { threadId: threadB, turn: codexTurn('turn-4') })
+      server.notify('item/completed', {
+        threadId: threadB,
+        turnId: 'turn-4',
+        item: { type: 'agentMessage', id: 'msg-4', text: 'Continued on model B', phase: null },
+      })
+      server.notify('turn/completed', { threadId: threadB, turn: codexTurn('turn-4', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 5. Failed compaction + pending model switch while running also recovers cleanly onto
+      //    a fresh thread when the next message is sent.
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Trigger failure on B' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(5))
+      server.notify('turn/started', { threadId: threadB, turn: codexTurn('turn-5') })
+      server.notify('item/started', {
+        threadId: threadB,
+        turnId: 'turn-5',
+        item: { type: 'contextCompaction', id: 'cmp-b-1' },
+      })
+      // Queue model switch back to gpt-6.1-sol while compaction is still in progress.
+      await sessions.setConfigOption(created.id, 'model', 'gpt-6.1-sol')
+      server.notify('turn/completed', {
+        threadId: threadB,
+        turn: {
+          ...codexTurn('turn-5', 'failed'),
+          error: {
+            message: 'Error running remote compact task: 502 Bad Gateway',
+            codexErrorInfo: { other: { httpStatusCode: 502 } },
+            additionalDetails: null,
+          },
+        },
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      // Wait for pending model switch to settle.
+      await vi.waitFor(async () => {
+        const snap = await sessions.open(created.id)
+        expect(snap.session.config.find((o) => o.id === 'model')?.value).toBe('gpt-6.1-sol')
+      })
+
+      const afterFailure = await sessions.open(created.id)
+      const failedCompaction = [...afterFailure.entries]
+        .reverse()
+        .find((entry) => entry.kind === 'compaction')
+      expect(failedCompaction).toMatchObject({ kind: 'compaction', status: 'failed' })
+
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Continue recovery' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(6))
+      expect(server.sent('thread/start')).toHaveLength(3)
+      expect(server.sent('thread/start')[2]).toMatchObject({ model: 'gpt-6.1-sol' })
+      expect(server.sent('turn/start')[5]).toMatchObject({
+        threadId: 'thread-cmp-3',
+        model: 'gpt-6.1-sol',
+      })
+      server.notify('turn/completed', {
+        threadId: 'thread-cmp-3',
+        turn: codexTurn('turn-6', 'completed'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 6. Switch-first scenario: user switches from last completed model (gpt-6.1-sol) to
+      //    gpt-5.6-luna while idle, hits compaction failure (Codex tried previous model), then
+      //    retries on gpt-5.6-luna without switching again -> renews onto gpt-5.6-luna.
+      await sessions.setConfigOption(created.id, 'model', 'gpt-5.6-luna')
+      await sessions.prompt(created.id, [{ type: 'text', text: 'First turn after idle switch' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(7))
+      expect(server.sent('turn/start')[6]).toMatchObject({
+        threadId: 'thread-cmp-3',
+        model: 'gpt-5.6-luna',
+      })
+      server.notify('turn/started', { threadId: 'thread-cmp-3', turn: codexTurn('turn-7') })
+      server.notify('item/started', {
+        threadId: 'thread-cmp-3',
+        turnId: 'turn-7',
+        item: { type: 'contextCompaction', id: 'cmp-switch-first' },
+      })
+      await sessions.cancel(created.id)
+      server.notify('turn/completed', {
+        threadId: 'thread-cmp-3',
+        turn: codexTurn('turn-7', 'interrupted'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Continue retry' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(8))
+      expect(server.sent('thread/start')).toHaveLength(4)
+      expect(server.sent('thread/start')[3]).toMatchObject({ model: 'gpt-5.6-luna' })
+      expect(server.sent('turn/start')[7]).toMatchObject({
+        threadId: 'thread-cmp-4',
+        model: 'gpt-5.6-luna',
+      })
+      server.notify('turn/completed', {
+        threadId: 'thread-cmp-4',
+        turn: codexTurn('turn-8', 'completed'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      sessions.shutdown()
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('renews a custom-provider Codex thread on same-provider model switch after stopped compaction (#7200)', async () => {
+    const server = new FakeAppServer()
+    let threadSeq = 0
+    server.on('thread/start', (params) => {
+      const id = `thread-prov-${++threadSeq}`
+      const model =
+        typeof params.model === 'string' && params.model ? params.model : 'gpt-6.3-astra'
+      const modelProvider =
+        typeof params.modelProvider === 'string' && params.modelProvider
+          ? params.modelProvider
+          : 'kettu_magpie'
+      return {
+        thread: {
+          id,
+          parentThreadId: null,
+          preview: '',
+          ephemeral: Boolean(params.ephemeral),
+          model,
+          modelProvider,
+          reasoningEffort: 'medium',
+          createdAt: 1_700_000_000,
+          updatedAt: 1_700_000_000,
+          status: { type: 'idle' },
+          cwd: (params.cwd as string) ?? '/repo',
+          agentNickname: null,
+          agentRole: null,
+          name: null,
+          turns: [],
+        },
+        model,
+        modelProvider,
+        serviceTier: 'default',
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'auto_review',
+        sandbox: {
+          type: 'workspaceWrite',
+          writableRoots: [],
+          networkAccess: false,
+          excludeTmpdirEnvVar: false,
+          excludeSlashTmp: false,
+        },
+        reasoningEffort: 'medium',
+      }
+    })
+    server.on('thread/inject_items', () => ({}))
+
+    const connection = new CodexConnection(server.transport, {
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+    })
+    const init = await connection.initialize('1.0.0')
+    const codexRuntime = { agentId: 'codex' as const, init, connection }
+    const magpieProvider = {
+      id: 'magpie',
+      name: 'Magpie',
+      protocol: 'responses' as const,
+      authKind: 'bearer' as const,
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      models: [
+        { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', enabled: true },
+        { id: 'gpt-5.5', name: 'GPT-5.5', enabled: true },
+      ],
+    }
+    const agentProviders = {
+      getConfig: () => ({ bindings: [{ providerId: 'magpie', mainModel: 'gpt-6.3-astra' }] }),
+      getProvider: async (id: string) => (id === 'magpie' ? magpieProvider : null),
+      prepareSessionLaunch: async (input: {
+        agentId: AgentId
+        providerId: string
+        model?: string
+      }) => {
+        const model = input.model || 'gpt-6.3-astra'
+        return {
+          providerId: input.providerId,
+          model,
+          protocol: 'responses' as const,
+          launch: {
+            env: {},
+            codexThreadConfig: {
+              modelProvider: 'kettu_magpie',
+              model,
+              config: {
+                model_provider: 'kettu_magpie',
+                model,
+                service_tier: 'default',
+                model_providers: {
+                  kettu_magpie: {
+                    name: 'Magpie',
+                    base_url: 'http://127.0.0.1:3425/v1',
+                    wire_api: 'responses',
+                    requires_openai_auth: false,
+                  },
+                },
+              },
+            },
+          },
+        }
+      },
+    }
+    try {
+      const { sessions } = manager(
+        {},
+        {
+          agentProviders: agentProviders as never,
+          agents: {
+            ids: () => ['codex'] as AgentId[],
+            has: (id: AgentId) => id === 'codex',
+            name: () => 'Codex',
+            isDisabled: () => false,
+            signedIn: () => {},
+            status: () => ({ capabilities: init.capabilities, limits: [] }),
+            runtime: () => codexRuntime,
+            ensureReady: async () => codexRuntime,
+          },
+        },
+      )
+      await sessions.load()
+
+      // 1. Start session on Magpie with gpt-6.3-astra and finish turn 1.
+      const created = await sessions.create({
+        agentId: 'codex',
+        projectPath: '/repo',
+        provider: { providerId: 'magpie', protocol: 'responses', model: 'gpt-6.3-astra' },
+        prompt: [{ type: 'text', text: 'Long task on Astra' }],
+      })
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      const threadA = (await sessions.open(created.id)).session.acpSessionId!
+      expect(threadA).toBe('thread-prov-1')
+      server.notify('turn/started', { threadId: threadA, turn: codexTurn('turn-1') })
+      server.notify('item/completed', {
+        threadId: threadA,
+        turnId: 'turn-1',
+        item: { type: 'agentMessage', id: 'm-1', text: 'Progress saved', phase: null },
+      })
+      server.notify('turn/completed', { threadId: threadA, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 2. Turn 2 enters compaction on gpt-6.3-astra and user clicks Stop.
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Keep going' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      server.notify('turn/started', { threadId: threadA, turn: codexTurn('turn-2') })
+      server.notify('item/started', {
+        threadId: threadA,
+        turnId: 'turn-2',
+        item: { type: 'contextCompaction', id: 'cmp-astra' },
+      })
+      await sessions.cancel(created.id)
+      server.notify('turn/completed', {
+        threadId: threadA,
+        turn: codexTurn('turn-2', 'interrupted'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+      // 3. Switch to gpt-5.5 on the SAME provider (Magpie) and send "Continue".
+      await sessions.setProvider(
+        created.id,
+        { providerId: 'magpie', protocol: 'responses', model: 'gpt-5.5' },
+        false,
+      )
+      await sessions.prompt(created.id, [{ type: 'text', text: 'Continue' }])
+      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(3))
+
+      // Must renew onto a fresh thread directly on gpt-5.5 instead of resuming thread-prov-1.
+      expect(server.sent('thread/resume')).toHaveLength(0)
+      expect(server.sent('thread/start')).toHaveLength(2)
+      expect(server.sent('thread/start')[1]).toMatchObject({
+        modelProvider: 'kettu_magpie',
+        model: 'gpt-5.5',
+      })
+      expect(server.sent('thread/inject_items')).toHaveLength(1)
+      expect(server.sent('thread/inject_items')[0]).toMatchObject({ threadId: 'thread-prov-2' })
+      expect(JSON.stringify(server.sent('thread/inject_items')[0])).toContain('Long task on Astra')
+      expect(server.sent('turn/start')[2]).toMatchObject({
+        threadId: 'thread-prov-2',
+        model: 'gpt-5.5',
+        collaborationMode: {
+          mode: 'default',
+          settings: { model: 'gpt-5.5' },
+        },
+      })
+
+      server.notify('turn/completed', {
+        threadId: 'thread-prov-2',
+        turn: codexTurn('turn-3', 'completed'),
+      })
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
       sessions.shutdown()
     } finally {
       connection.close()

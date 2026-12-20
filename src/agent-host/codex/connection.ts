@@ -107,6 +107,7 @@ import {
   initialServiceTier,
   isStandardTier,
   MODE_ID,
+  MODEL_ID,
   modeFromCodexConfig,
   modeFromPolicy,
   modeOf,
@@ -1778,6 +1779,13 @@ export class CodexConnection implements AgentConnection {
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
+    const rawInitialModel =
+      !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
+    const initialModel =
+      rawInitialModel &&
+      (this.knownModels.length === 0 || findModel(this.knownModels, rawInitialModel) !== undefined)
+        ? rawInitialModel
+        : null
     const response = await this.call<ThreadResponse>('thread/start', {
       cwd,
       ...(explicitMode
@@ -1794,9 +1802,10 @@ export class CodexConnection implements AgentConnection {
             model: codexProvider.model,
             serviceTier: STANDARD_SERVICE_TIER,
           }
-        : explicitProvider
-          ? { modelProvider: explicitProvider }
-          : {}),
+        : {
+            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+            ...(initialModel ? { model: initialModel } : {}),
+          }),
       ...developerInstructions(options),
       ephemeral: hidden,
       experimentalRawEvents: false,
@@ -1868,6 +1877,12 @@ export class CodexConnection implements AgentConnection {
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
+    const resumeKnownModel =
+      !codexProvider &&
+      known?.model &&
+      !(seen?.customProvider && !isCustomModelProvider(explicitProvider))
+        ? known.model
+        : null
     const response = await this.resumeThread({
       threadId,
       cwd,
@@ -1885,9 +1900,10 @@ export class CodexConnection implements AgentConnection {
             model: codexProvider.model,
             serviceTier: STANDARD_SERVICE_TIER,
           }
-        : explicitProvider
-          ? { modelProvider: explicitProvider }
-          : {}),
+        : {
+            ...(explicitProvider ? { modelProvider: explicitProvider } : {}),
+            ...(resumeKnownModel ? { model: resumeKnownModel } : {}),
+          }),
       ...developerInstructions(options),
       excludeTurns: true,
     })
@@ -3224,6 +3240,19 @@ export class CodexConnection implements AgentConnection {
       if (record.settings.mode === 'agent-full-access' && !this.isClosed) {
         void this.syncModeSettings(record)
       }
+    }
+  }
+
+  /** Pushes updated model settings to Codex app-server without changing permission mode policy. */
+  private async syncThreadSettings(record: ThreadRecord): Promise<void> {
+    try {
+      await this.call('thread/settings/update', this.settingsParams(record, true))
+    } catch (error) {
+      if (this.isClosed) throw error
+      this.hooks.log(
+        'warn',
+        `Could not update Codex thread settings for ${record.id}: ${(error as Error).message}`,
+      )
     }
   }
 
@@ -4622,6 +4651,22 @@ export class CodexConnection implements AgentConnection {
             this.hooks.log(
               'warn',
               `Could not sync Codex mode update for ${record.id}: ${(error as Error).message}`,
+            )
+          }
+        })
+      } else {
+        await syncing
+      }
+    } else if (optionId === MODEL_ID && record.settings.model !== previousModel) {
+      // Push model switches immediately so app-server thread settings stay in sync before the
+      // next compaction, sample, or turn; defer when approvals are open to avoid RPC deadlock.
+      const syncing = this.syncThreadSettings(record)
+      if (this.hasOpenApprovals(record.id)) {
+        void syncing.catch((error: unknown) => {
+          if (!this.isClosed) {
+            this.hooks.log(
+              'warn',
+              `Could not sync Codex model update for ${record.id}: ${(error as Error).message}`,
             )
           }
         })
