@@ -1,10 +1,12 @@
 // Shared provider error alert (k-alert[data-tone="red"]) and 3-protocol connection test table.
 
+import { useState } from 'react'
 import {
   Alert02Icon,
   ArrowUpRight01Icon,
   Cancel01Icon,
   Exchange01Icon,
+  InformationCircleIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -19,6 +21,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { openSettingsRow } from '@renderer/stores/view'
 import { SetButton } from '../controls'
 import {
@@ -29,6 +32,40 @@ import {
   protocolShortName,
   shortEndpointUrl,
 } from './helpers'
+
+/** Info-circle tooltip placed beside a preset's API host to explain dedicated API domains. */
+export function EndpointHintTooltip({ hint }: { hint: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next, details) => {
+        if (details.reason === 'trigger-press') return
+        setOpen(next)
+      }}
+    >
+      <TooltipTrigger
+        delay={150}
+        render={
+          <button
+            type="button"
+            className="kmp-endpoint-hint"
+            aria-label={hint}
+            onClick={(e) => {
+              e.stopPropagation()
+              setOpen(true)
+            }}
+          />
+        }
+      >
+        <Icon icon={InformationCircleIcon} size={13} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start" className="kmp-endpoint-hint__tip">
+        {hint}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
 
 export interface ProviderErrorAlertProps {
   errorKind: ProviderErrorKind

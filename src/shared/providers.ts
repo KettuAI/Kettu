@@ -207,6 +207,9 @@ export interface ProviderPreset {
   /** Short one-line description (shown on partner cards or catalog hints). */
   description?: string
   zhDescription?: string
+  /** Optional tooltip hint explaining the preset's API domain (shown beside the address). */
+  endpointHint?: string
+  zhEndpointHint?: string
   currency?: string
   /** Console or API key creation page hint for onboarding. */
   keyUrl?: string

@@ -199,13 +199,58 @@
 }
 .kmp-hero__t p {
   display: flex;
-  gap: calc(6px * var(--spacing-scale));
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
   margin: 1px 0 0;
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--shell-muted);
 }
 .kmp-hero__t p .k-mono {
   font-size: var(--text-small);
+}
+.kmp-host-line {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+}
+.kmp-host-line__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kmp-endpoint-hint {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--shell-faint);
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease;
+}
+.kmp-endpoint-hint:hover,
+.kmp-endpoint-hint:focus-visible {
+  color: var(--shell-ink);
+  background: var(--bg-hover);
+}
+.kmp-endpoint-hint:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.kmp-endpoint-hint__tip {
+  max-width: 280px;
+  padding: 6px 9px;
+  text-align: left;
 }
 .kmp-hero__end {
   display: flex;

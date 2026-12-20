@@ -149,6 +149,8 @@ describe('provider preset manifest signing and merging', () => {
             ...SAMPLE_MANIFEST.presets[0],
             badge: '¥3 bonus',
             zhBadge: '送 ¥3',
+            endpointHint: '  Official dedicated API domain.  ',
+            zhEndpointHint: '  官方专用 API 域名。  ',
             iconSvg: safeSvg,
           },
         ],
@@ -160,6 +162,8 @@ describe('provider preset manifest signing and merging', () => {
     if (withSafeIcon.ok) {
       expect(withSafeIcon.manifest.presets[0]?.badge).toBe('¥3 bonus')
       expect(withSafeIcon.manifest.presets[0]?.zhBadge).toBe('送 ¥3')
+      expect(withSafeIcon.manifest.presets[0]?.endpointHint).toBe('Official dedicated API domain.')
+      expect(withSafeIcon.manifest.presets[0]?.zhEndpointHint).toBe('官方专用 API 域名。')
       expect(withSafeIcon.manifest.presets[0]?.iconSvg).toBe(safeSvg)
     }
 
@@ -170,6 +174,8 @@ describe('provider preset manifest signing and merging', () => {
         presets: [
           {
             ...SAMPLE_MANIFEST.presets[0],
+            endpointHint: 'x'.repeat(257),
+            zhEndpointHint: '   ',
             iconSvg: '<svg onload="alert(1)"><rect width="64" height="64"/></svg>',
           },
         ],
@@ -180,6 +186,8 @@ describe('provider preset manifest signing and merging', () => {
     expect(withUnsafeIcon.ok).toBe(true)
     if (withUnsafeIcon.ok) {
       expect(withUnsafeIcon.manifest.presets[0]?.iconSvg).toBeUndefined()
+      expect(withUnsafeIcon.manifest.presets[0]?.endpointHint).toBeUndefined()
+      expect(withUnsafeIcon.manifest.presets[0]?.zhEndpointHint).toBeUndefined()
     }
   })
 
@@ -915,11 +923,17 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
     expect(codecat?.endpoints).toEqual({
-      anthropic: 'https://api.codecat.fun',
-      chat: 'https://api.codecat.fun/v1',
-      responses: 'https://api.codecat.fun/v1',
-      gemini: 'https://api.codecat.fun/v1beta',
+      anthropic: 'https://api.catgw.com',
+      chat: 'https://api.catgw.com/v1',
+      responses: 'https://api.catgw.com/v1',
+      gemini: 'https://api.catgw.com/v1beta',
     })
+    expect(codecat?.endpointHint).toBe(
+      'Codecat’s official API domain, separate from the main website for improved reliability.',
+    )
+    expect(codecat?.zhEndpointHint).toBe(
+      '这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。',
+    )
     expect(codecat?.models.map((m) => m.id)).toEqual([
       'claude-opus-5-5',
       'claude-sonnet-5-5',

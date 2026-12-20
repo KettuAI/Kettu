@@ -359,6 +359,20 @@ function readPreset(value: unknown): ProviderPreset | null {
     preset.zhDescription = value.zhDescription.trim()
   }
   if (
+    typeof value.endpointHint === 'string' &&
+    value.endpointHint.trim().length > 0 &&
+    value.endpointHint.length <= 256
+  ) {
+    preset.endpointHint = value.endpointHint.trim()
+  }
+  if (
+    typeof value.zhEndpointHint === 'string' &&
+    value.zhEndpointHint.trim().length > 0 &&
+    value.zhEndpointHint.length <= 256
+  ) {
+    preset.zhEndpointHint = value.zhEndpointHint.trim()
+  }
+  if (
     typeof value.consoleName === 'string' &&
     value.consoleName.trim().length > 0 &&
     value.consoleName.length <= 128
