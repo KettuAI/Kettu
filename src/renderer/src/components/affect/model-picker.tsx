@@ -277,7 +277,7 @@ export type ModelPickerProps = {
   /** Kettu: pressing Enter in the model list when `closeOnSelect` is false commits the highlighted/selected model */
   onEnterConfirm?: (id: string) => void;
   /** Kettu: additional setting row(s) rendered directly beneath the effort control */
-  extraSettings?: ReactNode;
+  extraSettings?: ReactNode | ((side: "left" | "right") => ReactNode);
   /** Kettu: custom action rendered at the right side of the footer (e.g. Insert / Update button) */
   footerAction?: ReactNode;
   /** Kettu: external side panel docked beside the popover card (mutually exclusive with More models) */
@@ -2213,7 +2213,7 @@ export function ModelPicker({
                         </div>
                       )
                     )}
-                    {extraSettings}
+                    {typeof extraSettings === "function" ? extraSettings(flySide) : extraSettings}
                     {selects?.map((s) => (
                       <PickerSelectRow
                         key={s.id}

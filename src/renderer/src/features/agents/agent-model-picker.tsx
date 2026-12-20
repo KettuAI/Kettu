@@ -333,7 +333,7 @@ export interface AgentModelPickerProps {
   /** Notified whenever the viewed agent slot in the rail changes. */
   onViewedAgentChange?: (agentId: AgentId) => void
   /** Additional setting rows rendered directly beneath Thinking Level (e.g. Permission mode row). */
-  extraSettings?: ReactNode
+  extraSettings?: ReactNode | ((side: 'left' | 'right') => ReactNode)
   /** Custom footer action (e.g. Insert / Update button). */
   footerAction?: ReactNode
   /** Side-docked panel beside the picker (mutually exclusive with More models). */
