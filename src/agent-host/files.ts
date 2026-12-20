@@ -740,33 +740,96 @@ type PreparedScanFile =
       probedNonBinary: boolean
     }
 
+type LockMode = 'shared' | 'exclusive'
+
+interface LockWaiter {
+  mode: LockMode
+  grant: () => void
+}
+
+interface LockSlot {
+  shared: number
+  exclusive: boolean
+  waiters: LockWaiter[]
+}
+
 class KeyLock {
-  private readonly tails = new Map<string, Promise<void>>()
+  private readonly slots = new Map<string, LockSlot>()
 
   async run<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {
-    const ordered = [...new Set(keys)].sort()
+    return this.runLock({ exclusive: keys }, fn)
+  }
+
+  async runLock<T>(
+    locks: { exclusive?: readonly string[]; shared?: readonly string[] },
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const modes = new Map<string, LockMode>()
+    for (const key of locks.shared ?? []) modes.set(key, 'shared')
+    for (const key of locks.exclusive ?? []) modes.set(key, 'exclusive')
+    const ordered = [...modes.entries()].sort(([a], [b]) => byCodeUnit(a, b))
     return this.acquire(ordered, 0, fn)
   }
 
+  private acquireKey(key: string, mode: LockMode): Promise<void> {
+    let slot = this.slots.get(key)
+    if (!slot) {
+      slot = { shared: 0, exclusive: false, waiters: [] }
+      this.slots.set(key, slot)
+    }
+    if (mode === 'shared') {
+      if (!slot.exclusive && slot.waiters.length === 0) {
+        slot.shared++
+        return Promise.resolve()
+      }
+    } else if (!slot.exclusive && slot.shared === 0 && slot.waiters.length === 0) {
+      slot.exclusive = true
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      slot.waiters.push({ mode, grant: resolve })
+    })
+  }
+
+  private releaseKey(key: string, mode: LockMode): void {
+    const slot = this.slots.get(key)
+    if (!slot) return
+    if (mode === 'shared') slot.shared--
+    else slot.exclusive = false
+
+    if (!slot.exclusive && slot.shared === 0) {
+      const next = slot.waiters[0]
+      if (next) {
+        if (next.mode === 'exclusive') {
+          slot.waiters.shift()
+          slot.exclusive = true
+          next.grant()
+        } else {
+          while (slot.waiters[0]?.mode === 'shared') {
+            const waiter = slot.waiters.shift()!
+            slot.shared++
+            waiter.grant()
+          }
+        }
+      }
+    }
+    if (!slot.exclusive && slot.shared === 0 && slot.waiters.length === 0) {
+      this.slots.delete(key)
+    }
+  }
+
   private async acquire<T>(
-    keys: readonly string[],
+    entries: readonly (readonly [string, LockMode])[],
     index: number,
     fn: () => Promise<T>,
   ): Promise<T> {
-    if (index >= keys.length) return fn()
-    const key = keys[index]!
-    const prev = this.tails.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const next = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    this.tails.set(key, next)
-    await prev
+    if (index >= entries.length) return fn()
+    const [key, mode] = entries[index]!
+    await this.acquireKey(key, mode)
     try {
-      return await this.acquire(keys, index + 1, fn)
+      return await this.acquire(entries, index + 1, fn)
     } finally {
-      release()
-      if (this.tails.get(key) === next) this.tails.delete(key)
+      this.releaseKey(key, mode)
     }
   }
 }
@@ -784,6 +847,22 @@ export class FilesService {
   private lockKey(real: string): string {
     const key = pathKey(real, this.deps.platform)
     return this.deps.platform === 'darwin' ? key.toLowerCase() : key
+  }
+
+  /** Canonical lock keys for every ancestor directory strictly between `top` and `real`. */
+  private ancestorLockKeys(top: string, real: string): string[] {
+    const topKey = this.lockKey(top)
+    const keys: string[] = []
+    let current = this.paths.dirname(real)
+    while (current !== real) {
+      const key = this.lockKey(current)
+      if (key === topKey || !this.within(top, current)) break
+      keys.push(key)
+      const parent = this.paths.dirname(current)
+      if (parent === current) break
+      current = parent
+    }
+    return keys
   }
 
   /** The files under `root`, relative and sorted. `root` is a canonical project path. */
@@ -1370,24 +1449,28 @@ export class FilesService {
     if (bytes.length > limit) {
       throw invalidParams(t('files.textTooLarge', { bytes: limit }))
     }
-    // Serialize version check and atomic commit per canonical file identity so concurrent saves
-    // against the same base version cannot both pass before either writes.
+    // Serialize version check and atomic commit per canonical file identity while taking shared
+    // locks on ancestor directories so parent folder renames cannot race mid-write.
+    const top = await this.realRoot(root)
     for (let attempt = 0; attempt < 4; attempt++) {
       const real = await this.resolveInside(root, relative)
       const key = this.lockKey(real)
-      const written = await this.locks.run([key], async () => {
-        const currentReal = await this.resolveInside(root, relative)
-        if (this.lockKey(currentReal) !== key) return null
-        const info = await this.fileStat(currentReal, relative)
-        if (version !== null) {
-          if (!(await this.matchesVersion(currentReal, relative, version, limit))) {
-            throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+      const written = await this.locks.runLock(
+        { exclusive: [key], shared: this.ancestorLockKeys(top, real) },
+        async () => {
+          const currentReal = await this.resolveInside(root, relative)
+          if (this.lockKey(currentReal) !== key) return null
+          const info = await this.fileStat(currentReal, relative)
+          if (version !== null) {
+            if (!(await this.matchesVersion(currentReal, relative, version, limit))) {
+              throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+            }
           }
-        }
-        // A rename would leave the other names of a hard-linked file with the old text.
-        if (info.nlink > 1) return this.writeInPlace(currentReal, bytes, limit)
-        return this.replace(currentReal, bytes, info.mode, limit)
-      })
+          // A rename would leave the other names of a hard-linked file with the old text.
+          if (info.nlink > 1) return this.writeInPlace(currentReal, bytes, limit)
+          return this.replace(currentReal, bytes, info.mode, limit)
+        },
+      )
       if (written !== null) return written
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
@@ -1435,22 +1518,28 @@ export class FilesService {
       throw invalidParams(t('files.moveIntoItself', { path: source }))
     }
     const destination = this.paths.join(parent, nameOf(target))
-    await this.locks.run([this.lockKey(real), this.lockKey(destination)], async () => {
-      const currentInfo = await this.entryStat(real, source)
-      const there = await lstat(destination).catch((error: unknown) => {
-        if (isGone(error)) return null
-        throw error
-      })
-      // Only a change of case finds the entry itself there; another name of a hard link does not.
-      const itself =
-        there !== null &&
-        there.ino === currentInfo.ino &&
-        there.dev === currentInfo.dev &&
-        nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
-      if (there && !itself)
-        throw new HostError('conflict', t('files.alreadyExists', { path: target }))
-      await rename(real, destination)
-    })
+    await this.locks.runLock(
+      {
+        exclusive: [this.lockKey(real), this.lockKey(destination)],
+        shared: [...this.ancestorLockKeys(top, real), ...this.ancestorLockKeys(top, destination)],
+      },
+      async () => {
+        const currentInfo = await this.entryStat(real, source)
+        const there = await lstat(destination).catch((error: unknown) => {
+          if (isGone(error)) return null
+          throw error
+        })
+        // Only a change of case finds the entry itself there; another name of a hard link does not.
+        const itself =
+          there !== null &&
+          there.ino === currentInfo.ino &&
+          there.dev === currentInfo.dev &&
+          nameOf(source).toLowerCase() === nameOf(target).toLowerCase()
+        if (there && !itself)
+          throw new HostError('conflict', t('files.alreadyExists', { path: target }))
+        await rename(real, destination)
+      },
+    )
   }
 
   /**
@@ -1468,6 +1557,7 @@ export class FilesService {
       const initialParent = await this.folder(root, into)
       const parentLock = this.lockKey(initialParent)
       const lockKeys = [parentLock]
+      const sharedLockKeys = this.ancestorLockKeys(top, initialParent)
       for (const relativePath of relativePaths) {
         const source = this.editable(relativePath)
         const real = await this.entry(root, source)
@@ -1475,137 +1565,141 @@ export class FilesService {
           this.lockKey(real),
           this.lockKey(this.paths.join(initialParent, nameOf(source))),
         )
+        sharedLockKeys.push(...this.ancestorLockKeys(top, real))
       }
       const lockKeySet = new Set(lockKeys)
 
-      const result = await this.locks.run(lockKeys, async () => {
-        const parent = await this.folder(root, into)
-        if (this.lockKey(parent) !== parentLock) return null
-        const parentKey = pathKey(parent, this.deps.platform)
+      const result = await this.locks.runLock(
+        { exclusive: lockKeys, shared: sharedLockKeys },
+        async () => {
+          const parent = await this.folder(root, into)
+          if (this.lockKey(parent) !== parentLock) return null
+          const parentKey = pathKey(parent, this.deps.platform)
 
-        // Pass 1: validate every source (syntax, confinement, existence, self/descendant containment).
-        const validated: Array<{
-          source: string
-          real: string
-          sourceParent: string
-          destination: string
-          target: string
-          isDirectory: boolean
-          realDir: string | null
-          noOp: boolean
-        }> = []
+          // Pass 1: validate every source (syntax, confinement, existence, self/descendant containment).
+          const validated: Array<{
+            source: string
+            real: string
+            sourceParent: string
+            destination: string
+            target: string
+            isDirectory: boolean
+            realDir: string | null
+            noOp: boolean
+          }> = []
 
-        for (const relativePath of relativePaths) {
-          const source = this.editable(relativePath)
-          const real = await this.entry(root, source)
-          const info = await this.entryStat(real, source)
-          const isDirectory = info.isDirectory()
-          const name = nameOf(source)
-          const target = into === '' ? name : `${into}/${name}`
-          const destination = this.paths.join(parent, name)
-          if (!lockKeySet.has(this.lockKey(real)) || !lockKeySet.has(this.lockKey(destination))) {
-            return null
-          }
-          let realDir: string | null = null
-          if (isDirectory) {
-            realDir = await realpath(real).catch((error: unknown) => {
-              throw this.fsError(error, source)
-            })
-            if (!this.within(top, realDir)) {
-              throw invalidParams(t('files.outsideProject', { path: source }))
+          for (const relativePath of relativePaths) {
+            const source = this.editable(relativePath)
+            const real = await this.entry(root, source)
+            const info = await this.entryStat(real, source)
+            const isDirectory = info.isDirectory()
+            const name = nameOf(source)
+            const target = into === '' ? name : `${into}/${name}`
+            const destination = this.paths.join(parent, name)
+            if (!lockKeySet.has(this.lockKey(real)) || !lockKeySet.has(this.lockKey(destination))) {
+              return null
             }
-            if (target.startsWith(`${source}/`) || this.within(realDir, parent)) {
-              throw invalidParams(t('files.moveIntoItself', { path: source }))
-            }
-          }
-          const sourceParent = this.paths.dirname(real)
-          const noOp = pathKey(sourceParent, this.deps.platform) === parentKey
-          validated.push({
-            source,
-            real,
-            sourceParent,
-            destination,
-            target,
-            isDirectory,
-            realDir,
-            noOp,
-          })
-        }
-
-        // Pass 2: check overlapping sources, destination conflicts, and POSIX permissions.
-        const seenSources = new Set<string>()
-        const seenDestinations = new Set<string>()
-        const movedDirs: string[] = []
-        const plan: typeof validated = []
-        for (const item of validated) {
-          if (item.noOp) continue
-          const sourceKey = this.lockKey(item.real)
-          if (seenSources.has(sourceKey)) continue
-          seenSources.add(sourceKey)
-
-          if (movedDirs.some((dir) => this.within(dir, item.real))) {
-            throw invalidParams(t('files.moveIntoItself', { path: item.source }))
-          }
-
-          const destinationKey = this.lockKey(item.destination)
-          if (seenDestinations.has(destinationKey)) {
-            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
-          }
-          seenDestinations.add(destinationKey)
-
-          const there = await lstat(item.destination).catch((error: unknown) => {
-            if (isGone(error)) return null
-            throw this.fsError(error, item.target)
-          })
-          if (there !== null) {
-            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
-          }
-
-          if (item.isDirectory && item.realDir !== null) movedDirs.push(item.realDir)
-          plan.push(item)
-        }
-
-        if (plan.length === 0) return []
-
-        if (this.deps.platform !== 'win32') {
-          await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
-            throw this.fsError(error, into || root)
-          })
-          const checkedParents = new Set<string>()
-          for (const item of plan) {
-            const srcParentKey = this.lockKey(item.sourceParent)
-            if (!checkedParents.has(srcParentKey)) {
-              checkedParents.add(srcParentKey)
-              await access(item.sourceParent, constants.W_OK | constants.X_OK).catch(
-                (error: unknown) => {
-                  throw this.fsError(error, folderOf(item.source) || root)
-                },
-              )
-            }
-            if (item.isDirectory) {
-              await access(item.real, constants.W_OK | constants.X_OK).catch((error: unknown) => {
-                throw this.fsError(error, item.source)
+            let realDir: string | null = null
+            if (isDirectory) {
+              realDir = await realpath(real).catch((error: unknown) => {
+                throw this.fsError(error, source)
               })
+              if (!this.within(top, realDir)) {
+                throw invalidParams(t('files.outsideProject', { path: source }))
+              }
+              if (target.startsWith(`${source}/`) || this.within(realDir, parent)) {
+                throw invalidParams(t('files.moveIntoItself', { path: source }))
+              }
+            }
+            const sourceParent = this.paths.dirname(real)
+            const noOp = pathKey(sourceParent, this.deps.platform) === parentKey
+            validated.push({
+              source,
+              real,
+              sourceParent,
+              destination,
+              target,
+              isDirectory,
+              realDir,
+              noOp,
+            })
+          }
+
+          // Pass 2: check overlapping sources, destination conflicts, and POSIX permissions.
+          const seenSources = new Set<string>()
+          const seenDestinations = new Set<string>()
+          const movedDirs: string[] = []
+          const plan: typeof validated = []
+          for (const item of validated) {
+            if (item.noOp) continue
+            const sourceKey = this.lockKey(item.real)
+            if (seenSources.has(sourceKey)) continue
+            seenSources.add(sourceKey)
+
+            if (movedDirs.some((dir) => this.within(dir, item.real))) {
+              throw invalidParams(t('files.moveIntoItself', { path: item.source }))
+            }
+
+            const destinationKey = this.lockKey(item.destination)
+            if (seenDestinations.has(destinationKey)) {
+              throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+            }
+            seenDestinations.add(destinationKey)
+
+            const there = await lstat(item.destination).catch((error: unknown) => {
+              if (isGone(error)) return null
+              throw this.fsError(error, item.target)
+            })
+            if (there !== null) {
+              throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+            }
+
+            if (item.isDirectory && item.realDir !== null) movedDirs.push(item.realDir)
+            plan.push(item)
+          }
+
+          if (plan.length === 0) return []
+
+          if (this.deps.platform !== 'win32') {
+            await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+              throw this.fsError(error, into || root)
+            })
+            const checkedParents = new Set<string>()
+            for (const item of plan) {
+              const srcParentKey = this.lockKey(item.sourceParent)
+              if (!checkedParents.has(srcParentKey)) {
+                checkedParents.add(srcParentKey)
+                await access(item.sourceParent, constants.W_OK | constants.X_OK).catch(
+                  (error: unknown) => {
+                    throw this.fsError(error, folderOf(item.source) || root)
+                  },
+                )
+              }
+              if (item.isDirectory) {
+                await access(item.real, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+                  throw this.fsError(error, item.source)
+                })
+              }
             }
           }
-        }
 
-        // Pass 3: execute renames and roll back in reverse order on unexpected I/O failure.
-        const moved: Array<{ from: string; to: string; target: string }> = []
-        try {
-          for (const item of plan) {
-            await rename(item.real, item.destination)
-            moved.push({ from: item.real, to: item.destination, target: item.target })
+          // Pass 3: execute renames and roll back in reverse order on unexpected I/O failure.
+          const moved: Array<{ from: string; to: string; target: string }> = []
+          try {
+            for (const item of plan) {
+              await rename(item.real, item.destination)
+              moved.push({ from: item.real, to: item.destination, target: item.target })
+            }
+          } catch (error) {
+            for (let i = moved.length - 1; i >= 0; i--) {
+              const done = moved[i]!
+              await rename(done.to, done.from).catch(() => {})
+            }
+            throw error
           }
-        } catch (error) {
-          for (let i = moved.length - 1; i >= 0; i--) {
-            const done = moved[i]!
-            await rename(done.to, done.from).catch(() => {})
-          }
-          throw error
-        }
-        return moved.map((m) => m.target)
-      })
+          return moved.map((m) => m.target)
+        },
+      )
       if (result !== null) return result
     }
     throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
@@ -2664,6 +2758,9 @@ export class FilesService {
     const code = (error as NodeJS.ErrnoException | undefined)?.code
     if (code === 'ENOENT' || code === 'ENOTDIR')
       return notFound(t('files.notExist', { path: subject }))
+    if (code === 'EISDIR') {
+      return invalidParams(t('files.notFile', { path: subject }), { reason: 'is_directory' })
+    }
     return error instanceof Error ? error : new Error(String(error))
   }
 }
