@@ -36,7 +36,7 @@ import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
-import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
+import { SESSION_AUTHORIZED_ROOT_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import type { SessionSnapshot } from '@shared/thread'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
@@ -214,6 +214,14 @@ export function remoteHostSupportsSessionScope(host: HostStatus | undefined): bo
   )
 }
 
+/** Whether the connected remote host advertises `sessions.create` authorized-root containment support. */
+export function remoteHostSupportsAuthorizedRoot(host: HostStatus | undefined): boolean {
+  return (
+    host?.connection.state === 'online' &&
+    host.connection.features?.includes(SESSION_AUTHORIZED_ROOT_FEATURE) === true
+  )
+}
+
 function remoteDispatchResult(created: SessionSummary): {
   sessionId: string
   branch: string | null
@@ -289,6 +297,24 @@ export async function dispatchRemoteBotSession(params: {
       message: `Remote computer "${hostLabel}" is running an older version of Kettu that does not enforce Bot permission scopes. Upgrade Kettu on "${hostLabel}" before dispatching work there.`,
     }
   }
+  let authorizedRoots: string[] | undefined
+  if (call.authorizedRoots !== undefined) {
+    if (!Array.isArray(call.authorizedRoots) || call.authorizedRoots.length === 0) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: 'Remote Bot dispatch requires at least one authorized root path.',
+      }
+    }
+    if (!remoteHostSupportsAuthorizedRoot(host)) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: `Remote computer "${hostLabel}" is running an older version of Kettu that does not verify Bot authorized root containment for subdirectories. Upgrade Kettu on "${hostLabel}" before dispatching work there.`,
+      }
+    }
+    authorizedRoots = call.authorizedRoots
+  }
 
   const options: Record<string, string | boolean> = {}
   if (call.model) options.model = call.model
@@ -325,6 +351,7 @@ export async function dispatchRemoteBotSession(params: {
     // Hosts before it ignore it, and their work just has no delivery card.
     ...(useWorktree && call.context ? { botContext: call.context } : {}),
     ...(call.extraFolder ? { registerProject: false } : {}),
+    ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
     ...(Object.keys(options).length > 0 ? { options } : {}),
     ...(call.role ? { role: call.role } : {}),
     ...(useWorktree
@@ -367,8 +394,21 @@ export async function dispatchRemoteBotSession(params: {
     if (
       isPortError(error) &&
       error.code === 'invalid_params' &&
+      authorizedRoots !== undefined &&
+      /authorizedRoot/i.test(error.message) &&
+      !/traversal|\.\./i.test(error.message)
+    ) {
+      return {
+        ok: false,
+        code: 'failed',
+        message: `Remote computer "${hostLabel}" rejected Bot authorized root parameters (${error.message}). Upgrade Kettu on "${hostLabel}" to enforce Bot directory containment.`,
+      }
+    }
+    if (
+      isPortError(error) &&
+      error.code === 'invalid_params' &&
       isRestrictedBotScope(call.scope) &&
-      !/worktree|repositor|role|base|branch|ref|commit|工作树|仓库|角色|基准|分支|提交/i.test(
+      !/worktree|repositor|role|base|branch|ref|commit|traversal|\.\.|工作树|仓库|角色|基准|分支|提交/i.test(
         error.message,
       )
     ) {

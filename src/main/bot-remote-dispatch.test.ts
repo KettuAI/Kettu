@@ -11,7 +11,11 @@ import {
 } from '@shared/bots'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
-import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
+import {
+  LOAD_FEATURE,
+  SESSION_AUTHORIZED_ROOT_FEATURE,
+  SESSION_SCOPE_FEATURE,
+} from '@shared/remote/protocol'
 import {
   botRemoteErrorAnswer,
   botRemoteSessionUpdateEvent,
@@ -1796,6 +1800,126 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       ok: false,
       code: 'failed',
       message: 'Target repository unavailable or closed',
+    })
+  })
+
+  it('forwards authorizedRoots when supported and fails closed on older hosts lacking SESSION_AUTHORIZED_ROOT_FEATURE (#8109)', async () => {
+    const callHost = vi.fn(async () => ({ id: 'remote-sub-1', branch: null }))
+    const subCall = makeCall({
+      projectPath: '/srv/app/packages/core',
+      extraFolder: true,
+      authorizedRoots: ['/srv/app'],
+      scope: { level: 'commands', web: true },
+      permissionMode: 'full-access',
+    })
+
+    // 1. Upgraded remote host advertising SESSION_AUTHORIZED_ROOT_FEATURE receives authorizedRoots.
+    const ok = await dispatchRemoteBotSession({
+      call: subCall,
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost,
+    })
+    expect(ok).toEqual({ ok: true, data: { sessionId: 'remote-sub-1', branch: null } })
+    expect(callHost).toHaveBeenCalledWith(
+      subCall.hostId,
+      'sessions.create',
+      expect.objectContaining({
+        projectPath: '/srv/app/packages/core',
+        registerProject: false,
+        authorizedRoots: ['/srv/app'],
+      }),
+    )
+
+    // 2. Older remote host lacking SESSION_AUTHORIZED_ROOT_FEATURE fails closed WITHOUT calling
+    //    sessions.create, even when it has SESSION_SCOPE_FEATURE and owner permissionMode is full-access.
+    callHost.mockClear()
+    const olderHost = await dispatchRemoteBotSession({
+      call: subCall,
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(olderHost.ok).toBe(false)
+    if (!olderHost.ok) {
+      expect(olderHost.code).toBe('failed')
+      expect(olderHost.message).toMatch(/upgrade kettu/i)
+      expect(olderHost.message).toContain('Linux Build Box')
+    }
+    expect(callHost).not.toHaveBeenCalled()
+
+    // 3. Empty authorizedRoots array fails closed immediately without calling sessions.create.
+    const emptyRoots = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/app/sub',
+        extraFolder: true,
+        authorizedRoots: [],
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost,
+    })
+    expect(emptyRoots.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+
+    // 4. Remote host rejecting symlink escape with `forbidden` surfaces the authorization error
+    //    verbatim without misclassifying as offline or scope mismatch.
+    const rejectEscape = vi.fn(async () => {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Path "/srv/app/escape" resolves outside the authorized root.',
+      })
+    })
+    const escaped = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/app/escape',
+        extraFolder: true,
+        authorizedRoots: ['/srv/app'],
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost: rejectEscape,
+    })
+    expect(escaped).toEqual({
+      ok: false,
+      code: 'failed',
+      message: 'Path "/srv/app/escape" resolves outside the authorized root.',
+    })
+
+    // 5. Never strips authorizedRoots when retrying without `from`, and reports upgrade-required
+    //    if a remote host rejects authorizedRoots with invalid_params.
+    const rejectRoots = vi.fn(async () => {
+      throw new PortRequestError({
+        code: 'invalid_params',
+        message: 'authorizedRoots is not supported',
+      })
+    })
+    const rejectedParam = await dispatchRemoteBotSession({
+      call: subCall,
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost: rejectRoots,
+    })
+    expect(rejectRoots).toHaveBeenCalledTimes(1)
+    expect(rejectedParam.ok).toBe(false)
+    if (!rejectedParam.ok) {
+      expect(rejectedParam.code).toBe('failed')
+      expect(rejectedParam.message).toMatch(/upgrade kettu/i)
+    }
+
+    const retryFrom = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new PortRequestError({ code: 'invalid_params', message: 'from is invalid' }),
+      )
+      .mockResolvedValueOnce({ id: 'remote-sub-2', branch: null })
+    const retried = await dispatchRemoteBotSession({
+      call: {
+        ...subCall,
+        from: { sessionId: 'main-1', title: 'Ops' },
+      },
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE, SESSION_AUTHORIZED_ROOT_FEATURE]),
+      callHost: retryFrom,
+    })
+    expect(retried).toEqual({ ok: true, data: { sessionId: 'remote-sub-2', branch: null } })
+    expect(retryFrom).toHaveBeenCalledTimes(2)
+    expect(retryFrom.mock.calls[1]?.[2]).toMatchObject({
+      authorizedRoots: ['/srv/app'],
     })
   })
 })

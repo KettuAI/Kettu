@@ -68,6 +68,8 @@ import {
   computeBotStatus,
   defaultBotAuthorizedHosts,
   deriveLegacyTargetsFromAuthorizedHosts,
+  effectiveAuthorizedHosts,
+  effectiveExtraFolders,
   filterAuthorizedTargets,
   inferBotFolderPlatform,
   isAbsoluteBotFolderPath,
@@ -8695,6 +8697,87 @@ export class BotManager {
     return roots
   }
 
+  /**
+   * Returns remote grant root paths that must contain the resolved target path on the remote host
+   * via realpath verification, or `undefined` when the target itself is an exact granted folder at
+   * the full granted level (no subdirectory inheritance involved).
+   */
+  private remoteAuthorizedRootsForTarget(
+    bot: Bot,
+    targetHostId: string,
+    authorized: Extract<AuthorizedBotTargetResult, { ok: true }>,
+    grantedLevel: BotGrantLevel | null,
+    grants?: readonly BotTemporaryGrant[],
+  ): string[] | undefined {
+    if (authorized.source !== 'extra_folder') return undefined
+    const platform = authorized.host.platform
+    const targetPath = authorized.project.path
+    const targetKey = normalizeBotProjectPath(targetPath, platform)
+    const minRank = grantedLevel !== null ? grantLevelRank(grantedLevel) : 0
+    const roots: string[] = []
+    const seen = new Set<string>()
+    const addRoot = (rootPath: string): void => {
+      const trimmed = rootPath.trim()
+      const key = normalizeBotProjectPath(trimmed, platform)
+      if (!trimmed || !key || seen.has(key)) return
+      seen.add(key)
+      roots.push(trimmed)
+    }
+
+    if (authorized.inheritedProjectPath) {
+      const projLevel = grantLevelForTarget(
+        bot.grants,
+        grants ?? [],
+        { hostId: targetHostId, path: authorized.inheritedProjectPath, source: 'project' },
+        platform,
+      )
+      if (grantedLevel === null || (projLevel !== null && grantLevelRank(projLevel) >= minRank)) {
+        addRoot(authorized.inheritedProjectPath)
+      }
+    }
+
+    let exactFolderMatch = false
+    for (const grant of bot.grants) {
+      if (grant.kind !== 'folder' || grant.hostId !== targetHostId) continue
+      if (!isBotPathEqualOrInside(targetPath, grant.path, platform)) continue
+      if (grantedLevel !== null && grantLevelRank(grant.level) < minRank) continue
+      if (normalizeBotProjectPath(grant.path, platform) === targetKey) {
+        exactFolderMatch = true
+      }
+      addRoot(grant.path)
+    }
+    for (const once of grants ?? []) {
+      if (once.hostId !== targetHostId || !once.folderPaths?.length) continue
+      const onceLevel = once.level ?? 'read'
+      if (grantedLevel !== null && grantLevelRank(onceLevel) < minRank) continue
+      for (const folderPath of once.folderPaths) {
+        if (!isBotPathEqualOrInside(targetPath, folderPath, platform)) continue
+        if (normalizeBotProjectPath(folderPath, platform) === targetKey) {
+          exactFolderMatch = true
+        }
+        addRoot(folderPath)
+      }
+    }
+    if (grantedLevel === null) {
+      for (const entry of effectiveAuthorizedHosts(targetPolicy(bot))) {
+        if (entry.hostId !== targetHostId) continue
+        for (const folder of effectiveExtraFolders(entry)) {
+          if (!isBotPathEqualOrInside(targetPath, folder.path, platform)) continue
+          if (normalizeBotProjectPath(folder.path, platform) === targetKey) {
+            exactFolderMatch = true
+          }
+          addRoot(folder.path)
+        }
+      }
+    }
+
+    if (exactFolderMatch) return undefined
+    if (roots.length === 0 && authorized.inheritedProjectPath) {
+      addRoot(authorized.inheritedProjectPath)
+    }
+    return roots.length > 0 ? roots : undefined
+  }
+
   /** Whether a canonical local target path is contained within the canonical realpath of any root. */
   private async isCanonicalPathContainedInRoots(
     canonicalTargetPath: string,
@@ -8733,7 +8816,7 @@ export class BotManager {
       grants,
     )
     if (verdict.ok) {
-      if (rawHasTraversal && verdict.source === 'extra_folder' && verdict.inheritedProjectPath) {
+      if (rawHasTraversal && verdict.source === 'extra_folder') {
         return {
           ok: false,
           code: 'invalid_path',
@@ -9059,6 +9142,57 @@ export class BotManager {
       const folderCheck = await this.checkFolder({ hostId: host.hostId, path: cleanReq })
       if (folderCheck.ok) {
         const checkedFolder = { path: folderCheck.path, name: folderCheck.name }
+        if (
+          host.hostId !== null &&
+          preAuth.ok &&
+          preAuth.source === 'extra_folder' &&
+          normalizeBotProjectPath(checkedFolder.path, host.platform) !==
+            normalizeBotProjectPath(cleanReq, host.platform)
+        ) {
+          const rawPreGranted = grantLevelForTarget(
+            bot.grants,
+            grants,
+            {
+              hostId: host.hostId,
+              path: preAuth.project.path,
+              source: preAuth.source,
+              ...(preAuth.inheritedProjectPath
+                ? { inheritedProjectPath: preAuth.inheritedProjectPath }
+                : {}),
+            },
+            host.platform,
+          )
+          const remoteRoots = this.remoteAuthorizedRootsForTarget(
+            bot,
+            host.hostId,
+            preAuth,
+            rawPreGranted,
+            grants,
+          )
+          if (remoteRoots && remoteRoots.length > 0) {
+            let contained = remoteRoots.some((root) =>
+              isBotPathEqualOrInside(checkedFolder.path, root, host.platform),
+            )
+            if (!contained) {
+              for (const root of remoteRoots) {
+                const rootCheck = await this.checkFolder({ hostId: host.hostId, path: root })
+                if (
+                  rootCheck.ok &&
+                  isBotPathEqualOrInside(checkedFolder.path, rootCheck.path, host.platform)
+                ) {
+                  contained = true
+                  break
+                }
+              }
+            }
+            if (!contained) {
+              return {
+                kind: 'denied',
+                reason: `Path "${cleanReq}" resolves outside the authorized root via symlink.`,
+              }
+            }
+          }
+        }
         const folderAuth = preAuth.ok
           ? preAuth
           : await this.authorizeTarget(bot, host.hostId, checkedFolder.path, [host], grants)
@@ -12607,20 +12741,30 @@ export class BotManager {
     const agentId = params.agentId ?? bot.agentId
     const model = this.modelFor(bot, agentId, params.model)
     const effort = this.effortFor(bot, agentId, params.effort)
-    const granted =
-      grantLevelForTarget(
-        freshBot.grants,
-        temporary,
-        {
-          hostId: targetHostId,
-          path: authorized.project.path,
-          source: authorized.source,
-          ...(authorized.inheritedProjectPath
-            ? { inheritedProjectPath: authorized.inheritedProjectPath }
-            : {}),
-        },
-        targetPlatform,
-      ) ?? 'read'
+    const rawGranted = grantLevelForTarget(
+      freshBot.grants,
+      temporary,
+      {
+        hostId: targetHostId,
+        path: authorized.project.path,
+        source: authorized.source,
+        ...(authorized.inheritedProjectPath
+          ? { inheritedProjectPath: authorized.inheritedProjectPath }
+          : {}),
+      },
+      targetPlatform,
+    )
+    const granted = rawGranted ?? 'read'
+    const authorizedRoots =
+      isExtraFolder && targetHostId !== null
+        ? this.remoteAuthorizedRootsForTarget(
+            freshBot,
+            targetHostId,
+            authorized,
+            rawGranted,
+            temporary,
+          )
+        : undefined
     const folderAccess: BotFolderAccess | undefined = isExtraFolder
       ? authorized.inheritedProjectPath
         ? granted === 'read'
@@ -12735,6 +12879,7 @@ export class BotManager {
       projectPath,
       projectName,
       ...(isExtraFolder ? { extraFolder: true, folderAccess } : {}),
+      ...(authorizedRoots ? { authorizedRoots } : {}),
       agentId,
       model,
       ...(effort ? { effort } : {}),
@@ -13220,21 +13365,21 @@ export class BotManager {
       inheritedProjectPath?: string
     },
     temporary: readonly BotTemporaryGrant[],
-  ): void {
-    const granted =
-      grantLevelForTarget(
-        bot.grants,
-        temporary,
-        {
-          hostId: request.targetHostId,
-          path: target.project.path,
-          source: target.source,
-          ...(target.inheritedProjectPath
-            ? { inheritedProjectPath: target.inheritedProjectPath }
-            : {}),
-        },
-        target.host.platform,
-      ) ?? 'read'
+  ): BotGrantLevel | null {
+    const rawGranted = grantLevelForTarget(
+      bot.grants,
+      temporary,
+      {
+        hostId: request.targetHostId,
+        path: target.project.path,
+        source: target.source,
+        ...(target.inheritedProjectPath
+          ? { inheritedProjectPath: target.inheritedProjectPath }
+          : {}),
+      },
+      target.host.platform,
+    )
+    const granted = rawGranted ?? 'read'
     let effectiveGrant = granted
     if (!request.handedOff && !this.isRequestFromOutside(request)) {
       const parent = request.parentRequestId
@@ -13260,6 +13405,7 @@ export class BotManager {
       extraFolder: target.source === 'extra_folder',
     })
     if (level === 'read') delete request.inPlace
+    return rawGranted
   }
 
   /** How many of a Bot's requests wait in line, for a slot or for earlier work. */
@@ -14060,6 +14206,9 @@ export class BotManager {
               : {}),
             ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
             ...(request.extraFolder ? { extraFolder: true } : {}),
+            ...(request.authorizedRoots && request.authorizedRoots.length > 0
+              ? { authorizedRoots: request.authorizedRoots }
+              : {}),
             bot: botRef,
             from: remoteFrom,
             ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
@@ -14431,7 +14580,7 @@ export class BotManager {
     request.projectName = authorized.project.name
     request.targetHostName = authorized.host.name
     request.targetPlatform = authorized.host.platform
-    this.capRequestLevel(freshBot, request, authorized, temporary)
+    const rawGranted = this.capRequestLevel(freshBot, request, authorized, temporary)
     if (authorized.source === 'extra_folder') {
       request.extraFolder = true
       request.folderAccess = authorized.inheritedProjectPath
@@ -14439,9 +14588,22 @@ export class BotManager {
           ? 'read'
           : 'write'
         : (authorized.folderAccess ?? ((request.level ?? 'read') === 'read' ? 'read' : 'write'))
+      const authorizedRoots =
+        request.targetHostId !== null
+          ? this.remoteAuthorizedRootsForTarget(
+              freshBot,
+              request.targetHostId,
+              authorized,
+              rawGranted,
+              temporary,
+            )
+          : undefined
+      if (authorizedRoots) request.authorizedRoots = authorizedRoots
+      else delete request.authorizedRoots
     } else {
       delete request.extraFolder
       delete request.folderAccess
+      delete request.authorizedRoots
     }
     const ahead = this.writerAhead(request)
     if (ahead) this.waitBehind(request, ahead, true)
@@ -21643,18 +21805,31 @@ export class BotManager {
         } else {
           next.projectPath = verdict.project.path
         }
-        this.capRequestLevel(freshBot, next, verdict, temporary)
+        const rawGranted = this.capRequestLevel(freshBot, next, verdict, temporary)
         next.extraFolder = true
         next.folderAccess = verdict.inheritedProjectPath
           ? (next.level ?? 'read') === 'read'
             ? 'read'
             : 'write'
           : (verdict.folderAccess ?? ((next.level ?? 'read') === 'read' ? 'read' : 'write'))
+        const authorizedRoots =
+          next.targetHostId !== null
+            ? this.remoteAuthorizedRootsForTarget(
+                freshBot,
+                next.targetHostId,
+                verdict,
+                rawGranted,
+                temporary,
+              )
+            : undefined
+        if (authorizedRoots) next.authorizedRoots = authorizedRoots
+        else delete next.authorizedRoots
       } else {
         next.projectPath = verdict.project.path
         this.capRequestLevel(freshBot, next, verdict, temporary)
         delete next.extraFolder
         delete next.folderAccess
+        delete next.authorizedRoots
       }
       next.projectName = verdict.project.name
       const ahead = this.writerAhead(next)

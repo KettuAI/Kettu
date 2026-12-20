@@ -3285,6 +3285,7 @@ export class AgentHost {
     this.sessions = new SessionManager({
       platform,
       appVersion: options.appVersion,
+      userDataPath: options.userDataPath,
       agents: this.agents,
       computerUseEnabled: () => this.settings.computerUse.enabled,
       agentProviders: this.agentProviders,

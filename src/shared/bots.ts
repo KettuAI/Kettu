@@ -1920,6 +1920,9 @@ export interface BotRequestSource {
   repliedAt?: number | null
 }
 
+/** Maximum number of authorized root paths enforced on a single remote Bot dispatch. */
+export const BOT_MAX_AUTHORIZED_ROOTS = 32
+
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
 export interface BotRequest {
   id: string
@@ -1937,6 +1940,11 @@ export interface BotRequest {
   extraFolder?: boolean
   /** Access level of the extra folder when `extraFolder` is true. */
   folderAccess?: BotFolderAccess
+  /**
+   * Authorized remote grant roots whose realpath must contain `projectPath` on the target host
+   * when dispatching to a remote subdirectory of a granted project or folder.
+   */
+  authorizedRoots?: string[]
   /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
   workspace?: true
   /** The work in the Bot's own folder that started this work; its outcome goes back there. */
@@ -2543,6 +2551,11 @@ export type BotRemoteCall =
       baseBranch?: string
       /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
       extraFolder?: boolean
+      /**
+       * Authorized remote grant roots that must contain the resolved `projectPath` on the target
+       * host (enforced via realpath containment for remote project/folder subdirectories).
+       */
+      authorizedRoots?: string[]
       bot: BotSessionRef
       /** Origin attribution for the work session's opening prompt (Bot avatar and source chat). */
       from?: FromSession
@@ -4235,6 +4248,9 @@ export function resolveAuthorizedTarget(
     }
   }
 
+  const hasParentTraversalSegment = (rawPath: string): boolean =>
+    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)
+
   const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
     const exact = rule.extraFolders.find(
       (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
@@ -4255,6 +4271,14 @@ export function resolveAuthorizedTarget(
       }
     }
     if (!folder) return null
+    if (hasParentTraversalSegment(cleanPath)) {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: `Folder path "${cleanPath}" must not contain ".." traversal segments.`,
+        host: hostInfo,
+      }
+    }
     const targetPath = exact ? folder.path : cleanPath
     const rootSafety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
     if (!rootSafety.ok) {
@@ -4289,9 +4313,6 @@ export function resolveAuthorizedTarget(
       folderAccess: folder.access,
     }
   }
-
-  const hasParentTraversalSegment = (rawPath: string): boolean =>
-    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)
 
   const findDeepestStrictEnclosing = <T extends { path: string; name?: string }>(
     items: readonly T[],
