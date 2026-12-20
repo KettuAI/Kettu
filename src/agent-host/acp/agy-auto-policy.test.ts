@@ -1159,4 +1159,171 @@ describe('agy-auto-policy: shell parser and evaluator hardening (#6373)', () => 
       )
     }
   })
+
+  it('allows read-only gh search and inspection commands while blocking mutating, secret, and flag-bypass gh commands (#7450)', () => {
+    const ctx = makeCtx()
+
+    // Pure read-only gh search subcommands and common query/output flags.
+    const allowedCommands = [
+      'gh search',
+      'gh search --help',
+      'gh search -h',
+      'gh search code --repo KettuAI/Kettu "prompt-suggestions" --limit 5',
+      'gh search code --repo KettuAI/Kettu "evaluateGhCommand" --json path,url --jq ".[].path"',
+      'gh search --repo KettuAI/Kettu code "evaluateGhCommand" --limit 5',
+      'gh search issues --repo KettuAI/Kettu --state open --limit 10',
+      'gh search issues -- "prompt-suggestions -label:duplicate"',
+      'gh search prs --repo KettuAI/Kettu --state merged --limit 5 --json number,title',
+      'gh search repos --owner KettuAI --limit 5 --json name',
+      'gh search commits --repo KettuAI/Kettu --limit 5 --json sha',
+      'gh status',
+      'gh status -o KettuAI --exclude KettuAI/other',
+      'gh help',
+      'gh help search',
+      'gh --help',
+      'gh --version',
+      'gh label',
+      'gh label --help',
+      'gh label list',
+      'gh label ls --repo KettuAI/Kettu --limit 50 --json name',
+      'gh label -R KettuAI/Kettu list',
+      'gh -R KettuAI/Kettu label list',
+      'gh gist',
+      'gh gist --help',
+      'gh gist list',
+      'gh gist ls --limit 5',
+      'gh gist view 1234567890abcdef --raw',
+      'gh project',
+      'gh project --help',
+      'gh project list --owner KettuAI',
+      'gh project ls --owner KettuAI',
+      'gh project view 1 --owner KettuAI --format json',
+      'gh project field-list 1 --owner KettuAI --format json',
+      'gh project item-list 1 --owner KettuAI --limit 20',
+      'gh cache list -R KettuAI/Kettu',
+      'gh cache ls',
+      'gh ruleset list -R KettuAI/Kettu',
+      'gh ruleset view 1 -R KettuAI/Kettu',
+      'gh ruleset check main -R KettuAI/Kettu',
+      'gh rs ls -R KettuAI/Kettu',
+      'gh org list',
+      'gh org ls',
+      'gh auth status',
+      'gh auth status --active -h github.com',
+      'gh auth status -htest.example.com',
+      'gh auth status --json hosts',
+      'gh auth -h github.com status',
+      'gh secret list',
+      'gh secret ls -R KettuAI/Kettu',
+      'gh variable list',
+      'gh variable ls -R KettuAI/Kettu',
+      'gh pr -R KettuAI/Kettu view 7450',
+      'gh pr ls --state open',
+      'gh issue ls --state open',
+      'gh repo ls KettuAI',
+      'gh release ls -R KettuAI/Kettu',
+      'gh run ls -R KettuAI/Kettu',
+      'gh workflow ls -R KettuAI/Kettu',
+      'gh api repos/KettuAI/Kettu/issues/7450',
+    ]
+    for (const cmd of allowedCommands) {
+      const verdict = evaluateAgyCommand(cmd, ctx)
+      expect(verdict.safe, `expected read-only gh allowed: ${cmd} -> ${verdict.reason}`).toBe(true)
+    }
+
+    expect(
+      evaluateAgyPermission(
+        call('run_command', {
+          CommandLine: 'gh search code --repo KettuAI/Kettu "prompt-suggestions" --limit 5',
+        }),
+        ctx,
+      ),
+    ).toEqual({ action: 'allow', source: 'auto' })
+
+    // Unknown or non-destructive mutating gh commands remain blocked as risky remoteWrite.
+    const riskyWriteCommands: ReadonlyArray<readonly [string, readonly string[] | null]> = [
+      ['gh search unknown --repo KettuAI/Kettu foo', ['gh', 'search', 'unknown']],
+      ['gh search -- "prompt-suggestions"', null],
+      ['gh label create bug --color d73a4a', ['gh', 'label', 'create']],
+      ['gh label edit bug --name defect', ['gh', 'label', 'edit']],
+      ['gh label clone KettuAI/other', ['gh', 'label', 'clone']],
+      ['gh gist create notes.md', ['gh', 'gist', 'create']],
+      ['gh gist edit 1234567890abcdef', ['gh', 'gist', 'edit']],
+      ['gh gist rename 1234567890abcdef old.md new.md', ['gh', 'gist', 'rename']],
+      ['gh gist clone 1234567890abcdef', ['gh', 'gist', 'clone']],
+      ['gh project create --owner KettuAI --title Roadmap', ['gh', 'project', 'create']],
+      [
+        'gh project item-add 1 --owner KettuAI --url https://github.com/KettuAI/Kettu/issues/7450',
+        ['gh', 'project', 'item-add'],
+      ],
+      ['gh browse', ['gh', 'browse']],
+      ['gh api -XPOST repos/KettuAI/Kettu/issues', ['gh', 'api']],
+      ['gh api repos/KettuAI/Kettu/issues --field=title=hi', ['gh', 'api']],
+      ['gh api repos/KettuAI/Kettu/issues --input=body.json', ['gh', 'api']],
+      ['gh --unknown pr merge 7450', null],
+      ['gh pr --admin merge 7450', null],
+    ]
+    for (const [cmd, grantPrefix] of riskyWriteCommands) {
+      const verdict = evaluateAgyCommand(cmd, ctx)
+      expect(verdict, `expected gh risky remoteWrite: ${cmd}`).toMatchObject({
+        safe: false,
+        risk: 'risky',
+        grantPrefix,
+      })
+      expect(verdict.reason, cmd).toBeTruthy()
+    }
+
+    // Destructive remote deletions and flag-prefixed bypasses stay destructive with no session grant.
+    const destructiveGhCommands = [
+      'gh label delete bug --yes',
+      'gh label -R KettuAI/Kettu delete bug --yes',
+      'gh gist delete 1234567890abcdef',
+      'gh project delete 1 --owner KettuAI',
+      'gh project close 1 --owner KettuAI',
+      'gh project field-delete --id 1',
+      'gh project item-delete 1 --owner KettuAI --id 2',
+      'gh cache delete 123',
+      'gh run delete 123',
+      'gh release delete-asset v0.1.85 app.dmg',
+      'gh api -XDELETE repos/KettuAI/Kettu/issues/7450',
+      'gh -R KettuAI/Kettu pr merge 7450',
+      'gh --repo=KettuAI/Kettu pr close 7450',
+      'gh pr -R KettuAI/Kettu merge 7450',
+      'gh --help=false pr merge 7450',
+      'gh --help --help=false pr merge 7450',
+      'gh -R KettuAI/Kettu issue delete 7450',
+    ]
+    for (const cmd of destructiveGhCommands) {
+      expect(evaluateAgyCommand(cmd, ctx), `expected gh destructive: ${cmd}`).toMatchObject({
+        safe: false,
+        risk: 'destructive',
+        grantPrefix: null,
+      })
+    }
+
+    // Auth token exposure and secret/variable reads/writes remain blocked with no session grant.
+    const secretOrAuthCommands = [
+      'gh auth token',
+      'gh auth -h github.com token',
+      'gh auth status --show-token',
+      'gh auth status --show-token=true',
+      'gh auth status -t',
+      'gh auth status -at',
+      'gh auth status -th github.com',
+      'gh auth login',
+      'gh auth logout',
+      'gh secret set MY_SECRET',
+      'gh variable get MY_VAR',
+      'gh variable set MY_VAR --body 1',
+    ]
+    for (const cmd of secretOrAuthCommands) {
+      expect(evaluateAgyCommand(cmd, ctx), `expected gh auth/secret blocked: ${cmd}`).toMatchObject(
+        {
+          safe: false,
+          risk: 'risky',
+          grantPrefix: null,
+        },
+      )
+    }
+  })
 })
