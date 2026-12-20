@@ -8,6 +8,7 @@ import {
   deriveSwarmBoardMessages,
   deriveSwarmLanes,
   deriveSwarmLanesCollapsedSummary,
+  resolveSwarmFocus,
   type SwarmLaneTask,
 } from '@shared/swarm'
 import {
@@ -32,6 +33,7 @@ import { SwarmMemberAvatar, SwarmYouAvatar } from './swarm-avatar'
 import { swarmMemberColorVar } from './swarm-model'
 import {
   clearSwarmApprovalOpen,
+  reconcileSwarmFocus,
   setSwarmBoardOpen,
   setSwarmFocus,
   setSwarmLanesOpen,
@@ -225,12 +227,27 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     }))
   }, [lanes])
 
+  const boardMessages = useMemo(
+    () => (snapshot ? deriveSwarmBoardMessages(snapshot, approvals) : []),
+    [snapshot, approvals],
+  )
+
+  const effectiveFocus = useMemo(
+    () => (lanes ? resolveSwarmFocus(focus, lanes.agents, boardMessages) : null),
+    [focus, lanes, boardMessages],
+  )
+
+  useEffect(() => {
+    if (!lanes) return
+    reconcileSwarmFocus(swarmId, lanes.agents, boardMessages)
+  }, [lanes, swarmId, boardMessages, focus])
+
   const streamMessages = useMemo<StreamMessage[]>(() => {
     if (!snapshot) return []
     const modelByMember = new Map(
       snapshot.members.map((m) => [m.name.trim().toLowerCase(), m.model] as const),
     )
-    return deriveSwarmBoardMessages(snapshot, approvals).map((msg) => {
+    return boardMessages.map((msg) => {
       const model = modelByMember.get(msg.from.toLowerCase())
       const facts: { label: string; value: string }[] = [
         { label: t('swarm.board.factPost'), value: `#${msg.seq}` },
@@ -245,6 +262,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         id: msg.id,
         from: msg.from,
         to: msg.to,
+        ...(msg.audience ? { audience: msg.audience } : {}),
         kind: msg.kind,
         text: msg.text,
         ...(msg.at ? { at: msg.at } : {}),
@@ -252,7 +270,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         details: { facts },
       }
     })
-  }, [snapshot, approvals, t])
+  }, [snapshot, boardMessages, t])
 
   const handleFocusChange = useCallback(
     (next: string | null) => {
@@ -345,7 +363,9 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
 
   const swarmTitle = snapshot.title || t('swarm.untitled')
   const live = lanes.workingCount > 0 || lanes.needsYouCount > 0
-  const focusedAgent = focus ? (laneAgents.find((a) => a.id === focus) ?? null) : null
+  const focusedAgent = effectiveFocus
+    ? (laneAgents.find((a) => a.id === effectiveFocus) ?? null)
+    : null
   const lanesSummary = deriveSwarmLanesCollapsedSummary(lanes)
 
   return (
@@ -366,7 +386,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
               tasks={laneTasks}
               span={span}
               now={lanes.now}
-              highlight={focus}
+              highlight={focusedAgent?.id ?? null}
               opened={effectiveOpenedTaskId}
               onOpenedChange={handleOpenedChange}
               onApprove={(task) => handleDecide(task, true)}
@@ -481,7 +501,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                 maxHeight={Math.max(120, boardHeight - BOARD_HEADER_CHROME_PX)}
                 selected={selectedMessage}
                 onSelectedChange={setSelectedMessage}
-                focusAgent={focus}
+                focusAgent={effectiveFocus}
                 onFocusAgentChange={handleFocusChange}
                 keepFocusOnOutsideClick
                 showAllAgentTabs

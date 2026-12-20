@@ -3,6 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createImeCompositionGuard, resolveCollaborationStreamFieldKey } from "@shared/ime-guard";
+import { swarmBoardMessageInvolvesMember } from "@shared/swarm";
 
 /*
  * Collaboration Stream – what agents actually say to each other, in a single self-contained file.
@@ -47,6 +48,8 @@ export type StreamMessage = {
   from: string;
   /** Who it's for – one agent, several, "all" or "you" */
   to: string | string[];
+  /** Additional member ids reached by `to` (such as `#channel` subscribers) for member filtering */
+  audience?: string[];
   kind: StreamKind;
   text: string;
   /** When, already formatted – e.g. "14:02" or "2m ago" */
@@ -383,12 +386,21 @@ export function CollaborationStream({
     onFocusAgentChange?.(id);
   };
 
+  // Who's in the stream, in the order they first speak – for the tabs on top
+  const order: string[] = [];
+  for (const m of messages) if (m.kind !== "spawn" && byId.has(m.from) && !order.includes(m.from)) order.push(m.from);
+  if (messages.some((m) => m.from === YOU || toList(m.to).includes(YOU) || Boolean(m.audience?.includes(YOU))) && !order.includes(YOU)) order.unshift(YOU);
+  if (showAllAgentTabs) {
+    for (const a of agents) if (!order.includes(a.id)) order.push(a.id);
+  }
+
   // A picked message stands alone – everything else fades back, its details open under it
   const byMsg = new Map(messages.map((m) => [m.id, m]));
   const picked = selected && byMsg.has(selected) ? selected : null;
-  const involves = (m: StreamMessage, id: string) => m.from === id || toList(m.to).includes(id) || (toList(m.to).includes("all") && m.from !== id);
-  const keeps = (m: StreamMessage) => (picked ? m.id === picked : focusAgent ? involves(m, focusAgent) : true);
-  const picking = !!picked || !!focusAgent;
+  const activeFocus = focusAgent && order.includes(focusAgent) ? focusAgent : null;
+  const involves = (m: StreamMessage, id: string) => swarmBoardMessageInvolvesMember(m, id);
+  const keeps = (m: StreamMessage) => (picked ? m.id === picked : activeFocus ? involves(m, activeFocus) : true);
+  const picking = !!picked || !!activeFocus;
 
   /* ---------- Following the newest message ---------- */
 
@@ -611,13 +623,7 @@ export function CollaborationStream({
     }
   };
 
-  // Who's in the stream, in the order they first speak – for the tabs on top
-  const order: string[] = [];
-  for (const m of messages) if (m.kind !== "spawn" && byId.has(m.from) && !order.includes(m.from)) order.push(m.from);
-  if (messages.some((m) => toList(m.to).includes(YOU)) && !order.includes(YOU)) order.unshift(YOU);
-  if (showAllAgentTabs) {
-    for (const a of agents) if (!order.includes(a.id)) order.push(a.id);
-  }
+  const activeTabStop = tabStop && order.includes(tabStop) ? tabStop : null;
 
   return (
     <div ref={rootRef} className={["ui-crsc", className].filter(Boolean).join(" ")} data-picking={picking ? "" : undefined}>
@@ -639,8 +645,8 @@ export function CollaborationStream({
           <button
             type="button"
             className="ui-crsc__tab"
-            aria-pressed={!focusAgent}
-            tabIndex={tabStop === null ? 0 : -1}
+            aria-pressed={!activeFocus}
+            tabIndex={activeTabStop === null ? 0 : -1}
             onFocus={() => setTabStop(null)}
             onClick={() => (setFocusAgent(null), setSelected(null))}
           >
@@ -651,13 +657,13 @@ export function CollaborationStream({
               key={id}
               type="button"
               className="ui-crsc__tab"
-              aria-pressed={focusAgent === id}
-              tabIndex={tabStop === id ? 0 : -1}
+              aria-pressed={activeFocus === id}
+              tabIndex={activeTabStop === id ? 0 : -1}
               onFocus={() => setTabStop(id)}
               title={byId.get(id)?.model ? `${nameOf(id)} · ${byId.get(id)?.model}` : nameOf(id)}
               onClick={() => {
                 setSelected(null);
-                setFocusAgent(focusAgent === id ? null : id);
+                setFocusAgent(activeFocus === id ? null : id);
               }}
             >
               <Mark id={id} />
@@ -798,7 +804,7 @@ export function CollaborationStream({
                               ? labels.everyone
                               : to.slice(0, to.length > MAX_TO ? MAX_TO - 1 : MAX_TO).map((t) => (
                                   <span key={t} className="ui-crsc__quote-who">
-                                    <Mark id={t} />
+                                    {!t.startsWith("#") && <Mark id={t} />}
                                     {nameOf(t)}
                                   </span>
                                 ))}

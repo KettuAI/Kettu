@@ -7,6 +7,7 @@ import {
   DEFAULT_SWARM_PANE_VISIBILITY,
   deriveSwarmBadgeSummary,
   deriveSwarmBoardMessages,
+  deriveSwarmFilterableFocusIds,
   deriveSwarmLanes,
   deriveSwarmLanesCollapsedSummary,
   deriveSwarmOverview,
@@ -18,12 +19,14 @@ import {
   inferSwarmWorkerRole,
   isSwarmMemberInfo,
   isSwarmSnapshot,
+  normalizeSwarmChannel,
   normalizeSwarmWorkspaceMode,
   parseExplicitUtcTimestamp,
   parseNaiveSwarmTimestampAsUtc,
   parseSwarmMentions,
   parseSwarmRefs,
   parseSwarmTimestamp,
+  resolveSwarmFocus,
   resolveSwarmPaneVisibility,
   revealSwarmApprovalVisibility,
   revealSwarmMessagesVisibility,
@@ -31,6 +34,8 @@ import {
   SWARM_MAX_MAX_SPAN_MS,
   SWARM_MAX_MIN_SPAN_MS,
   SWARM_PANEL_SPAN_MS,
+  swarmBoardMessageInvolvesMember,
+  swarmPostMentionsMember,
   toggleSwarmBoardVisibility,
   toggleSwarmLanesVisibility,
   type SwarmMember,
@@ -1108,6 +1113,399 @@ describe('Swarm 共享模型纯函数', () => {
         needsYouCount: 0,
         status: 'done',
       })
+    })
+  })
+
+  describe('prior-only post ref resolution (#7176)', () => {
+    const at = (h: number, m: number) => Date.UTC(2026, 11, 14, h, m, 0)
+    const iso = (h: number, m: number) => new Date(at(h, m)).toISOString()
+
+    function makeRefSnapshot(posts: SwarmPost[]): SwarmSnapshot {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'api', state: 'waiting' }),
+        makeMember({ name: 'web', state: 'waiting' }),
+      ]
+      const overview = deriveSwarmOverview(members, posts)
+      return {
+        swarmId: 'swarm-refs-7176',
+        title: 'Ticket collision regression',
+        status: deriveSwarmStatus(members, overview, posts.length),
+        createdAt: iso(10, 0),
+        source: 'disk',
+        members,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL],
+        overview,
+      }
+    }
+
+    it('keeps recipient, replyTo, handoff, and lane start unchanged when a later post collides with a ticket number', () => {
+      const post1 = makePost({
+        seq: 1,
+        agent: 'api',
+        time: iso(10, 1),
+        text: 'Checking ticket #3 before rollout.',
+      })
+      const post2 = makePost({
+        seq: 2,
+        agent: 'coordinator',
+        time: iso(10, 4),
+        text: 'Noted, keep tracking.',
+      })
+      const post3 = makePost({
+        seq: 3,
+        agent: 'web',
+        time: iso(10, 8),
+        text: 'Finished layout pass.',
+      })
+
+      // Snapshot 1: only post #1 exists -> addressed to coordinator with no replyTo.
+      const board1 = deriveSwarmBoardMessages(makeRefSnapshot([post1]), [])
+      expect(board1[0]).toMatchObject({ id: '1', from: 'api', to: 'coordinator' })
+      expect(board1[0]?.replyTo).toBeUndefined()
+
+      // Snapshot 2: post #2 arrives -> post #1 stays unchanged.
+      const board2 = deriveSwarmBoardMessages(makeRefSnapshot([post1, post2]), [])
+      expect(board2[0]).toMatchObject({ id: '1', from: 'api', to: 'coordinator' })
+      expect(board2[0]?.replyTo).toBeUndefined()
+
+      // Snapshot 3: post #3 by web arrives -> post #1 MUST NOT retroactively link to future #3.
+      const snap3 = makeRefSnapshot([post1, post2, post3])
+      const board3 = deriveSwarmBoardMessages(snap3, [])
+      expect(board3[0]).toMatchObject({ id: '1', from: 'api', to: 'coordinator' })
+      expect(board3[0]?.replyTo).toBeUndefined()
+
+      const lanes3 = deriveSwarmLanes(snap3, [], at(10, 10))
+      expect(lanes3.tasks.find((t) => t.id === 'p-1')?.handoffTo).toBeUndefined()
+      // Unprompted web post at 10:08 starts 1 minute earlier (10:07), not pulled back to 10:01.
+      expect(lanes3.tasks.find((t) => t.id === 'p-3')).toMatchObject({
+        agentId: 'web',
+        start: at(10, 7),
+        end: at(10, 8),
+      })
+    })
+
+    it('still resolves legitimate references to earlier posts, ignores self-references, and preserves question kind', () => {
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'api',
+          time: iso(10, 1),
+          text: 'Should we ship ticket #1 or ticket #3?',
+        }),
+        makePost({
+          seq: 2,
+          agent: 'coordinator',
+          time: iso(10, 4),
+          text: 'Compare #3 against #1 first.',
+        }),
+        makePost({
+          seq: 3,
+          agent: 'web',
+          time: iso(10, 8),
+          text: 'Confirmed on #1, ready to merge.',
+        }),
+        makePost({
+          seq: 4,
+          agent: 'api',
+          time: iso(10, 10),
+          text: 'Thanks, merged.',
+        }),
+        makePost({
+          seq: 5,
+          agent: 'web',
+          time: iso(10, 11),
+          text: 'Verified #4 in preview.',
+        }),
+        makePost({
+          seq: 6,
+          agent: 'api',
+          time: iso(10, 13),
+          text: 'Closed out.',
+        }),
+      ]
+      const snap = makeRefSnapshot(posts)
+      const board = deriveSwarmBoardMessages(snap, [])
+
+      // Post #1 references self (#1) and future (#3): both ignored, stays ask to coordinator.
+      expect(board[0]).toMatchObject({ from: 'api', to: 'coordinator', kind: 'ask' })
+      expect(board[0]?.replyTo).toBeUndefined()
+
+      // Post #2 mentions future #3 before prior #1: skips #3 and resolves to prior #1.
+      expect(board[1]).toMatchObject({ from: 'coordinator', to: 'api', replyTo: '1' })
+
+      // Post #3 legitimately replies to existing prior post #1 (authored by api).
+      expect(board[2]).toMatchObject({ from: 'web', to: 'api', replyTo: '1', kind: 'reply' })
+
+      const lanes = deriveSwarmLanes(snap, [], at(10, 14))
+      expect(lanes.tasks.find((t) => t.id === 'p-1')?.handoffTo).toBeUndefined()
+      // Post #2 skipped future #3 and resolved prior #1 (api), triggering api's post #4 at 10:04.
+      expect(lanes.tasks.find((t) => t.id === 'p-2')?.handoffTo).toBe('p-4')
+      expect(lanes.tasks.find((t) => t.id === 'p-4')).toMatchObject({
+        agentId: 'api',
+        start: at(10, 4),
+        end: at(10, 10),
+      })
+      // Post #5 references prior #4 (api), handing off to api's post #6 starting at 10:11.
+      expect(lanes.tasks.find((t) => t.id === 'p-5')?.handoffTo).toBe('p-6')
+      expect(lanes.tasks.find((t) => t.id === 'p-6')).toMatchObject({
+        agentId: 'api',
+        start: at(10, 11),
+        end: at(10, 13),
+      })
+    })
+  })
+
+  describe('channel mention resolution across board, filtering, and lanes (#7177)', () => {
+    const at = (h: number, m: number) => Date.UTC(2026, 11, 14, h, m, 0)
+    const iso = (h: number, m: number) => new Date(at(h, m)).toISOString()
+
+    function makeChannelSnapshot(members: SwarmMember[], posts: SwarmPost[]): SwarmSnapshot {
+      const overview = deriveSwarmOverview(members, posts)
+      return {
+        swarmId: 'swarm-ch-7177',
+        title: 'Channel mentions',
+        status: deriveSwarmStatus(members, overview, posts.length),
+        createdAt: iso(10, 0),
+        source: 'disk',
+        members,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL, 'ui', 'backend'],
+        overview,
+      }
+    }
+
+    it('displays target channel on the board and resolves subscribed members for filtering and lanes', () => {
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'api', state: 'waiting', channels: [DEFAULT_SWARM_CHANNEL] }),
+        makeMember({
+          name: 'web',
+          state: 'working',
+          channels: [DEFAULT_SWARM_CHANNEL, 'ui'],
+          summary: 'Reviewing layout',
+        }),
+      ]
+      const channelPost = makePost({
+        seq: 1,
+        agent: 'api',
+        time: iso(10, 6),
+        text: '@#ui Please review layout.',
+      })
+      const directPost = makePost({
+        seq: 1,
+        agent: 'api',
+        time: iso(10, 6),
+        text: '@web Please review layout.',
+      })
+
+      const channelSnap = makeChannelSnapshot(members, [channelPost])
+      const directSnap = makeChannelSnapshot(members, [directPost])
+
+      const channelBoard = deriveSwarmBoardMessages(channelSnap, [])
+      expect(channelBoard[0]).toMatchObject({
+        from: 'api',
+        to: '#ui',
+        audience: ['web'],
+      })
+      expect(swarmBoardMessageInvolvesMember(channelBoard[0]!, 'web')).toBe(true)
+      expect(swarmBoardMessageInvolvesMember(channelBoard[0]!, 'api')).toBe(true)
+      expect(swarmBoardMessageInvolvesMember(channelBoard[0]!, 'coordinator')).toBe(false)
+
+      const channelLanes = deriveSwarmLanes(channelSnap, [], at(10, 10))
+      const directLanes = deriveSwarmLanes(directSnap, [], at(10, 10))
+
+      // Running start time and handoff match direct @web mention (10:06, not 10:00 createdAt fallback).
+      expect(channelLanes.tasks.find((t) => t.id === 'run-web')).toMatchObject({
+        agentId: 'web',
+        status: 'running',
+        start: at(10, 6),
+      })
+      expect(channelLanes.tasks.find((t) => t.id === 'p-1')?.handoffTo).toBe('run-web')
+      expect(channelLanes.tasks.find((t) => t.id === 'run-web')?.start).toBe(
+        directLanes.tasks.find((t) => t.id === 'run-web')?.start,
+      )
+      expect(channelLanes.tasks.find((t) => t.id === 'p-1')?.handoffTo).toBe(
+        directLanes.tasks.find((t) => t.id === 'p-1')?.handoffTo,
+      )
+    })
+
+    it('handles multi-subscriber channels, author self-exclusion, empty channels, mixed mentions, and normalization', () => {
+      expect(normalizeSwarmChannel(' #UI ')).toBe('ui')
+      expect(
+        swarmPostMentionsMember({ agent: 'api', mentions: ['#ui'] }, 'web', ['general', '#UI']),
+      ).toBe(true)
+      expect(
+        swarmPostMentionsMember({ agent: 'web', mentions: ['#ui'] }, 'web', ['general', 'ui']),
+      ).toBe(false)
+
+      const members: SwarmMember[] = [
+        makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+        makeMember({ name: 'api', state: 'waiting', channels: [DEFAULT_SWARM_CHANNEL, 'ui'] }),
+        makeMember({ name: 'web', state: 'working', channels: [DEFAULT_SWARM_CHANNEL, '#UI'] }),
+        makeMember({ name: 'design', state: 'working', channels: [DEFAULT_SWARM_CHANNEL, 'ui'] }),
+        makeMember({ name: 'qa', state: 'waiting', channels: [DEFAULT_SWARM_CHANNEL] }),
+        makeMember({
+          name: 'ghost',
+          state: 'killed',
+          channels: [DEFAULT_SWARM_CHANNEL, 'ui'],
+          lastPostSeq: 0,
+        }),
+      ]
+      const posts: SwarmPost[] = [
+        makePost({
+          seq: 1,
+          agent: 'api',
+          time: iso(10, 6),
+          text: '@#ui @qa Check responsive layout.',
+        }),
+        makePost({
+          seq: 2,
+          agent: 'api',
+          time: iso(10, 7),
+          text: '@#empty Anyone listening here?',
+        }),
+        makePost({
+          seq: 3,
+          agent: 'api',
+          time: iso(10, 8),
+          text: '@#ui @all Sync everyone.',
+        }),
+      ]
+      const snap = makeChannelSnapshot(members, posts)
+      const board = deriveSwarmBoardMessages(snap, [])
+
+      // Mixed @#ui + @qa: displays ['#ui', 'qa'], excludes author api and unposted killed ghost.
+      expect(board[0]).toMatchObject({
+        from: 'api',
+        to: ['#ui', 'qa'],
+        audience: ['web', 'design', 'qa'],
+      })
+      expect(swarmBoardMessageInvolvesMember(board[0]!, 'web')).toBe(true)
+      expect(swarmBoardMessageInvolvesMember(board[0]!, 'design')).toBe(true)
+      expect(swarmBoardMessageInvolvesMember(board[0]!, 'qa')).toBe(true)
+      expect(swarmBoardMessageInvolvesMember(board[0]!, 'coordinator')).toBe(false)
+
+      // Empty channel still displays '#empty' and does not fall back to coordinator.
+      expect(board[1]).toMatchObject({ from: 'api', to: '#empty' })
+      expect(board[1]?.audience).toBeUndefined()
+      expect(swarmBoardMessageInvolvesMember(board[1]!, 'coordinator')).toBe(false)
+
+      // @all overrides channel list to broadcast 'all'.
+      expect(board[2]).toMatchObject({ from: 'api', to: 'all' })
+      expect(board[2]?.audience).toBeUndefined()
+
+      // Handoffs fan out to both live ui subscribers (web and design), not killed unposted ghost.
+      const lanes = deriveSwarmLanes(snap, [], at(10, 10))
+      expect(lanes.tasks.find((t) => t.id === 'p-1')?.handoffTo).toEqual(['run-web', 'run-design'])
+    })
+  })
+
+  describe('board focus validation after member removal (#7178)', () => {
+    const at = (h: number, m: number) => Date.UTC(2026, 11, 14, h, m, 0)
+    const iso = (h: number, m: number) => new Date(at(h, m)).toISOString()
+
+    function makeFocusSnapshot(members: SwarmMember[], posts: SwarmPost[]): SwarmSnapshot {
+      const overview = deriveSwarmOverview(members, posts)
+      return {
+        swarmId: 'swarm-focus-7178',
+        title: 'Focus validation',
+        status: deriveSwarmStatus(members, overview, posts.length),
+        createdAt: iso(10, 0),
+        source: 'disk',
+        members,
+        posts,
+        channels: [DEFAULT_SWARM_CHANNEL],
+        overview,
+      }
+    }
+
+    it('clears focus back to Everyone when an unposted removed member disappears, even if others mentioned it', () => {
+      const posts: SwarmPost[] = [
+        makePost({ seq: 1, agent: 'coordinator', time: iso(10, 1), text: '@web Check header.' }),
+        makePost({ seq: 2, agent: 'api', time: iso(10, 2), text: '@coordinator API ready.' }),
+        makePost({ seq: 3, agent: 'coordinator', time: iso(10, 3), text: '@api Proceed.' }),
+      ]
+      const beforeRemoval = makeFocusSnapshot(
+        [
+          makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+          makeMember({ name: 'api', state: 'working' }),
+          makeMember({ name: 'web', state: 'waiting', lastPostSeq: 0 }),
+        ],
+        posts,
+      )
+      const afterRemoval = makeFocusSnapshot(
+        [
+          makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+          makeMember({ name: 'api', state: 'working' }),
+          makeMember({ name: 'web', state: 'killed', lastPostSeq: 0 }),
+        ],
+        posts,
+      )
+
+      const lanesBefore = deriveSwarmLanes(beforeRemoval, [], at(10, 5))
+      const boardBefore = deriveSwarmBoardMessages(beforeRemoval, [])
+      expect(resolveSwarmFocus('web', lanesBefore.agents, boardBefore)).toBe('web')
+
+      const lanesAfter = deriveSwarmLanes(afterRemoval, [], at(10, 5))
+      const boardAfter = deriveSwarmBoardMessages(afterRemoval, [])
+      expect(deriveSwarmFilterableFocusIds(lanesAfter.agents, boardAfter)).toEqual([
+        'coordinator',
+        'api',
+      ])
+      expect(resolveSwarmFocus('web', lanesAfter.agents, boardAfter)).toBeNull()
+    })
+
+    it('preserves focus when a removed member has historical posts, pending approvals, or when focusing you', () => {
+      const postsWithWeb: SwarmPost[] = [
+        makePost({ seq: 1, agent: 'web', time: iso(10, 1), text: '@coordinator Audited CSS.' }),
+        makePost({ seq: 2, agent: 'api', time: iso(10, 2), text: '@you Approve deploy?' }),
+      ]
+      const removedPostedSnap = makeFocusSnapshot(
+        [
+          makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+          makeMember({ name: 'api', state: 'working' }),
+          makeMember({ name: 'web', state: 'killed', lastPostSeq: 1 }),
+        ],
+        postsWithWeb,
+      )
+
+      const lanesPosted = deriveSwarmLanes(removedPostedSnap, [], at(10, 5))
+      const boardPosted = deriveSwarmBoardMessages(removedPostedSnap, [])
+      expect(deriveSwarmFilterableFocusIds(lanesPosted.agents, boardPosted)).toEqual([
+        'coordinator',
+        'api',
+        'web',
+        'you',
+      ])
+      expect(resolveSwarmFocus('web', lanesPosted.agents, boardPosted)).toBe('web')
+      expect(resolveSwarmFocus('you', lanesPosted.agents, boardPosted)).toBe('you')
+
+      // Unposted killed member with an active pending approval keeps its lane and filter tab.
+      const unpostedApprovalSnap = makeFocusSnapshot(
+        [
+          makeMember({ name: 'coordinator', role: 'coordinator', state: 'waiting' }),
+          makeMember({ name: 'web', state: 'killed', lastPostSeq: 0 }),
+        ],
+        [],
+      )
+      const approval: SwarmPendingApproval = {
+        memberName: 'web',
+        sessionId: 'sess-web',
+        entryId: 'entry-1',
+        requestId: 'req-1',
+        title: 'Run command',
+        requestedAt: at(10, 2),
+      }
+      const lanesApproval = deriveSwarmLanes(unpostedApprovalSnap, [approval], at(10, 5))
+      const boardApproval = deriveSwarmBoardMessages(unpostedApprovalSnap, [approval])
+      expect(resolveSwarmFocus('web', lanesApproval.agents, boardApproval)).toBe('web')
+
+      // Once the approval clears, focus resets to Everyone.
+      const lanesCleared = deriveSwarmLanes(unpostedApprovalSnap, [], at(10, 5))
+      const boardCleared = deriveSwarmBoardMessages(unpostedApprovalSnap, [])
+      expect(resolveSwarmFocus('web', lanesCleared.agents, boardCleared)).toBeNull()
     })
   })
 })
