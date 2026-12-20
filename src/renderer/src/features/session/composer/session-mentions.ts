@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
+import { resolveTargetAgentState } from '@shared/agent-availability'
 import type { DelegateAgentStatus, DelegateTargetAgent } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import {
@@ -19,6 +20,7 @@ import type { Platform } from '@shared/platform'
 import { botHost, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { hostPlatform } from '@renderer/lib/platform'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -277,13 +279,6 @@ export function useBotGrantedSessions(
   return { bot, rows, hasGrants }
 }
 
-function provisionalAgentStatus(state: string): DelegateAgentStatus {
-  if (state === 'needs-sign-in') return 'needs_sign_in'
-  if (state === 'installing') return 'installing'
-  if (state === 'failed') return 'failed'
-  return 'ready'
-}
-
 const NO_AGENTS: DelegateTargetAgent[] = []
 
 /**
@@ -306,6 +301,9 @@ export function useMentionDelegateAgents({
 }): { rows: DelegateTargetAgent[]; loading: boolean } {
   const active = enabled && sessionId !== null && query !== null
   const hostAgents = useAgentsStore((s) => (active ? agentsOn(s, hostId) : null))
+  const hostProviders = useAgentProvidersStore((s) =>
+    active ? hostProviderStateOf(s.byHost, hostId) : undefined,
+  )
   const [fetched, setFetched] = useState<{
     sessionId: string
     canDelegate: boolean
@@ -338,19 +336,22 @@ export function useMentionDelegateAgents({
     for (const id of hostAgents.order) {
       const status = hostAgents.byId[id]
       if (!status || !isDelegatableAgentStatus(status)) continue
+      const targetState = resolveTargetAgentState(status, hostProviders)
+      const wireStatus: DelegateAgentStatus =
+        targetState === 'no_model_source' ? 'needs_sign_in' : targetState
       out.push({
         id: status.id,
         name: status.name,
         harnessId: status.harnessId,
         harnessName: status.harnessName,
         isCurrent: status.id === currentAgentId,
-        status: provisionalAgentStatus(status.state),
+        status: wireStatus,
         modes: [],
         inheritedMode: null,
       })
     }
     return out
-  }, [active, hostAgents, currentAgentId])
+  }, [active, hostAgents, hostProviders, currentAgentId])
 
   const baseAgents = useMemo<DelegateTargetAgent[]>(() => {
     if (!active) return NO_AGENTS

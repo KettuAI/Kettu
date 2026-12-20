@@ -87,6 +87,7 @@ import {
 } from '@renderer/features/agents/agent-model-picker'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
+import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { tightestLimit } from '@shared/session-groups'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
@@ -112,7 +113,7 @@ import {
   preparedFor,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { hasUsableBoundProvider, useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { loadProjectRepositories, receiveGitStatus, useGitStore } from '@renderer/stores/git'
 import {
@@ -905,10 +906,8 @@ function DraftComposer({
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
   const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
-  const { providers: hostProviders, config: agentProviderConfig } = useAgentProviderConfig(
-    hostId,
-    agentId,
-  )
+  const providerState = useAgentProviderConfig(hostId, agentId)
+  const { providers: hostProviders, config: agentProviderConfig } = providerState
   // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
   const providerScopeKey = `${hostId ?? ''}:${agentId ?? ''}`
   const [draftProviderState, setDraftProviderState] = useState<{
@@ -921,9 +920,6 @@ function DraftComposer({
     agentId &&
     supportsModelProviders(harnessOf(agentId)) &&
     agentProviderConfig.officialDisabled === true,
-  )
-  const agentHasUsableProvider = Boolean(
-    agentId && hasUsableBoundProvider(agentId, agentProviderConfig, hostProviders),
   )
   const agentMissingNativeSignIn = Boolean(
     status && (status.signIn === 'required' || status.account?.kind === 'none'),
@@ -1017,10 +1013,11 @@ function DraftComposer({
   // An agent that must sign in first opens no session until it has, which is known once this
   // computer's agents are read after launch.
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
+  const sourceStatus = status ? resolveAgentSourceStatus(status, providerState) : 'ready'
   const signIn =
     !!status &&
-    agentNeed(status) === 'sign-in' &&
-    !(agentOfficialDisabled && agentHasUsableProvider)
+    (sourceStatus === 'no_model_source' ||
+      (agentNeed(status) === 'sign-in' && sourceStatus === 'needs_sign_in'))
   const parentId = parent?.id ?? null
   // The commands the session will list once it starts, as its agent reported them to the session
   // the first message will use.
@@ -1079,10 +1076,18 @@ function DraftComposer({
   // the menu lists its models before a project is chosen.
   const cacheLoaded = useAgentOptionsStore((s) => optionsLoaded(s, hostId))
   useEffect(() => {
-    if (agentId && hostId === null && !ready && agentsRead && !signIn && cacheLoaded) {
+    if (
+      agentId &&
+      hostId === null &&
+      !ready &&
+      agentsRead &&
+      !signIn &&
+      !agentOfficialDisabled &&
+      cacheLoaded
+    ) {
       void readFirstOptions(hostId, agentId)
     }
-  }, [agentId, hostId, ready, agentsRead, signIn, cacheLoaded])
+  }, [agentId, hostId, ready, agentsRead, signIn, agentOfficialDisabled, cacheLoaded])
 
   // A phone would raise its keyboard over half the screen before anything was asked of it.
   useEffect(() => {

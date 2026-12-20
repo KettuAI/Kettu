@@ -5,6 +5,11 @@
 // session creation parameters that never carry over origin permissions.
 
 import type { AccountStatus } from '@shared/account'
+import {
+  resolveTargetAgentState,
+  type AgentProviderOverlay,
+  type TargetAgentAvailabilityState,
+} from '@shared/agent-availability'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { buildTargetSessionCreateParams, promptPreviewOf } from '@shared/cross-host-delegation'
 import type { Platform } from '@shared/platform'
@@ -168,7 +173,7 @@ export function targetHostProjects(
   )
 }
 
-export type RemoteTargetAgentState = 'ready' | 'needs_sign_in' | 'installing' | 'failed'
+export type RemoteTargetAgentState = TargetAgentAvailabilityState
 
 export interface RemoteTargetAgent {
   id: AgentId
@@ -179,28 +184,26 @@ export interface RemoteTargetAgent {
   selectable: boolean
 }
 
-function remoteAgentState(status: AgentStatus): RemoteTargetAgentState {
-  if (
-    status.state === 'installing' ||
-    (status.task?.kind === 'install' && status.task.state === 'running')
-  ) {
-    return 'installing'
-  }
-  if (status.state === 'failed') return 'failed'
-  if (status.signIn === 'required') return 'needs_sign_in'
-  return 'ready'
+function remoteAgentState(
+  status: AgentStatus,
+  providerOverlay?: AgentProviderOverlay,
+): RemoteTargetAgentState {
+  return resolveTargetAgentState(status, providerOverlay)
 }
 
 /**
  * Lists installed, enabled, visible agents on a target computer in menu order, marking actively
- * installing or errored agents as non-selectable.
+ * installing, errored, or source-less agents as non-selectable.
  */
-export function selectDelegatableHostAgents(agents: HostAgents): RemoteTargetAgent[] {
+export function selectDelegatableHostAgents(
+  agents: HostAgents,
+  providerOverlay?: AgentProviderOverlay,
+): RemoteTargetAgent[] {
   const result: RemoteTargetAgent[] = []
   for (const id of agents.order) {
     const status = agents.byId[id]
     if (!status || !isDelegatableAgentStatus(status)) continue
-    const state = remoteAgentState(status)
+    const state = remoteAgentState(status, providerOverlay)
     result.push({
       id: status.id,
       name: status.name,

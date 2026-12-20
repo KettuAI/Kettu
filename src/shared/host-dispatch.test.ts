@@ -4,6 +4,7 @@ import {
   formatTargetRepoLabel,
   needsRemoteWorktreeSettingsProbe,
   resolveRemoteHostTargetProjects,
+  resolveToolAgentStatus,
   toHostTargetProject,
 } from './host-dispatch'
 
@@ -198,5 +199,76 @@ describe('host-dispatch multi-repo target helpers (#7726)', () => {
     expect(resolved[0]?.defaultWorktreeRepositories).toBe('all')
     expect(resolved[1]?.defaultWorktreeRepositories).toEqual(['svc-01'])
     expect(resolved[2]?.defaultWorktreeRepositories).toEqual(['svc-03', 'svc-07'])
+  })
+})
+
+describe('resolveToolAgentStatus disabled and officialDisabled transitions (#6726)', () => {
+  it('propagates disabled, officialDisabled off/on, and usable Model API status for Claude Code', () => {
+    const base = {
+      id: 'claude-code' as const,
+      harnessId: 'claude-code' as const,
+      registered: true,
+      disabled: false,
+      hidden: false,
+      state: 'available' as const,
+      uninstalled: false,
+      package: null,
+      cli: {
+        command: 'claude',
+        method: 'npm' as const,
+        installed: {
+          path: '/usr/local/bin/claude',
+          version: '2.0.0',
+          variable: null,
+          problem: null,
+        },
+        checkable: true,
+        update: null,
+      },
+      signIn: 'required' as const,
+    }
+
+    // Official enabled, signed out, no bound provider -> needs_sign_in.
+    expect(resolveToolAgentStatus(base)).toBe('needs_sign_in')
+
+    // Official disabled + usable custom Model API -> ready without official sign-in.
+    expect(
+      resolveToolAgentStatus({
+        ...base,
+        officialDisabled: true,
+        hasUsableProvider: true,
+      }),
+    ).toBe('ready')
+
+    // Official disabled + no usable Model API -> not ready (even if previously signed in).
+    expect(
+      resolveToolAgentStatus({
+        ...base,
+        signIn: 'signed-in',
+        officialDisabled: true,
+        hasUsableProvider: false,
+      }),
+    ).toBe('needs_sign_in')
+
+    // Re-enabling official while signed in restores ready immediately.
+    expect(
+      resolveToolAgentStatus({
+        ...base,
+        signIn: 'signed-in',
+        officialDisabled: false,
+        hasUsableProvider: false,
+      }),
+    ).toBe('ready')
+
+    // Disabling the agent removes it from tool dispatch regardless of provider or sign-in state.
+    expect(
+      resolveToolAgentStatus({
+        ...base,
+        disabled: true,
+        signIn: 'signed-in',
+        officialDisabled: true,
+        hasUsableProvider: true,
+      }),
+    ).toBeNull()
   })
 })

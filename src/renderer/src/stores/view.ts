@@ -1081,7 +1081,10 @@ useSettingsStore.subscribe((state, previous) => {
   }
   if (
     previous.loaded &&
-    state.settings.general.defaultAgent !== previous.settings.general.defaultAgent
+    (state.settings.general.defaultAgent !== previous.settings.general.defaultAgent ||
+      (state.settings.general.defaultAgent !== null &&
+        state.settings.disabledAgents.includes(state.settings.general.defaultAgent) !==
+          previous.settings.disabledAgents.includes(state.settings.general.defaultAgent)))
   ) {
     resetNewSessionDefaultAgent(null)
   }

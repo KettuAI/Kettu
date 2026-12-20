@@ -7653,11 +7653,11 @@ li[data-row-exit='dust'] > * {
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
-:is(.kettu-settings, .kettu-sd) .ui-sg-row .ui-as-menu {
+:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu {
   min-width: 210px;
 }
 /* A choice that removes a safeguard keeps the select's red, focused too, as the menu opens on it. */
-:is(.kettu-settings, .kettu-sd) .ui-sg-row .ui-as-menu__item[data-danger] {
+:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu__item[data-danger] {
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input {

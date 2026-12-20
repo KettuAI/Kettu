@@ -760,6 +760,7 @@
     },
     "current": "Current",
     "statusSignIn": "Needs sign-in",
+    "statusNoModelSource": "No model source",
     "statusInstalling": "Installing…",
     "statusFailed": "Unavailable",
     "recipientLabel": "Delegated agent recipient",

@@ -122,7 +122,12 @@ import {
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openAgentSettings, openHarnessSettings, openMarketplace } from '@renderer/stores/view'
+import {
+  openAgentSettings,
+  openHarnessSettings,
+  openMarketplace,
+  resetNewSessionDefaultAgent,
+} from '@renderer/stores/view'
 import {
   Fact,
   ListMeter,
@@ -2280,6 +2285,12 @@ function EnableGroup({ status }: { status: AgentStatus }) {
   const set = (disabled: boolean) => {
     const others = (stored ?? []).filter((id) => id !== status.id)
     apply({ disabledAgents: disabled ? [...others, status.id] : others })
+    if (
+      hostId !== null &&
+      useSettingsStore.getState().settings.general.defaultAgent === status.id
+    ) {
+      resetNewSessionDefaultAgent(hostId)
+    }
   }
   return (
     <section className="k-group">

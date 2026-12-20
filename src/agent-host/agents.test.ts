@@ -5813,6 +5813,77 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(agents.status('pi').officialDisabled).toBeUndefined()
   })
 
+  it('emits updated disabled and officialDisabled status transitions immediately (#6726)', async () => {
+    let currentSettings = makeSettings({ defaultAgent: 'claude-code' })
+    let officialDisabled = false
+    let usableBound = true
+    const { agents, emitted } = await createManager({
+      catalog: [CLAUDE_CODE],
+      settings: () => currentSettings,
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+      isOfficialDisabled: (agentId) => agentId === 'claude-code' && officialDisabled,
+      hasUsableBoundProvider: (agentId) => agentId === 'claude-code' && usableBound,
+    })
+
+    expect(agents.status('claude-code')).toMatchObject({
+      disabled: false,
+      hasUsableProvider: true,
+    })
+    expect(agents.status('claude-code').officialDisabled).toBeUndefined()
+
+    // Toggle official source off -> immediately reflected on emitted AgentStatus.
+    emitted.length = 0
+    officialDisabled = true
+    agents.officialDisabledChanged('claude-code', true)
+    expect(agents.status('claude-code')).toMatchObject({
+      officialDisabled: true,
+      hasUsableProvider: true,
+    })
+    expect(emitted.at(-1)).toMatchObject({
+      id: 'claude-code',
+      officialDisabled: true,
+      hasUsableProvider: true,
+    })
+
+    // Remove usable bound provider while official stays off -> hasUsableProvider clears immediately.
+    emitted.length = 0
+    usableBound = false
+    agents.refreshProviderStates('claude-code')
+    expect(agents.status('claude-code').officialDisabled).toBe(true)
+    expect(agents.status('claude-code').hasUsableProvider).toBeUndefined()
+    expect(emitted.at(-1)?.hasUsableProvider).toBeUndefined()
+
+    // Toggle official source back on -> officialDisabled clears immediately.
+    emitted.length = 0
+    officialDisabled = false
+    agents.officialDisabledChanged('claude-code', false)
+    expect(agents.status('claude-code').officialDisabled).toBeUndefined()
+    expect(emitted.at(-1)?.officialDisabled).toBeUndefined()
+
+    // Disable agent via settingsChanged -> disabled flips true and emits immediately.
+    emitted.length = 0
+    const prevSettings = currentSettings
+    currentSettings = makeSettings({
+      defaultAgent: 'claude-code',
+      disabledAgents: ['claude-code'],
+    })
+    await agents.settingsChanged(prevSettings, currentSettings)
+    expect(agents.status('claude-code').disabled).toBe(true)
+    expect(emitted.at(-1)).toMatchObject({ id: 'claude-code', disabled: true })
+
+    // Re-enable agent via settingsChanged -> disabled flips back to false and emits immediately.
+    emitted.length = 0
+    const disabledSettings = currentSettings
+    currentSettings = makeSettings({ defaultAgent: 'claude-code', disabledAgents: [] })
+    await agents.settingsChanged(disabledSettings, currentSettings)
+    expect(agents.status('claude-code').disabled).toBe(false)
+    expect(emitted.at(-1)).toMatchObject({ id: 'claude-code', disabled: false })
+  })
+
   it('tracks Codex credit-overage extraUsage across successful turns, rolling updates, and limit rejections (#6812)', async () => {
     const { agents } = await createManager({
       catalog: [CODEX],

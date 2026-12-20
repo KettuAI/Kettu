@@ -1,10 +1,16 @@
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
+import { needsAgentSignInPrompt } from '@shared/agent-availability'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
 import { deriveFleetCombinedView } from '@shared/fleet-harness-updates'
 import { isBetaVotingOpen } from '@shared/updates'
 import { harnessUpdates } from '@renderer/features/updates/agent-updates'
 import { clockTime, subscribeClock } from '@renderer/lib/use-now'
+import {
+  getHostProviderState,
+  hostProviderStateOf,
+  useAgentProvidersStore,
+} from '@renderer/stores/agent-providers'
 import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import {
@@ -35,13 +41,12 @@ export function useThisComputerName(): string {
 function hasPendingSignIn(): boolean {
   const { order, byId } = useAgentsStore.getState()
   const { dismissed } = useSignInNotice.getState()
+  const localProviders = getHostProviderState(null)
   return order.some((id) => {
     const status = byId[id]
     return (
       status !== undefined &&
-      status.registered !== false &&
-      !status.disabled &&
-      status.signIn === 'required' &&
+      needsAgentSignInPrompt(status, localProviders) &&
       !dismissed.includes(status.id)
     )
   })
@@ -168,6 +173,11 @@ function subscribeSettingsAttention(onStoreChange: () => void): () => void {
 
   syncDotListeners()
   const unsubAgents = useAgentsStore.subscribe(check)
+  const unsubProviders = useAgentProvidersStore.subscribe((state, prev) => {
+    if (hostProviderStateOf(state.byHost, null) !== hostProviderStateOf(prev.byHost, null)) {
+      check()
+    }
+  })
   const unsubSignIn = useSignInNotice.subscribe(check)
   const unsubUpdates = useUpdatesStore.subscribe((state, prev) => {
     if (state.settingsDot !== prev.settingsDot) syncDotListeners()
@@ -191,6 +201,7 @@ function subscribeSettingsAttention(onStoreChange: () => void): () => void {
 
   return () => {
     unsubAgents()
+    unsubProviders()
     unsubSignIn()
     unsubUpdates()
     stopDotListeners?.()
