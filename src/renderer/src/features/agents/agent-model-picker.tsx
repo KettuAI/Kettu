@@ -58,6 +58,7 @@ import {
   type ProviderSwitchMode,
   type SessionProviderTarget,
 } from '@shared/agent-providers'
+import { resolveModelPickerFillList } from '@shared/model-picker-fill'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import {
   resolveModelDisambiguators,
@@ -2291,7 +2292,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           cardKey={viewed}
           cardEnter={cardEnter}
           cardBody={cardBody}
-          fillList={!isRolesView}
+          fillList={resolveModelPickerFillList({
+            isRolesView,
+            useGroupedMenu,
+            groupedHasFavorites: groupedSplit.hasFavorites,
+            flatHasFavorites: shownLists.hasFavorites,
+          })}
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView || !closeOnSelect}
           triggerMorphKey={triggerMorphKey}

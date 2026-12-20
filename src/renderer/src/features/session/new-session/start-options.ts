@@ -6,6 +6,7 @@ import {
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
+import { shouldFillModelPickerList } from '@shared/model-picker-fill'
 import type { ModelProvider } from '@shared/providers'
 import {
   isSpeedOption,
@@ -638,7 +639,9 @@ export function menuGroups(
       const items: string[] = []
       if (official) {
         const orderedMore = moreInOrder(official.more)
-        const promoted = Math.min(Math.max(0, extraCount), orderedMore.length)
+        const promoted = shouldFillModelPickerList({ hasFavorites: official.hasFavorites })
+          ? Math.min(Math.max(0, extraCount), orderedMore.length)
+          : 0
         const visibleMain =
           promoted > 0 ? [...official.main, ...orderedMore.slice(0, promoted)] : official.main
         const remainingMore = promoted > 0 ? orderedMore.slice(promoted) : orderedMore
