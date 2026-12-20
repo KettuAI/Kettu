@@ -6248,6 +6248,209 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
     })
+
+    it('uses the target host platform for legacy batch move case-collision checks (#8122)', async () => {
+      const filesMod = await import('./files')
+      const hostsMod = await import('./hosts')
+      const webHostMod = await import('./web-host')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const MAC_HOST = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      const WIN_HOST = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+      const LINUX_HOST = 'cccccccccccccccccccccccccccccccc'
+      const UNKNOWN_WIN_HOST = 'dddddddddddddddddddddddddddddddd'
+      const WEB_HOST = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+
+      const prevHosts = hostsMod.useHostsStore.getState()
+      const prevWebHost = webHostMod.useWebHostStore.getState()
+
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "files.move"'), { code: 'unknown_method' }),
+          )
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const makeRemoteHost = (
+        id: string,
+        name: string,
+        platform: 'darwin' | 'win32' | 'linux',
+      ) => ({
+        id,
+        publicKey: `pk-${id}`,
+        name,
+        platform,
+        version: '0.1.70',
+        addresses: [],
+        deviceName: 'Local',
+        addedAt: 1,
+        lastOnlineAt: 1,
+        removed: false,
+        connection: { state: 'online' as const, peer: true as const, terminal: true as const },
+      })
+
+      try {
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              name: 'Local',
+              systemName: 'Local',
+              platform: 'darwin',
+              version: '0.1.87',
+              model: 'Mac',
+            },
+            hosts: [
+              makeRemoteHost(MAC_HOST, 'MacRemote', 'darwin'),
+              makeRemoteHost(WIN_HOST, 'WinRemote', 'win32'),
+              makeRemoteHost(LINUX_HOST, 'LinuxRemote', 'linux'),
+            ],
+            plainTextKey: false,
+            keyFailed: false,
+          },
+          kept: [],
+        })
+        filesMod.useFilesStore.setState({ clipboard: null })
+
+        // 1. Legacy macOS paired host blocks case-colliding names before any files.rename and keeps cut clipboard.
+        const macProject = `kettu-host:${MAC_HOST}:/Users/dev/proj`
+        hostMock.mockClear()
+        toastMock.mockClear()
+        opsMod.putOnClipboard(macProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(macProject, 'dest')).toEqual([])
+        expect(hostMock).toHaveBeenCalledWith('files.move', {
+          projectPath: macProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          folder: 'dest',
+        })
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: macProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+
+        // Direct drag-and-drop moveEntries also blocks case-colliding names on legacy macOS host.
+        hostMock.mockClear()
+        expect(
+          await opsMod.moveEntries(macProject, ['a/readme.txt', 'b/README.TXT'], 'dest'),
+        ).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+
+        // 2. Legacy Windows paired host blocks case-colliding names and restores cut clipboard.
+        const winProject = `kettu-host:${WIN_HOST}:C:\\Users\\dev\\proj`
+        hostMock.mockClear()
+        toastMock.mockClear()
+        opsMod.putOnClipboard(winProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(winProject, 'dest')).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: winProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+
+        // 3. Unknown paired Windows host still infers win32 from its Windows drive path.
+        const unknownWinProject = `kettu-host:${UNKNOWN_WIN_HOST}:C:\\Users\\dev\\proj`
+        hostMock.mockClear()
+        opsMod.putOnClipboard(unknownWinProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(unknownWinProject, 'dest')).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: unknownWinProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+
+        // 4. Legacy Linux paired host allows distinct-cased names even when the local desktop is darwin.
+        const linuxProject = `kettu-host:${LINUX_HOST}:/home/dev/proj`
+        hostMock.mockClear()
+        opsMod.putOnClipboard(linuxProject, ['a/readme.txt', 'b/README.TXT'], true)
+        expect(await opsMod.pasteInto(linuxProject, 'dest')).toEqual([
+          'dest/readme.txt',
+          'dest/README.TXT',
+        ])
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: linuxProject,
+          from: 'a/readme.txt',
+          to: 'dest/readme.txt',
+        })
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: linuxProject,
+          from: 'b/README.TXT',
+          to: 'dest/README.TXT',
+        })
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+        // 5. Explicit web host id resolves platform from useWebHostStore for both pasteInto and moveEntries.
+        const webProject = '/proj-web'
+        webHostMod.useWebHostStore.setState({
+          host: {
+            id: WEB_HOST,
+            name: 'WebWin',
+            platform: 'win32',
+            version: '0.1.70',
+            address: null,
+            connection: { state: 'online', relay: 'https://relay.example' },
+            lastOnlineAt: 1,
+            device: { id: 'dev-1', name: 'Browser' },
+          },
+        })
+        hostMock.mockClear()
+        opsMod.putOnClipboard(webProject, ['a/readme.txt', 'b/README.TXT'], true, WEB_HOST)
+        expect(await opsMod.pasteInto(webProject, 'dest', WEB_HOST)).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+        expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+          projectPath: webProject,
+          paths: ['a/readme.txt', 'b/README.TXT'],
+          cut: true,
+        })
+        expect(
+          await opsMod.moveEntries(webProject, ['a/readme.txt', 'b/README.TXT'], 'dest', WEB_HOST),
+        ).toEqual([])
+        expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+
+        webHostMod.useWebHostStore.setState({
+          host: {
+            id: WEB_HOST,
+            name: 'WebLinux',
+            platform: 'linux',
+            version: '0.1.70',
+            address: null,
+            connection: { state: 'online', relay: 'https://relay.example' },
+            lastOnlineAt: 1,
+            device: { id: 'dev-1', name: 'Browser' },
+          },
+        })
+        hostMock.mockClear()
+        expect(await opsMod.pasteInto(webProject, 'dest', WEB_HOST)).toEqual([
+          'dest/readme.txt',
+          'dest/README.TXT',
+        ])
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: webProject,
+          from: 'a/readme.txt',
+          to: 'dest/readme.txt',
+        })
+        expect(hostMock).toHaveBeenCalledWith('files.rename', {
+          projectPath: webProject,
+          from: 'b/README.TXT',
+          to: 'dest/README.TXT',
+        })
+        expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+      } finally {
+        filesMod.useFilesStore.setState({ clipboard: null })
+        hostsMod.useHostsStore.setState({ status: prevHosts.status, kept: prevHosts.kept })
+        webHostMod.useWebHostStore.setState({ host: prevWebHost.host })
+      }
+    })
   })
 
   describe('archived session summary hydration outcomes (#6485)', () => {

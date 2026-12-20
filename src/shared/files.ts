@@ -1,6 +1,7 @@
 // A project's files as the Files pane lists, reads and searches them through the agent host.
 
 import type { MediaFile, MediaGrant } from './media'
+import type { Platform } from './platform'
 
 /** Paths are relative to the project's root, with `/` between segments on every platform. */
 export interface FileList {
@@ -1014,13 +1015,22 @@ export function findSelfContainedBatchTarget(
   return null
 }
 
+function batchMoveTargetKey(value: string, platform?: Platform): string {
+  if (platform === 'darwin') return value.normalize('NFC').toLowerCase()
+  if (platform === 'win32') return value.toLowerCase()
+  return value
+}
+
 /**
  * Finds the first destination path claimed by two distinct source entries in a batch move into
- * `folder`, returning null when every source maps to a unique destination path.
+ * `folder`, returning null when every source maps to a unique destination path. Applies host
+ * case-folding on `'darwin'` (with NFC normalization) and `'win32'`, and exact matching on
+ * case-sensitive platforms or when `platform` is omitted.
  */
 export function findDuplicateBatchMoveTarget(
   paths: readonly string[],
   folder: string,
+  platform?: Platform,
 ): string | null {
   const targetFolder = normalizeRelativeTreePath(folder)
   const seenSources = new Set<string>()
@@ -1031,8 +1041,9 @@ export function findDuplicateBatchMoveTarget(
     seenSources.add(normalized)
     const name = normalized.slice(normalized.lastIndexOf('/') + 1)
     const target = targetFolder === '' ? name : `${targetFolder}/${name}`
-    if (seenTargets.has(target)) return target
-    seenTargets.add(target)
+    const targetKey = batchMoveTargetKey(name, platform)
+    if (seenTargets.has(targetKey)) return target
+    seenTargets.add(targetKey)
   }
   return null
 }

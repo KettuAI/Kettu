@@ -949,6 +949,64 @@ describe('batch copy/move target validation helpers (#7267)', () => {
     expect(findDuplicateBatchMoveTarget(['left', 'z'], 'dest')).toBeNull()
   })
 
+  it('applies host platform case and Unicode normalization rules for batch move targets (#8122)', () => {
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest', 'darwin')).toBe(
+      'dest/README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest', 'win32')).toBe(
+      'dest/README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], '', 'darwin')).toBe(
+      'README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], '', 'win32')).toBe(
+      'README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'a', 'darwin')).toBe(
+      'a/README.TXT',
+    )
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'a', 'win32')).toBe(
+      'a/README.TXT',
+    )
+    expect(
+      findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest', 'linux'),
+    ).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/README.TXT'], 'dest')).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt', 'b/readme.txt'], 'dest', 'linux')).toBe(
+      'dest/readme.txt',
+    )
+
+    // Single-entry moves and exact duplicate source entries are never flagged.
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt'], 'dest', 'darwin')).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['a/readme.txt'], 'a', 'win32')).toBeNull()
+    expect(
+      findDuplicateBatchMoveTarget(['a/readme.txt', './a/readme.txt'], 'dest', 'darwin'),
+    ).toBeNull()
+
+    // Non-ASCII case folding applies on darwin and win32; NFC/NFD canonical equivalence folds on darwin only.
+    expect(
+      findDuplicateBatchMoveTarget(['a/\u00dcber.txt', 'b/\u00fcber.txt'], 'dest', 'darwin'),
+    ).toBe('dest/\u00fcber.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/\u00dcber.txt', 'b/\u00fcber.txt'], 'dest', 'win32'),
+    ).toBe('dest/\u00fcber.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/\u00dcber.txt', 'b/\u00fcber.txt'], 'dest', 'linux'),
+    ).toBeNull()
+    expect(
+      findDuplicateBatchMoveTarget(['a/caf\u00e9.txt', 'b/cafe\u0301.txt'], 'dest', 'darwin'),
+    ).toBe('dest/cafe\u0301.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/CAF\u00c9.txt', 'b/cafe\u0301.txt'], 'dest', 'darwin'),
+    ).toBe('dest/cafe\u0301.txt')
+    expect(
+      findDuplicateBatchMoveTarget(['a/caf\u00e9.txt', 'b/cafe\u0301.txt'], 'dest', 'win32'),
+    ).toBeNull()
+    expect(
+      findDuplicateBatchMoveTarget(['a/caf\u00e9.txt', 'b/cafe\u0301.txt'], 'dest', 'linux'),
+    ).toBeNull()
+  })
+
   it('pairs moved source paths with arrived destinations and omits no-ops', () => {
     expect(
       resolveMovedPairs(['dest/stay.txt', 'left', 'z'], 'dest', ['dest/left', 'dest/z']),
