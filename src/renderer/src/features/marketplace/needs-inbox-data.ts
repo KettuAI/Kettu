@@ -11,6 +11,7 @@ import {
 import {
   categoryOfAttention,
   countByCategory,
+  countOccurrencesByCategory,
   detectResolvedThings,
   findNewlyAppearedThings,
   groupInboxByComputer,
@@ -78,8 +79,10 @@ export interface MarketInboxData {
   waitingThings: InboxThing[]
   /** Currently snoozed items still present on online computers. */
   snoozedItems: { thing: InboxThing; entry: SnoozeEntry }[]
-  /** Counts per filter chip across active items. */
+  /** Counts per filter chip across active deduplicated items ("By thing" mode). */
   categoryCounts: InboxCategoryCounts
+  /** Counts per filter chip across per-computer occurrences ("By computer" mode). */
+  occurrenceCategoryCounts: InboxCategoryCounts
   activeCount: number
   blockingCount: number
   waitingCount: number
@@ -260,6 +263,7 @@ export function useMarketInboxData(enabled = true): MarketInboxData {
     const blockingThings = activeThings.filter((item) => item.severity === 'blocking')
     const waitingThings = activeThings.filter((item) => item.severity === 'waiting')
     const categoryCounts = countByCategory(activeThings)
+    const occurrenceCategoryCounts = countOccurrencesByCategory(activeThings)
 
     return {
       now,
@@ -271,6 +275,7 @@ export function useMarketInboxData(enabled = true): MarketInboxData {
       waitingThings,
       snoozedItems,
       categoryCounts,
+      occurrenceCategoryCounts,
       activeCount: activeThings.length,
       blockingCount: blockingThings.length,
       waitingCount: waitingThings.length,

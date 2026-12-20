@@ -569,11 +569,160 @@ export interface PluginInstallRetryParams {
   kind: 'plugin'
   source: PluginSource
   targetHostId: string | null
-  /** Optional additional computers to include in the same consent card for a grouped retry. */
+  /** Optional additional computers to retry sequentially in the same grouped retry. */
   otherHostIds?: readonly (string | null)[]
   meta: PluginInstallMeta
   /** Serializable boolean snapshot of whether to keep the current page open after installing. */
   stay?: boolean
+}
+
+/** A single-computer retry target expanded from a `PluginInstallRetryParams`. */
+export interface PluginInstallRetryTarget {
+  source: PluginSource
+  hostId: string | null
+  meta: PluginInstallMeta
+  /** Requested `stay` preference once no more retries remain in the queue. */
+  stay?: boolean
+}
+
+function pluginSourceKey(source: PluginSource): string {
+  return source.kind === 'local'
+    ? `local:${source.path}`
+    : source.kind === 'github'
+      ? `github:${source.url}`
+      : `kettu:${source.id}`
+}
+
+/** Stable deduplication key for one plugin install retry on one computer. */
+export function pluginRetryTargetKey(hostId: string | null, source: PluginSource): string {
+  return `${hostId ?? ''}|${pluginSourceKey(source)}`
+}
+
+/**
+ * Expands a single or grouped `PluginInstallRetryParams` into an ordered, deduplicated list of
+ * per-computer targets (`targetHostId` followed by any unique `otherHostIds`).
+ */
+export function expandPluginInstallRetryTargets(
+  retry: PluginInstallRetryParams,
+): PluginInstallRetryTarget[] {
+  const seen = new Set<string | null>()
+  const targets: PluginInstallRetryTarget[] = []
+  for (const hostId of [retry.targetHostId, ...(retry.otherHostIds ?? [])]) {
+    if (seen.has(hostId)) continue
+    seen.add(hostId)
+    targets.push({
+      source: retry.source,
+      hostId,
+      meta: { ...retry.meta },
+      ...(retry.stay !== undefined ? { stay: retry.stay } : {}),
+    })
+  }
+  return targets
+}
+
+export interface PluginRetryStartOptions {
+  /** Live `stay` predicate: stays on the current page while more retries remain queued. */
+  stay: () => boolean
+  /** Signals that the opened consent dialog closed so the next queued computer can start. */
+  onClose: () => void
+}
+
+export interface PluginRetryQueue {
+  /**
+   * Enqueues every unique computer in `retry` (`targetHostId` + `otherHostIds`) and processes them
+   * sequentially, one consent card at a time. Resolves `true` once a consent card opens (or when
+   * new hosts are appended to an already-active retry queue), and `false` if no host could open or
+   * all hosts were already active/queued or the queue is disposed.
+   */
+  enqueue: (retry: PluginInstallRetryParams) => Promise<boolean>
+  /** Cancels pending retries on unmount so no further inspections start after teardown. */
+  dispose: () => void
+}
+
+/**
+ * Coordinates single and grouped multi-computer plugin retries sequentially against one consent
+ * dialog host. Deduplicates repeated `(hostId, source)` entries within a grouped retry and against
+ * active/pending retries, advances past hosts whose inspection fails, and keeps the caller on its
+ * current page until the final queued host finishes.
+ */
+export function createPluginRetryQueue(
+  startTarget: (
+    target: PluginInstallRetryTarget,
+    options: PluginRetryStartOptions,
+  ) => Promise<boolean> | boolean,
+): PluginRetryQueue {
+  interface QueuedRetry {
+    id: number
+    key: string
+    target: PluginInstallRetryTarget
+  }
+
+  let disposed = false
+  let nextId = 0
+  let active: QueuedRetry | null = null
+  const pending: QueuedRetry[] = []
+
+  const hasKey = (key: string): boolean =>
+    active?.key === key || pending.some((entry) => entry.key === key)
+
+  const drainNext = async (): Promise<boolean> => {
+    while (!disposed && active === null && pending.length > 0) {
+      const entry = pending.shift()!
+      active = entry
+      let closed = false
+      let opened: boolean
+
+      const finish = (): void => {
+        if (closed) return
+        closed = true
+        if (active?.id !== entry.id) return
+        active = null
+        if (!disposed) void drainNext()
+      }
+
+      const stay = (): boolean => Boolean(entry.target.stay) || pending.length > 0
+
+      try {
+        opened = Boolean(await startTarget(entry.target, { stay, onClose: finish }))
+      } catch {
+        opened = false
+      }
+
+      if (disposed) {
+        if (active?.id === entry.id) active = null
+        return false
+      }
+
+      if (opened) {
+        return true
+      }
+
+      if (active?.id === entry.id) active = null
+    }
+    return false
+  }
+
+  return {
+    async enqueue(retry) {
+      if (disposed) return false
+      const targets = expandPluginInstallRetryTargets(retry)
+      let added = 0
+      for (const target of targets) {
+        const key = pluginRetryTargetKey(target.hostId, target.source)
+        if (hasKey(key)) continue
+        pending.push({ id: ++nextId, key, target })
+        added += 1
+      }
+      if (added === 0) return false
+      if (active !== null) return true
+      return drainNext()
+    },
+    dispose() {
+      disposed = true
+      active = null
+      pending.length = 0
+    },
+  }
 }
 
 /** Combines one or more serializable retries for the same plugin into a single consent request. */
