@@ -3426,6 +3426,298 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('files store binary & too-large conflict resolution (#7247)', () => {
+    it('lets keepEdits + saveFile overwrite a versioned binary disk change and still guards subsequent edits', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'sample.txt'
+      let diskContent: Record<string, unknown> = makeTextContent(path, 'A', 'v-a')
+      let diskVersion = 'v-a'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') return Promise.resolve(diskContent)
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskVersion = `v-saved-${writes.length}`
+            diskContent = makeTextContent(path, params?.text ?? '', diskVersion)
+            return Promise.resolve({ version: diskVersion, size: (params?.text ?? '').length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v-a',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'B' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // External overwrite turns disk into binary with a verifiable version.
+      diskVersion = 'v-bin-1'
+      diskContent = { kind: 'binary', path, size: 4, version: 'v-bin-1' }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe('v-bin-1')
+      expect(state?.diskKind).toBe('binary')
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+
+      // Keep mine stores the binary disk version and allows saveFile to succeed cleanly.
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.kept).toBe('v-bin-1')
+
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(writes).toEqual([{ text: 'B', version: 'v-bin-1' }])
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.dirty).toBe(false)
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.kept).toBeNull()
+      expect(state?.diskKind).toBeNull()
+
+      // A further external modification after clicking Keep mine still triggers conflict.
+      filesMod.putBuffer(project, {
+        path,
+        version: diskVersion,
+        base: EditorState.create({ doc: 'B' }).doc,
+        state: EditorState.create({ doc: 'B2' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      diskVersion = 'v-bin-2'
+      diskContent = { kind: 'binary', path, size: 4, version: 'v-bin-2' }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+
+      diskVersion = 'v-bin-3'
+      diskContent = { kind: 'binary', path, size: 4, version: 'v-bin-3' }
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe('v-bin-3')
+      expect(state?.diskKind).toBe('binary')
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B2')
+    })
+
+    it('lets keepEdits + autoSaveFile overwrite a versioned too-large disk change while blocking newer changes', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'sample.txt'
+      let diskContent: Record<string, unknown> = makeTextContent(path, 'A', 'v-a')
+      let diskVersion = 'v-a'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') return Promise.resolve(diskContent)
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskVersion = `v-saved-${writes.length}`
+            diskContent = makeTextContent(path, params?.text ?? '', diskVersion)
+            return Promise.resolve({ version: diskVersion, size: (params?.text ?? '').length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v-a',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'B' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      diskVersion = 'stat:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      diskContent = {
+        kind: 'too-large',
+        path,
+        size: 1_048_577,
+        limit: 1_048_576,
+        version: diskVersion,
+      }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBe(diskVersion)
+      expect(state?.diskKind).toBe('too-large')
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      // Re-reading the same oversize version keeps changedOnDisk cleared.
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.changedOnDisk).toBe(false)
+
+      expect(await filesMod.autoSaveFile(project, path)).toBe(true)
+      expect(writes).toEqual([
+        {
+          text: 'B',
+          version: 'stat:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+      ])
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.dirty).toBe(false)
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.diskKind).toBeNull()
+    })
+
+    it('avoids silent conflict loop on legacy hosts without binary/too-large version and lets users save a copy', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'sample.txt'
+      let diskContent: FileContent = makeTextContent(path, 'A', 'v-a')
+      const createdPaths: string[] = []
+      const writes: Array<{ path?: string; text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { path?: string; text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            if (params?.path === path) return Promise.resolve(diskContent)
+            return Promise.resolve(makeTextContent(params?.path ?? 'copy', 'B', 'v-copy'))
+          }
+          if (method === 'files.create') {
+            if (params?.path === 'sample copy.txt') {
+              return Promise.reject(
+                Object.assign(new Error('already exists'), { code: 'conflict' }),
+              )
+            }
+            if (params?.path) createdPaths.push(params.path)
+            return Promise.resolve(undefined)
+          }
+          if (method === 'files.write') {
+            writes.push({ path: params?.path, text: params?.text, version: params?.version })
+            if (params?.path === path) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            return Promise.resolve({ version: 'v-copy', size: (params?.text ?? '').length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v-a',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'B' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // Legacy host returns binary without a version token.
+      diskContent = { kind: 'binary', path, size: 4 }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      let state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.diskKind).toBe('binary')
+
+      // keepEdits refuses to dismiss the conflict and surfaces a clear error instead of looping.
+      expect(filesMod.keepEdits(project, path)).toBe(false)
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.kept).toBeNull()
+      expect(state?.saveError).toBeTruthy()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B')
+
+      // autoSaveFile stays blocked without hitting files.write.
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+
+      // Explicit saveFile against the legacy binary file also reports a non-null saveError.
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.saveError).toBeTruthy()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B')
+
+      // Switching to legacy too-large without version updates diskKind and keeps error coherent.
+      const binaryError = state?.saveError
+      diskContent = { kind: 'too-large', path, size: 1_048_577, limit: 1_048_576 }
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(true)
+      expect(state?.diskVersion).toBeNull()
+      expect(state?.diskKind).toBe('too-large')
+      expect(state?.saveError).toBeTruthy()
+      expect(state?.saveError).not.toBe(binaryError)
+
+      // Saving a copy skips existing "sample copy.txt" and preserves user edits in "sample copy 2.txt".
+      const copyPath = await filesMod.saveEditsAsCopy(project, path)
+      expect(copyPath).toBe('sample copy 2.txt')
+      expect(createdPaths).toEqual(['sample copy 2.txt'])
+      expect(writes.at(-1)).toEqual({
+        path: 'sample copy 2.txt',
+        text: 'B',
+        version: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('B')
+
+      // When the disk file recovers back to the baseline text version, conflict and saveError clear.
+      diskContent = makeTextContent(path, 'A', 'v-a')
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      state = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(state?.changedOnDisk).toBe(false)
+      expect(state?.diskKind).toBeNull()
+      expect(state?.saveError).toBeNull()
+    })
+  })
+
   describe('file tabbar batch close conflict & autosave failure handling (#6483)', () => {
     it('focuses and prompts conflicted dirty tabs instead of silently skipping them', async () => {
       const filesMod = await import('./files')

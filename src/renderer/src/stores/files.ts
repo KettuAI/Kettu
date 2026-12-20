@@ -19,6 +19,7 @@ import {
 } from '@shared/reply-file-link'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
@@ -131,6 +132,8 @@ export interface OpenFile {
   changedOnDisk: boolean
   /** The version on disk while edits are unsaved, when it differs from theirs. */
   diskVersion: string | null
+  /** What the file on disk became while edits are unsaved and conflicted. */
+  diskKind: Exclude<FileContent['kind'], 'media'> | null
   /** The version on disk the user chose to overwrite with their edits. */
   kept: string | null
   saving: boolean
@@ -1143,6 +1146,7 @@ function fresh(path: string, line: number | null, content: FileContent | null): 
     dirty: false,
     changedOnDisk: false,
     diskVersion: null,
+    diskKind: null,
     kept: null,
     saving: false,
     saveError: null,
@@ -1727,6 +1731,40 @@ export const isSvgFile = (path: string) => /\.svg$/i.test(path)
 
 const readsSource = (path: string) => isSvgFile(path) && useFilesStore.getState().svgSource
 
+/** Extracts the disk version token from any readable, binary, or oversize file result. */
+function diskVersionOf(content: FileContent): string | null {
+  if (content.kind === 'text') return content.version
+  if (
+    (content.kind === 'binary' || content.kind === 'too-large') &&
+    'version' in content &&
+    typeof content.version === 'string' &&
+    content.version.length > 0
+  ) {
+    return content.version
+  }
+  return null
+}
+
+function unverifiableConflictMessage(diskKind: OpenFile['diskKind']): string {
+  if (diskKind === 'binary') return i18n.t('files:preview.changedOnDiskBinaryUnverifiable')
+  if (diskKind === 'too-large') return i18n.t('files:preview.changedOnDiskTooLargeUnverifiable')
+  return i18n.t('files:preview.changedOnDiskUnverifiable')
+}
+
+// SHA-256 of empty bytes, matching a freshly created file from `files.create`.
+const EMPTY_FILE_VERSION = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+const MAX_SAVE_COPY_ATTEMPTS = 100
+
+function copyPathFor(relativePath: string, n: number): string {
+  const slash = relativePath.lastIndexOf('/')
+  const folder = slash < 0 ? '' : relativePath.slice(0, slash)
+  const name = slash < 0 ? relativePath : relativePath.slice(slash + 1)
+  const dot = name.lastIndexOf('.')
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
+  const copy = `${stem} copy${n > 1 ? ` ${n}` : ''}${ext}`
+  return folder === '' ? copy : `${folder}/${copy}`
+}
+
 /**
  * Reads an open file again, keeping what is shown until the new text arrives. Unsaved edits are
  * never replaced: a different file on disk only says so. An unchanged media file keeps its URL,
@@ -1765,7 +1803,11 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
           content,
           error: null,
           missing: false,
-          ...(content.kind !== 'media' && { changedOnDisk: false, diskVersion: null }),
+          ...(content.kind !== 'media' && {
+            changedOnDisk: false,
+            diskVersion: null,
+            diskKind: null,
+          }),
         }
       }
       // Back from the picture, the source shows, and the bar says if it changed.
@@ -1773,11 +1815,35 @@ async function readOpenFile(projectPath: string, path: string, renew = false): P
         now.content?.kind === 'media'
           ? { content, error: null, missing: false }
           : { error: null, missing: false }
-      const version = content.kind === 'text' ? content.version : null
+      const version = diskVersionOf(content)
       if (version === buffer.version || (version !== null && version === now.kept)) {
-        return { ...shown, changedOnDisk: false, diskVersion: null }
+        return {
+          ...shown,
+          changedOnDisk: false,
+          diskVersion: null,
+          diskKind: null,
+          saveError: null,
+        }
       }
-      return { ...shown, changedOnDisk: true, diskVersion: version, error: null }
+      const unverifiableChange =
+        version === null
+          ? {
+              kept: null,
+              ...(now.saveError !== null &&
+                now.diskKind !== content.kind &&
+                now.saveError === unverifiableConflictMessage(now.diskKind) && {
+                  saveError: unverifiableConflictMessage(content.kind),
+                }),
+            }
+          : { saveError: null }
+      return {
+        ...shown,
+        changedOnDisk: true,
+        diskVersion: version,
+        diskKind: content.kind,
+        ...unverifiableChange,
+        error: null,
+      }
     })
   } catch (error) {
     if (!isCurrentFileReadGen(projectPath, path, gen)) return
@@ -1859,7 +1925,9 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
         missing: false,
         changedOnDisk: false,
         diskVersion: null,
+        diskKind: null,
         kept: null,
+        saveError: null,
         ...(!picture && {
           content: {
             kind: 'text',
@@ -1878,9 +1946,14 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
         if (errorCode(error) === 'conflict') {
           update(projectPath, path, { saving: false })
           await readOpenFile(projectPath, path)
-          // The file may have changed back meanwhile; the bar shows only when it still differs.
+          // The file may have changed back meanwhile; surface an explanation when the host
+          // returned no verifiable disk version (legacy host) or the conflict bar did not stay up.
           update(projectPath, path, (now) =>
-            now.changedOnDisk ? {} : { saveError: errorMessage(error) },
+            now.changedOnDisk
+              ? now.diskVersion === null
+                ? { saveError: unverifiableConflictMessage(now.diskKind) }
+                : {}
+              : { saveError: errorMessage(error) },
           )
         } else {
           update(projectPath, path, { saving: false, saveError: errorMessage(error) })
@@ -1957,10 +2030,97 @@ export function discardEdits(projectPath: string, path: string): void {
   void readOpenFile(projectPath, path)
 }
 
-/** Keeps the edits over the change on disk: the next save overwrites that version. */
-export function keepEdits(projectPath: string, path: string): void {
+/**
+ * Keeps the edits over the change on disk: the next save overwrites that version.
+ * Returns false and preserves the conflict notice when the host did not report a verifiable
+ * version for the disk file (such as an older remote host reading a binary or oversized file).
+ */
+export function keepEdits(projectPath: string, path: string): boolean {
   const file = findFile(projectPath, path)
-  if (file) update(projectPath, path, { changedOnDisk: false, kept: file.diskVersion })
+  if (!file || !file.changedOnDisk) return false
+  if (file.diskVersion === null) {
+    update(projectPath, path, {
+      changedOnDisk: true,
+      kept: null,
+      saveError: unverifiableConflictMessage(file.diskKind),
+    })
+    return false
+  }
+  update(projectPath, path, {
+    changedOnDisk: false,
+    diskVersion: null,
+    diskKind: null,
+    kept: file.diskVersion,
+    saveError: null,
+  })
+  return true
+}
+
+/**
+ * Saves an open file's unsaved text into a new sibling file (`name copy.ext`, `name copy 2.ext`,
+ * ...) without modifying the conflicted original, then opens the saved copy.
+ */
+export async function saveEditsAsCopy(projectPath: string, path: string): Promise<string | null> {
+  const file = findFile(projectPath, path)
+  const buffer = getBuffer(projectPath, path)
+  if (!file || !buffer || file.agent || file.saving) return null
+  const targetProject = file.root ?? projectPath
+  const targetPath = file.relativePath ?? path
+  const text = buffer.state.sliceDoc()
+  update(projectPath, path, { saving: true, saveError: null })
+  try {
+    let created: string | null = null
+    for (let n = 1; n <= MAX_SAVE_COPY_ATTEMPTS; n++) {
+      const candidate = copyPathFor(targetPath, n)
+      try {
+        await host('files.create', {
+          projectPath: targetProject,
+          path: candidate,
+          kind: 'file',
+        })
+        created = candidate
+        break
+      } catch (error) {
+        if (errorCode(error) === 'conflict') continue
+        throw error
+      }
+    }
+    if (created === null) {
+      throw new Error(i18n.t('files:preview.saveCopyTooMany'))
+    }
+    try {
+      await host('files.write', {
+        projectPath: targetProject,
+        path: created,
+        text,
+        version: EMPTY_FILE_VERSION,
+      })
+    } catch (error) {
+      void host('files.delete', {
+        projectPath: targetProject,
+        paths: [created],
+        permanently: true,
+      }).catch(() => {})
+      throw error
+    }
+    invalidateMediaForProject(targetProject)
+    invalidateFilePreviewCache({ projectPath: targetProject })
+    void loadFiles(targetProject, { queue: true })
+    if (getBuffer(projectPath, path) === buffer && findFile(projectPath, path)) {
+      update(projectPath, path, { saving: false, saveError: null })
+    }
+    openFile(projectPath, created, null, {
+      ...(file.root && { root: file.root }),
+      ...(file.sessionId && { sessionId: file.sessionId }),
+      fromPanel: true,
+    })
+    return created
+  } catch (error) {
+    if (getBuffer(projectPath, path) === buffer && findFile(projectPath, path)) {
+      update(projectPath, path, { saving: false, saveError: errorMessage(error) })
+    }
+    return null
+  }
 }
 
 /** The files with unsaved edits, for asking before the app quits. */
