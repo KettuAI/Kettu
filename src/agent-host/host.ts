@@ -1085,6 +1085,7 @@ export class AgentHost {
   /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
   private readonly skillTerminal: SkillTerminalService
   /** The Kettu Marketplace's listings and the downloads of their files. */
+  private readonly marketIcons: MarketIcons
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
   private readonly plugins: PluginsService
@@ -1608,6 +1609,7 @@ export class AgentHost {
       log,
       call: (call) => this.marketCall(call),
     })
+    this.marketIcons = marketIcons
     this.marketTools = new MarketTools({
       account: () => this.marketAccount,
       call: (call) => this.marketCall(call),
@@ -2271,6 +2273,7 @@ export class AgentHost {
       approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
       themeImage: (image) => marketIcons.waitedPreview(image),
+      avatarAsset: (asset) => marketIcons.waitedAvatarAsset(asset),
     })
     this.marketBundles = new MarketBundlesService({
       userDataPath: options.userDataPath,
@@ -11223,6 +11226,10 @@ export class AgentHost {
       'avatarPacks.remove': ({ id }) => this.bots.avatarPacks.remove(id),
       'avatarPacks.asset': async ({ packId, path: assetPath }) => {
         const dataUrl = await this.bots.avatarPacks.readAssetDataUrl(packId, assetPath)
+        return dataUrl ? { dataUrl } : null
+      },
+      'avatarPacks.previewAsset': async ({ asset }) => {
+        const dataUrl = await this.marketIcons.waitedAvatarAsset(asset)
         return dataUrl ? { dataUrl } : null
       },
       'bots.listTargets': async (params) => ({

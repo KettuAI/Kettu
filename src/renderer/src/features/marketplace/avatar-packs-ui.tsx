@@ -15,12 +15,14 @@ import { useTranslation } from 'react-i18next'
 import {
   AVATAR_PACK_STATES,
   resolveAvatarLocalizedName,
+  resolveAvatarPackLocaleText,
   type AvatarPackAvatar,
   type AvatarPackState,
   type InstalledAvatarPack,
+  type MarketAvatarPackSample,
 } from '@shared/avatar-packs'
 import type { BotAvatarPalette } from '@shared/bots'
-import type { CommunityItem } from '@shared/market-community'
+import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Button as UiButton } from '@renderer/components/ui/button'
@@ -149,6 +151,59 @@ function StateDotsBar({
   )
 }
 
+function CommunitySampleThumb({
+  sample,
+  previews,
+  state,
+  size = 46,
+  hostId = null,
+}: {
+  sample: MarketAvatarPackSample
+  previews: Partial<Record<AvatarPackState, string>> | undefined
+  state: AvatarPackState
+  size?: number
+  hostId?: string | null
+}) {
+  const hKey = avatarPackHostKey(hostId)
+  const targetAsset = sample.states[state] ?? sample.states.idle
+  const cacheKey = targetAsset ? `${hKey}:${targetAsset.sha256.toLowerCase()}` : null
+  const cached = useAvatarPacksStore((s) => (cacheKey ? s.previewAssets[cacheKey] : undefined))
+  const ensurePreviewAsset = useAvatarPacksStore((s) => s.ensurePreviewAsset)
+
+  const preloaded =
+    previews?.[state] ?? (targetAsset === sample.states.idle ? previews?.idle : undefined)
+
+  useEffect(() => {
+    if (!targetAsset || preloaded || cached) return
+    void ensurePreviewAsset(targetAsset, hostId)
+  }, [targetAsset, preloaded, cached, ensurePreviewAsset, hostId])
+
+  const src = preloaded ?? cached ?? previews?.idle
+  const style: CSSProperties = {
+    ...(sample.mode === 'tinted' ? TINTED_STYLE[sample.palette ?? 'indigo'] : TINTED_STYLE.slate),
+    ['--ap-sz' as string]: `${size}px`,
+  }
+
+  return (
+    <span
+      className="mx-ap-tile"
+      style={style}
+      data-paused={state === 'paused' ? 'true' : undefined}
+    >
+      {src ? (
+        <img src={src} alt={sample.name} draggable={false} />
+      ) : (
+        <span className="text-caption font-semibold uppercase">{sample.name.slice(0, 2)}</span>
+      )}
+      {size >= 28 && state !== 'idle' && (
+        <span className="kbf" data-state={state} data-marks="">
+          <BotFigureMark state={state} />
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** 3-column visual card for an installed Bot avatar pack with live 5-state expression preview. */
 export function InstalledAvatarPackCard({
   pack,
@@ -165,9 +220,10 @@ export function InstalledAvatarPackCard({
   onApply: () => void
   onRemove: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const [previewState, setPreviewState] = useState<AvatarPackState>('idle')
   const sample = pack.avatars.slice(0, 4)
+  const localized = resolveAvatarPackLocaleText(pack, i18n.language)
 
   const meta =
     usedCount > 0
@@ -198,21 +254,21 @@ export function InstalledAvatarPackCard({
           <button
             type="button"
             className="mx-ap-card__title"
-            title={pack.name}
+            title={localized.name}
             onClick={onOpenDetail}
           >
-            {pack.name}
+            {localized.name}
           </button>
           <GetPill
             state="use"
             label={t('appearance.apply')}
-            ariaLabel={`${t('appearance.apply')} ${pack.name}`}
+            ariaLabel={`${t('appearance.apply')} ${localized.name}`}
             onClick={onApply}
           />
         </div>
-        {pack.description && (
-          <div className="mx-ap-card__desc" title={pack.description}>
-            {pack.description}
+        {localized.description && (
+          <div className="mx-ap-card__desc" title={localized.description}>
+            {localized.description}
           </div>
         )}
         <div className="mx-ap-card__meta">
@@ -235,21 +291,26 @@ export function InstalledAvatarPackCard({
 export function CommunityAvatarPackCard({
   item,
   installedPack,
+  hostId = null,
   busy,
   onInstall,
   onOpenInstalled,
 }: {
   item: CommunityItem
   installedPack: InstalledAvatarPack | undefined
+  hostId?: string | null
   busy: boolean
   onInstall: () => void
   onOpenInstalled: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const [previewState, setPreviewState] = useState<AvatarPackState>('idle')
   const summary = item.avatarPack
-  const sampleCount = summary?.count ?? 0
-  const stateCount = summary?.states.length ?? 1
+  const sampleCount = summary?.count ?? installedPack?.avatars.length ?? 0
+  const stateCount = summary?.states.length ?? installedPack?.states.length ?? 1
+  const displayName = communityName(item, i18n.language)
+  const displayDescription = communityDescription(item, i18n.language)
+  const showStateDots = Boolean(installedPack) || stateCount > 1
 
   return (
     <article className="mx-ap-card">
@@ -265,23 +326,23 @@ export function CommunityAvatarPackCard({
                     avatar={av}
                     state={previewState}
                     size={46}
+                    hostId={hostId}
                   />
                 ))
-            : (summary?.sample ?? []).slice(0, 4).map((av) => (
-                <span
-                  key={av.id}
-                  className="mx-ap-tile"
-                  style={
-                    av.mode === 'tinted' ? TINTED_STYLE[av.palette ?? 'indigo'] : TINTED_STYLE.slate
-                  }
-                >
-                  <span className="text-caption font-semibold uppercase">
-                    {av.name.slice(0, 2)}
-                  </span>
-                </span>
-              ))}
+            : (summary?.sample ?? [])
+                .slice(0, 4)
+                .map((av) => (
+                  <CommunitySampleThumb
+                    key={av.id}
+                    sample={av}
+                    previews={item.avatarPackPreviews?.[av.id]}
+                    state={previewState}
+                    size={46}
+                    hostId={hostId}
+                  />
+                ))}
         </div>
-        {installedPack && (
+        {showStateDots && (
           <div className="mx-ap-card__states">
             <StateDotsBar value={previewState} onChange={setPreviewState} compact />
           </div>
@@ -291,30 +352,30 @@ export function CommunityAvatarPackCard({
         <div className="mx-ap-card__head">
           <span
             className="mx-ap-card__title"
-            title={item.name}
+            title={displayName}
             style={{ cursor: 'default', textDecoration: 'none' }}
           >
-            {item.name}
+            {displayName}
           </span>
           {installedPack ? (
             <GetPill
               state="use"
               label={t('appearance.useInBots')}
-              ariaLabel={`${t('appearance.useInBots')} ${item.name}`}
+              ariaLabel={`${t('appearance.useInBots')} ${displayName}`}
               onClick={onOpenInstalled}
             />
           ) : (
             <GetPill
               state={busy ? 'busy' : 'install'}
               label={busy ? t('row.installing') : t('row.install')}
-              ariaLabel={`${busy ? t('row.installing') : t('row.install')} ${item.name}`}
+              ariaLabel={`${busy ? t('row.installing') : t('row.install')} ${displayName}`}
               onClick={onInstall}
             />
           )}
         </div>
-        {item.description && (
-          <div className="mx-ap-card__desc" title={item.description}>
-            {item.description}
+        {displayDescription && (
+          <div className="mx-ap-card__desc" title={displayDescription}>
+            {displayDescription}
           </div>
         )}
         <div className="mx-ap-card__meta">
@@ -352,6 +413,7 @@ function AvatarPackDetailDialog({
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   if (!pack) return null
+  const localizedPack = resolveAvatarPackLocaleText(pack, i18n.language)
   const activeAvatar = pack.avatars.find((a) => a.id === selectedId) ?? pack.avatars[0]!
   const activeName = resolveAvatarLocalizedName(
     activeAvatar.name,
@@ -363,9 +425,9 @@ function AvatarPackDetailDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent size="wide" showCloseButton>
         <DialogHeader>
-          <DialogTitle>{pack.name}</DialogTitle>
+          <DialogTitle>{localizedPack.name}</DialogTitle>
           <DialogDescription>
-            {pack.description ||
+            {localizedPack.description ||
               t('appearance.packFacts', {
                 avatars: pack.avatars.length,
                 states: pack.states.length,
@@ -848,6 +910,7 @@ export function AppearanceDiscoverView({
                     key={item.id}
                     item={item}
                     installedPack={installed}
+                    hostId={scope.hostId}
                     busy={busyId === item.id}
                     onInstall={() => void handleInstall(item)}
                     onOpenInstalled={() => {

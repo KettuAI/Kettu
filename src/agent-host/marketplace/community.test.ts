@@ -1250,5 +1250,83 @@ steps:
       expect(await service.installed()).toEqual({ plugins: [], standings: {} })
       expect(call).not.toHaveBeenCalled()
     })
+
+    it('loads and validates avatar-pack sample previews via MarketIcons.waitedAvatarAsset and directory', async () => {
+      const safeSvg = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><circle cx="64" cy="64" r="48" fill="#8b5cf6"/></svg>',
+      )
+      const evilSvg = Buffer.from('<svg><script>alert(1)</script></svg>')
+      const safeUrl =
+        '/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/mochi-idle.svg'
+      const evilUrl =
+        '/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/evil-idle.svg'
+
+      const sentCalls: MarketCall[] = []
+      const icons = new MarketIcons({
+        dir: path.join(root, 'avatar-icons'),
+        log,
+        call: async (call) => {
+          sentCalls.push(call)
+          if (call.url === safeUrl)
+            return { data: safeSvg.toString('base64'), sha256: sha(safeSvg) }
+          return { data: evilSvg.toString('base64'), sha256: sha(evilSvg) }
+        },
+      })
+
+      const okDataUrl = await icons.waitedAvatarAsset({
+        url: safeUrl,
+        type: 'image/svg+xml',
+        sha256: sha(safeSvg),
+      })
+      expect(okDataUrl?.startsWith('data:image/svg+xml;base64,')).toBe(true)
+      expect(sentCalls[0]).toEqual({ kind: 'icon', url: safeUrl, avatar: true })
+
+      // Script-bearing SVGs must be refused even when their SHA-256 matches.
+      const blocked = await icons.waitedAvatarAsset({
+        url: evilUrl,
+        type: 'image/svg+xml',
+        sha256: sha(evilSvg),
+      })
+      expect(blocked).toBeNull()
+
+      const packListing: MarketListing = {
+        ...listing({ id: 'n4kldrvdl6', slug: 'clay-buddies', name: 'Clay Buddies' }),
+        kind: 'avatar-pack',
+        avatarPack: {
+          count: 6,
+          states: ['idle', 'working'],
+          modes: ['fullBleed'],
+          sample: [
+            {
+              id: 'mochi',
+              name: 'Mochi',
+              mode: 'fullBleed',
+              states: {
+                idle: { url: safeUrl, type: 'image/svg+xml', sha256: sha(safeSvg) },
+              },
+            },
+          ],
+        },
+      }
+      const community = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => null,
+        call: (async (req: MarketCall) => {
+          if (req.kind === 'directory' && req.listingKind === 'avatar-pack') {
+            return { items: [packListing], next: null }
+          }
+          throw new Error(`unexpected ${req.kind}`)
+        }) as never,
+        kept: () => [],
+        installWorkflow: () => Promise.reject(new Error('not used')),
+        avatarAsset: (asset) => icons.waitedAvatarAsset(asset),
+      })
+
+      const dir = await community.directory({ kind: 'avatar-pack' }, true)
+      expect(dir.items).toHaveLength(1)
+      expect(dir.items[0]?.avatarPack?.count).toBe(6)
+      expect(dir.items[0]?.avatarPackPreviews?.mochi?.idle).toBe(okDataUrl)
+    })
   })
 })

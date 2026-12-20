@@ -36,6 +36,7 @@ import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { officeFileProblem } from '@shared/artifact-office-file'
+import { isAvatarPackImageMime } from '@shared/avatar-packs'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -5634,6 +5635,20 @@ export function createValidators(platform: Platform): Validators {
         packId: string(o, 'packId', 64),
         path: string(o, 'path', 256),
       }
+    },
+    'avatarPacks.previewAsset': (params) => {
+      const o = fields(params)
+      const asset = fields(o.asset)
+      const url = string(asset, 'url', 1024)
+      const sha256 = string(asset, 'sha256', 64)
+      const type = string(asset, 'type', 32)
+      if (!isAvatarPackImageMime(type)) {
+        throw invalidParams('asset.type must be image/png, image/webp, or image/svg+xml')
+      }
+      if (!/^[0-9a-f]{64}$/i.test(sha256)) {
+        throw invalidParams('asset.sha256 must be a 64-character hex digest')
+      }
+      return { asset: { url, sha256, type } }
     },
     'bots.listTargets': (params) => {
       if (params === undefined || params === null) return undefined

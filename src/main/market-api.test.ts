@@ -470,6 +470,72 @@ describe('MarketApi directory', () => {
       ['amigoer', false],
     ])
   })
+
+  it('parses avatar-pack directory listings, sample assets, and marketCallOf guards', async () => {
+    const assetUrl =
+      '/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/mochi-idle.svg'
+    const badUrl =
+      'https://evil.example/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/x.svg'
+    expect(marketCallOf({ kind: 'directory', listingKind: 'avatar-pack' })).toEqual({
+      kind: 'directory',
+      listingKind: 'avatar-pack',
+    })
+    expect(marketCallOf({ kind: 'icon', url: assetUrl, avatar: true })).toEqual({
+      kind: 'icon',
+      url: assetUrl,
+      avatar: true,
+    })
+
+    const item = {
+      ...LISTING,
+      id: 'n4kldrvdl6',
+      handle: 'kettu-labs',
+      official: true,
+      slug: 'clay-buddies',
+      name: 'Clay Buddies',
+      kind: 'avatar-pack',
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 0,
+      avatarPack: {
+        count: 6,
+        states: ['idle', 'working', 'bogus'],
+        modes: ['fullBleed', 'unknown'],
+        sample: [
+          {
+            id: 'mochi',
+            name: 'Mochi',
+            mode: 'fullBleed',
+            states: {
+              idle: { url: assetUrl, type: 'image/svg+xml', sha256: 'A'.repeat(64) },
+              working: { url: badUrl, type: 'image/svg+xml', sha256: 'b'.repeat(64) },
+              needs: { url: assetUrl, type: 'text/html', sha256: 'c'.repeat(64) },
+            },
+          },
+        ],
+      },
+    }
+    const { fetch, sent } = fake(() => json(200, { items: [item], next: null }))
+    const directory = await api(fetch).directory({ kind: 'avatar-pack' })
+    expect(new URL(sent[0]!.url).searchParams.get('kind')).toBe('avatar-pack')
+    expect(directory.items).toHaveLength(1)
+    expect(directory.items[0]?.kind).toBe('avatar-pack')
+    expect(directory.items[0]?.avatarPack).toEqual({
+      count: 6,
+      states: ['idle', 'working'],
+      modes: ['fullBleed'],
+      sample: [
+        {
+          id: 'mochi',
+          name: 'Mochi',
+          mode: 'fullBleed',
+          states: {
+            idle: { url: assetUrl, type: 'image/svg+xml', sha256: 'a'.repeat(64) },
+          },
+        },
+      ],
+    })
+  })
 })
 
 const ICON_PATH = '/api/v1/marketplace/listings/abcdefgh23/versions/1.0.0/icon'

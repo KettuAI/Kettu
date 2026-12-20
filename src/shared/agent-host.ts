@@ -1,4 +1,4 @@
-import type { AvatarPackProblem, InstalledAvatarPack } from './avatar-packs'
+import type { AvatarPackProblem, InstalledAvatarPack, MarketAvatarPackAsset } from './avatar-packs'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -2739,6 +2739,10 @@ export interface HostContract {
     params: { packId: string; path: string }
     result: { dataUrl: string } | null
   }
+  'avatarPacks.previewAsset': {
+    params: { asset: MarketAvatarPackAsset }
+    result: { dataUrl: string } | null
+  }
   'bots.listTargets': {
     params: { botId?: string; force?: boolean } | void
     result: { targets: BotHostTarget[] }
@@ -4966,6 +4970,7 @@ export const HOST_METHODS = [
   'avatarPacks.installMarketplace',
   'avatarPacks.remove',
   'avatarPacks.asset',
+  'avatarPacks.previewAsset',
   'bots.listTargets',
   'bots.checkFolder',
   'bots.handoff',
