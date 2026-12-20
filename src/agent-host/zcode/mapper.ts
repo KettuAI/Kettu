@@ -50,7 +50,9 @@ function num(value: unknown): number | null {
 export function zcodeToolKind(toolName: string): ToolKind {
   const lower = toolName.toLowerCase()
   if (/^(?:read|view|cat|inspect|read_?file|list_?dir)/.test(lower)) return 'read'
-  if (/^(?:write|edit|patch|replace|multi_?edit|create_?file|apply_?patch)/.test(lower)) {
+  if (
+    /^(?:write|edit|patch|replace|multi_?edit|notebook_?edit|create_?file|apply_?patch)/.test(lower)
+  ) {
     return 'edit'
   }
   if (/^(?:delete|remove|rm)/.test(lower)) return 'delete'
@@ -133,7 +135,8 @@ function toolContentOf(text: string): ToolContent[] {
   return text ? [{ type: 'markdown', markdown: text }] : []
 }
 
-function extractToolLocations(toolName: string, input: unknown): { path: string }[] {
+/** Extracts target file locations from a ZCode tool call payload for mapping and scope checks. */
+export function extractZCodeToolLocations(toolName: string, input: unknown): { path: string }[] {
   const lower = toolName.toLowerCase()
   if (/^(?:patch|apply_?patch)/.test(lower)) {
     return extractPatchInputPaths(input).map((target) => ({ path: target }))
@@ -500,7 +503,7 @@ export class ZCodeTurnMapper {
     const existing = this.tools.get(toolCallId)
     const rawText = rawInputText(rawInput)
     const description = commandDescription(rawInput)
-    const locations = extractToolLocations(toolName, rawInput)
+    const locations = extractZCodeToolLocations(toolName, rawInput)
 
     if (existing) {
       const before = existing.entry.status

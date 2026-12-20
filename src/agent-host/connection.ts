@@ -753,6 +753,12 @@ export interface SessionOptions {
    */
   enforcedSessionGrants?: boolean
   /**
+   * Active workflow step `options.allowed_paths` allowlist (normalized relative paths). When
+   * non-empty, adapters must not short-circuit file-mutating tool calls via native auto-allow
+   * modes and must route out-of-scope or unverifiable mutations through `target.requestPermission`.
+   */
+  stepAllowedPaths?: readonly string[]
+  /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.
    */

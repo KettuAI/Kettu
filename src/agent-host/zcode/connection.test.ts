@@ -1143,4 +1143,172 @@ describe('ZCodeConnection', () => {
     expect(await stat(isolatedHomeDir).catch(() => null)).toBeNull()
     conn.close()
   })
+
+  it('enforces stepAllowedPaths across yolo/edit PreToolUse bridge hooks and clamps legacy CLI modes (#8166, #8168)', async () => {
+    const root = await makeTempDir()
+    const home = path.join(root, 'home')
+    const kettuDir = path.join(root, 'kettu-ext')
+    const repo = path.join(root, 'repo')
+    await mkdir(home, { recursive: true })
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'readme.md'), '# docs\n')
+    await writeFile(path.join(repo, 'src', 'outside.ts'), 'export const x = 1\n')
+
+    const hooks: ConnectionHooks = {
+      traffic: () => {},
+      account: () => {},
+      authState: () => {},
+      ignored: () => {},
+      log: () => {},
+    }
+    const spec = {
+      command: '/usr/local/bin/zcode',
+      args: [],
+      env: {},
+      shell: false,
+      display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+    }
+
+    const hookDecisions: unknown[] = []
+    const spawnCalls: HostedSpawnOptions[] = []
+    const spawn: HostedSpawn = (opts) => {
+      spawnCalls.push(opts)
+      const modeArg = opts.args[opts.args.indexOf('--mode') + 1] ?? 'build'
+      const sessionHome = opts.env.HOME!
+      return mockChild(({ stdout, close }) => {
+        void (async () => {
+          const cfgPath = path.join(sessionHome, '.zcode', 'cli', 'config.json')
+          const cfgText = await readFile(cfgPath, 'utf8').catch(() => null)
+          if (cfgText) {
+            const cfg = JSON.parse(cfgText) as {
+              hooks?: {
+                events?: { PreToolUse?: { hooks: { command: string; args?: string[] }[] }[] }
+              }
+            }
+            const hook = cfg.hooks?.events?.PreToolUse?.[0]?.hooks[0]
+            if (hook) {
+              const invokeHook = (payload: unknown): Promise<unknown> =>
+                new Promise((resolve, reject) => {
+                  const proc = execFile(hook.command, hook.args ?? [], (error, out, err) => {
+                    if (error) {
+                      reject(new Error(err || error.message))
+                      return
+                    }
+                    resolve(JSON.parse(out))
+                  })
+                  proc.stdin?.end(JSON.stringify(payload))
+                })
+              hookDecisions.push(
+                await invokeHook({
+                  hookEventName: 'PreToolUse',
+                  mode: modeArg,
+                  toolName: 'Edit',
+                  toolCallId: `in-${modeArg}`,
+                  toolInput: { file_path: 'docs/readme.md' },
+                  riskLevel: 'medium',
+                  sideEffectScope: 'workspace',
+                }),
+              )
+              hookDecisions.push(
+                await invokeHook({
+                  hookEventName: 'PreToolUse',
+                  mode: modeArg,
+                  toolName: 'Edit',
+                  toolCallId: `out-${modeArg}`,
+                  toolInput: { file_path: 'src/outside.ts' },
+                  riskLevel: 'medium',
+                  sideEffectScope: 'workspace',
+                }),
+              )
+            }
+          }
+          stdout.write(
+            `${JSON.stringify({ type: 'result', sessionId: 'z-step-1', response: 'done' })}\n`,
+          )
+          close(0)
+        })()
+      }, opts.signal)
+    }
+
+    // 1. Modern ZCode CLI with PreToolUse bridge keeps yolo/edit modes and gates out-of-scope edits.
+    const conn = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      kettuDir,
+      cliVersion: '0.18.4',
+      nodeRuntime: { command: process.execPath, env: {} },
+      spawn,
+    })
+    await conn.initialize()
+    const opened = await conn.newSession(repo, {
+      fullAccess: true,
+      stepAllowedPaths: ['docs/'],
+    })
+    const prompted: PermissionRequest[] = []
+    const answers: PermissionAnswer[] = [
+      { optionId: 'reject', note: 'Denied' },
+      { optionId: 'allow' },
+    ]
+    const { target } = createTarget()
+    target.requestPermission = async (req) => {
+      prompted.push(req)
+      return answers.shift() ?? 'cancelled'
+    }
+    conn.register(opened.sessionId, target)
+
+    // Turn 1 in yolo mode: in-scope Edit passes natively ({}), out-of-scope Edit prompts and denies.
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: 'Work in yolo' }])
+    expect(spawnCalls[0]!.args[spawnCalls[0]!.args.indexOf('--mode') + 1]).toBe('yolo')
+    expect(hookDecisions[0]).toEqual({})
+    expect(hookDecisions[1]).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'Denied',
+      },
+    })
+    expect(prompted).toHaveLength(1)
+
+    // Turn 2 after switching to edit mode: in-scope passes ({}), out-of-scope prompts and allows once.
+    await conn.setConfigOption(opened.sessionId, 'mode', 'edit')
+    await conn.prompt(opened.sessionId, [{ type: 'text', text: 'Work in edit' }])
+    expect(spawnCalls[1]!.args[spawnCalls[1]!.args.indexOf('--mode') + 1]).toBe('edit')
+    expect(hookDecisions[2]).toEqual({})
+    expect(hookDecisions[3]).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        permissionDecisionReason: 'Allowed once by user',
+      },
+    })
+    expect(prompted).toHaveLength(2)
+    await conn.closeSession(opened.sessionId)
+    conn.close()
+
+    // 2. Legacy ZCode CLI without PreToolUse hook clamps yolo/edit to build when stepAllowedPaths is set.
+    const legacy = new ZCodeConnection({
+      def: ZCODE,
+      hooks,
+      spec,
+      env: { HOME: home },
+      home,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      kettuDir,
+      cliVersion: '0.15.0',
+      spawn,
+    })
+    await legacy.initialize()
+    const legacyOpened = await legacy.newSession(repo, {
+      fullAccess: true,
+      stepAllowedPaths: ['docs/'],
+    })
+    await legacy.prompt(legacyOpened.sessionId, [{ type: 'text', text: 'Legacy turn' }])
+    expect(spawnCalls[2]!.args[spawnCalls[2]!.args.indexOf('--mode') + 1]).toBe('build')
+    legacy.close()
+  })
 })

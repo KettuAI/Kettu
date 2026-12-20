@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -386,6 +386,268 @@ describe('evaluateZCodePreToolUse', () => {
         makeCtx(),
       ),
     ).toEqual({})
+  })
+
+  it('enforces workflow stepAllowedPaths across yolo, guarded, edit, and build modes (#8166, #8168)', async () => {
+    const repo = await makeTempDir()
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'readme.md'), '# docs\n')
+    await writeFile(path.join(repo, 'src', 'outside.ts'), 'export const x = 1\n')
+    let hasSymlink = false
+    try {
+      await symlink(path.join(repo, 'src', 'outside.ts'), path.join(repo, 'docs', 'escape.ts'))
+      hasSymlink = true
+    } catch {
+      // Symlinks may be unavailable in restricted environments.
+    }
+
+    const seen: PermissionRequest[] = []
+    const answers: PermissionAnswer[] = []
+    const { target } = createTarget(async (req) => {
+      seen.push(req)
+      return answers.shift() ?? { optionId: 'reject', note: 'Outside allowed_paths' }
+    })
+    const mapper = new ZCodeTurnMapper()
+    const alwaysAllowed = new Set<string>()
+    const makeScopedCtx = (overrides?: Partial<Parameters<typeof evaluateZCodePreToolUse>[1]>) => ({
+      target,
+      announceTool: (id: string, name: string, rawInput: unknown, ctx: MapperContext) =>
+        mapper.announceTool(id, name, rawInput, ctx),
+      autoAllowedTools: new Set<string>(),
+      alwaysAllowedTools: alwaysAllowed,
+      serverNames: new Map<string, string>(),
+      stepAllowedPaths: ['docs/'],
+      cwd: repo,
+      platform: (process.platform === 'win32'
+        ? 'win32'
+        : process.platform === 'linux'
+          ? 'linux'
+          : 'darwin') as 'win32' | 'linux' | 'darwin',
+      signal: new AbortController().signal,
+      ...overrides,
+    })
+
+    // 1. yolo, guarded, and edit modes pass in-scope edits through natively without prompting.
+    for (const mode of ['yolo', 'guarded', 'edit'] as const) {
+      expect(
+        await evaluateZCodePreToolUse(
+          {
+            toolName: 'Edit',
+            toolCallId: `in-edit-${mode}`,
+            toolInput: { file_path: 'docs/readme.md' },
+            mode,
+            riskLevel: 'medium',
+            sideEffectScope: 'workspace',
+          },
+          makeScopedCtx(),
+        ),
+      ).toEqual({})
+      expect(
+        await evaluateZCodePreToolUse(
+          {
+            toolName: 'Write',
+            toolCallId: `in-write-${mode}`,
+            toolInput: { file_path: path.join(repo, 'docs', 'new.md'), content: 'ok' },
+            mode,
+            riskLevel: 'medium',
+            sideEffectScope: 'workspace',
+          },
+          makeScopedCtx(),
+        ),
+      ).toEqual({})
+      expect(
+        await evaluateZCodePreToolUse(
+          {
+            toolName: 'ApplyPatch',
+            toolCallId: `in-patch-${mode}`,
+            toolInput: {
+              patch:
+                '*** Begin Patch\n*** Update File: docs/readme.md\n@@\n-# docs\n+# updated\n*** End Patch',
+            },
+            mode,
+            riskLevel: 'medium',
+            sideEffectScope: 'workspace',
+          },
+          makeScopedCtx(),
+        ),
+      ).toEqual({})
+    }
+    // Non-file-mutating Bash in yolo mode stays unaffected.
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Bash',
+          toolCallId: 'yolo-bash',
+          toolInput: { command: 'echo ok' },
+          mode: 'yolo',
+          riskLevel: 'medium',
+          sideEffectScope: 'workspace',
+        },
+        makeScopedCtx(),
+      ),
+    ).toEqual({})
+    expect(seen).toHaveLength(0)
+
+    // 2. Out-of-scope Edit / Write / ApplyPatch / DeleteFile / MoveFile in yolo, guarded, and edit
+    //    must route through target.requestPermission without allow_always and honor deny/allow.
+    for (const mode of ['yolo', 'guarded', 'edit'] as const) {
+      for (const [toolName, toolInput] of [
+        ['Edit', { file_path: 'src/outside.ts' }],
+        ['Write', { file_path: path.join(repo, 'src', 'outside.ts'), content: 'bad' }],
+        [
+          'ApplyPatch',
+          {
+            patch:
+              '*** Begin Patch\n*** Update File: docs/readme.md\n*** Move to: src/outside.ts\n@@\n-# docs\n+# moved\n*** End Patch',
+          },
+        ],
+        ['DeleteFile', { file_path: 'src/outside.ts' }],
+        ['MoveFile', { source: 'docs/readme.md', destination: 'src/outside.ts' }],
+      ] as const) {
+        const before = seen.length
+        const denied = await evaluateZCodePreToolUse(
+          {
+            toolName,
+            toolCallId: `out-${mode}-${toolName}`,
+            toolInput,
+            mode,
+            riskLevel: 'medium',
+            sideEffectScope: 'workspace',
+          },
+          makeScopedCtx(),
+        )
+        expect(seen).toHaveLength(before + 1)
+        expect(seen.at(-1)!.options.some((o) => o.kind === 'allow_always')).toBe(false)
+        expect(denied).toEqual({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: 'Outside allowed_paths',
+          },
+        })
+      }
+    }
+
+    // Explicit manual approval allows once without adding to alwaysAllowedTools.
+    answers.push({ optionId: 'allow' })
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Edit',
+          toolCallId: 'out-allow-once',
+          toolInput: { file_path: 'src/outside.ts' },
+          mode: 'yolo',
+        },
+        makeScopedCtx(),
+      ),
+    ).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        permissionDecisionReason: 'Allowed once by user',
+      },
+    })
+    expect(alwaysAllowed.has('Edit')).toBe(false)
+
+    // 3. Empty/unparseable locations and symlink escapes fail closed in yolo and edit modes.
+    for (const [toolName, toolInput, mode] of [
+      ['Edit', {}, 'yolo'],
+      ['ApplyPatch', { patch: 'unparseable payload' }, 'edit'],
+      ...(hasSymlink ? ([['Edit', { file_path: 'docs/escape.ts' }, 'yolo']] as const) : []),
+    ] as const) {
+      const before = seen.length
+      const res = await evaluateZCodePreToolUse(
+        {
+          toolName,
+          toolCallId: `fail-closed-${toolName}-${mode}`,
+          toolInput,
+          mode,
+        },
+        makeScopedCtx(),
+      )
+      expect(seen).toHaveLength(before + 1)
+      expect(res).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+    }
+
+    // 4. Session always-allow remembered on an in-scope build Edit never bypasses out-of-scope edits.
+    answers.push({ optionId: 'always' })
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Edit',
+          toolCallId: 'build-in-always',
+          toolInput: { file_path: 'docs/readme.md' },
+          mode: 'build',
+        },
+        makeScopedCtx(),
+      ),
+    ).toMatchObject({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+    })
+    expect(alwaysAllowed.has('Edit')).toBe(true)
+    const beforeBuildIn2 = seen.length
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Edit',
+          toolCallId: 'build-in-2',
+          toolInput: { file_path: 'docs/other.md' },
+          mode: 'build',
+        },
+        makeScopedCtx(),
+      ),
+    ).toMatchObject({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+    })
+    expect(seen).toHaveLength(beforeBuildIn2)
+    const beforeBuildOut = seen.length
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Edit',
+          toolCallId: 'build-out-after-always',
+          toolInput: { file_path: 'src/outside.ts' },
+          mode: 'build',
+        },
+        makeScopedCtx(),
+      ),
+    ).toMatchObject({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+    })
+    expect(seen).toHaveLength(beforeBuildOut + 1)
+
+    // 5. Missing target or aborted signal fails closed with deny (never {}) for out-of-scope edits.
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Edit',
+          toolCallId: 'no-target-out',
+          toolInput: { file_path: 'src/outside.ts' },
+          mode: 'yolo',
+        },
+        makeScopedCtx({ target: null }),
+      ),
+    ).toMatchObject({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+    })
+    const aborted = new AbortController()
+    aborted.abort()
+    expect(
+      await evaluateZCodePreToolUse(
+        {
+          toolName: 'Edit',
+          toolCallId: 'aborted-out',
+          toolInput: { file_path: 'src/outside.ts' },
+          mode: 'edit',
+        },
+        makeScopedCtx({ signal: aborted.signal }),
+      ),
+    ).toMatchObject({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+    })
   })
 })
 

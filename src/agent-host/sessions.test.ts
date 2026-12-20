@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   access,
@@ -35,10 +35,13 @@ import type { AgentManager, AgentRuntime, AgentSessionHooks } from './agents'
 import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
 import { CLAUDE_CODE, DEEPSEEK } from './catalog'
+import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
-import type { SdkMessage } from './claude/sdk'
+import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
 import { DshConnection } from './dsh/connection'
+import { ZCodeTurnMapper } from './zcode/mapper'
+import { evaluateZCodePreToolUse } from './zcode/permission-bridge'
 import {
   AgentRequestError,
   RewindPointMissingError,
@@ -22653,6 +22656,351 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     )
 
     await optionsStore.flush()
+  })
+
+  it('enforces workflow allowedPaths end-to-end across Claude Code bypassPermissions/acceptEdits and ZCode yolo/edit modes (#8162, #8166, #8168)', async () => {
+    if (process.getuid?.() === 0) return
+    const repo = path.join(dir, 'repo-native-allowed-paths')
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'readme.md'), '# docs\n')
+    await writeFile(path.join(repo, 'src', 'outside.ts'), 'export const outside = 1\n')
+
+    const sdk = new FakeClaudeSdk()
+    const claudeEntry = path.join(dir, 'claude-sdk.mjs')
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const claudeConn = await claudeSdkDriver(() => Promise.resolve(sdk)).connect({
+      def: CLAUDE_CODE,
+      hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      spec: {
+        command: claudeEntry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: claudeEntry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: dir },
+      kettuDir: path.join(dir, 'kettu-claude'),
+      claudeSettingsDir: path.join(dir, 'claude-settings'),
+      platform:
+        process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin',
+      spawn: () => new FakeChild() as unknown as ChildProcess,
+    })
+
+    let zSeq = 0
+    const zCodeSessions = new Map<
+      string,
+      {
+        mode: string
+        stepAllowedPaths?: readonly string[]
+        target?: SessionTarget
+        mapper: ZCodeTurnMapper
+      }
+    >()
+    const zCodeConn = {
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `zcode-step-${++zSeq}`
+        const mode = opts?.fullAccess ? 'yolo' : 'build'
+        zCodeSessions.set(sessionId, {
+          mode,
+          stepAllowedPaths: opts?.stepAllowedPaths,
+          mapper: new ZCodeTurnMapper(),
+        })
+        return {
+          sessionId,
+          config: [
+            {
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode' as const,
+              type: 'select' as const,
+              value: mode,
+              choices: [
+                { value: 'build', name: 'Build' },
+                { value: 'edit', name: 'Edit' },
+                { value: 'plan', name: 'Plan' },
+                { value: 'guarded', name: 'Guarded' },
+                { value: 'yolo', name: 'YOLO' },
+              ],
+            },
+          ],
+        }
+      }),
+      resumeSession: vi.fn(async (sessionId: string, _cwd: string, opts?: SessionOptions) => {
+        const existing = zCodeSessions.get(sessionId)
+        const mode = existing?.mode ?? (opts?.fullAccess ? 'yolo' : 'build')
+        zCodeSessions.set(sessionId, {
+          mode,
+          stepAllowedPaths: opts?.stepAllowedPaths,
+          target: existing?.target,
+          mapper: existing?.mapper ?? new ZCodeTurnMapper(),
+        })
+        return {
+          config: [
+            {
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode' as const,
+              type: 'select' as const,
+              value: mode,
+              choices: [
+                { value: 'build', name: 'Build' },
+                { value: 'edit', name: 'Edit' },
+                { value: 'plan', name: 'Plan' },
+                { value: 'guarded', name: 'Guarded' },
+                { value: 'yolo', name: 'YOLO' },
+              ],
+            },
+          ],
+        }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const state = zCodeSessions.get(sessionId)!
+        if (optionId === 'mode') state.mode = value
+        return [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: state.mode,
+            choices: [
+              { value: 'build', name: 'Build' },
+              { value: 'edit', name: 'Edit' },
+              { value: 'plan', name: 'Plan' },
+              { value: 'guarded', name: 'Guarded' },
+              { value: 'yolo', name: 'YOLO' },
+            ],
+          },
+        ]
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        const state = zCodeSessions.get(sessionId)
+        if (state) state.target = target
+      },
+      unregister: () => {},
+      isClosed: false,
+    }
+
+    const claudeInit = await claudeConn.initialize('0.1.0')
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === ZCODE.id,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) => (id === ZCODE.id ? 'ZCode' : 'Claude Code'),
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: string) =>
+        id === 'claude-code'
+          ? { agentId: id, init: claudeInit, connection: claudeConn }
+          : {
+              agentId: id,
+              init: {
+                capabilities: { resumeSession: true, closeSession: true, deleteSession: true },
+              },
+              connection: zCodeConn,
+            },
+      ensureReady: async (id: string) =>
+        id === 'claude-code'
+          ? { agentId: id, init: claudeInit, connection: claudeConn }
+          : {
+              agentId: id,
+              init: {
+                capabilities: { resumeSession: true, closeSession: true, deleteSession: true },
+              },
+              connection: zCodeConn,
+            },
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    try {
+      // 1. Claude Code Full access (bypassPermissions) + allowedPaths: ['docs/']
+      const claudeStep = await sessions.createStep({
+        agentId: 'claude-code',
+        projectPath: repo,
+        worktree: null,
+        prepare: false,
+        options: {},
+        permission: { source: 'explicit', level: 'full-access' },
+        allowedPaths: ['docs/'],
+        prompt: 'Update docs only',
+        title: 'Task · Claude Scoped Full',
+        task: { taskId: 't-8162', stepId: 'docs', roundId: 'r1' },
+      })
+      await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThanOrEqual(1))
+      const claudeQuery = sdk.last
+      expect(claudeQuery.options.permissionMode).toBe('bypassPermissions')
+      const claudePreTool = claudeQuery.options.hooks?.PreToolUse?.find(
+        (entry) => entry.matcher === '^(?:Write|Edit|MultiEdit|NotebookEdit)$',
+      )?.hooks[0]
+      expect(claudePreTool).toBeDefined()
+
+      // In-scope edit auto-approves with zero permission cards via PreToolUse and canUseTool.
+      const preIn: PreToolUseHookInput = {
+        hook_event_name: 'PreToolUse',
+        session_id: claudeQuery.options.sessionId!,
+        tool_name: 'Edit',
+        tool_input: { file_path: path.join(repo, 'docs', 'readme.md') },
+        tool_use_id: 'c_in_1',
+      }
+      expect(
+        await claudePreTool!(preIn, 'c_in_1', { signal: new AbortController().signal }),
+      ).toEqual({})
+      expect(
+        await claudeQuery.options.canUseTool!(
+          'Edit',
+          { file_path: path.join(repo, 'docs', 'readme.md') },
+          { signal: new AbortController().signal, toolUseID: 'c_in_2' },
+        ),
+      ).toMatchObject({ behavior: 'allow', toolUseID: 'c_in_2' })
+
+      // Out-of-scope edit opens a real manual permission card in SessionManager (even under Full access)
+      // without offering KETTU_ALLOW_SESSION_OPTION_ID, and denies when rejected.
+      const claudeOutPending = claudePreTool!(
+        {
+          hook_event_name: 'PreToolUse',
+          session_id: claudeQuery.options.sessionId!,
+          tool_name: 'Edit',
+          tool_input: { file_path: path.join(repo, 'src', 'outside.ts') },
+          tool_use_id: 'c_out_1',
+        },
+        'c_out_1',
+        { signal: new AbortController().signal },
+      )
+      let claudeOutEntry: ThreadEntry | undefined
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(claudeStep.id)
+        claudeOutEntry = snap?.entries.find(
+          (e) => e.kind === 'tool' && e.id === 't:c_out_1' && e.permission !== null,
+        )
+        expect(claudeOutEntry).toBeDefined()
+      })
+      if (claudeOutEntry?.kind !== 'tool' || !claudeOutEntry.permission) {
+        throw new Error('Expected Claude out-of-scope edit to open permission card')
+      }
+      expect(
+        claudeOutEntry.permission.options.some((o) => o.id === KETTU_ALLOW_SESSION_OPTION_ID),
+      ).toBe(false)
+      // Re-selecting Full access must NOT auto-approve a pending out-of-scope permission card.
+      await sessions.setConfigOption(claudeStep.id, 'mode', 'bypassPermissions')
+      const snapAfterSwitch = await sessions.snapshot(claudeStep.id)
+      const stillPending = snapAfterSwitch?.entries.find((e) => e.id === 't:c_out_1')
+      expect(stillPending?.kind === 'tool' && stillPending.permission !== null).toBe(true)
+
+      await sessions.respond(claudeStep.id, claudeOutEntry.permission.requestId, {
+        optionId: 'reject',
+      })
+      expect(await claudeOutPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      // 2. ZCode Full access (yolo) and edit mode + allowedPaths: ['docs/']
+      const zStep = await sessions.createStep({
+        agentId: ZCODE.id,
+        projectPath: repo,
+        worktree: null,
+        prepare: false,
+        options: { mode: 'yolo' },
+        permission: { source: 'explicit', level: 'full-access', agentId: ZCODE.id, mode: 'yolo' },
+        allowedPaths: ['docs/'],
+        prompt: 'Update docs with ZCode',
+        title: 'Task · ZCode Scoped Full',
+        task: { taskId: 't-8166', stepId: 'docs', roundId: 'r1' },
+      })
+      const zOpen = await sessions.open(zStep.id)
+      const zState = zCodeSessions.get(zOpen.session.acpSessionId!)!
+      expect(zState.stepAllowedPaths).toEqual(['docs/'])
+      await vi.waitFor(() => expect(zState.mode).toBe('yolo'))
+
+      const evalZCode = (toolName: string, toolCallId: string, toolInput: unknown, mode: string) =>
+        evaluateZCodePreToolUse(
+          { toolName, toolCallId, toolInput, mode },
+          {
+            target: zState.target!,
+            announceTool: (id, name, rawInput, ctx) =>
+              zState.mapper.announceTool(id, name, rawInput, ctx),
+            autoAllowedTools: new Set(),
+            alwaysAllowedTools: new Set(),
+            serverNames: new Map(),
+            stepAllowedPaths: zState.stepAllowedPaths,
+            cwd: repo,
+            platform:
+              process.platform === 'win32'
+                ? 'win32'
+                : process.platform === 'linux'
+                  ? 'linux'
+                  : 'darwin',
+            signal: new AbortController().signal,
+          },
+        )
+
+      // In yolo mode: in-scope Edit auto-allows ({}), out-of-scope Edit pauses in SessionManager.
+      expect(await evalZCode('Edit', 'z_in_yolo', { file_path: 'docs/readme.md' }, 'yolo')).toEqual(
+        {},
+      )
+      const zOutYoloPending = evalZCode(
+        'Edit',
+        'z_out_yolo',
+        { file_path: 'src/outside.ts' },
+        'yolo',
+      )
+      let zOutYoloPerm: string | null = null
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(zStep.id)
+        const entry = snap?.entries.find(
+          (e) =>
+            e.kind === 'tool' &&
+            e.locations.some((l) => l.path === 'src/outside.ts') &&
+            e.permission !== null,
+        )
+        zOutYoloPerm = entry?.kind === 'tool' ? (entry.permission?.requestId ?? null) : null
+        expect(zOutYoloPerm).not.toBeNull()
+      })
+      await sessions.respond(zStep.id, zOutYoloPerm!, { optionId: 'reject' })
+      expect(await zOutYoloPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      // Switch ZCode step to edit mode (#8168): in-scope passes ({}), out-of-scope pauses in SessionManager.
+      await sessions.setConfigOption(zStep.id, 'mode', 'edit')
+      expect(zState.mode).toBe('edit')
+      expect(await evalZCode('Edit', 'z_in_edit', { file_path: 'docs/readme.md' }, 'edit')).toEqual(
+        {},
+      )
+      const zOutEditPending = evalZCode(
+        'Edit',
+        'z_out_edit',
+        { file_path: 'src/outside.ts' },
+        'edit',
+      )
+      let zOutEditPerm: string | null = null
+      await vi.waitFor(async () => {
+        const snap = await sessions.snapshot(zStep.id)
+        const entry = snap?.entries.find((e) => e.kind === 'tool' && e.permission !== null)
+        zOutEditPerm = entry?.kind === 'tool' ? (entry.permission?.requestId ?? null) : null
+        expect(zOutEditPerm).not.toBeNull()
+      })
+      await sessions.respond(zStep.id, zOutEditPerm!, { optionId: 'allow' })
+      expect(await zOutEditPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+      })
+    } finally {
+      claudeConn.close()
+      await optionsStore.flush()
+    }
   })
 
   it('upgrades ranked-harness session mode on Always allow without remembering globally, and falls back truthfully when mode switch fails', async () => {
