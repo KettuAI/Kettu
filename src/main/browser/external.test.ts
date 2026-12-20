@@ -593,9 +593,11 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
       forgetTarget: (tabId) => toolsRef.current!.forgetTab(tabId),
       dialogOpened: (tabId, type, accepted) =>
         toolsRef.current!.dialogOpened(tabId, type, accepted),
-      userTakeOver: (sessionId) => toolsRef.current!.takeOver(sessionId),
-      userHandBack: (sessionId) => toolsRef.current!.handBack(sessionId),
-      userAnswerAsk: (sessionId, outcome) => toolsRef.current!.answerAsk(sessionId, outcome),
+      userTakeOver: (sessionId, tabId) => toolsRef.current!.takeOver(sessionId, tabId),
+      revertUserTakeOver: (sessionId, tabId) => toolsRef.current!.revertTakeOver(sessionId, tabId),
+      userHandBack: (sessionId, tabId) => toolsRef.current!.handBack(sessionId, tabId),
+      userAnswerAsk: (sessionId, outcome, tabId) =>
+        toolsRef.current!.answerAsk(sessionId, outcome, tabId),
       agentTabClosed: (sessionId) => toolsRef.current!.agentTabClosed(sessionId),
       onSessionState: vi.fn(),
       log: vi.fn(),

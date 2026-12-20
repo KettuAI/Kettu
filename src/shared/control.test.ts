@@ -154,4 +154,31 @@ describe('SurfaceControls takeOver and handBack return contract (#7588)', () => 
     expect(controls.handBack('s1')).toBe(false)
     expect(states).toHaveLength(countAfterIdle)
   })
+
+  it('revertTakeOver returns control to agent and wakes waiters without emitting handedBack', async () => {
+    const states: SurfaceControl[] = []
+    const handedBack: Array<{ key: string; ms: number }> = []
+    const controls = new SurfaceControls({
+      changed: (_key, state) => states.push(state),
+      handedBack: (key, ms) => handedBack.push({ key, ms }),
+    })
+
+    // No-op when idle or agent.
+    expect(controls.revertTakeOver('s1')).toBe(false)
+    const end = await controls.begin('s1', { deadline: Date.now() + 5_000 })
+    end()
+    expect(controls.revertTakeOver('s1')).toBe(false)
+
+    // Take over, start a waiting call, then revertTakeOver.
+    expect(controls.takeOver('s1')).toBe(true)
+    const waiter = controls.begin('s1', { deadline: Date.now() + 5_000 })
+    expect(controls.revertTakeOver('s1')).toBe(true)
+    expect(controls.revertTakeOver('s1')).toBe(false)
+
+    const releaseWaiter = await waiter
+    releaseWaiter()
+    expect(controls.state('s1')).toEqual({ kind: 'agent', acting: false })
+    expect(handedBack).toEqual([])
+    expect(states.at(-1)).toEqual({ kind: 'agent', acting: false })
+  })
 })
