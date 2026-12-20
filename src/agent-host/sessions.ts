@@ -42582,17 +42582,17 @@ export class SessionManager {
   private isOutsideStepAllowedPaths(live: Live, entry: ThreadEntry | undefined): boolean {
     const allowed = live.stepAllowedPaths
     if (!allowed || allowed.length === 0) return false
-    if (entry?.kind !== 'tool') return false
+    // Fail closed when the tool entry is missing or unclassifiable under an active allowlist.
+    if (entry?.kind !== 'tool') return true
     if (entry.toolKind !== 'edit' && entry.toolKind !== 'delete' && entry.toolKind !== 'move') {
       return false
     }
-    if (entry.locations.length === 0) return false
+    // File-mutating tools must prove every target path stays inside `allowed_paths`.
+    if (entry.locations.length === 0) return true
+    const rawPaths = entry.locations.map((loc) => loc.path)
+    if (rawPaths.some((target) => typeof target !== 'string' || target.trim() === '')) return true
     const root = workDir(live.record)
-    const prepared = prepareScopeCheck(
-      root,
-      entry.locations.map((loc) => loc.path),
-      this.deps.platform,
-    )
+    const prepared = prepareScopeCheck(root, rawPaths, this.deps.platform)
     if (prepared === null) return true
     const p = this.deps.platform === 'win32' ? path.win32 : path.posix
     const fold = this.deps.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s

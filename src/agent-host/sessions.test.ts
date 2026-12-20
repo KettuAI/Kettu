@@ -56,6 +56,7 @@ import { createGitService } from './git/service'
 import { agentInboxFile, AgentInboxStore } from './inbox/store'
 import type { HostedContext } from './driver'
 import { OpenCodeFolders } from './opencode/folders'
+import { SessionMapper as OpenCodeSessionMapper } from './opencode/mapper'
 import type { RunningServer } from './opencode/server'
 import { FakeServer } from './opencode/testing'
 import type { LastRequest, OutsideReader } from './outside-sessions'
@@ -68,7 +69,7 @@ import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
 import { SessionTools, type SessionToolsDeps } from './session-tools'
-import { SYNTHETIC_MODE_ID } from './session-updates'
+import { SYNTHETIC_MODE_ID, toolEntryId } from './session-updates'
 import {
   carriedBoundaryIndex,
   CONTINUE_COLD_CACHE_IDLE_MS,
@@ -20957,7 +20958,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
   function toolRequest(
     toolEntryId: string,
     extra: {
-      toolKind?: 'execute' | 'edit' | 'delete' | 'move' | 'read' | 'other'
+      toolKind?: 'execute' | 'edit' | 'delete' | 'move' | 'read' | 'search' | 'other'
       rawInput?: string
       risk?: 'safe' | 'risky' | 'destructive'
       locations?: { path: string }[]
@@ -22327,6 +22328,313 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       toolKind: 'edit',
       locations: [{ path: path.join(repo, 'src/app.ts') }],
     })
+    await optionsStore.flush()
+  })
+
+  it('fails closed on empty locations for edit/delete/move and enforces allowedPaths on OpenCode patch/apply_patch (#8118)', async () => {
+    const repo = path.join(dir, 'repo-8118-allowed-paths')
+    await mkdir(path.join(repo, 'docs'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'guide.md'), '# guide\n')
+    await writeFile(path.join(repo, 'src', 'app.ts'), 'export const app = 1\n')
+
+    let seq = 0
+    const targets = new Map<string, SessionTarget>()
+    const connection = {
+      newSession: vi.fn(async () => ({
+        sessionId: `opencode-8118-${++seq}`,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'build', name: 'Build' },
+            ],
+          },
+        ],
+      })),
+      setConfigOption: vi.fn(async () => []),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    }
+    const agents = {
+      has: (id: string) => id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'OpenCode',
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: () => ({
+        agentId: 'opencode' as const,
+        init: { capabilities: { closeSession: true } },
+        connection,
+      }),
+      ensureReady: async () => ({
+        agentId: 'opencode' as const,
+        init: { capabilities: { closeSession: true } },
+        connection,
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const { sessions } = manager({}, { agents, options: optionsStore })
+    await sessions.load()
+
+    const fullStep = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      allowedPaths: ['docs/guide.md'],
+      prompt: 'Edit docs only',
+      title: 'Task · Fail Closed Full Access',
+      task: { taskId: 't-8118-full', stepId: 'docs', roundId: 'r1' },
+    })
+    const fullTarget = targets.get((await sessions.open(fullStep.id)).session.acpSessionId!)!
+
+    const autoStep = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'auto' },
+      allowedPaths: ['docs/guide.md'],
+      prompt: 'Edit docs only',
+      title: 'Task · Fail Closed Auto',
+      task: { taskId: 't-8118-auto', stepId: 'docs', roundId: 'r1' },
+    })
+    const autoTarget = targets.get((await sessions.open(autoStep.id)).session.acpSessionId!)!
+
+    const expectBlockedTool = async (
+      sessionId: string,
+      target: SessionTarget,
+      toolId: string,
+      extra: Parameters<typeof toolRequest>[1],
+    ) => {
+      const pending = target.requestPermission(
+        toolRequest(toolId, extra),
+        new AbortController().signal,
+      )
+      const snap = await sessions.snapshot(sessionId)
+      const entry = snap?.entries.find((e) => e.id === toolId)
+      expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      if (entry?.kind !== 'tool' || !entry.permission) {
+        throw new Error(`Expected ${toolId} to fail closed and wait for manual approval`)
+      }
+      await sessions.respond(sessionId, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
+    }
+
+    // 1. Empty or blank locations on edit/delete/move fail closed under both full-access and auto.
+    for (const toolKind of ['edit', 'delete', 'move'] as const) {
+      await expectBlockedTool(fullStep.id, fullTarget, `full-empty-${toolKind}`, {
+        toolKind,
+        locations: [],
+      })
+      await expectBlockedTool(autoStep.id, autoTarget, `auto-empty-${toolKind}`, {
+        toolKind,
+        locations: [],
+      })
+    }
+    await expectBlockedTool(fullStep.id, fullTarget, 'full-blank-loc', {
+      toolKind: 'edit',
+      locations: [{ path: '   ' }],
+    })
+
+    // 2. Non-file-mutating tools with empty locations stay unaffected.
+    for (const toolKind of ['read', 'search', 'execute', 'other'] as const) {
+      expect(
+        await fullTarget.requestPermission(
+          toolRequest(`full-nonedit-${toolKind}`, { toolKind, locations: [] }),
+          new AbortController().signal,
+        ),
+      ).toEqual({ optionId: 'allow-once' })
+    }
+    expect(
+      await autoTarget.requestPermission(
+        toolRequest('auto-exec-empty', {
+          toolKind: 'execute',
+          rawInput: 'echo ok',
+          locations: [],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // 3. OpenCode mapper -> SessionManager permission gate end-to-end for patch / apply_patch.
+    const mapper = new OpenCodeSessionMapper(repo)
+    const runOpenCodePatch = async (
+      callId: string,
+      toolName: 'patch' | 'apply_patch',
+      input: Record<string, unknown>,
+      resources: string[],
+      expectAllowed: boolean,
+    ) => {
+      const startOut = mapper.event(
+        {
+          type: 'session.tool.input.started',
+          data: { sessionID: 'oc', assistantMessageID: 'm1', id: callId, name: toolName },
+        },
+        fullTarget.context(),
+      )
+      if (startOut) fullTarget.apply(startOut)
+      const callOut = mapper.event(
+        {
+          type: 'session.tool.called',
+          data: { sessionID: 'oc', assistantMessageID: 'm1', id: callId, input },
+        },
+        fullTarget.context(),
+      )
+      if (callOut) fullTarget.apply(callOut)
+      const ctx = fullTarget.context()
+      const asked = mapper.asked(
+        {
+          id: `per_${callId}`,
+          sessionID: 'oc',
+          action: 'edit',
+          resources,
+          source: { type: 'tool', messageID: 'm1', id: callId },
+        },
+        ctx,
+      )
+      const entryId = toolEntryId(ctx, asked.callId)
+      const pending = fullTarget.requestPermission(
+        {
+          toolCallId: asked.callId,
+          toolEntryId: entryId,
+          output: asked.output,
+          options: [
+            { id: 'allow-once', name: 'Allow', kind: 'allow_once' },
+            { id: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        },
+        new AbortController().signal,
+      )
+      if (expectAllowed) {
+        expect(await pending).toEqual({ optionId: 'allow-once' })
+        return
+      }
+      const snap = await sessions.snapshot(fullStep.id)
+      const entry = snap?.entries.find((e) => e.id === entryId)
+      expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      if (entry?.kind !== 'tool' || !entry.permission) {
+        throw new Error(`Expected OpenCode ${toolName} (${callId}) to require manual approval`)
+      }
+      await sessions.respond(fullStep.id, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
+    }
+
+    // In-scope apply_patch and unified patch auto-approve cleanly.
+    await runOpenCodePatch(
+      'oc-in-apply',
+      'apply_patch',
+      {
+        patchText:
+          '*** Begin Patch\n*** Update File: docs/guide.md\n@@\n-# guide\n+# updated\n*** End Patch',
+      },
+      ['docs/guide.md'],
+      true,
+    )
+    await runOpenCodePatch(
+      'oc-in-unified',
+      'patch',
+      { patch: '--- a/docs/guide.md\n+++ b/docs/guide.md\n@@ -1 +1 @@\n-# guide\n+# two\n' },
+      ['docs/guide.md'],
+      true,
+    )
+
+    // Out-of-scope, multi-file, move, and unparseable patches fail closed to manual approval.
+    await runOpenCodePatch(
+      'oc-out-apply',
+      'apply_patch',
+      {
+        patchText:
+          '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-export const app = 1\n+export const app = 2\n*** End Patch',
+      },
+      ['src/app.ts'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-out-multi',
+      'apply_patch',
+      {
+        patchText: [
+          '*** Begin Patch',
+          '*** Update File: docs/guide.md',
+          '@@',
+          '-# guide',
+          '+# updated',
+          '*** Delete File: src/app.ts',
+          '*** End Patch',
+        ].join('\n'),
+      },
+      ['docs/guide.md'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-out-move',
+      'apply_patch',
+      {
+        patchText: [
+          '*** Begin Patch',
+          '*** Update File: docs/guide.md',
+          '*** Move to: src/moved.md',
+          '@@',
+          '-# guide',
+          '+# moved',
+          '*** End Patch',
+        ].join('\n'),
+      },
+      ['docs/guide.md'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-out-move-from-outside',
+      'apply_patch',
+      {
+        patchText: [
+          '*** Begin Patch',
+          '*** Update File: src/app.ts',
+          '*** Move to: docs/guide.md',
+          '@@',
+          '-export const app = 1',
+          '+export const app = 2',
+          '*** End Patch',
+        ].join('\n'),
+      },
+      ['docs/guide.md'],
+      false,
+    )
+    await runOpenCodePatch(
+      'oc-unparseable',
+      'apply_patch',
+      { patchText: 'opaque unparseable patch payload' },
+      ['docs/guide.md'],
+      false,
+    )
+
     await optionsStore.flush()
   })
 

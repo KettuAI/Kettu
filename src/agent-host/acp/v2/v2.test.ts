@@ -280,7 +280,7 @@ describe('ACP v2 mapper', () => {
     expect(entry?.kind).toBe('tool')
     if (entry?.kind === 'tool') {
       expect(entry.status).toBe('cancelled')
-      expect(entry.locations).toEqual([{ path: '/repo/b.ts' }])
+      expect(entry.locations).toEqual([{ path: '/repo/a.ts' }, { path: '/repo/b.ts' }])
       expect(entry.content[0]).toMatchObject({ type: 'markdown' })
       if (entry.content[0]?.type === 'markdown') {
         expect(entry.content[0].markdown).toContain('Moved `/repo/a.ts` -> `/repo/b.ts`')

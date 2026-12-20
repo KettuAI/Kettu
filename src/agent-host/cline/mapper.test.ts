@@ -473,6 +473,27 @@ describe('Cline tool facts', () => {
     ])
   })
 
+  it('includes deleted and moved targets in apply_patch tool locations (#8118)', () => {
+    const patch = [
+      '*** Begin Patch',
+      '*** Update File: docs/guide.md',
+      '*** Move to: src/moved.md',
+      '@@',
+      '-old',
+      '+new',
+      '*** Delete File: src/secret.ts',
+      '*** End Patch',
+    ].join('\n')
+    expect(toolFacts('apply_patch', { input: patch }, CWD)).toMatchObject({
+      toolKind: 'edit',
+      locations: [
+        { path: '/work/app/docs/guide.md' },
+        { path: '/work/app/src/moved.md' },
+        { path: '/work/app/src/secret.ts' },
+      ],
+    })
+  })
+
   it('reads what a tool returned as text', () => {
     expect(outputText([{ query: 'a', result: 'one', success: true }, { error: 'two' }])).toBe(
       'one\ntwo',

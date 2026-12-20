@@ -29,6 +29,7 @@ import {
 import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
 import { parseAutoReview } from './agy-auto-review'
 import {
@@ -587,17 +588,46 @@ function mapToolCall(
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
   if (update.status != null) changes.status = update.status
   const platform = ctx.platform ?? (process.platform as Platform)
+  const effectiveToolKind =
+    changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
+  const derivedDiffLocations: ToolEntry['locations'] = []
+  const derivedDiffSeen = new Set<string>()
   if (update.content != null) {
-    const effectiveToolKind =
-      changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
     changes.content = update.content.map((item) => {
       const mapped = toolContent(item, platform)
+      if (mapped.type === 'diff' && mapped.path !== '' && !derivedDiffSeen.has(mapped.path)) {
+        derivedDiffSeen.add(mapped.path)
+        derivedDiffLocations.push({ path: mapped.path })
+      }
       return mapped.type === 'diff'
         ? compactDiffItem(mapped, { toolKind: effectiveToolKind })
         : mapped
     })
   }
-  if (update.locations != null) changes.locations = toolLocations(update.locations, platform)
+  const explicitLocations =
+    update.locations != null ? toolLocations(update.locations, platform) : undefined
+  const isFileMutation =
+    effectiveToolKind === 'edit' || effectiveToolKind === 'delete' || effectiveToolKind === 'move'
+  if (explicitLocations !== undefined && (explicitLocations.length > 0 || !isFileMutation)) {
+    changes.locations = explicitLocations
+  } else if (
+    isFileMutation &&
+    (!existing || (existing.kind === 'tool' && existing.locations.length === 0))
+  ) {
+    if (derivedDiffLocations.length > 0) {
+      changes.locations = derivedDiffLocations
+    } else if (update.rawInput != null) {
+      const inferred = extractMutationInputPaths(effectiveToolKind, update.rawInput).map(
+        (target) => ({ path: normalizeLocalPath(target, platform) }),
+      )
+      if (inferred.length > 0) changes.locations = inferred
+      else if (explicitLocations !== undefined) changes.locations = explicitLocations
+    } else if (explicitLocations !== undefined) {
+      changes.locations = explicitLocations
+    }
+  } else if (explicitLocations !== undefined) {
+    changes.locations = explicitLocations
+  }
   const raw = rawInputText(update.rawInput)
   if (raw !== undefined) changes.rawInput = raw
   const description = commandDescription(update.rawInput)

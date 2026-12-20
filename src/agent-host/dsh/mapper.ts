@@ -15,6 +15,7 @@ import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { patchFiles } from '../cline/mapper'
 import { fenced } from '../codex/mapper'
 import { t } from '../i18n'
+import { extractPatchInputPaths } from '../patch-paths'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import {
   addEntry,
@@ -77,20 +78,19 @@ function shown(cwd: string, file: string): string {
   return inside === '' || inside.startsWith('..') || path.isAbsolute(inside) ? file : inside
 }
 
-/** Every file an `apply_patch` payload touches, in order without duplicates. */
-function patchPaths(patch: string, cwd: string): string[] {
-  const paths: string[] = []
+function fileLocationsOf(args: Record<string, unknown>, cwd: string): ToolEntry['locations'] {
+  const out: ToolEntry['locations'] = []
   const seen = new Set<string>()
-  for (const line of toLf(patch).split('\n')) {
-    const match = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line)
-    if (!match) continue
-    const file = absolute(cwd, match[1]!.trim())
-    if (!seen.has(file)) {
-      seen.add(file)
-      paths.push(file)
+  for (const key of ['file_path', 'path', 'filePath'] as const) {
+    const candidate = str(args[key])
+    if (!candidate) continue
+    const resolved = absolute(cwd, candidate)
+    if (!seen.has(resolved)) {
+      seen.add(resolved)
+      out.push({ path: resolved })
     }
   }
-  return paths
+  return out
 }
 
 /** The text of a message's blocks of `type`, joined. */
@@ -112,11 +112,12 @@ type ToolFacts = Pick<ToolEntry, 'title' | 'toolKind' | 'locations' | 'content'>
 
 /** What the thread shows of a call before its result: its title, kind, files and input. */
 export function toolFacts(name: string, args: Record<string, unknown>, cwd: string): ToolFacts {
-  const file = str(args.file_path) ?? str(args.path)
+  const file = str(args.file_path) ?? str(args.path) ?? str(args.filePath)
+  const fileLocations = fileLocationsOf(args, cwd)
   const at = (kind: ToolKind, title: string): ToolFacts => ({
     title,
     toolKind: kind,
-    locations: file ? [{ path: absolute(cwd, file) }] : [],
+    locations: fileLocations,
     content: [],
   })
   if (SHELL_TOOLS.has(name)) {
@@ -155,9 +156,15 @@ export function toolFacts(name: string, args: Record<string, unknown>, cwd: stri
       return facts
     }
     case 'apply_patch': {
-      const input = str(args.input) ?? ''
-      const files = patchFiles(input, cwd)
-      const paths = patchPaths(input, cwd)
+      const input =
+        str(args.input) ??
+        str(args.patchText) ??
+        str(args.patch_text) ??
+        str(args.patch) ??
+        str(args.diff) ??
+        ''
+      const files = input ? patchFiles(input, cwd) : []
+      const paths = extractPatchInputPaths(args, cwd)
       const title =
         paths.length === 1
           ? t('dsh.tool.editFile', { path: shown(cwd, paths[0]!) })

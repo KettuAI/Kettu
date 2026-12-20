@@ -2462,4 +2462,39 @@ describe('entry ID collision isolation across turns and trimmed windows (#5221)'
       ],
     })
   })
+
+  it('derives locations from diff content or patch rawInput when an edit call omits locations (#8118)', () => {
+    const fromDiff = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'edit-diff',
+        title: 'Edit file',
+        kind: 'edit',
+        status: 'pending',
+        locations: [],
+        content: [{ type: 'diff', path: '/repo/docs/guide.md', oldText: 'a', newText: 'b' }],
+      },
+    ])
+    expect(fromDiff.thread.byId['t:edit-diff']).toMatchObject({
+      toolKind: 'edit',
+      locations: [{ path: '/repo/docs/guide.md' }],
+    })
+
+    const fromPatch = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'edit-patch',
+        title: 'apply_patch',
+        kind: 'edit',
+        status: 'pending',
+        rawInput: {
+          patchText: '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-a\n+b\n*** End Patch',
+        },
+      },
+    ])
+    expect(fromPatch.thread.byId['t:edit-patch']).toMatchObject({
+      toolKind: 'edit',
+      locations: [{ path: 'src/app.ts' }],
+    })
+  })
 })
