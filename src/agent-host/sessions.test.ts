@@ -36983,6 +36983,152 @@ describe('Bot lifecycle protections (#5441, #5539, #5479)', () => {
     expect(mainThread.session.queue).toEqual([])
     expect(mainThread.entries).toEqual([])
   })
+
+  it('skips generic reportTurn for owning-Bot bot_work turns even when botWorkReportsTo returns false and report is unset (#7976)', async () => {
+    const repo = path.join(dir, 'repo-bot-defense-in-depth')
+    await mkdir(repo, { recursive: true })
+    const workspace = path.join(dir, 'bot-space-defense-in-depth')
+    await mkdir(workspace, { recursive: true })
+
+    let acpSeq = 0
+    const promptsByAcp = new Map<string, string[]>()
+    const capabilities = {
+      resumeSession: true,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-did-${++acpSeq}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      prompt: async (acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        const text = blocks.map((b) => b.text ?? '').join('\n')
+        promptsByAcp.set(acpId, [...(promptsByAcp.get(acpId) ?? []), text])
+        return { stopReason: 'end_turn' as StopReason, tokens: null }
+      },
+      cancel: async () => {},
+      close: () => {},
+    }
+    const runtime = { init: { capabilities }, connection }
+
+    const { sessions } = manager(
+      {},
+      {
+        settings: { startedSessions: { reports: 10 } } as never,
+        // Simulate handoff, paused bot, archived request, or parentRequestId child work where
+        // BotManager.reportsWorkSessionTo returns false.
+        botWorkReportsTo: () => false,
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          status: () => ({
+            id: 'claude-code' as const,
+            name: 'Claude Code',
+            state: 'ready' as const,
+            capabilities,
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+
+    const bot = {
+      id: 'bot-b',
+      name: 'Bot B',
+      handle: 'bot-b',
+      agentId: 'claude-code' as const,
+      model: null,
+      effort: null,
+      description: '',
+      instructions: '',
+      grants: [],
+      limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const { sessionId: mainId } = await sessions.createBotMainSession({
+      bot: bot as never,
+      workspaceDir: workspace,
+      workspaceScoped: false,
+      title: 'Bot B Personal Chat',
+    })
+    const externalCaller = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      title: 'External Caller',
+      prompt: [{ type: 'text', text: 'Wait for worker' }],
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(externalCaller.id).status).toBe('ready')
+    })
+
+    // Opening prompt mimics a pre-fix persisted/forged handoff or paused-bot work entry:
+    // from.sessionId points to Bot B's personal chat, from.report is omitted, and from.bot.id === bot-b.
+    const { sessionId: workId } = await sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Isolated handoff job',
+      title: 'Handoff Job',
+      level: 'read',
+      worktree: false,
+      bot: {
+        botId: 'bot-b',
+        role: 'work',
+        homeHostId: null,
+        requestId: 'req-handoff-1',
+        sourceKind: 'handoff',
+      },
+      from: {
+        sessionId: mainId,
+        title: 'Bot B Personal Chat',
+        bot: { id: 'bot-b', name: 'Bot B', level: 'read' },
+      },
+    })
+    await vi.waitFor(() => {
+      expect(sessions.summary(workId).status).toBe('ready')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+
+    // Defense-in-depth guard must block generic reportTurn delivery into Bot B's personal chat.
+    expect(promptsByAcp.get('acp-did-1') ?? []).toEqual([])
+    const mainThread = await sessions.open(mainId)
+    expect(mainThread.session.queue).toEqual([])
+    expect(mainThread.entries).toEqual([])
+
+    // Contrast: an explicit follow-up from an unrelated non-Bot session (no from.bot) still reports.
+    await sessions.sendFromTool(
+      workId,
+      'External check',
+      { sessionId: externalCaller.id, title: 'External Caller' },
+      false,
+    )
+    await vi.waitFor(async () => {
+      const callerThread = await sessions.open(externalCaller.id)
+      expect(
+        callerThread.entries.some(
+          (entry) =>
+            entry.kind === 'user' &&
+            entry.from?.sessionId === workId &&
+            entry.from.ended !== undefined,
+        ),
+      ).toBe(true)
+    })
+  })
 })
 
 describe('Non-interactive startup option failures and agy session/new self-healing (#5510)', () => {

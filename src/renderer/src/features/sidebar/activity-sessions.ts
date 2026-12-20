@@ -499,7 +499,7 @@ function resolveEscalatedBotWork(
       if (!isBotRequestAwaitingApproval(req) || !req.sessionId) continue
       escalatedWorkIds.add(req.sessionId)
       const bot = bots?.[req.botId]
-      const targetMain = bot ? botRequestChatSession(bot, req) : null
+      const targetMain = req.escalatedSessionId ?? (bot ? botRequestChatSession(bot, req) : null)
       if (targetMain) botMainByWorkId.set(req.sessionId, targetMain)
     }
   }

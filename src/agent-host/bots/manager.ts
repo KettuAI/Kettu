@@ -11996,16 +11996,19 @@ export class BotManager {
     const request = botRef.requestId ? this.requests.get(botRef.requestId) : undefined
     const resolvedLevel: BotGrantLevel =
       level ?? (request ? effectiveBotRequestLevel(request) : 'commands')
-    return this.buildWorkFrom(bot, request, resolvedLevel)
+    return this.buildWorkFrom(bot, request, resolvedLevel, botRef.sourceKind)
   }
 
   private buildWorkFrom(
     bot: Bot,
     request: BotRequest | undefined,
     level: BotGrantLevel,
+    sourceKind?: BotRequestSource['kind'],
   ): FromSession {
-    const chatSessionId =
-      (request ? botRequestChatSession(bot, request) : null) ?? bot.mainSessionId ?? ''
+    const isHandoff = request?.source.kind === 'handoff' || sourceKind === 'handoff'
+    const chatSessionId = isHandoff
+      ? ''
+      : ((request ? botRequestChatSession(bot, request) : bot.mainSessionId) ?? '')
     const chat = chatSessionId ? botChatOfSession(bot, chatSessionId) : null
     const title =
       cleanText(chat?.title) ??
@@ -12014,6 +12017,7 @@ export class BotManager {
     return {
       sessionId: chatSessionId,
       title,
+      report: false,
       bot: {
         id: bot.id,
         name: bot.name,

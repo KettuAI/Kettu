@@ -1232,11 +1232,14 @@ export function botChatOfSession(
 /**
  * The chat session a request reports back to, asks in and delivers to: the open chat that handed
  * it out, or else the main chat (work from elsewhere, and work of a chat since archived).
+ * Cross-session handoff work answers the calling session through its handoff rather than any chat
+ * of the target Bot, so it returns `null`.
  */
 export function botRequestChatSession(
   bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
   request: Pick<BotRequest, 'source'>,
 ): string | null {
+  if (request.source.kind === 'handoff') return null
   const from = request.source.kind === 'main' ? request.source.sessionId : undefined
   const chat = botChatOfSession(bot, from)
   return chat && !chat.archived ? chat.sessionId : bot.mainSessionId

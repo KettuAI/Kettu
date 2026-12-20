@@ -394,6 +394,10 @@ describe('stored Bot chats', () => {
     expect(botRequestChatSession(bot, from('s2'))).toBe('m-1')
     expect(botRequestChatSession(bot, from())).toBe('m-1')
     expect(botRequestChatSession(bot, { source: { kind: 'webhook', sessionId: 's1' } })).toBe('m-1')
+    expect(
+      botRequestChatSession(bot, { source: { kind: 'handoff', sessionId: 'bot-a-session' } }),
+    ).toBeNull()
+    expect(botRequestChatSession(bot, { source: { kind: 'handoff', sessionId: 's1' } })).toBeNull()
   })
 })
 
