@@ -198,6 +198,7 @@ import {
   botDeliveryMerged,
   botDeliveryStuck,
   botDeliveryWaits,
+  hasPendingBotDelivery,
   parseBotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -3536,6 +3537,53 @@ export class BotManager {
         continue
       }
       if (!canDeleteBotRequest(req)) return true
+    }
+    return false
+  }
+
+  /**
+   * Fail-closed guard for archived `bot_work` retention cleanup: returns true if BotManager is
+   * not yet loaded, or if `sessionId` has any pending permission, active lifecycle hook,
+   * unarchived/unfinished `BotRequest`, pending delivery, active worktree, or active child request.
+   */
+  isWorkSessionProtectedForRetention(sessionId: string): boolean {
+    if (!this.loaded) return true
+    if (this.isStoppingSession(null, sessionId)) return true
+    for (const perm of this.workPermissions.values()) {
+      if (perm.snapshot.workSessionId === sessionId) return true
+    }
+    const matchedRequestIds = new Set<string>()
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || req.sessionId !== sessionId) continue
+      matchedRequestIds.add(req.id)
+      const lifecycleBusy =
+        this.finishingRequests.has(req.id) ||
+        this.deliveryCleaning.has(req.id) ||
+        this.autoArchivingWork.has(req.id) ||
+        this.pendingRework.has(req.id) ||
+        this.wakeBoundaries.has(req.id) ||
+        this.hasPendingMainReport(req)
+      if (lifecycleBusy) return true
+      if (req.delivery?.steps?.some((step) => step.state === 'running')) return true
+      if (this.hasActiveWorkWorktree(req, sessionId)) return true
+      if (!req.supersededBy) {
+        if (!canDeleteBotRequest(req)) return true
+        if (req.archivedAt === null) return true
+        if (hasPendingBotDelivery(req.delivery)) return true
+      }
+    }
+    if (matchedRequestIds.size > 0) {
+      for (const other of this.requests.values()) {
+        if (!other.parentRequestId || !matchedRequestIds.has(other.parentRequestId)) continue
+        if (other.supersededBy) continue
+        if (
+          !canDeleteBotRequest(other) ||
+          other.archivedAt === null ||
+          hasPendingBotDelivery(other.delivery)
+        ) {
+          return true
+        }
+      }
     }
     return false
   }

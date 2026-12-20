@@ -87,10 +87,15 @@ import {
   BOT_MOVE_MAX_BYTES,
   lastTurnError,
   parseBotAccountContext,
+  shouldExcludeArchivedBotWorkFromSearch,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
 } from '@shared/bots'
+import type {
+  ArchivedBotWorkPruneOptions,
+  ArchivedBotWorkPruneSummary,
+} from '@shared/storage-cleanup'
 import type {
   HostBridgeAnswer,
   HostBridgeCall,
@@ -770,6 +775,10 @@ export interface HostOptions {
   isDesktopApp?: boolean
   /** Whether a consumer reads `host:live-activity` snapshots; defaults to true when omitted. */
   liveActivityEnabled?: boolean
+  /** Startup delay (ms) before the first archived bot_work retention maintenance pass. */
+  botWorkRetentionStartupDelayMs?: number
+  /** Interval (ms) between periodic archived bot_work retention maintenance passes. */
+  botWorkRetentionIntervalMs?: number
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
 }
@@ -930,6 +939,8 @@ export class AgentHost {
   private readonly sessionFiles: SessionFiles
   /** Grants for the media a thread names and the Files pane opens, which main serves. */
   private readonly media: MediaService
+  private botWorkRetentionStartTimer: ReturnType<typeof setTimeout> | null = null
+  private botWorkRetentionInterval: ReturnType<typeof setInterval> | null = null
   private readonly htmlPreviews: HtmlPreviews
   private gitUnsubscribe: (() => void)[] = []
   /** Ports keeping a project's git status live, by path key. */
@@ -2297,6 +2308,7 @@ export class AgentHost {
           file: path.join(options.userDataPath, 'state', 'threads.db'),
           contentDir,
           createWorker: options.threadWorker,
+          deferSearchIndex: true,
           log,
         })
       : null
@@ -3700,6 +3712,21 @@ export class AgentHost {
         this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
+      botWorkProtectedForRetention: (sessionId) =>
+        this.bots ? this.bots.isWorkSessionProtectedForRetention(sessionId) : true,
+      onBotWorkPruned: async (sessionIds) => {
+        for (const sessionId of sessionIds) {
+          await this.bots
+            ?.removeEndedRequestsForSession(null, sessionId)
+            .catch((error: unknown) => {
+              log(
+                'warn',
+                `Could not remove ended Bot requests for pruned work session ${sessionId}: ${String(error)}`,
+              )
+            })
+          this.options.send({ type: 'host:media-revoke', sessionId })
+        }
+      },
       botWorkSuperseded: (sessionId) => this.bots?.isWorkSessionSuperseded(sessionId) ?? false,
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
@@ -4845,6 +4872,10 @@ export class AgentHost {
       host.agentInbox.load(),
     ])
     host.agentProvidersData = loadedAgentProviders
+    // Push initial archived bot_work exclusions before the deferred search indexer starts.
+    void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
+      writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
+    })
     // Strip any stale cached Pi permission mode from agent-options.json when the opt-in toggle is off.
     if (!piPermissionModesEnabled(host.settings)) {
       host.agentOptions.dropModeOption('pi')
@@ -4975,6 +5006,7 @@ export class AgentHost {
     if (pendingUpdateResume && interruptedIds.length > 0) {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
     }
+    host.startBotWorkRetentionMaintenance(worktreesChecked)
     return host
   }
 
@@ -5492,6 +5524,17 @@ export class AgentHost {
         void this.artifactService.notifyBuiltinConfigChanged()
         void this.ownSkillsChanged()
       }
+    }
+    if (
+      shouldExcludeArchivedBotWorkFromSearch(previous.bots) !==
+      shouldExcludeArchivedBotWorkFromSearch(next.bots)
+    ) {
+      void this.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
+        this.diagnostics.log(
+          'warn',
+          `Could not update search index exclusions after settings change: ${String(error)}`,
+        )
+      })
     }
     const prevFolders = configFolders(this.catalog, previous)
     const nextFolders = configFolders(this.catalog, next)
@@ -7901,7 +7944,7 @@ export class AgentHost {
   async rebuildSearchIndex(requestId: number): Promise<void> {
     try {
       if (!this.threads) throw new Error('The thread store is not available')
-      await this.threads.rebuildSearchIndex()
+      await this.threads.rebuildSearchIndex(this.sessions.searchExcludedSessionIds())
       this.options.send({ type: 'host:storage-rebuild-search', requestId, ok: true })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -7912,6 +7955,77 @@ export class AgentHost {
         ok: false,
         error: message,
       })
+    }
+  }
+
+  /**
+   * `host:storage-prune-bot-work-request`: prunes expired archived `bot_work` history beyond the
+   * configured retention window while strictly protecting user sessions, Bot main/sibling chats,
+   * active/unarchived sessions, pending deliveries, and active worktrees.
+   */
+  async pruneArchivedBotWork(
+    requestId: number,
+    options?: ArchivedBotWorkPruneOptions,
+  ): Promise<void> {
+    try {
+      const summary: ArchivedBotWorkPruneSummary = await this.sessions.pruneArchivedBotWork(options)
+      this.options.send({ type: 'host:storage-prune-bot-work', requestId, ok: true, summary })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.diagnostics.log('warn', `Failed to prune archived bot_work history: ${message}`)
+      this.options.send({
+        type: 'host:storage-prune-bot-work',
+        requestId,
+        ok: false,
+        error: message,
+      })
+    }
+  }
+
+  private startBotWorkRetentionMaintenance(worktreesChecked: Promise<void>): void {
+    const startDelayMs = this.options.botWorkRetentionStartupDelayMs ?? 60_000
+    const intervalMs = this.options.botWorkRetentionIntervalMs ?? 24 * 60 * 60 * 1000
+    const runPass = async (): Promise<void> => {
+      if (this.stopping) return
+      try {
+        const result = await this.sessions.pruneArchivedBotWork()
+        if (result.prunedSessionIds.length > 0) {
+          this.diagnostics.log(
+            'info',
+            `Pruned ${result.prunedSessionIds.length} archived bot_work session(s) (${result.prunedThreadCount} thread(s), ${result.reclaimedPages} page(s) reclaimed; retention=${String(result.retentionDays)}d)`,
+          )
+        }
+      } catch (error) {
+        this.diagnostics.log(
+          'warn',
+          `Archived bot_work retention maintenance failed: ${String(error)}`,
+        )
+      }
+    }
+    const schedule = (): void => {
+      if (this.stopping) return
+      this.botWorkRetentionStartTimer = setTimeout(() => {
+        this.botWorkRetentionStartTimer = null
+        if (this.stopping) return
+        void runPass()
+        this.botWorkRetentionInterval = setInterval(() => {
+          void runPass()
+        }, intervalMs)
+        this.botWorkRetentionInterval.unref?.()
+      }, startDelayMs)
+      this.botWorkRetentionStartTimer.unref?.()
+    }
+    void worktreesChecked.catch(() => {}).then(schedule)
+  }
+
+  private stopBotWorkRetentionMaintenance(): void {
+    if (this.botWorkRetentionStartTimer) {
+      clearTimeout(this.botWorkRetentionStartTimer)
+      this.botWorkRetentionStartTimer = null
+    }
+    if (this.botWorkRetentionInterval) {
+      clearInterval(this.botWorkRetentionInterval)
+      this.botWorkRetentionInterval = null
     }
   }
 
@@ -9451,6 +9565,7 @@ export class AgentHost {
         await saveFileAccessReopen(this.options.userDataPath, reopenItems).catch(() => {})
       }
       this.fileAccessTools.shutdown()
+      this.stopBotWorkRetentionMaintenance()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
       this.providerLibrary.stop()

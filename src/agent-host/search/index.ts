@@ -394,6 +394,12 @@ export class SearchIndex {
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   }
 
+  /** Runs a non-blocking passive WAL checkpoint so reclaimed pages can truncate on disk. */
+  checkpointPassive(): void {
+    if (this.readOnly) return
+    this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+  }
+
   /** 读取当前 SQLite 连接的空间与缓存参数（auto_vacuum/cache_size/temp_store 及页统计）。 */
   pragmas(): {
     autoVacuum: number

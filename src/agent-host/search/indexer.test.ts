@@ -460,4 +460,97 @@ describe('Indexer streaming deferral and crash recovery', () => {
       db.close()
     }
   })
+
+  it('drops excluded sessions on exclude/setExcluded, ignores writes, skips them on rebuild, and re-indexes on include', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    let now = 40_000
+    const db = ThreadDb.open(
+      threadFile,
+      () => {},
+      () => now,
+    )
+    let resolveIdle: (() => void) | null = null
+    const nextIdle = (): Promise<void> =>
+      new Promise((resolve) => {
+        resolveIdle = resolve
+      })
+    const index = SearchIndex.open(indexFile, () => {})
+    const indexer = new Indexer(db, index, indexFile, () => {}, {
+      startDelayMs: 0,
+      sliceRestMs: 0,
+      onIdle: () => resolveIdle?.(),
+    })
+
+    try {
+      commitWrite(db, indexer, 'user-keep', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'COMMON_EXCLUSION_TOKEN user session') }],
+      })
+      commitWrite(db, indexer, 'bot-work-1', {
+        head,
+        entries: [{ pos: 0, entry: user('bw0', 'COMMON_EXCLUSION_TOKEN bot work session') }],
+      })
+      commitWrite(db, indexer, 'bot-work-2', {
+        head,
+        entries: [{ pos: 0, entry: user('bw1', 'COMMON_EXCLUSION_TOKEN legacy indexed work') }],
+      })
+
+      expect(
+        index
+          .find(queryWords('COMMON_EXCLUSION_TOKEN'))
+          .map((c) => c.sessionId)
+          .sort(),
+      ).toEqual(['bot-work-1', 'bot-work-2', 'user-keep'])
+
+      // Live archive excludes bot-work-1 immediately and ignores subsequent writes.
+      indexer.exclude(['bot-work-1'])
+      expect(index.mark('bot-work-1')).toBeNull()
+      expect(
+        index
+          .find(queryWords('COMMON_EXCLUSION_TOKEN'))
+          .map((c) => c.sessionId)
+          .sort(),
+      ).toEqual(['bot-work-2', 'user-keep'])
+
+      now += 1_000
+      commitWrite(db, indexer, 'bot-work-1', {
+        head,
+        entries: [{ pos: 1, entry: agent('a1', 'LATE_EXCLUDED_WRITE_TOKEN', false) }],
+      })
+      expect(index.find(queryWords('LATE_EXCLUDED_WRITE_TOKEN'))).toEqual([])
+      expect(index.mark('bot-work-1')).toBeNull()
+
+      // Startup setExcluded drops legacy already-indexed bot-work-2 and starts deferred reconcile.
+      const afterSetExcluded = nextIdle()
+      indexer.setExcluded(['bot-work-1', 'bot-work-2'], true)
+      await afterSetExcluded
+      expect(index.find(queryWords('COMMON_EXCLUSION_TOKEN')).map((c) => c.sessionId)).toEqual([
+        'user-keep',
+      ])
+      expect(index.mark('bot-work-2')).toBeNull()
+
+      // Rebuild skips excluded sessions while rebuilding user-keep.
+      await indexer.rebuild(['bot-work-1', 'bot-work-2'])
+      expect(
+        indexer
+          .current()
+          .find(queryWords('COMMON_EXCLUSION_TOKEN'))
+          .map((c) => c.sessionId),
+      ).toEqual(['user-keep'])
+
+      // Re-including bot-work-1 schedules reconcile and restores it to FTS.
+      const afterInclude = nextIdle()
+      indexer.include(['bot-work-1'])
+      await afterInclude
+      expect(
+        indexer
+          .current()
+          .find(queryWords('LATE_EXCLUDED_WRITE_TOKEN'))
+          .map((c) => c.sessionId),
+      ).toEqual(['bot-work-1'])
+    } finally {
+      indexer.stop()
+      db.close()
+    }
+  })
 })

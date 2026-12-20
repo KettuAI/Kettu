@@ -146,9 +146,12 @@ import type { DirectAddress } from '@shared/remote/protocol'
 import { DEVICE_NAME_CHARS, isDeviceName } from '@shared/remote/device'
 import { isRelayPin, ownRelayProblem } from '@shared/remote/own-relay'
 import {
+  BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS,
+  BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS,
   BOT_GLOBAL_CONCURRENT_MAX,
   BOT_GLOBAL_CONCURRENT_MIN,
   DEFAULT_BOT_GLOBAL_SETTINGS,
+  isArchivedBotWorkRetentionDays,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
@@ -887,6 +890,11 @@ const SECTION_FIELDS = {
         ? null
         : `${path} must be null or an integer between ${BOT_GLOBAL_CONCURRENT_MIN} and ${BOT_GLOBAL_CONCURRENT_MAX}`,
     allowAgentHandoff: isBoolean,
+    excludeArchivedWorkFromSearch: isBoolean,
+    archivedWorkRetentionDays: (value: unknown, path: string): string | null =>
+      isArchivedBotWorkRetentionDays(value)
+        ? null
+        : `${path} must be null or an integer between ${BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS} and ${BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS}`,
   },
   computerUse: {
     enabled: isBoolean,

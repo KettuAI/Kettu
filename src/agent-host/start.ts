@@ -379,6 +379,21 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           }
         }
         break
+      case 'host:storage-prune-bot-work-request':
+        if (Number.isSafeInteger(message.requestId)) {
+          const dispatched = withHost(
+            (h) => void h.pruneArchivedBotWork(message.requestId, message.options),
+          )
+          if (!dispatched) {
+            send({
+              type: 'host:storage-prune-bot-work',
+              requestId: message.requestId,
+              ok: false,
+              error: 'Agent host is not ready',
+            })
+          }
+        }
+        break
       case 'host:sync-apply-request':
         if (
           Number.isSafeInteger(message.requestId) &&

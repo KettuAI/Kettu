@@ -58,7 +58,10 @@ import {
 } from '@shared/config-sync'
 import { parseBotTakeoverFallback, parseTakeoverBotId } from './sync/ipc'
 import {
+  parseArchivedBotWorkRetentionDays,
   parseCleanableCategories,
+  type ArchivedBotWorkPruneOptions,
+  type ArchivedBotWorkPruneResult,
   type CleanableStorageCategoryId,
   type StorageCleanResult,
   type StorageScanResult,
@@ -358,6 +361,7 @@ export interface AdminDiagnostics {
 export interface AdminStorage {
   scan(): Promise<StorageScanResult>
   clean(categories: readonly CleanableStorageCategoryId[]): Promise<StorageCleanResult>
+  pruneArchivedBotWork?(options?: ArchivedBotWorkPruneOptions): Promise<ArchivedBotWorkPruneResult>
 }
 
 export interface HostAdminDeps {
@@ -1842,6 +1846,23 @@ export class HostAdmin {
           throw invalid('categories must be a non-empty list of cleanable storage categories')
         }
         return this.deps.storage.clean(categories)
+      }
+      case 'storage.pruneArchivedBotWork': {
+        if (!this.deps.storage?.pruneArchivedBotWork) {
+          throw new AdminError('unavailable', t('hostAdmin.noStorage'))
+        }
+        let options: ArchivedBotWorkPruneOptions | undefined
+        if (params !== undefined) {
+          const obj = fields(params)
+          if (obj.retentionDays !== undefined) {
+            const days = parseArchivedBotWorkRetentionDays(obj.retentionDays)
+            if (days === null) {
+              throw invalid('retentionDays must be an integer between 1 and 365')
+            }
+            options = { retentionDays: days }
+          }
+        }
+        return this.deps.storage.pruneArchivedBotWork(options)
       }
     }
   }

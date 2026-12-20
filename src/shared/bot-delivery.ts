@@ -237,3 +237,23 @@ export function isBotDeliveryPendingDecision(delivery: BotDelivery | null | unde
     delivery.choice === undefined && (delivery.rule === null || !botDeliveryHasSteps(delivery))
   return awaitingChoice || botDeliveryStuck(delivery) !== null
 }
+
+/**
+ * Whether a `BotDelivery` still holds in-flight, held, undecided, stuck, or unmerged non-cleanup
+ * work that must protect its session from archived `bot_work` retention cleanup.
+ */
+export function hasPendingBotDelivery(delivery: BotDelivery | null | undefined): boolean {
+  if (!delivery) return false
+  if (delivery.steps.some((step) => step.state === 'running')) return true
+  if (
+    delivery.empty === true ||
+    delivery.choice === 'discard' ||
+    delivery.cleanedAt !== undefined
+  ) {
+    return false
+  }
+  if (botDeliveryMerged(delivery)) return false
+  if (delivery.held === true) return true
+  if (botDeliveryWaits(delivery) || isBotDeliveryPendingDecision(delivery)) return true
+  return delivery.steps.some((step) => step.kind !== 'cleanup' && step.state !== 'done')
+}
