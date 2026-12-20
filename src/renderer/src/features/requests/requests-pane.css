@@ -508,6 +508,24 @@
 .kr-raw {
   margin: 0;
 }
+.kr-raw-error {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(6px * var(--spacing-scale));
+  margin: 0;
+  padding: 7px calc(14px * var(--spacing-scale));
+  border-top: var(--hairline) solid var(--danger-border);
+  border-bottom: var(--hairline) solid var(--danger-border);
+  background: var(--danger-tint);
+  font-size: var(--text-small);
+  line-height: 17px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.kr-raw-error svg {
+  flex: none;
+  margin-top: 2px;
+}
 
 .kr-skel-card {
   height: 58px;

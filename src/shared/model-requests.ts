@@ -147,6 +147,47 @@ export interface ModelRequestRaw {
   folded: boolean
 }
 
+export type RequestRawFullAction = 'show' | 'loading' | 'retry' | null
+
+export type RequestRawView =
+  | { kind: 'error'; error: string }
+  | { kind: 'loading' }
+  | {
+      kind: 'preview'
+      value: ModelRequestRaw
+      fullAction: RequestRawFullAction
+      fullError: string | null
+    }
+
+/**
+ * Resolves how the raw JSON block renders from loaded state: initial read failures replace the
+ * block when no preview exists, whereas full-text expansion failures preserve the existing preview
+ * alongside an in-place retry action.
+ */
+export function resolveRequestRawView(state: {
+  value: ModelRequestRaw | null
+  error: string | null
+  fullError: string | null
+  loadingFull: boolean
+}): RequestRawView {
+  if (!state.value) {
+    return state.error !== null ? { kind: 'error', error: state.error } : { kind: 'loading' }
+  }
+  const fullAction: RequestRawFullAction = !state.value.folded
+    ? null
+    : state.loadingFull
+      ? 'loading'
+      : state.fullError !== null
+        ? 'retry'
+        : 'show'
+  return {
+    kind: 'preview',
+    value: state.value,
+    fullAction,
+    fullError: state.value.folded ? state.fullError : null,
+  }
+}
+
 /** The main thread's latest request as the stream reported it. */
 export interface LastRequest {
   /** When it went out. */
