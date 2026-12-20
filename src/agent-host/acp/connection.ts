@@ -1014,6 +1014,7 @@ export class AcpConnection implements AgentConnection {
   private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
   /** agy's plan files, by session. */
   private readonly agyPlans = new Map<string, AgyPlans>()
+  private readonly agyPlanTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** The mode each agy session was in before it entered Plan mode, which a plan builds in. */
   private readonly agyBuildModes = new Map<string, string>()
   /** agy offers full access, once `initialize` has answered. */
@@ -2864,6 +2865,7 @@ export class AcpConnection implements AgentConnection {
     const access = this.agyAccess.get(sessionId)
     if (access) access.pending = null
     this.agyPlans.delete(sessionId)
+    this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.stopAgyCommandReconciler(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
@@ -2925,6 +2927,8 @@ export class AcpConnection implements AgentConnection {
     this.rejectAllPendingPrompts()
     this.cancelTraces.clear()
     this.prompting.clear()
+    for (const timer of this.agyPlanTimers.values()) clearTimeout(timer)
+    this.agyPlanTimers.clear()
     for (const timer of this.agyCommandReconcilers.values()) clearInterval(timer)
     this.agyCommandReconcilers.clear()
     this.agyReconciling.clear()
@@ -4391,6 +4395,7 @@ export class AcpConnection implements AgentConnection {
     this.legacyModelSessions.delete(sessionId)
     this.sessionModelConfigs.delete(sessionId)
     this.agyPlans.delete(sessionId)
+    this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyWindows.delete(sessionId)
     this.codebuddyContext.delete(sessionId)
@@ -5578,7 +5583,19 @@ export class AcpConnection implements AgentConnection {
     target.apply(out)
     const plan = { entryId, toolCallId: written.toolCallId, file: written.file, markdown, options }
     // The host ends the turn once the prompt has answered.
-    setTimeout(() => void this.proposePlan(sessionId, target, plan), 0)
+    this.clearAgyPlanTimer(sessionId)
+    const timer = setTimeout(() => {
+      if (this.agyPlanTimers.get(sessionId) === timer) this.agyPlanTimers.delete(sessionId)
+      void this.proposePlan(sessionId, target, plan)
+    }, 0)
+    this.agyPlanTimers.set(sessionId, timer)
+  }
+
+  private clearAgyPlanTimer(sessionId: string): void {
+    const timer = this.agyPlanTimers.get(sessionId)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.agyPlanTimers.delete(sessionId)
   }
 
   /**
@@ -6042,6 +6059,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    this.clearAgyPlanTimer(sessionId)
     const collector = this.collectors.get(sessionId)
     if (collector) collector.cancelled = true
     const startedAt = performance.now()

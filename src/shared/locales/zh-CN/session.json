@@ -2072,6 +2072,7 @@
     "keepPlanning": "继续计划，告诉 {{agent}} 要改什么…",
     "sendNote": "发送意见",
     "keepPlanningButton": "继续计划",
+    "stop": "停止",
     "startBuilding": "开始构建",
     "implement": "实施",
     "approved": "计划已批准",

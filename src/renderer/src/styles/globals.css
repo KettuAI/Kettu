@@ -1749,9 +1749,17 @@ span[data-slot='spinner'] {
   }
 }
 
-/* Lift chunk containment while in-session Find, reading-position restore, a popover, or a sticky
-   block is active so DOM range measurements and overlays never hit a skipped chunk. */
-:is([data-find-active], [data-return-item], [data-popover-open], [data-sticky-open])
+/* Lift chunk containment while in-session Find, reading-position restore, a popover, a sticky
+   block, or an elevated/protected trust card is active so DOM range measurements and overlays
+   never hit a skipped chunk. */
+:is(
+    [data-find-active],
+    [data-return-item],
+    [data-popover-open],
+    [data-sticky-open],
+    [data-elevated-open],
+    .kettu-protected-root
+  )
   .markdown
   > .markdown-chunk[data-chunk-contain] {
   content-visibility: visible;

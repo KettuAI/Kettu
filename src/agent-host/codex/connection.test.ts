@@ -2797,6 +2797,48 @@ describe('a plan', () => {
     expect(t.entry('t:plan-1')).toMatchObject({ planVersion: 1, status: 'completed' })
     expect(t.requests).toHaveLength(0)
   })
+
+  it('does not propose a plan when the user cancelled the turn or cancelled before the deferred prompt runs (#7023)', async () => {
+    // 1. User cancels while the turn runs, and Codex still finishes turn/completed with status completed.
+    const c1 = await connect()
+    await c1.connection.newSession('/project')
+    await c1.connection.setConfigOption('thread-1', 'collaboration_mode', 'plan')
+    const t1 = threadTarget(() => 'cancelled')
+    c1.connection.register('thread-1', t1.target)
+    const p1 = c1.connection.prompt('thread-1', [{ type: 'text', text: 'Plan it' }])
+    await until(() => c1.server.sent('turn/start').length === 1)
+    const at1 = { threadId: 'thread-1', turnId: 'turn-1' }
+    c1.server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    c1.server.notify('item/completed', {
+      ...at1,
+      item: { type: 'plan', id: 'plan-1', text: '# Plan\n1. Step\n' },
+    })
+    await c1.connection.cancel('thread-1')
+    c1.server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await p1
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t1.requests).toHaveLength(0)
+
+    // 2. User cancels right after turn/completed before the deferred proposePlan timer executes.
+    const c2 = await connect()
+    await c2.connection.newSession('/project')
+    await c2.connection.setConfigOption('thread-1', 'collaboration_mode', 'plan')
+    const t2 = threadTarget(() => 'cancelled')
+    c2.connection.register('thread-1', t2.target)
+    const p2 = c2.connection.prompt('thread-1', [{ type: 'text', text: 'Plan it' }])
+    await until(() => c2.server.sent('turn/start').length === 1)
+    const at2 = { threadId: 'thread-1', turnId: 'turn-1' }
+    c2.server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    c2.server.notify('item/completed', {
+      ...at2,
+      item: { type: 'plan', id: 'plan-2', text: '# Plan\n1. Step\n' },
+    })
+    c2.server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await p2
+    await c2.connection.cancel('thread-1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t2.requests).toHaveLength(0)
+  })
 })
 
 describe("an MCP server's request", () => {

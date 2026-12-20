@@ -85,7 +85,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
       className: 'min-w-0',
     }
     if (permission.plan) {
-      card = <PlanCard key={permission.requestId} {...common} />
+      card = <PlanCard key={permission.requestId} {...common} allowStop={false} />
     } else if (permission.elicitation) {
       card = <ElicitationCard key={permission.requestId} {...common} />
     } else if (permission.questions) {

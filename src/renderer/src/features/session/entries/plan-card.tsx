@@ -19,6 +19,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
+import { host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindReveal, useFindRevealNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -134,6 +135,7 @@ export function PlanCard({
   agentName,
   className,
   respondSessionId,
+  allowStop = true,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -141,6 +143,7 @@ export function PlanCard({
   agentName: string
   className?: string
   respondSessionId?: string
+  allowStop?: boolean
 }) {
   const { t } = useTranslation('session')
   const permission = entry.permission!
@@ -202,6 +205,15 @@ export function PlanCard({
     if (!(await answer(option?.id))) throw new Error('not sent')
   }
   const keepPlanning = () => void answer(keepOption?.id, keepOption?.note ? note.trim() : '')
+  const stopPlan = () => {
+    if (!allowStop || away || answering !== null) return
+    const focused = containsActiveElement(root.current)
+    void send('__stop__', () => host('sessions.cancel', { sessionId: targetSessionId })).then(
+      (sent) => {
+        if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+      },
+    )
+  }
 
   return (
     <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
@@ -220,11 +232,13 @@ export function PlanCard({
             label={t('question.asksYou')}
             approveLabel={modes.length > 0 ? t('planCard.startBuilding') : t('planCard.implement')}
             denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
+            editLabel={answering === '__stop__' ? t('status.stopping') : t('planCard.stop')}
             allowAlways={false}
             shortcuts
             status="pending"
             onApprove={approve}
             onDeny={keepPlanning}
+            onEdit={allowStop ? stopPlan : undefined}
             preview={
               <div className="ks-plan__preview">
                 {plan.previous && (

@@ -341,9 +341,10 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
     }
     case 'g':
     case 't':
-    case 'w':
     case 'r':
       return 24
+    case 'w':
+      return 200
     // A compaction's divider.
     case 'p':
       return 28
@@ -352,6 +353,11 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
       const entry = byId?.[item.id]
       if (entry?.kind === 'artifact') return ARTIFACT_CARD_PX[entry.action]
       if (entry?.kind === 'decision') return entry.status === 'waiting' ? 210 : 44
+      if (entry?.kind === 'tool') {
+        if (entry.permission?.plan) return 420
+        if (entry.permission) return 200
+        if (entry.planVersion !== undefined) return 48
+      }
       return 20
     }
   }

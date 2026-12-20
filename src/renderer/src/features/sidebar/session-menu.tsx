@@ -318,7 +318,9 @@ export function SessionMenuItems({
                 event?.preventBaseUIHandler?.()
                 return
               }
-              void host('sessions.cancel', { sessionId: id })
+              void host('sessions.cancel', { sessionId: id }).catch((error: unknown) =>
+                toast(errorMessage(error)),
+              )
             }}
           >
             <Glyph icon={StopCircleIcon} size={15} />
