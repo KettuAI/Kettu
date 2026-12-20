@@ -1016,20 +1016,31 @@ export interface CheckLine<C extends string> {
   detail: string | null
 }
 
+/** Waiting branch details when one or more next steps did not start yet. */
+export interface CheckNextWait {
+  steps: string[]
+  /** Why the step(s) did not start yet when blocked or paused (omitted for plain branch joins). */
+  reason?: string
+  /** Whether user intervention is required before the waiting step(s) can start. */
+  needsUser?: boolean
+}
+
 /** What happens after an accepted report or pick, for the card's last line. */
 export type CheckNext =
   | { kind: 'review' } // the person reviews what it handed in
   | { kind: 'pick'; steps: string[] } // it picks who does these
   | { kind: 'start'; steps: string[] }
-  | {
-      kind: 'wait'
-      steps: string[]
-      /** Why the step(s) did not start yet when blocked or paused (omitted for plain branch joins). */
-      reason?: string
-      /** Whether user intervention is required before the waiting step(s) can start. */
-      needsUser?: boolean
-    } // these wait for other branches, a circuit breaker, or a blocker
+  | ({ kind: 'wait' } & CheckNextWait) // these wait for other branches, a circuit breaker, or a blocker
   | { kind: 'person'; steps: string[] }
+  | {
+      kind: 'mixed'
+      /** Parallel targets that started (queued for execution), when any. */
+      started?: string[]
+      /** Parallel targets waiting for a join, circuit breaker, or blocker, when any. */
+      waiting?: CheckNextWait
+      /** Parallel targets waiting for user input (`by: you`), when any. */
+      person?: string[]
+    } // parallel split where targets ended in different states
   | { kind: 'end'; end: TaskEnd }
   | { kind: 'retry' } // refused: fix and report or pick again
   | { kind: 'stop' } // refused permanently (step closed or task ended): do not retry report_step

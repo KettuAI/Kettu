@@ -37,7 +37,7 @@ import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
-import { REPORT_TOOL, WorkflowTools } from './tools'
+import { PICK_TOOL, REPORT_TOOL, WorkflowTools } from './tools'
 import { deliveryOf } from './views'
 
 const dirs: string[] = []
@@ -11161,6 +11161,517 @@ steps:
     expect(toolText(startRes)).toBe(
       'Report accepted. Kettu started the next step: second. You are done.',
     )
+
+    h.engine.close()
+  })
+
+  it('#8087: reports mixed parallel outcomes accurately for start+person, start+blocked/wait, wait+person, pick_step_agents, and pure splits', async () => {
+    const START_PERSON = `format: 2
+name: Start And Person Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, approve]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: approve
+    name: Approve
+    mode: input
+    prompt: User approval.
+    next: done
+`
+    const START_TWO = `format: 2
+name: Parallel Agent Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, back]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: back
+    name: Back
+    prompt: Do back work.
+    next: done
+`
+    const START_JOIN = `format: 2
+name: Start And Join Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, join]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: join
+  - id: join
+    name: Join
+    prompt: Combine work.
+    next: done
+`
+    const THREE_WAY = `format: 2
+name: Three Way Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, remote, approve]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: remote
+    name: Remote
+    prompt: Run on paired host.
+    options:
+      host: mini
+      project: /remote/repo
+    next: done
+  - id: approve
+    name: Approve
+    mode: input
+    prompt: User approval.
+    next: done
+`
+    const TWO_PERSON = `format: 2
+name: Two Person Split
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [approve1, approve2]
+  - id: approve1
+    name: Approve 1
+    mode: input
+    prompt: First approval.
+    next: done
+  - id: approve2
+    name: Approve 2
+    mode: input
+    prompt: Second approval.
+    next: done
+`
+    const BREAKER_SPLIT = `format: 2
+name: Breaker Split
+limits:
+  max_rounds: 2
+steps:
+  - id: split
+    name: Split
+    prompt: Split work.
+    next: [front, back]
+  - id: front
+    name: Front
+    prompt: Do front work.
+    next: done
+  - id: back
+    name: Back
+    prompt: Do back work.
+    next: done
+`
+
+    const h = await harness({
+      workflows: {
+        startPerson: START_PERSON,
+        startTwo: START_TWO,
+        startJoin: START_JOIN,
+        threeWay: THREE_WAY,
+        twoPerson: TWO_PERSON,
+        breakerSplit: BREAKER_SPLIT,
+      },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt'], { disabled: true }),
+      ],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mini',
+                  self: false,
+                  online: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [],
+                  sessions: { total: 0, running: 0, waiting: 0 },
+                  load: null,
+                },
+              ],
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    const tools = new WorkflowTools({
+      library: h.library,
+      marketplace: { publicWorkflows: async () => ({ items: [], status: 'available' }) },
+      suggestions: {
+        suggest: async () => {
+          throw new Error('unused')
+        },
+        draft: async () => {
+          throw new Error('unused')
+        },
+        keep: async () => {
+          throw new Error('unused')
+        },
+        revoke: async () => {
+          throw new Error('unused')
+        },
+        revokeSession: async () => [],
+      },
+      report: (sessionId, input, options) => h.engine.report(sessionId, input, options),
+      pick: (sessionId, picks) => h.engine.pick(sessionId, picks),
+      isStep: (sessionId) => h.engine.isActiveStepSession(sessionId),
+      agentOf: () => 'claude-code',
+    })
+    const toolText = (res: Awaited<ReturnType<WorkflowTools['call']>>) =>
+      res.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+
+    // 1. start + person: front starts, approve waits for user input.
+    const spTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startPerson!,
+      text: 'Split start and person',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: { front: { agentId: 'claude-code', model: 'sonnet', effort: null } },
+    })
+    await h.settle()
+    const spRes = await tools.call(
+      { sessionId: h.sessionOf(spTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(spRes.isError).toBeUndefined()
+    expect(spRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        person: ['approve'],
+      },
+    })
+    expect((spRes.structuredContent as { next: Record<string, unknown> }).next).not.toHaveProperty(
+      'waiting',
+    )
+    expect(toolText(spRes)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+    const spView = h.engine.get(spTask.id)
+    expect(spView.rounds.some((r) => r.stepId === 'front' && r.state !== 'done')).toBe(true)
+    expect(spView.rounds.some((r) => r.stepId === 'approve' && r.state === 'person')).toBe(true)
+    await h.engine.cancel(spTask.id)
+
+    // 2. start + blocked: front starts, back stays waiting because codex is disabled.
+    const sbTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startTwo!,
+      text: 'Split start and blocked',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        back: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const sbRes = await tools.call(
+      { sessionId: h.sessionOf(sbTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(sbRes.isError).toBeUndefined()
+    expect(sbRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: {
+          steps: ['back'],
+          reason: 'agent codex is disabled',
+          needsUser: true,
+        },
+      },
+    })
+    expect(toolText(sbRes)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step back has not started yet and is waiting: agent codex is disabled. ' +
+        'User intervention is required before it can start. Your step is done.',
+    )
+    const sbView = h.engine.get(sbTask.id)
+    expect(sbView.rounds.some((r) => r.stepId === 'front' && r.state !== 'done')).toBe(true)
+    expect(sbView.waiting.find((w) => w.stepId === 'back')?.blocked).toEqual({
+      kind: 'unusable',
+      agentId: 'codex',
+      why: 'disabled',
+    })
+    await h.engine.cancel(sbTask.id)
+
+    // 3. start + join wait: front starts, join waits for front to finish.
+    const sjTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startJoin!,
+      text: 'Split start and join wait',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        join: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const sjRes = await tools.call(
+      { sessionId: h.sessionOf(sjTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(sjRes.isError).toBeUndefined()
+    expect(sjRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: { steps: ['join'] },
+      },
+    })
+    expect(toolText(sjRes)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step join has not started yet and is waiting for other parallel branches to finish before starting (no user action needed). ' +
+        'Your step is done.',
+    )
+    await h.engine.cancel(sjTask.id)
+
+    // 4. wait + person: front is blocked (disabled agent) and approve waits for user input.
+    const wpTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startPerson!,
+      text: 'Split blocked and person',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: { front: { agentId: 'codex', model: 'gpt', effort: null } },
+    })
+    await h.settle()
+    const wpRes = await tools.call(
+      { sessionId: h.sessionOf(wpTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(wpRes.isError).toBeUndefined()
+    expect(wpRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        waiting: {
+          steps: ['front'],
+          reason: 'agent codex is disabled',
+          needsUser: true,
+        },
+        person: ['approve'],
+      },
+    })
+    expect((wpRes.structuredContent as { next: Record<string, unknown> }).next).not.toHaveProperty(
+      'started',
+    )
+    expect(toolText(wpRes)).not.toContain('Kettu started')
+    expect(toolText(wpRes)).toContain('Next step front has not started yet and is waiting')
+    expect(toolText(wpRes)).toContain('Next step approve is waiting for user input')
+    await h.engine.cancel(wpTask.id)
+
+    // 5. Three-way mix: front starts, remote waits (offline paired host), approve is person.
+    const threeTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.threeWay!,
+      text: 'Three way mixed split',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: { front: { agentId: 'claude-code', model: 'sonnet', effort: null } },
+    })
+    await h.settle()
+    const threeRes = await tools.call(
+      { sessionId: h.sessionOf(threeTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(threeRes.isError).toBeUndefined()
+    expect(threeRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: {
+          steps: ['remote'],
+          reason: 'target host "mini" is offline',
+          needsUser: true,
+        },
+        person: ['approve'],
+      },
+    })
+    expect(toolText(threeRes)).toContain('Kettu started the next step: front.')
+    expect(toolText(threeRes)).toContain('target host "mini" is offline')
+    expect(toolText(threeRes)).toContain('Next step approve is waiting for user input')
+    await h.engine.cancel(threeTask.id)
+
+    // 6. pick_step_agents leading into a mixed parallel outcome (start + person).
+    const pickMixTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startPerson!,
+      text: 'Pick then mixed split',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      stepModel: { mode: 'auto' },
+    })
+    await h.settle()
+    const pickSess = h.sessionOf(pickMixTask.id, 'split')
+    const needPickRes = await tools.call({ sessionId: pickSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'ready to pick',
+    })
+    expect(needPickRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'pick', steps: ['front'] },
+    })
+    const pickedRes = await tools.call({ sessionId: pickSess, project: '/repo' }, PICK_TOOL, {
+      picks: [{ step: 'front', agent: 'claude-code', model: 'sonnet', reason: 'fits front' }],
+    })
+    expect(pickedRes.isError).toBeUndefined()
+    expect(pickedRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        person: ['approve'],
+      },
+    })
+    expect(toolText(pickedRes)).toBe(
+      'Picked. Kettu started the next step: front. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+    await h.engine.cancel(pickMixTask.id)
+
+    // 7. Mid-split circuit breaker (max_rounds: 2): front queues then back trips breaker, so neither starts.
+    const brkTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.breakerSplit!,
+      text: 'Breaker trips mid split',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        back: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const brkRes = await tools.call(
+      { sessionId: h.sessionOf(brkTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'split complete' },
+    )
+    expect(brkRes.isError).toBeUndefined()
+    expect(brkRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['front', 'back'],
+        reason: 'task reached its round limit (2) and is paused for the user to extend or stop it',
+        needsUser: true,
+      },
+    })
+    expect(toolText(brkRes)).not.toContain('Kettu started')
+    expect(toolText(brkRes)).toContain(
+      'Next steps front, back have not started yet and are waiting',
+    )
+    await h.engine.cancel(brkTask.id)
+
+    // 8. Pure single-kind parallel outcomes keep existing wire shapes intact.
+    const pureStartTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startTwo!,
+      text: 'Pure parallel start',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        back: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const pureStartRes = await tools.call(
+      { sessionId: h.sessionOf(pureStartTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'all start' },
+    )
+    expect(pureStartRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'start', steps: ['front', 'back'] },
+    })
+    await h.engine.cancel(pureStartTask.id)
+
+    const pureWaitTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.startTwo!,
+      text: 'Pure parallel blocked',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        front: { agentId: 'codex', model: 'gpt', effort: null },
+        back: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const pureWaitRes = await tools.call(
+      { sessionId: h.sessionOf(pureWaitTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'all blocked' },
+    )
+    expect(pureWaitRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['front', 'back'],
+        reason: 'front: agent codex is disabled; back: agent codex is disabled',
+        needsUser: true,
+      },
+    })
+    await h.engine.cancel(pureWaitTask.id)
+
+    const purePersonTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.twoPerson!,
+      text: 'Pure parallel person',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+    })
+    await h.settle()
+    const purePersonRes = await tools.call(
+      { sessionId: h.sessionOf(purePersonTask.id, 'split'), project: '/repo' },
+      REPORT_TOOL,
+      { outcome: 'Done', note: 'all person' },
+    )
+    expect(purePersonRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'person', steps: ['approve1', 'approve2'] },
+    })
+    await h.engine.cancel(purePersonTask.id)
 
     h.engine.close()
   })
