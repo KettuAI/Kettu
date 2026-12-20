@@ -989,7 +989,7 @@ export interface BotManagerDeps {
   startupAutoResumeConcurrency?: number
   /** The folder of a Bot's own memory layer, which moves with it. */
   memoryDir?(botId: string): string
-  /** Turns off the Routines that name a deleted Bot; they stay until the user picks another. */
+  /** Turns off the Routines that name a deleted or moved Bot; they stay until the user picks another. */
   disableRoutines?(botId: string): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
@@ -6248,8 +6248,20 @@ export class BotManager {
     mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
   ): Promise<void> {
     await this.load()
+    const initialBot = this.bots.get(botId)
+    if (!initialBot) throw notFound(`Bot ${botId} not found`)
+
+    // Disable bound Routines first for both deleted and moved Bots so no scheduled timer or
+    // queued run can fire while sessions, channels, and files are being torn down on this host.
+    await this.deps.disableRoutines?.(botId).catch((error: unknown) => {
+      const verb = mode.kind === 'moved' ? 'moved' : 'deleted'
+      this.deps.log(
+        'warn',
+        `Could not turn off the Routines of ${verb} Bot ${botId}: ${(error as Error).message}`,
+      )
+    })
     const bot = this.bots.get(botId)
-    if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (!bot) return
 
     this.invalidateMainSessionOpening(botId)
     this.memoryCountCache.delete(botId)
@@ -6264,8 +6276,10 @@ export class BotManager {
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
           await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
-        } else if (bot.mainSessionId) {
-          await this.deps.sessions.deleteSession(bot.mainSessionId).catch(() => {})
+        } else {
+          for (const sid of retiringSessionIds) {
+            await this.deps.sessions.deleteSession(sid).catch(() => {})
+          }
         }
       } else if (mode.keepSessions) {
         await this.stopOpenWork(botId)
@@ -6304,16 +6318,26 @@ export class BotManager {
     }
     this.pendingReports.delete(botId)
     this.channelReplies.delete(botId)
+    this.pausedCalls.delete(botId)
     this.clearTemporaryGrantsForBot(botId)
     for (const chat of botChats(bot)) {
+      this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
       if (chat.sessionId) {
         this.siblingBriefs.delete(chat.sessionId)
         this.siblingOpeningTurns.delete(chat.sessionId)
+        this.chatTurnArmed.delete(chat.sessionId)
+        this.chatWaitNoticed.delete(chat.sessionId)
+        this.chatUnreadArmed.delete(chat.sessionId)
+        this.chatLatestMessage.delete(chat.sessionId)
       }
     }
     if (bot.mainSessionId) {
       this.siblingBriefs.delete(bot.mainSessionId)
       this.siblingOpeningTurns.delete(bot.mainSessionId)
+      this.chatTurnArmed.delete(bot.mainSessionId)
+      this.chatWaitNoticed.delete(bot.mainSessionId)
+      this.chatUnreadArmed.delete(bot.mainSessionId)
+      this.chatLatestMessage.delete(bot.mainSessionId)
     }
     this.resetUnattendedRounds(botId, 'delete')
     this.unattendedLimitNoticed.delete(botId)
@@ -6324,21 +6348,29 @@ export class BotManager {
     this.memoryCountCache.delete(botId)
     this.memoryCountInFlight.delete(botId)
     const botHandoffs = [...this.handoffs.values()].filter((h) => h.botId === botId)
+    const handoffReason =
+      mode.kind === 'moved'
+        ? 'Bot was moved to another computer before completing the handoff.'
+        : 'Bot was deleted before completing the handoff.'
     for (const handoff of botHandoffs) {
-      await this.settleHandoff(
-        handoff,
-        'failed',
-        'Bot was deleted before completing the handoff.',
-        false,
-      )
+      await this.settleHandoff(handoff, 'failed', handoffReason, false)
     }
     let releasedStartupSlot = false
     for (const [reqId, req] of this.requests.entries()) {
       if (req.botId === botId) {
         if (this.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
+        const clock = this.clocks.get(reqId)
+        if (clock) {
+          if (clock.timer) clearTimeout(clock.timer)
+          this.clocks.delete(reqId)
+        }
         this.clearWorkStallMonitor(reqId)
         this.queuedResumeOptions.delete(reqId)
         this.requestChildHandoffs.delete(reqId)
+        this.heldAnswers.delete(reqId)
+        this.pendingRework.delete(reqId)
+        this.wakeBoundaries.delete(reqId)
+        this.deliveryCleanupFailures.delete(reqId)
         this.requests.delete(reqId)
       }
     }
@@ -6370,14 +6402,6 @@ export class BotManager {
       this.persistRequests(),
       this.persistHandoffs(),
     ])
-    if (mode.kind === 'delete') {
-      await this.deps.disableRoutines?.(botId).catch((error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not turn off the Routines of deleted Bot ${botId}: ${(error as Error).message}`,
-        )
-      })
-    }
     this.deps.emit({ type: 'bot.removed', botId })
     if (releasedStartupSlot || this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()

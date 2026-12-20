@@ -4290,13 +4290,7 @@ export class AgentHost {
       describeMedia: (real, info) => this.media.describe(real, info, true),
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
-      disableRoutines: async (botId) => {
-        for (const routine of (await this.routines.list()).routines) {
-          if (routine.botId === botId && routine.enabled) {
-            await this.routines.update(routine.id, { enabled: false })
-          }
-        }
-      },
+      disableRoutines: (botId) => this.routines.disableForBot(botId),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
       notify: ({ mainSessionId, title, body }) =>
         this.attend({
