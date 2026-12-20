@@ -352,6 +352,48 @@ describe('webApi avatars and resync recovery', () => {
     }
   })
 
+  it('caps concurrent web media.read calls below MAX_MEDIA_STREAMS (#7913)', async () => {
+    stubBrowserGlobals()
+    const { MAX_CONCURRENT_MEDIA_READS, mediaRequest } = await import('./media')
+    let inFlight = 0
+    let maxInFlight = 0
+    const waiters: Array<() => void> = []
+    const { link } = createFakeLink((method) => {
+      if (method !== 'media.read') throw new Error(`unexpected ${method}`)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise((resolve) => {
+        waiters.push(() => {
+          inFlight--
+          resolve({ kind: 'not_found' })
+        })
+      })
+    })
+
+    const total = MAX_CONCURRENT_MEDIA_READS + 6
+    const requests = Array.from({ length: total }, (_, i) =>
+      mediaRequest(link, 'media.open', {
+        projectPath: '/proj',
+        path: `img-${i}.png`,
+        sessionId: 's-web',
+      }),
+    )
+
+    expect(inFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+    expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+
+    while (waiters.length > 0) {
+      waiters.shift()!()
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+
+    const results = await Promise.all(requests)
+    expect(results).toHaveLength(total)
+    expect(results.every((result) => (result as { kind?: string }).kind === 'not_found')).toBe(true)
+    expect(maxInFlight).toBe(MAX_CONCURRENT_MEDIA_READS)
+  })
+
   it('updates remote status immediately after renameDevice and prevents stale status overwrites (#4978)', async () => {
     stubBrowserGlobals()
     const { webApi } = await import('./api')

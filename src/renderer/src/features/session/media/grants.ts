@@ -18,6 +18,8 @@ export interface OpenMediaOptions {
   fresh?: boolean
   /** Re-check disk state even without a prior invalidation, keeping the current grant if unchanged. */
   revalidate?: boolean
+  /** Prioritize interactive viewer/retry opens ahead of background and inline probes. */
+  priority?: 'high' | 'normal'
 }
 
 export interface MediaUpdateMeta {
@@ -47,6 +49,13 @@ const REVALIDATE_DEBOUNCE_MS = 120
 export const FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS = 5_000
 /** Caps concurrent background `media.open` revalidations so mounted threads never storm the host. */
 export const MAX_REVALIDATE_CONCURRENCY = 4
+/** Caps concurrent outgoing `media.open` RPCs so large threads never hit remote stream limits. */
+export const MAX_OPEN_MEDIA_CONCURRENCY = 4
+
+interface QueuedOpenTask {
+  priority: 'high' | 'normal'
+  run: () => void
+}
 
 interface GrantEntry {
   projectPath: string
@@ -63,7 +72,12 @@ interface GrantEntry {
   /** Monotonic sequence number of the latest outgoing request for this key. */
   latestRequestId: number
   /** Active in-flight `media.open` request, if any. */
-  inFlight: { version: number; startedAt: number; promise: Promise<MediaOpenResult> } | null
+  inFlight: {
+    version: number
+    startedAt: number
+    promise: Promise<MediaOpenResult>
+    promote?: () => void
+  } | null
 }
 
 interface SubscribedTarget {
@@ -106,6 +120,19 @@ let revalidateTimer: ReturnType<typeof setTimeout> | null = null
 let activeRevalidations = 0
 let revalidateEpoch = 0
 let lastAllInvalidatedAt: number | null = null
+let activeOpens = 0
+let openEpoch = 0
+const highOpenQueue: QueuedOpenTask[] = []
+const normalOpenQueue: QueuedOpenTask[] = []
+
+function drainOpenQueue(epoch: number): void {
+  while (openEpoch === epoch && activeOpens < MAX_OPEN_MEDIA_CONCURRENCY) {
+    const next = highOpenQueue.shift() ?? normalOpenQueue.shift()
+    if (!next) break
+    activeOpens++
+    next.run()
+  }
+}
 
 /** 按会话、项目与规范化路径构造缓存键，合并等价路径的授权缓存与在途请求。 */
 function grantKey(sessionId: string, projectPath: string, path: string): string {
@@ -398,6 +425,8 @@ export function openMedia(
 ): Promise<MediaOpenResult> {
   const fresh = typeof options === 'boolean' ? options : Boolean(options.fresh)
   const revalidate = typeof options === 'boolean' ? false : Boolean(options.revalidate)
+  const priority: 'high' | 'normal' =
+    typeof options === 'boolean' ? (fresh ? 'high' : 'normal') : (options.priority ?? 'normal')
   const key = grantKey(sessionId, projectPath, path)
   const targetVersion = effectiveVersion(sessionId, projectPath)
   let entry = entries.get(key)
@@ -415,10 +444,12 @@ export function openMedia(
       }
     }
     if (entry.inFlight && entry.inFlight.version >= targetVersion) {
+      if (priority === 'high') entry.inFlight.promote?.()
       return entry.inFlight.promise
     }
   }
   if (!fresh && revalidate && entry?.inFlight && entry.inFlight.version >= targetVersion) {
+    if (priority === 'high') entry.inFlight.promote?.()
     return entry.inFlight.promise
   }
 
@@ -443,63 +474,142 @@ export function openMedia(
   entry.latestRequestId = requestId
   const requestVersion = targetVersion
   const startedAt = Date.now()
+  const epoch = openEpoch
+  let slotReleased = false
+  const releaseSlot = (): void => {
+    if (slotReleased) return
+    slotReleased = true
+    if (openEpoch !== epoch) return
+    activeOpens = Math.max(0, activeOpens - 1)
+    drainOpenQueue(epoch)
+  }
 
-  const promise = host('media.open', { projectPath, path, sessionId }).then(
-    (result): MediaOpenResult => {
-      const current = entries.get(key) ?? entry
-      const settledVersion =
-        current.inFlight?.promise === promise
-          ? Math.max(requestVersion, current.inFlight.version)
-          : requestVersion
-      if (current.inFlight?.promise === promise) current.inFlight = null
-      if (current.latestRequestId !== requestId) {
-        // Seed the baseline grant if a superseded request finished first so the newer
-        // revalidation compares against what the caller already mounted instead of rotating URLs.
-        if (current.grant === null && result.kind === 'granted') {
-          current.grant = result.grant
-          current.lastResult = result
-          touchEntry(key, current)
-        }
-        return current.grant ? { kind: 'granted', grant: current.grant } : result
-      }
+  let promise!: Promise<MediaOpenResult>
 
-      const prevGrant = current.grant
-      const prevResult = current.lastResult
-      current.version = Math.max(current.version, settledVersion)
-      current.settledAt = Date.now()
-
-      if (result.kind === 'granted') {
-        if (!fresh && prevGrant !== null && sameMediaGrant(prevGrant, result.grant)) {
-          const kept: MediaOpenResult = { kind: 'granted', grant: prevGrant }
-          current.lastResult = kept
-          touchEntry(key, current)
-          return kept
-        }
+  const handleSuccess = (result: MediaOpenResult): MediaOpenResult => {
+    const current = entries.get(key) ?? entry
+    const settledVersion =
+      current.inFlight?.promise === promise
+        ? Math.max(requestVersion, current.inFlight.version)
+        : requestVersion
+    if (current.inFlight?.promise === promise) current.inFlight = null
+    if (current.latestRequestId !== requestId) {
+      // Seed the baseline grant if a superseded request finished first so the newer
+      // revalidation compares against what the caller already mounted instead of rotating URLs.
+      if (current.grant === null && result.kind === 'granted') {
         current.grant = result.grant
         current.lastResult = result
         touchEntry(key, current)
-        if (fresh || prevGrant === null || !sameMediaGrant(prevGrant, result.grant)) {
-          notifySubscribers(key, result, fresh)
-        }
-        return result
       }
+      return current.grant ? { kind: 'granted', grant: current.grant } : result
+    }
 
-      current.grant = null
+    const prevGrant = current.grant
+    const prevResult = current.lastResult
+    current.version = Math.max(current.version, settledVersion)
+    current.settledAt = Date.now()
+
+    if (result.kind === 'granted') {
+      if (!fresh && prevGrant !== null && sameMediaGrant(prevGrant, result.grant)) {
+        const kept: MediaOpenResult = { kind: 'granted', grant: prevGrant }
+        current.lastResult = kept
+        touchEntry(key, current)
+        return kept
+      }
+      current.grant = result.grant
       current.lastResult = result
       touchEntry(key, current)
-      if (prevGrant !== null || (prevResult !== null && prevResult.kind !== result.kind)) {
+      if (fresh || prevGrant === null || !sameMediaGrant(prevGrant, result.grant)) {
         notifySubscribers(key, result, fresh)
       }
       return result
-    },
-    (error) => {
-      const current = entries.get(key)
-      if (current?.inFlight?.promise === promise) current.inFlight = null
-      throw error
-    },
-  )
+    }
 
-  entry.inFlight = { version: requestVersion, startedAt, promise }
+    current.grant = null
+    current.lastResult = result
+    touchEntry(key, current)
+    if (prevGrant !== null || (prevResult !== null && prevResult.kind !== result.kind)) {
+      notifySubscribers(key, result, fresh)
+    }
+    return result
+  }
+
+  const handleError = (error: unknown): never => {
+    const current = entries.get(key)
+    if (current?.inFlight?.promise === promise) current.inFlight = null
+    throw error
+  }
+
+  let promote: (() => void) | undefined
+  if (activeOpens < MAX_OPEN_MEDIA_CONCURRENCY) {
+    activeOpens++
+    try {
+      promise = host('media.open', { projectPath, path, sessionId }).then(
+        (result) => {
+          releaseSlot()
+          return handleSuccess(result)
+        },
+        (error) => {
+          releaseSlot()
+          return handleError(error)
+        },
+      )
+    } catch (error) {
+      releaseSlot()
+      throw error
+    }
+  } else {
+    let resolveOuter!: (value: MediaOpenResult) => void
+    let rejectOuter!: (error: unknown) => void
+    promise = new Promise<MediaOpenResult>((resolve, reject) => {
+      resolveOuter = resolve
+      rejectOuter = reject
+    })
+    let task: QueuedOpenTask | null = {
+      priority,
+      run: () => {
+        task = null
+        let raw: Promise<MediaOpenResult>
+        try {
+          raw = host('media.open', { projectPath, path, sessionId })
+        } catch (error) {
+          releaseSlot()
+          try {
+            handleError(error)
+          } catch (handled) {
+            rejectOuter(handled)
+          }
+          return
+        }
+        raw.then(
+          (result) => {
+            releaseSlot()
+            resolveOuter(handleSuccess(result))
+          },
+          (error) => {
+            releaseSlot()
+            try {
+              handleError(error)
+            } catch (handled) {
+              rejectOuter(handled)
+            }
+          },
+        )
+      },
+    }
+    if (priority === 'high') highOpenQueue.push(task)
+    else normalOpenQueue.push(task)
+    promote = () => {
+      if (!task || task.priority === 'high') return
+      const index = normalOpenQueue.indexOf(task)
+      if (index < 0) return
+      normalOpenQueue.splice(index, 1)
+      task.priority = 'high'
+      highOpenQueue.push(task)
+    }
+  }
+
+  entry.inFlight = { version: requestVersion, startedAt, promise, promote }
   return promise
 }
 
@@ -520,6 +630,10 @@ export function clearMediaGrantCache(): void {
   }
   activeRevalidations = 0
   revalidateEpoch++
+  activeOpens = 0
+  openEpoch++
+  highOpenQueue.length = 0
+  normalOpenQueue.length = 0
   lastAllInvalidatedAt = null
   versionCounter = 0
   globalVersion = 0
