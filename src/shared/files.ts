@@ -80,6 +80,118 @@ export interface FileSearch {
   truncated: boolean
 }
 
+export interface RootFileSearchMatch<Root> extends FileMatch {
+  root: Root
+}
+
+export interface MergedRootFileSearch<Root> {
+  matches: RootFileSearchMatch<Root>[]
+  truncated: boolean
+}
+
+export type RootFileSearchState<Root> =
+  | { status: 'idle' }
+  | { status: 'searching'; query: string; scopeKey?: string }
+  | {
+      status: 'done'
+      query: string
+      scopeKey?: string
+      result: MergedRootFileSearch<Root>
+      partialError: boolean
+    }
+  | { status: 'failed'; query: string; scopeKey?: string; error: string }
+
+export type FileSearchView<Root> =
+  | { kind: 'hint' }
+  | { kind: 'searching' }
+  | { kind: 'failed'; error: string }
+  | { kind: 'empty'; partialError: boolean }
+  | {
+      kind: 'results'
+      matches: RootFileSearchMatch<Root>[]
+      truncated: boolean
+      partialError: boolean
+    }
+
+/** Merges content search results returned from parallel `files.search` calls across workspace roots. */
+export function mergeRootFileSearchResults<Root>(
+  results: readonly { root: Root; result: FileSearch }[],
+): MergedRootFileSearch<Root> {
+  const matches: RootFileSearchMatch<Root>[] = []
+  let truncated = false
+  for (const entry of results) {
+    if (entry.result.truncated) truncated = true
+    for (const match of entry.result.matches) {
+      matches.push({ ...match, root: entry.root })
+    }
+  }
+  return { matches, truncated }
+}
+
+/**
+ * Reduces parallel `files.search` outcomes across workspace roots into a terminal search state.
+ * Fails only when every root rejects; otherwise merges surviving results and preserves
+ * `partialError` even when the surviving roots return zero matches.
+ */
+export function resolveSettledFileSearch<Root>(
+  query: string,
+  settled: readonly PromiseSettledResult<{ root: Root; result: FileSearch }>[],
+  formatError: (reason: unknown) => string,
+  scopeKey?: string,
+): Extract<RootFileSearchState<Root>, { status: 'done' | 'failed' }> {
+  const succeeded: { root: Root; result: FileSearch }[] = []
+  let hasError = false
+  let firstError: unknown = null
+  for (const outcome of settled) {
+    if (outcome.status === 'fulfilled') {
+      succeeded.push(outcome.value)
+    } else if (!hasError) {
+      hasError = true
+      firstError = outcome.reason
+    }
+  }
+  if (succeeded.length === 0 && hasError) {
+    return {
+      status: 'failed',
+      query,
+      ...(scopeKey !== undefined ? { scopeKey } : {}),
+      error: formatError(firstError),
+    }
+  }
+  return {
+    status: 'done',
+    query,
+    ...(scopeKey !== undefined ? { scopeKey } : {}),
+    result: mergeRootFileSearchResults(succeeded),
+    partialError: hasError,
+  }
+}
+
+/**
+ * Resolves the presentation state for content search results so partial root failures remain
+ * visible alongside zero-match empty states as well as non-empty match lists.
+ */
+export function resolveFileSearchView<Root>(
+  query: string,
+  state: RootFileSearchState<Root>,
+  scopeKey?: string,
+): FileSearchView<Root> {
+  if (!query) return { kind: 'hint' }
+  if (state.status === 'idle' || state.query !== query) return { kind: 'searching' }
+  if (scopeKey !== undefined && state.scopeKey !== scopeKey) return { kind: 'searching' }
+  if (state.status === 'failed') return { kind: 'failed', error: state.error }
+  if (state.status !== 'done') return { kind: 'searching' }
+  if (state.result.matches.length === 0) {
+    return { kind: 'empty', partialError: state.partialError }
+  }
+  return {
+    kind: 'results',
+    matches: state.result.matches,
+    truncated: state.result.truncated,
+    partialError: state.partialError,
+  }
+}
+
 export const FILE_LIST_LIMIT = 50_000
 export const FILE_READ_LIMIT = 1024 * 1024
 /** Maximum size in bytes for reading and previewing HTML files (10 MB). */
