@@ -13564,16 +13564,52 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-model-picker .ui-mdpc__pop {
   width: min(360px, calc(100vw - 32px));
 }
-/* On the Model Picker's button the leaving name gives way at once, so the button never widens to
-   hold both names and the name always matches the mark beside it. */
-.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out] {
+/* Outgoing swap items yield at once on both the trigger and footer caption so the trigger never
+   widens to hold two labels and the footer never shows overlapping old/new caption text. */
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out],
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item[data-out] {
   display: none;
+  opacity: 0;
+  pointer-events: none;
 }
-/* The Model Picker's last row keeps one line, ending in an ellipsis, so the menu never changes height. */
+/* Keep the footer caption constrained to one truncated line while keeping key hints separate. */
+.kettu-model-picker .ui-mdpc__foot {
+  min-width: 0;
+}
+.kettu-model-picker .ui-mdpc__caption {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+}
 .kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item {
   display: block;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.kettu-model-picker .ui-mdpc__keys {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+/* Safe static fallback for any outgoing swap item when reduced motion disables CSS animations. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out],
+:root[data-motion-none] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 /* The Model Picker's effort as one track with a sliding thumb, as the composer's segmented
    controls draw it. */
@@ -19807,6 +19843,7 @@ button.kettu-wf-node.is-selected {
 }
 .ui-mdpc .kettu-assign-confirm {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   height: 26px;
