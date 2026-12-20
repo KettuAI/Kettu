@@ -98,6 +98,7 @@ import {
   canStart,
   menuAgents,
   preparedConfig,
+  sameHarnessSwitchFallback,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
 import { loadKettuRoles, useKettuRoles } from '@renderer/stores/kettu-roles'
@@ -1098,8 +1099,25 @@ function ComposerInner({
           )
         : session.config
     }
-    return pendingEntry ? startConfig(pendingEntry, pending.values, { startMode: true }) : []
-  }, [pending, pendingEntry, session.agentId, session.config, mustSwitch])
+    if (!pendingEntry) return []
+    const ceiling =
+      isBotMain && ownBot ? botChatCeiling(ownBot, botChatOfSession(ownBot, sessionId)) : 'full'
+    const fallback = sameHarnessSwitchFallback(session.agentId, pending.agentId, session.config, {
+      ...(ceiling !== 'full'
+        ? { allowMode: (value) => botModeAllowedByCeiling(pending.agentId, value, ceiling) }
+        : {}),
+    })
+    return startConfig(pendingEntry, pending.values, { startMode: true, fallback })
+  }, [
+    pending,
+    pendingEntry,
+    session.agentId,
+    session.config,
+    mustSwitch,
+    isBotMain,
+    ownBot,
+    sessionId,
+  ])
   const root = useRef<HTMLDivElement>(null)
   const railAgents = useAgentsStore(
     useShallow((s) => {
@@ -1635,7 +1653,7 @@ function ComposerInner({
   }
   const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
   const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
-  // Bot 对话复用原生权限模式选择器；外部群聊按入口上限置灰，并在菜单底部提示资源/入口护栏。
+  // Bot chats reuse the native permission mode picker; external group chats dim modes above their ceiling.
   const botCeiling = ownBot ? botChatCeiling(ownBot, botChat) : 'full'
   const botOutside = isBotOutsideChat(botChat)
   const modeAgentId = pending?.agentId ?? session.agentId

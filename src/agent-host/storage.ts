@@ -830,6 +830,11 @@ export interface PendingCarry {
   summarize?: boolean
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
+  /**
+   * Lowest-precedence takeover fallbacks (below remembered options and startMode), such as
+   * same-harness mode/thought_level carryover or Bot chat level defaults.
+   */
+  fallbackValues?: Record<string, string | boolean>
   /** Server-authoritative permission ceiling enforced when the takeover opens (from tool switches). */
   maxRank?: ModeRank
 }
@@ -1809,6 +1814,14 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const fallbackValues = isRecord(value.fallbackValues)
+    ? Object.fromEntries(
+        Object.entries(value.fallbackValues).filter(
+          (entry): entry is [string, string | boolean] =>
+            typeof entry[1] === 'string' || typeof entry[1] === 'boolean',
+        ),
+      )
+    : null
   const maxRank =
     value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
       ? (value.maxRank as ModeRank)
@@ -1819,6 +1832,7 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(fallbackValues && Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
       ...(maxRank !== undefined ? { maxRank } : {}),
     },
   }
