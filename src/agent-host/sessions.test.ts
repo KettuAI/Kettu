@@ -119,8 +119,12 @@ import { decodeThreadLoad, ThreadStoreError, type ThreadStore } from './threads/
 import type { WorktreeInspection } from './worktrees/api'
 import type { WorktreeManager } from './worktrees/manager'
 
+const RM_TEMP_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const
+
 let dir: string
 const managers: SessionManager[] = []
+const cleanups: Array<() => Promise<void> | void> = []
+const extraTempDirs: string[] = []
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'kettu-sessions-'))
@@ -130,7 +134,9 @@ afterEach(async () => {
   const created = managers.splice(0)
   for (const sessions of created) sessions.shutdown()
   await Promise.all(created.map((sessions) => sessions.flush()))
-  await rm(dir, { recursive: true, force: true })
+  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()))
+  const dirsToRemove = [dir, ...extraTempDirs.splice(0)]
+  await Promise.all(dirsToRemove.map((target) => rm(target, RM_TEMP_OPTIONS)))
 })
 
 const log = () => {}
@@ -291,6 +297,16 @@ function manager(
   } satisfies ConstructorParameters<typeof SessionManager>[0]
   const sessions = new SessionManager(deps)
   managers.push(sessions)
+  if (projects instanceof Projects) {
+    cleanups.push(async () => {
+      projects.dispose()
+      await projects.flush()
+    })
+  }
+  if (extra.attachments) {
+    const attachments = extra.attachments
+    cleanups.push(() => attachments.flush())
+  }
   return { sessions, added, agents: deps.agents, file: deps.file }
 }
 
@@ -1611,6 +1627,7 @@ describe('storing a thread again', () => {
     await file.flush()
 
     const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    cleanups.push(() => inbox.flush())
     await inbox.load()
     inbox.add({
       sessionId: 's1',
@@ -2452,7 +2469,7 @@ describe('preparing and adopting sub-sessions under a worktree parent', () => {
     await prepared.load()
     const agent = fakeAgent()
     const remove = vi.fn(async () => {
-      await rm(wtPath, { recursive: true, force: true })
+      await rm(wtPath, RM_TEMP_OPTIONS)
       return { branchDeleted: false }
     })
     const recreate = vi.fn(async (_project: string, record: { path: string }) => {
@@ -28223,7 +28240,7 @@ describe('workflowToolCalled backfill and reportDrafted replay anchor (#4614)', 
       expect(wf2Index).toBeGreaterThanOrEqual(0)
       expect(reportIndex).toBe(wf2Index + 1)
     } finally {
-      await rm(workspace, { recursive: true, force: true })
+      await rm(workspace, RM_TEMP_OPTIONS)
     }
   })
 })
@@ -28746,7 +28763,7 @@ describe('Routine readRoots and full-access outside reads (#3821)', () => {
       extra,
       outside,
       makeToolReq,
-      cleanup: () => rm(base, { recursive: true, force: true }),
+      cleanup: () => rm(base, RM_TEMP_OPTIONS),
     }
   }
 
@@ -29147,7 +29164,7 @@ describe('report_problem 草稿卡保活与释放落盘保护 (#4621)', () => {
         outcome: { kind: 'saved' },
       })
     } finally {
-      await rm(workspace, { recursive: true, force: true })
+      await rm(workspace, RM_TEMP_OPTIONS)
     }
   })
 })
@@ -40695,6 +40712,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await mkdir(workspace, { recursive: true })
 
     const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    cleanups.push(() => inbox.flush())
     await inbox.load()
 
     const targets = new Map<string, SessionTarget>()
@@ -41149,7 +41167,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     } finally {
       await gitService.dispose()
       runner.killAll()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, RM_TEMP_OPTIONS)
     }
   })
 
@@ -41433,15 +41451,9 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
 })
 
 describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
-  const dirs: string[] = []
-
-  afterEach(async () => {
-    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
-  })
-
   it('forwards selected branchLeafId through forkAttachOptions and retains it on whole-session fork while clearing on cut (#5980)', async () => {
     const repo = await mkdtemp(path.join(tmpdir(), 'kettu-pi-fork-branch-'))
-    dirs.push(repo)
+    extraTempDirs.push(repo)
     let target: SessionTarget | null = null
     const forkCalls: Array<{
       sessionId: string
@@ -41638,7 +41650,7 @@ describe('Pi fork branch leaf and image steer requeue (#5980, #5981)', () => {
 
   it('preserves image attachments when cancel requeues steered messages and rebuilds them on resend (#5981)', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'kettu-pi-requeue-img-'))
-    dirs.push(root)
+    extraTempDirs.push(root)
     const repo = path.join(root, 'repo')
     await mkdir(repo, { recursive: true })
     const attachments = new Attachments({
@@ -48533,7 +48545,7 @@ describe('model wait and Antigravity stream retry visibility (#6811)', () => {
       sessions.shutdown()
     } finally {
       connection.close()
-      await rm(agyHome, { recursive: true, force: true }).catch(() => {})
+      await rm(agyHome, RM_TEMP_OPTIONS).catch(() => {})
     }
   })
 })

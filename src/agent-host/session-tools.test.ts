@@ -11943,8 +11943,9 @@ describe('switch_session_agent (#7573)', () => {
     })
 
     const tempDir = await mkdtemp(path.join(tmpdir(), 'kettu-switch-remote-'))
+    let dispatcher: SessionDispatcher | null = null
     try {
-      const dispatcher = new SessionDispatcher({
+      dispatcher = new SessionDispatcher({
         userDataPath: tempDir,
         platform: 'darwin',
         hostId: () => 'local-host',
@@ -12090,7 +12091,8 @@ describe('switch_session_agent (#7573)', () => {
         expect.objectContaining({ kind: 'switch_session_agent' }),
       )
     } finally {
-      await rm(tempDir, { recursive: true, force: true })
+      await dispatcher?.flush()
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
 })
@@ -12358,7 +12360,7 @@ describe('Bot work effective permission reporting (#7709)', () => {
       })
     } finally {
       await dispatcher?.flush()
-      await rm(tempDir, { recursive: true, force: true })
+      await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
 
