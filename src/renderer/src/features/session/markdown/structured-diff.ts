@@ -22,7 +22,7 @@ export type StructuredDiffInput = Pick<
 
 /**
  * 若输入为结构化 Diff（单 Hunk 内联或多 Hunk 数组），将其转为标准 git unified patch 并用
- * `@pierre/diffs` 的 `parsePatchFiles(patch, undefined, true)` 解析为 `FileDiffMetadata`：
+ * `@pierre/diffs` 的 `parsePatchFiles(patch, { throwOnError: true })` 解析为 `FileDiffMetadata`：
  * - 自动保留 `isPartial: true`、真实行号与静态未改动行分隔条；
  * - 强制覆盖 `fileDiff.name = input.path`（并清理非重命名场景的 `prevName`），防止含空格或中文路径转义失真；
  * - 非结构化普通 Diff 或解析异常时返回 `null`，由调用方安全回退到 `<MultiFileDiff>`。
@@ -49,7 +49,7 @@ export function parseStructuredFileDiff(input: StructuredDiffInput): FileDiffMet
   if (!patch) return null
 
   try {
-    const patches = parsePatchFiles(patch, undefined, true)
+    const patches = parsePatchFiles(patch, { throwOnError: true })
     const fileDiff = patches[0]?.files[0]
     if (!fileDiff || fileDiff.hunks.length === 0) return null
     // 强制覆写原始路径，避免含空格、引号或非 ASCII 字符的路径经 git C-quoting 解析后产生偏差。
