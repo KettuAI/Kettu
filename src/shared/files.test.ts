@@ -30,8 +30,11 @@ import {
   pruneClipboardPathsForRemoval,
   remapHostPath,
   remapMovedRelativePath,
+  resolveCodeEditorLineAtClientY,
   resolveFileSearchTruncationNotice,
   resolveFileSearchView,
+  resolveHostBrowserCloseAttempt,
+  resolveHostInlineInputKeyDown,
   resolveHostPathDraftInput,
   resolveHostRenameName,
   resolveMovedPairs,
@@ -41,6 +44,7 @@ import {
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
   syncClipboardPathsForMoves,
+  type CodeEditorLineLookupView,
   type FileContent,
   type HostBrowserDeleteTarget,
   type HostFsEntry,
@@ -2063,6 +2067,280 @@ describe('host file browser path remapping, whitespace safety, and line endings 
       })
       expect(isHostFilePreviewDirty(state)).toBe(false)
       expect(state.preview?.kind === 'text' ? state.preview.text : null).toBe(tc.expectedSaved)
+    }
+  })
+})
+
+describe('resolveCodeEditorLineAtClientY (#7091)', () => {
+  function createScrolledEditor(options: {
+    lineHeights: readonly number[]
+    scrollerTop: number
+    paddingTop: number
+    scrollTop: number
+  }): CodeEditorLineLookupView & {
+    clientYForLineCenter(lineNumber: number): number
+  } {
+    const { lineHeights, scrollerTop, paddingTop, scrollTop } = options
+    const starts: number[] = []
+    const tops: number[] = []
+    let pos = 0
+    let y = 0
+    for (let i = 0; i < lineHeights.length; i++) {
+      starts.push(pos)
+      tops.push(y)
+      pos += 10
+      y += lineHeights[i]!
+    }
+    const contentTop = scrollerTop - scrollTop
+    const documentTop = contentTop + paddingTop
+
+    return {
+      documentTop,
+      state: {
+        doc: {
+          lines: lineHeights.length,
+          lineAt(offset: number) {
+            for (let i = starts.length - 1; i >= 0; i--) {
+              if (offset >= starts[i]!) return { number: i + 1 }
+            }
+            return { number: 1 }
+          },
+        },
+      },
+      lineBlockAtHeight(height: number) {
+        for (let i = 0; i < lineHeights.length; i++) {
+          const bottom = tops[i]! + lineHeights[i]!
+          if (height < bottom) return { from: starts[i]! }
+        }
+        return { from: starts[starts.length - 1] ?? 0 }
+      },
+      clientYForLineCenter(lineNumber: number) {
+        const index = lineNumber - 1
+        return documentTop + tops[index]! + lineHeights[index]! / 2
+      },
+    }
+  }
+
+  it('maps clicked gutter line coordinates accurately at 0px, 400px, and 2000px scroll without extra scroll offset', () => {
+    const lineHeights = Array.from({ length: 200 }, () => 20)
+
+    const atTop = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 120,
+      paddingTop: 8,
+      scrollTop: 0,
+    })
+    expect(resolveCodeEditorLineAtClientY(atTop, atTop.clientYForLineCenter(5))).toBe(5)
+
+    const at400 = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 120,
+      paddingTop: 8,
+      scrollTop: 400,
+    })
+    // Before the fix, adding scrollTop again shifted line 25 by +400px to line 45.
+    expect(resolveCodeEditorLineAtClientY(at400, at400.clientYForLineCenter(25))).toBe(25)
+
+    const at2000 = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 120,
+      paddingTop: 8,
+      scrollTop: 2000,
+    })
+    // Before the fix, adding scrollTop again pushed line 105 past the end to line 200.
+    expect(resolveCodeEditorLineAtClientY(at2000, at2000.clientYForLineCenter(105))).toBe(105)
+  })
+
+  it('maps drag selection anchors and variable-height wrapped lines consistently while scrolled', () => {
+    const lineHeights = Array.from({ length: 120 }, (_, index) => (index === 49 ? 60 : 20))
+    const editor = createScrolledEditor({
+      lineHeights,
+      scrollerTop: 84,
+      paddingTop: 8,
+      scrollTop: 900,
+    })
+
+    const anchor = resolveCodeEditorLineAtClientY(editor, editor.clientYForLineCenter(48))
+    const wrapped = resolveCodeEditorLineAtClientY(editor, editor.clientYForLineCenter(50))
+    const end = resolveCodeEditorLineAtClientY(editor, editor.clientYForLineCenter(53))
+    expect(anchor).toBe(48)
+    expect(wrapped).toBe(50)
+    expect(end).toBe(53)
+  })
+
+  it('clamps clicks above documentTop to line 1 and returns null for empty docs or non-finite coordinates', () => {
+    const editor = createScrolledEditor({
+      lineHeights: [20, 20, 20],
+      scrollerTop: 100,
+      paddingTop: 8,
+      scrollTop: 0,
+    })
+    expect(resolveCodeEditorLineAtClientY(editor, editor.documentTop - 6)).toBe(1)
+    expect(resolveCodeEditorLineAtClientY(editor, Number.NaN)).toBeNull()
+    expect(resolveCodeEditorLineAtClientY(editor, Number.POSITIVE_INFINITY)).toBeNull()
+
+    const emptyEditor: CodeEditorLineLookupView = {
+      documentTop: 100,
+      state: { doc: { lines: 0, lineAt: () => ({ number: 1 }) } },
+      lineBlockAtHeight: () => ({ from: 0 }),
+    }
+    expect(resolveCodeEditorLineAtClientY(emptyEditor, 110)).toBeNull()
+  })
+})
+
+describe('host file browser inline Escape handling (#7107)', () => {
+  function createKeyEvent(key: string, extra?: { isComposing?: boolean; keyCode?: number }) {
+    let prevented = false
+    let stopped = false
+    return {
+      event: {
+        key,
+        ...extra,
+        preventDefault: () => {
+          prevented = true
+        },
+        stopPropagation: () => {
+          stopped = true
+        },
+      },
+      get prevented() {
+        return prevented
+      },
+      get stopped() {
+        return stopped
+      },
+    }
+  }
+
+  it('stops propagation and prevents default on Escape for inline rename and new-folder inputs', () => {
+    const esc = createKeyEvent('Escape')
+    expect(resolveHostInlineInputKeyDown(esc.event)).toBe('cancel')
+    expect(esc.prevented).toBe(true)
+    expect(esc.stopped).toBe(true)
+
+    const enter = createKeyEvent('Enter')
+    expect(resolveHostInlineInputKeyDown(enter.event)).toBe('submit')
+    expect(enter.prevented).toBe(true)
+    expect(enter.stopped).toBe(false)
+
+    const regular = createKeyEvent('a')
+    expect(resolveHostInlineInputKeyDown(regular.event)).toBe('ignored')
+    expect(regular.prevented).toBe(false)
+    expect(regular.stopped).toBe(false)
+  })
+
+  it('ignores Escape and Enter while IME composition is active', () => {
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      const esc = createKeyEvent('Escape', extra)
+      expect(resolveHostInlineInputKeyDown(esc.event)).toBe('ignored')
+      expect(esc.prevented).toBe(false)
+      expect(esc.stopped).toBe(false)
+
+      const enter = createKeyEvent('Enter', extra)
+      expect(resolveHostInlineInputKeyDown(enter.event)).toBe('ignored')
+      expect(enter.prevented).toBe(false)
+      expect(enter.stopped).toBe(false)
+    }
+  })
+
+  it('cancels only inline rename or new-folder on first Escape and lets the next Escape close the dialog', () => {
+    // Same native Escape already handled by the inline input must never close the outer dialog.
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        escapeAlreadyHandled: true,
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: false,
+        dirty: false,
+      }),
+    ).toBe('block')
+
+    // Escape reaching the dialog while renaming cancels rename instead of closing (even when dirty).
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: true,
+        creatingFolder: false,
+        dirty: true,
+      }),
+    ).toBe('cancel-rename')
+
+    // Escape reaching the dialog while creating a folder cancels new-folder instead of closing.
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: true,
+        dirty: false,
+      }),
+    ).toBe('cancel-new-folder')
+
+    // Next Escape with no inline edit closes when clean and guards when dirty.
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: false,
+        dirty: false,
+      }),
+    ).toBe('close')
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: false,
+        renaming: false,
+        creatingFolder: false,
+        dirty: true,
+      }),
+    ).toBe('guard-unsaved')
+  })
+
+  it('preserves nested dialog blocks, IME Escape protection, and explicit close actions', () => {
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        hasNestedDialog: true,
+        renaming: true,
+        creatingFolder: true,
+        dirty: false,
+      }),
+    ).toBe('block')
+
+    expect(
+      resolveHostBrowserCloseAttempt({
+        reason: 'escape-key',
+        isEscapeComposing: true,
+        hasNestedDialog: false,
+        renaming: true,
+        creatingFolder: false,
+        dirty: false,
+      }),
+    ).toBe('block')
+
+    // Explicit close-button or outside-press dismissal still closes even if an inline bar is open.
+    for (const reason of ['close-press', 'outside-press'] as const) {
+      expect(
+        resolveHostBrowserCloseAttempt({
+          reason,
+          hasNestedDialog: false,
+          renaming: true,
+          creatingFolder: true,
+          dirty: false,
+        }),
+      ).toBe('close')
+      expect(
+        resolveHostBrowserCloseAttempt({
+          reason,
+          hasNestedDialog: false,
+          renaming: false,
+          creatingFolder: true,
+          dirty: true,
+        }),
+      ).toBe('guard-unsaved')
     }
   })
 })

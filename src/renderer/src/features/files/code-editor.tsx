@@ -32,7 +32,7 @@ import {
   fileNameFromPath,
   fileNameWithLowercaseExtension,
 } from '@shared/code-language'
-import type { FileContent } from '@shared/files'
+import { resolveCodeEditorLineAtClientY, type FileContent } from '@shared/files'
 import type { MarkdownModeAnchor } from '@shared/markdown-scroll-anchor'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDark } from '@renderer/hooks/use-dark'
@@ -518,11 +518,7 @@ function reload(view: EditorView, buffer: Buffer, content: TextContent): void {
 
 /** Resolves the 1-based line number at viewport coordinate `clientY`. */
 function lineNumberAtY(editor: EditorView, clientY: number): number | null {
-  if (editor.state.doc.lines === 0) return null
-  const rect = editor.scrollDOM.getBoundingClientRect()
-  const y = clientY - rect.top + editor.scrollDOM.scrollTop - editor.documentTop + rect.top
-  const block = editor.lineBlockAtHeight(Math.max(0, y))
-  return editor.state.doc.lineAt(block.from).number
+  return resolveCodeEditorLineAtClientY(editor, clientY)
 }
 
 /** Viewport bounding box of lines `startLine..endLine`, used to anchor the review popover. */
