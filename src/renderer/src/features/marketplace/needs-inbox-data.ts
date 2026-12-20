@@ -12,6 +12,7 @@ import {
   categoryOfAttention,
   countByCategory,
   detectResolvedThings,
+  findNewlyAppearedThings,
   groupInboxByComputer,
   mergeInboxThings,
   nextSnoozeWakeMs,
@@ -727,26 +728,43 @@ export function useMarketInboxMonitor(): void {
     const sameScope = prev !== null && prev.scopeKey === scopeOnlyIds
 
     if (sameScope) {
-      // 1. Record resolved items into Handled (last 7 days).
+      // 1. Record resolved items into Handled (last 7 days) and clear their toast suppression.
       const onlineHostIds = new Set(computers.filter((c) => c.online).map((c) => c.id))
       const snoozedIds = new Set(Object.keys(useMarketInboxStore.getState().snoozed))
       const resolved = detectResolvedThings(prev.things, allThings, onlineHostIds, snoozedIds)
       if (resolved.length > 0) {
-        store.recordResolved(resolved, { fadeWhileOpen: true })
+        store.recordResolved(resolved, { fadeWhileOpen: true, now })
       }
+    }
 
-      // 2. Identify newly appeared active items.
-      const suppressed = useMarketInboxStore.getState().unsnoozedSuppressToast
-      const newlyAppeared = active.filter(
-        (item) => !prev.activeIds.has(item.id) && !suppressed[item.id],
+    // Drop suppression entries past the 24-hour cooldown, plus absent items when every computer in
+    // the full scope is online and loaded.
+    const activeIds = new Set(active.map((item) => item.id))
+    const canPruneAbsent =
+      pinnedHostId === undefined &&
+      computers.length > 0 &&
+      computers.every(
+        (computer) =>
+          computer.online && (computer.id === null || cachedHostScopeOf(computer.id) !== undefined),
       )
+    store.pruneToastSuppressions(now, canPruneAbsent ? activeIds : undefined)
+
+    if (sameScope) {
+      // 2. Identify newly appeared active items.
+      const suppressed = useMarketInboxStore.getState().toastSuppressedAt
+      const newlyAppeared = findNewlyAppearedThings(active, prev.activeIds, suppressed, now)
 
       if (newlyAppeared.length > 0) {
         if (store.open) {
           // Arriving while inbox is open -> insert with "Just now" tag, no toast.
           const newIds = newlyAppeared.map((item) => item.id)
           store.markJustNow(newIds)
-          store.suppressToastIds(newIds)
+          const blockingNewIds = newlyAppeared
+            .filter((item) => item.severity === 'blocking')
+            .map((item) => item.id)
+          if (blockingNewIds.length > 0) {
+            store.suppressToastIds(blockingNewIds, now)
+          }
         }
         if (active.length > prev.activeCount) {
           store.triggerPulse()
@@ -757,7 +775,7 @@ export function useMarketInboxMonitor(): void {
     prevStateRef.current = {
       scopeKey: scopeOnlyIds,
       things: allThings,
-      activeIds: new Set(active.map((item) => item.id)),
+      activeIds,
       activeCount: active.length,
     }
 
@@ -769,11 +787,10 @@ export function useMarketInboxMonitor(): void {
     if (!isMarketplaceOpen && !isKettuInFront) return
 
     const latestStore = useMarketInboxStore.getState()
-    const suppressSet = new Set(Object.keys(latestStore.unsnoozedSuppressToast))
     const candidate = pickBlockingToast(active, {
       inboxOpen: latestStore.open,
       toastedAt: latestStore.toastedAt,
-      suppressIds: suppressSet,
+      suppressedAt: latestStore.toastSuppressedAt,
       now,
     })
 
@@ -802,6 +819,7 @@ export function useMarketInboxMonitor(): void {
     signature,
     foregroundTick,
     computers,
+    pinnedHostId,
     failures,
     themeFailedId,
     mainKind,
