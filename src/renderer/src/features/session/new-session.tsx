@@ -73,6 +73,7 @@ import { FixButton } from '@renderer/features/agents/fix-button'
 import { openInstall } from '@renderer/features/settings/harness-install'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
+import { pickScopeKey } from '@renderer/features/session/composer/use-pick'
 import { nextChoice } from '@renderer/features/session/composer/modes'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -1694,7 +1695,12 @@ function DraftComposer({
     }
     return pick(optionId, value)
   }
-  const modeControl = useModeControl(mode, pickMode)
+  const modeScopeKey = pickScopeKey([
+    hostId,
+    agentId,
+    startingTask ? `workflow:${draftScopeKey ?? ''}` : 'session',
+  ])
+  const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
