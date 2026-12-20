@@ -265,9 +265,9 @@ function ChangesPart({
       </PartHead>
       <div className="mt-0.5">
         {data ? (
-          files
-            .slice(0, CHANGES_SHOWN)
-            .map((file) => (
+          <>
+            {error !== null && <ErrorRow message={error} />}
+            {files.slice(0, CHANGES_SHOWN).map((file) => (
               <ChangeRow
                 key={file.path}
                 status={status}
@@ -275,7 +275,8 @@ function ChangesPart({
                 commit={null}
                 onOpened={onClose}
               />
-            ))
+            ))}
+          </>
         ) : error ? (
           <ErrorRow message={error} />
         ) : (
