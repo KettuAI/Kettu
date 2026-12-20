@@ -3095,6 +3095,168 @@ describe('DesktopLocalSyncAdapter 回归修复验证 (#5173, #5175, #5176, #5177
     expect(memoriesA.get(projectA.path)?.get('m-one')?.body).toBe('Saved project detail')
     expect(projectA.scripts).toEqual([{ id: 'test', name: 'Test', command: 'pnpm test' }])
   })
+
+  it('propagates removed custom project icons across devices via E2EE sync without resurrecting old icons (#7106)', async () => {
+    const vault = new FakeSyncVaultServer()
+    const keyStore = new InMemorySyncKeyStore()
+    const accountId = 'acct-7106'
+    await keyStore.saveKey(accountId, new Uint8Array(32).fill(23))
+
+    interface TestProject {
+      path: string
+      name: string
+      icon?:
+        | { kind: 'emoji'; value: string }
+        | { kind: 'icon'; value: 'rocket'; color?: 'blue' }
+        | { kind: 'image'; value: string; dataUrl?: string }
+      scripts?: Array<{ id: string; name: string; command: string }>
+      pinnedAt?: number | null
+      groupId?: string
+      archivedAt?: number
+    }
+
+    const makeHostDevice = async (name: string, projects: TestProject[]) => {
+      const bridge = new AgentHostSyncBridge({
+        plugins: {
+          listForSync: async () => [],
+          syncUpsert: async () => ({ status: 'updated' }),
+          syncRemove: async () => ({ removed: false }),
+        },
+        marketSkills: {
+          exportCustomSkillsForSync: async () => [],
+          syncUpsertCustomSkill: async () => {
+            throw new Error('unused')
+          },
+          syncDeleteCustomSkill: async () => false,
+          sync: async () => {},
+        },
+        bots: {
+          exportPersonasForSync: async () => [],
+          syncUpsertPersona: async () => ({ status: 'updated' }),
+          syncDeletePersona: async () => false,
+        },
+        routines: {
+          listRawForSync: async () => [],
+          syncUpsertTemplate: async () => ({ status: 'updated' }),
+          syncDeleteTemplate: async () => false,
+        },
+        providers: {
+          list: () => [],
+          syncUpsertStructure: async () => ({ status: 'updated' }),
+          syncRemoveStructure: async () => false,
+        },
+        listProjects: () => projects,
+        listProjectGroups: () => [],
+        applyProjectMeta: async (projectPath, patch) => {
+          const target = projects.find((p) => p.path === projectPath)
+          if (!target) return
+          if (typeof patch.name === 'string') target.name = patch.name
+          if (patch.icon !== undefined) {
+            if (patch.icon === null) delete target.icon
+            else target.icon = structuredClone(patch.icon) as TestProject['icon']
+          }
+          if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
+          if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt
+        },
+      })
+
+      const deviceDir = path.join(root, `icon-sync-${name}`)
+      await mkdir(deviceDir, { recursive: true })
+      const settings = await SettingsStore.load(deviceDir)
+      const adapter = new DesktopLocalSyncAdapter({
+        userDataPath: deviceDir,
+        settings,
+        agentHost: bridge,
+      })
+      const manager = new ConfigSyncManager({
+        accountId,
+        deviceId: name,
+        dataDir: path.join(deviceDir, 'sync'),
+        keyStore,
+        backend: vault,
+        adapter,
+        enabledDomains: ['tasks-board'],
+        requireExecutableGate: false,
+      })
+      return { manager, projects }
+    }
+
+    const projectA: TestProject = {
+      path: '/users/alice/Kettu',
+      name: 'Kettu',
+      icon: { kind: 'emoji', value: '🦊' },
+      scripts: [],
+      pinnedAt: null,
+    }
+    const projectB: TestProject = {
+      path: '/home/bob/Kettu',
+      name: 'Kettu',
+      scripts: [],
+      pinnedAt: null,
+    }
+
+    const devA = await makeHostDevice('device-a', [projectA])
+    const devB = await makeHostDevice('device-b', [projectB])
+
+    // 1. Initial sync pushes A's custom emoji icon and applies it on B.
+    expect(await devA.manager.sync()).toMatchObject({ status: 'ok', pushed: 1, deleted: 0 })
+    expect(await devB.manager.sync()).toMatchObject({
+      status: 'ok',
+      pulled: 1,
+      pushed: 0,
+      deleted: 0,
+    })
+    expect(projectB.icon).toEqual({ kind: 'emoji', value: '🦊' })
+
+    // 2. Removing the custom icon on A detects the `icon: null` change, pushes it, and clears B.
+    delete projectA.icon
+    expect(await devA.manager.sync()).toMatchObject({ status: 'ok', pushed: 1, deleted: 0 })
+    expect(await devB.manager.sync()).toMatchObject({
+      status: 'ok',
+      pulled: 1,
+      pushed: 0,
+      deleted: 0,
+    })
+    expect(projectB.icon).toBeUndefined()
+
+    // 3. Subsequent syncs converge cleanly without resurrecting the removed icon on either device.
+    expect(await devB.manager.sync()).toMatchObject({
+      status: 'ok',
+      pulled: 0,
+      pushed: 0,
+      deleted: 0,
+    })
+    expect(await devA.manager.sync()).toMatchObject({ status: 'ok', pushed: 0, deleted: 0 })
+    expect(await devA.manager.sync()).toMatchObject({
+      status: 'ok',
+      pulled: 0,
+      pushed: 0,
+      deleted: 0,
+    })
+    expect(projectA.icon).toBeUndefined()
+    expect(projectB.icon).toBeUndefined()
+
+    // 4. Setting an icon again syncs to B, and an unhydrated image icon on A leaves B's icon intact.
+    projectA.icon = { kind: 'emoji', value: '🚀' }
+    expect(await devA.manager.sync()).toMatchObject({ status: 'ok', pushed: 1, deleted: 0 })
+    expect(await devB.manager.sync()).toMatchObject({
+      status: 'ok',
+      pulled: 1,
+      pushed: 0,
+      deleted: 0,
+    })
+    expect(projectB.icon).toEqual({ kind: 'emoji', value: '🚀' })
+
+    projectA.icon = { kind: 'image', value: '0123456789abcdef.png' }
+    expect(await devA.manager.sync()).toMatchObject({ status: 'ok', pushed: 1, deleted: 0 })
+    expect(await devB.manager.sync()).toMatchObject({
+      status: 'ok',
+      pulled: 1,
+      pushed: 0,
+      deleted: 0,
+    })
+    expect(projectB.icon).toEqual({ kind: 'emoji', value: '🚀' })
+  })
 })
 
 describe('Single-host cross-device Bot sync (#6194)', () => {
