@@ -6,8 +6,20 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { devicesOf, selectDevice, useDevicesStore } from '@renderer/stores/devices'
 import { allowsTerminal } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { isSurfaceKind, kindOfKey, type SurfaceKind } from '@renderer/stores/surface-tabs'
-import { showTerminal, terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
+import {
+  arrangeSurfaceKeys,
+  isSurfaceKind,
+  kindOfKey,
+  surfaceKey,
+  type SurfaceKind,
+} from '@renderer/stores/surface-tabs'
+import {
+  setTerminalOrders,
+  showTerminal,
+  terminalPanel,
+  terminalsOf,
+  useTerminalsStore,
+} from '@renderer/stores/terminals'
 import {
   botOfPanel,
   docKey,
@@ -207,19 +219,86 @@ function liveFallbackExcluding(panel: string, exclude: 'terminal' | 'board'): Si
   return null
 }
 
+/** Extracts each affected panel's current terminal order from the side panel before moving down. */
+function sideTerminalOrders(): Record<string, string[]> {
+  const view = useViewStore.getState()
+  const terminals = useTerminalsStore.getState()
+  const panels = new Set<string>()
+  for (const terminal of Object.values(terminals.byId)) {
+    panels.add(terminalPanel(terminal))
+  }
+  for (const [panelKey, keys] of Object.entries(view.sideOrder)) {
+    if (keys.some((key) => kindOfKey(key) === 'terminal')) panels.add(panelKey)
+  }
+  const orders: Record<string, string[]> = {}
+  for (const panelKey of panels) {
+    const live = terminalsOf(terminals.byId, panelKey, terminals.order[panelKey])
+    if (live.length > 0) {
+      const arranged = arrangeSurfaceKeys(
+        view.sideOrder[panelKey],
+        live.map((terminal) => surfaceKey('terminal', terminal.id)),
+      )
+      orders[panelKey] = arranged.map((key) => key.slice('terminal:'.length))
+      continue
+    }
+    const persisted = (view.sideOrder[panelKey] ?? [])
+      .filter((key) => kindOfKey(key) === 'terminal')
+      .map((key) => key.slice('terminal:'.length))
+      .filter(Boolean)
+    if (persisted.length > 0) orders[panelKey] = [...new Set(persisted)]
+  }
+  return orders
+}
+
+/** Extracts each affected panel's current terminal order from the bottom dock before moving right. */
+function bottomTerminalOrders(): Record<string, string[]> {
+  const terminals = useTerminalsStore.getState()
+  const panels = new Set<string>()
+  for (const terminal of Object.values(terminals.byId)) {
+    panels.add(terminalPanel(terminal))
+  }
+  for (const [panelKey, ids] of Object.entries(terminals.order)) {
+    if (ids.length > 0) panels.add(panelKey)
+  }
+  const orders: Record<string, string[]> = {}
+  for (const panelKey of panels) {
+    const live = terminalsOf(terminals.byId, panelKey, terminals.order[panelKey])
+    const ids =
+      live.length > 0
+        ? live.map((terminal) => terminal.id)
+        : [...new Set(terminals.order[panelKey] ?? [])]
+    if (ids.length > 0) orders[panelKey] = ids
+  }
+  return orders
+}
+
 /**
  * Moves the terminal between the side panel and the bottom dock while preserving every live PTY
  * process, buffer and tab order, and focuses the active terminal in the target dock.
  */
 export function moveTerminalPlacement(placement: TerminalPlacement, panel?: string | null): void {
+  const previousPlacement = useViewStore.getState().terminalPlacement
+  let terminalOrderByPanel: Record<string, string[]> | undefined
+  if (previousPlacement !== placement) {
+    if (placement === 'bottom') {
+      setTerminalOrders(sideTerminalOrders())
+    } else {
+      terminalOrderByPanel = bottomTerminalOrders()
+    }
+  }
   setTerminalPlacement(placement, {
     panel,
     fallbackPane: (target) => liveFallbackExcluding(target, 'terminal'),
+    terminalOrderByPanel,
   })
   if (!panel) return
   const terminals = useTerminalsStore.getState()
+  const activeId = terminals.active[panel]
+  const rightId = terminals.split[panel]
+  const preferredId = terminals.focusedSide[panel] === 'right' ? rightId : activeId
   const focusedId =
-    (terminals.focusedSide[panel] === 'right' ? terminals.split[panel] : terminals.active[panel]) ??
+    (preferredId && terminals.byId[preferredId] ? preferredId : null) ??
+    (activeId && terminals.byId[activeId] ? activeId : null) ??
     terminalsOf(terminals.byId, panel, terminals.order[panel]).at(-1)?.id ??
     null
   if (focusedId) useTerminalsStore.setState({ focusing: focusedId })

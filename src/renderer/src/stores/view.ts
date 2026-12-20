@@ -57,6 +57,7 @@ import {
   focusPane as focusPaneInLayout,
   focusedPane,
   isSplit,
+  mapPanes,
   newSessionPane,
   openBeside as openBesideInLayout,
   paneOrder,
@@ -1041,6 +1042,17 @@ useViewStore.subscribe((state, previous) => {
 })
 
 useViewStore.subscribe((state, previous) => {
+  if (
+    explicitTerminalOpenRequests.size > 0 &&
+    (state.sidePane !== previous.sidePane ||
+      state.bottomTerminalOpen !== previous.bottomTerminalOpen)
+  ) {
+    for (const panel of explicitTerminalOpenRequests) {
+      if (state.sidePane[panel] !== 'terminal' && state.bottomTerminalOpen[panel] !== true) {
+        explicitTerminalOpenRequests.delete(panel)
+      }
+    }
+  }
   if (state.retainedSidePanel === null) return
   if (
     state.sidePane === previous.sidePane &&
@@ -4362,28 +4374,103 @@ function undockSidePaneKind(
 }
 
 /**
+ * Rewrites `terminal:*` entries in a panel's `sideOrder` to match `terminalIds` while keeping all
+ * non-terminal tabs in their existing relative positions.
+ */
+function mergeTerminalKeysIntoSideOrder(
+  existing: readonly string[] | undefined,
+  terminalIds: readonly string[],
+): string[] {
+  const terminalKeys = [...new Set(terminalIds)].map((id) => `terminal:${id}`)
+  const base = existing ?? []
+  if (base.length === 0) return terminalKeys
+  if (!base.some((key) => key.startsWith('terminal:'))) {
+    return [...base, ...terminalKeys]
+  }
+  const result: string[] = []
+  let nextIndex = 0
+  let lastTerminalResultIndex = -1
+  for (const key of base) {
+    if (!key.startsWith('terminal:')) {
+      result.push(key)
+      continue
+    }
+    if (nextIndex < terminalKeys.length) {
+      result.push(terminalKeys[nextIndex]!)
+      lastTerminalResultIndex = result.length - 1
+      nextIndex += 1
+    }
+  }
+  if (nextIndex < terminalKeys.length) {
+    const remaining = terminalKeys.slice(nextIndex)
+    if (lastTerminalResultIndex >= 0) {
+      result.splice(lastTerminalResultIndex + 1, 0, ...remaining)
+    } else {
+      result.push(...remaining)
+    }
+  }
+  return result
+}
+
+/** Finds the split pane currently owning `panel`, checking the retained side panel first. */
+function paneOwningPanel(
+  s: Pick<ViewStore, 'layout' | 'projectPath' | 'sidePane' | 'retainedSidePanel'>,
+  panel: string,
+): Pane | undefined {
+  if (s.retainedSidePanel?.panel === panel) {
+    const retained = findPane(s.layout, s.retainedSidePanel.paneId)
+    if (retained) return retained
+  }
+  return allPanes(s.layout).find((pane) => panePanelKey(s, pane).panel === panel)
+}
+
+/**
  * Switches terminal placement between `'side'` and `'bottom'` and remembers the user's choice.
  * Moving to `'bottom'` opens the bottom dock while keeping any non-terminal tabs open in the side
- * panel (or closing the side panel gracefully when terminal was the only open tab). Moving back to
- * `'side'` re-docks open bottom terminals into the side panel and clears the bottom dock.
+ * panel (or closing the side panel gracefully when terminal was the only open tab); when initiated
+ * from an unfocused retained split pane, focus moves to that pane so the bottom dock renders
+ * immediately. Moving back to `'side'` re-docks open bottom terminals into the side panel, merges
+ * synced terminal tab order into `sideOrder`, and clears the bottom dock.
  */
 export function setTerminalPlacement(
   placement: TerminalPlacement,
   options?: {
     panel?: string | null
     fallbackPane?: (panel: string) => SidePanelFallback
+    terminalOrderByPanel?: Record<string, readonly string[]>
   },
 ): void {
   useViewStore.setState((s) => {
     const activePanel = options?.panel ?? null
+    const focusSplitPaneForPanel = (
+      base: ViewStore,
+      panel: string | null,
+    ): Partial<ViewStore> | null => {
+      if (!panel || !sessionsShown(base.main) || !isSplit(base.layout)) return null
+      const targetPane = paneOwningPanel(base, panel)
+      if (!targetPane || targetPane.id === base.layout.focus) return null
+      return withLayout(base, focusPaneInLayout(base.layout, targetPane.id))
+    }
+
     if (s.terminalPlacement === placement) {
-      if (placement === 'bottom' && activePanel && !s.bottomTerminalOpen[activePanel]) {
-        return { bottomTerminalOpen: withBottomOpen(s.bottomTerminalOpen, activePanel, true) }
+      if (placement === 'bottom' && activePanel) {
+        const bottomTerminalOpen = s.bottomTerminalOpen[activePanel]
+          ? s.bottomTerminalOpen
+          : withBottomOpen(s.bottomTerminalOpen, activePanel, true)
+        const nextBase: ViewStore = { ...s, bottomTerminalOpen }
+        const layoutPatch = focusSplitPaneForPanel(nextBase, activePanel)
+        if (!layoutPatch && bottomTerminalOpen === s.bottomTerminalOpen) return s
+        return {
+          ...(bottomTerminalOpen !== s.bottomTerminalOpen ? { bottomTerminalOpen } : {}),
+          ...layoutPatch,
+          ...(layoutPatch && s.sidePaneMaximized ? { sidePaneMaximized: false } : {}),
+        }
       }
       return s
     }
 
     const focused = shownPanel(s)
+    const focusedPanePanel = panePanelKey(s, focusedPane(s.layout)).panel
 
     if (placement === 'bottom') {
       const undocked = undockSidePaneKind(s, 'terminal', options)
@@ -4394,8 +4481,25 @@ export function setTerminalPlacement(
       }
       if (activePanel) {
         bottomTerminalOpen = withBottomOpen(bottomTerminalOpen, activePanel, true)
-        if (focused === activePanel) sidePaneMaximized = false
+        if (focused === activePanel || focusedPanePanel === activePanel) {
+          sidePaneMaximized = false
+        }
       }
+
+      const nextBase: ViewStore = {
+        ...s,
+        terminalPlacement: 'bottom',
+        sidePane: undocked.sidePane,
+        sideLast: undocked.sideLast,
+        sideDoc: undocked.sideDoc,
+        bottomTerminalOpen,
+        sidePaneMaximized,
+      }
+      const layoutPatch = focusSplitPaneForPanel(nextBase, activePanel)
+      const retainedSidePanel =
+        layoutPatch && layoutPatch.retainedSidePanel !== undefined
+          ? layoutPatch.retainedSidePanel
+          : reconcileRetainedSidePanel(nextBase)
 
       return {
         terminalPlacement: 'bottom',
@@ -4403,7 +4507,9 @@ export function setTerminalPlacement(
         sideLast: undocked.sideLast,
         sideDoc: undocked.sideDoc,
         bottomTerminalOpen,
-        sidePaneMaximized,
+        ...layoutPatch,
+        sidePaneMaximized: layoutPatch ? false : sidePaneMaximized,
+        ...(retainedSidePanel !== s.retainedSidePanel ? { retainedSidePanel } : {}),
         ...withFloatingBoardAutoHide(s, undocked.sidePane, {
           nextTerminalPlacement: 'bottom',
           panels: undocked.undockedPanels,
@@ -4420,14 +4526,44 @@ export function setTerminalPlacement(
     for (const panel of panelsToDock) {
       const hadSidePane = !!sidePane[panel]
       sidePane = withPane(sidePane, panel, 'terminal')
-      if (focused === panel && !hadSidePane) sidePaneMaximized = false
+      if ((focused === panel || focusedPanePanel === panel) && !hadSidePane) {
+        sidePaneMaximized = false
+      }
     }
+
+    let sideOrder = s.sideOrder
+    if (options?.terminalOrderByPanel) {
+      let nextSideOrder: Record<string, string[]> | null = null
+      for (const [panel, ids] of Object.entries(options.terminalOrderByPanel)) {
+        const merged = mergeTerminalKeysIntoSideOrder(s.sideOrder[panel], ids)
+        const before = s.sideOrder[panel] ?? []
+        if (merged.length === before.length && merged.every((key, i) => key === before[i])) {
+          continue
+        }
+        nextSideOrder ??= { ...s.sideOrder }
+        if (merged.length > 0) nextSideOrder[panel] = merged
+        else delete nextSideOrder[panel]
+      }
+      if (nextSideOrder) sideOrder = nextSideOrder
+    }
+
+    const nextBase: ViewStore = {
+      ...s,
+      terminalPlacement: 'side',
+      sidePane,
+      sideOrder,
+      bottomTerminalOpen: {},
+      sidePaneMaximized,
+    }
+    const retainedSidePanel = reconcileRetainedSidePanel(nextBase)
 
     return {
       terminalPlacement: 'side',
       sidePane,
+      ...(sideOrder !== s.sideOrder ? { sideOrder } : {}),
       bottomTerminalOpen: {},
       sidePaneMaximized,
+      ...(retainedSidePanel !== s.retainedSidePanel ? { retainedSidePanel } : {}),
       ...withFloatingBoardAutoHide(s, sidePane, {
         nextTerminalPlacement: 'side',
         panels: panelsToDock,
@@ -4718,14 +4854,42 @@ export function setBoardPlacement(
   })
 }
 
-export function toggleTerminal(panel: string, open?: boolean): void {
+// Panels whose terminal was explicitly opened by a user action, awaiting consumption by the
+// panel's terminal-load effect even if the displayed panel key changed at the same time (such as
+// switching off a retained split side panel).
+const explicitTerminalOpenRequests = new Set<string>()
+
+/** Records an explicit user request to open `panel`'s terminal. */
+export function markTerminalOpenRequest(panel: string): void {
+  if (panel) explicitTerminalOpenRequests.add(panel)
+}
+
+/** Consumes any pending explicit open request bound to `panel`. */
+export function consumeTerminalOpenRequest(panel: string): boolean {
+  return explicitTerminalOpenRequests.delete(panel)
+}
+
+/** Clears any pending explicit open request bound to `panel`. */
+export function clearTerminalOpenRequest(panel: string): void {
+  explicitTerminalOpenRequests.delete(panel)
+}
+
+export function toggleTerminal(
+  panel: string,
+  open?: boolean,
+  options?: { explicit?: boolean },
+): void {
   const state = useViewStore.getState()
   const botPanelActive = state.main.kind === 'bot' || isBotBoardPanel(state, panel)
   if ((state.terminalPlacement === 'bottom' && !isPhoneViewport()) || botPanelActive) {
+    let opened = false
+    let closed = false
     useViewStore.setState((s) => {
       const shown = s.bottomTerminalOpen[panel] === true
       const next = open ?? !shown
       if (next === shown) return s
+      opened = next
+      closed = !next
       return {
         bottomTerminalOpen: withBottomOpen(s.bottomTerminalOpen, panel, next),
         // Unmaximize the side panel if opening the bottom terminal for the focused or displayed
@@ -4737,9 +4901,15 @@ export function toggleTerminal(panel: string, open?: boolean): void {
           : {}),
       }
     })
+    if (opened && options?.explicit !== false) markTerminalOpenRequest(panel)
+    else if (closed) clearTerminalOpenRequest(panel)
     return
   }
+  const wasOpen = state.sidePane[panel] === 'terminal'
+  const nextOpen = open ?? !wasOpen
   toggleSidePane(panel, 'terminal', open)
+  if (nextOpen && !wasOpen && options?.explicit !== false) markTerminalOpenRequest(panel)
+  else if (!nextOpen) clearTerminalOpenRequest(panel)
 }
 
 /** New session alone, which a launch opens with the setting off or nothing to restore. */
@@ -4901,29 +5071,70 @@ useViewStore.subscribe((state) => {
   }
 })
 
+/** Whether two pane views occupy the same unique split slot (same session, or both New session). */
+function sameSlotView(a: PaneView, b: PaneView): boolean {
+  return a.kind === 'new' ? b.kind === 'new' : viewKey(a) === viewKey(b)
+}
+
 /**
- * What showing a step again changes: each pane it changed gets its view back and the focus, unless
- * the view shows in another pane by now, which takes the focus instead, or the pane has closed,
- * when the view goes to the pane in focus. A step that changed no pane gives back the focus.
- * Settings shows the page it showed then, and closes for a step taken with it closed.
+ * What showing a step again changes: panes updated together by the step (such as a split swap)
+ * are restored from one snapshot so mutual swaps are not skipped as duplicates. A view that is
+ * already shown in a pane outside the step's restoration set redirects focus there instead of
+ * duplicating it; a closed pane falls back to the focused pane. Focus follows the recorded focus
+ * pane (or its fallback/redirect). Settings shows the page it showed then, and closes for a step
+ * taken with it closed.
  */
 function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
   let layout = s.layout
-  let focus = findPane(layout, step.focus) ? step.focus : layout.focus
+  const existingPanes = allPanes(layout)
+  const existingById = new Map(existingPanes.map((pane) => [pane.id, pane]))
+
+  const targetForStepPane = new Map<string, string>()
+  const pending = new Map<string, PaneView>()
   for (const { id, view } of step.panes) {
-    // A session shows in one pane at most, and so does New session, whatever its parent.
-    const shown = allPanes(layout).find(
-      (pane) =>
-        pane.id !== id &&
-        (view.kind === 'new' ? pane.view.kind === 'new' : viewKey(pane.view) === viewKey(view)),
-    )
-    if (shown) {
-      focus = shown.id
-      continue
+    if (existingById.has(id)) {
+      targetForStepPane.set(id, id)
+      pending.set(id, view)
     }
-    focus = findPane(layout, id) ? id : layout.focus
-    layout = setPaneViewInLayout(layout, focus, view)
   }
+  for (const { id, view } of step.panes) {
+    if (existingById.has(id)) continue
+    const fallbackId = layout.focus
+    if (id === step.focus || (!pending.has(fallbackId) && fallbackId !== step.focus)) {
+      targetForStepPane.set(id, fallbackId)
+      pending.set(fallbackId, view)
+    }
+  }
+
+  // Skip any write whose view is already shown in a pane outside `pending`, iterating until a
+  // fixed point because a skipped pane keeps its existing view.
+  const redirected = new Map<string, string>()
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [targetId, view] of pending) {
+      const conflict = existingPanes.find(
+        (pane) => pane.id !== targetId && !pending.has(pane.id) && sameSlotView(pane.view, view),
+      )
+      if (conflict) {
+        pending.delete(targetId)
+        redirected.set(targetId, conflict.id)
+        changed = true
+      }
+    }
+  }
+
+  if (pending.size > 0) {
+    layout = mapPanes(layout, (pane) => {
+      const nextView = pending.get(pane.id)
+      return nextView ? { ...pane, view: nextView } : pane
+    })
+  }
+
+  const mappedFocus =
+    targetForStepPane.get(step.focus) ?? (existingById.has(step.focus) ? step.focus : null)
+  let focus = (mappedFocus ? (redirected.get(mappedFocus) ?? mappedFocus) : null) ?? layout.focus
+  if (!findPane(layout, focus)) focus = layout.focus
   layout = focusPaneInLayout(layout, focus)
   const main = step.page
     ? {

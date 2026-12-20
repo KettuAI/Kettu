@@ -19372,4 +19372,645 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(swarmStoreMod.useSwarmUiStore.getState().focusBySwarm[swarmId]).toBe('you')
     })
   })
+
+  describe('split-pane history swap, retained terminal open, dock move, and tab order (#7164-#7167)', () => {
+    const PROJECT = '/tmp/project-split-terminal'
+    const SPLIT_SIZE = { width: 1400, height: 900 }
+
+    const makeTerminal = (
+      id: string,
+      sessionId: string,
+      createdAt: number,
+    ): import('./terminals').TerminalState => ({
+      id,
+      projectPath: PROJECT,
+      sessionId,
+      shell: 'zsh',
+      title: id,
+      createdAt,
+      busy: false,
+      exitCode: null,
+      owner: null,
+      agentAllowed: false,
+      control: { kind: 'idle' },
+      waiting: null,
+      waitingSource: null,
+      name: null,
+      namedBy: null,
+      localUrl: null,
+      activity: false,
+      stale: false,
+    })
+
+    const stubWideWindow = () => {
+      vi.stubGlobal('window', {
+        innerWidth: 1600,
+        innerHeight: 1000,
+        matchMedia: vi.fn(() => ({
+          matches: false,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      })
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('restores swapped split panes and recorded focus on Back, Back menu goTo, and Forward (#7164)', async () => {
+      const [viewMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('@renderer/features/split/layout'),
+      ])
+      const alwaysShow = () => true
+
+      const resetTwoPaneSplit = (focusedSession: 'A' | 'B') => {
+        const initial = layoutMod.createLayout({
+          kind: 'session',
+          sessionId: 'A',
+          projectPath: PROJECT,
+        })
+        const split = layoutMod.openBeside(
+          initial,
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+          'right',
+          SPLIT_SIZE,
+        )!
+        const [paneLeft, paneRight] = layoutMod.allPanes(split)
+        const withFocus = layoutMod.focusPane(
+          split,
+          focusedSession === 'A' ? paneLeft!.id : paneRight!.id,
+        )
+        viewMod.restoreLayout(withFocus)
+        viewMod.useViewStore.setState({
+          history: { back: [], forward: [] },
+          settings: { open: false, section: null, item: null, row: null },
+        })
+        return { paneLeft: paneLeft!.id, paneRight: paneRight!.id }
+      }
+
+      // 1. Start Left A / Right B with focus on A; drag A onto B center to swap -> Left B / Right A (focus A).
+      const { paneLeft, paneRight } = resetTwoPaneSplit('A')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { paneId: paneRight, side: 'center' },
+        SPLIT_SIZE,
+      )
+      const afterSwap = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterSwap.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+      ])
+      expect(afterSwap.layout.focus).toBe(paneRight)
+      expect(afterSwap.history.back.at(-1)?.place).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // Back restores Left A / Right B and focuses A (not B).
+      viewMod.goBack(alwaysShow)
+      const afterBack = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterBack.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+      ])
+      expect(afterBack.layout.focus).toBe(paneLeft)
+      expect(afterBack.main).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // Forward re-applies the swap cleanly.
+      viewMod.goForward(alwaysShow)
+      const afterForward = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterForward.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+      ])
+      expect(afterForward.layout.focus).toBe(paneRight)
+
+      // Selecting the step directly from the Back menu via goTo also restores layout and focus A.
+      const backStep = viewMod.useViewStore.getState().history.back.at(-1)!
+      expect(viewMod.goTo('back', backStep, alwaysShow)).toBe(true)
+      const afterMenuJump = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterMenuJump.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+      ])
+      expect(afterMenuJump.layout.focus).toBe(paneLeft)
+      expect(afterMenuJump.main).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // 2. Focus originally on B before dragging A onto B: Back restores Left A / Right B with focus on B.
+      const focusB = resetTwoPaneSplit('B')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { paneId: focusB.paneRight, side: 'center' },
+        SPLIT_SIZE,
+      )
+      expect(viewMod.useViewStore.getState().history.back.at(-1)?.place).toEqual({
+        kind: 'session',
+        sessionId: 'B',
+      })
+      viewMod.goBack(alwaysShow)
+      expect(layoutMod.allPanes(viewMod.useViewStore.getState().layout).map((p) => p.view)).toEqual(
+        [
+          { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        ],
+      )
+      expect(viewMod.useViewStore.getState().layout.focus).toBe(focusB.paneRight)
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'B' })
+
+      // 3. Replacing A with external session C still restores A on Back.
+      const ext = resetTwoPaneSplit('A')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'C', projectPath: PROJECT },
+        { paneId: ext.paneLeft, side: 'center' },
+        SPLIT_SIZE,
+      )
+      viewMod.goBack(alwaysShow)
+      expect(layoutMod.allPanes(viewMod.useViewStore.getState().layout).map((p) => p.view)).toEqual(
+        [
+          { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        ],
+      )
+      expect(viewMod.useViewStore.getState().layout.focus).toBe(ext.paneLeft)
+
+      // 4. Duplicate outside restoration scope: when A is already shown in a third pane outside
+      //    the step's panes, Back skips creating duplicate sessions and redirects focus to A's pane.
+      const baseThree = layoutMod.createLayout({
+        kind: 'session',
+        sessionId: 'B',
+        projectPath: PROJECT,
+      })
+      const two = layoutMod.openBeside(
+        baseThree,
+        { kind: 'session', sessionId: 'C', projectPath: PROJECT },
+        'right',
+        SPLIT_SIZE,
+      )!
+      const three = layoutMod.openBeside(
+        two,
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        'right',
+        SPLIT_SIZE,
+      )!
+      const [p1, p2, p3] = layoutMod.allPanes(three)
+      viewMod.restoreLayout(layoutMod.focusPane(three, p2!.id))
+      viewMod.useViewStore.setState({
+        history: {
+          back: [
+            {
+              page: null,
+              panes: [
+                { id: p1!.id, view: { kind: 'session', sessionId: 'A', projectPath: PROJECT } },
+                { id: p2!.id, view: { kind: 'session', sessionId: 'B', projectPath: PROJECT } },
+              ],
+              focus: p1!.id,
+              place: { kind: 'session', sessionId: 'A' },
+              at: 1,
+            },
+          ],
+          forward: [],
+        },
+      })
+      viewMod.goBack(alwaysShow)
+      const afterConflict = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterConflict.layout).map((p) => p.view)).toEqual([
+        { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'C', projectPath: PROJECT },
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+      ])
+      expect(afterConflict.layout.focus).toBe(p3!.id)
+      expect(afterConflict.main).toEqual({ kind: 'session', sessionId: 'A' })
+
+      // 5. Closing one of the swapped panes after swap still restores the recorded focused session.
+      const closedCase = resetTwoPaneSplit('A')
+      viewMod.dropViewAt(
+        { kind: 'session', sessionId: 'A', projectPath: PROJECT },
+        { paneId: closedCase.paneRight, side: 'center' },
+        SPLIT_SIZE,
+      )
+      viewMod.closeLayoutSession('A')
+      viewMod.goBack(alwaysShow)
+      const afterClosedBack = viewMod.useViewStore.getState()
+      expect(layoutMod.allPanes(afterClosedBack.layout)).toHaveLength(1)
+      expect(afterClosedBack.main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it('creates a terminal on first explicit open for split session B while session A retains a side panel (#7165)', async () => {
+      stubWideWindow()
+      const [viewMod, termsMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('./terminals'),
+        import('@renderer/features/split/layout'),
+      ])
+
+      const createdInfo = makeTerminal('term-b-1', 'B', 1_000)
+      terminalsMock.mockReset()
+      terminalsMock.mockImplementation((method: string, params: { sessionId?: string }) => {
+        if (method === 'terminals.create') {
+          return Promise.resolve({ ...createdInfo, sessionId: params.sessionId ?? null })
+        }
+        return Promise.resolve([])
+      })
+
+      const resetSplitWithRetained = (retainedKind: 'files' | 'terminal') => {
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          focusedSide: {},
+          focusing: null,
+          errors: {},
+          controls: {},
+        })
+        viewMod.clearTerminalOpenRequest('A')
+        viewMod.clearTerminalOpenRequest('B')
+        const single = layoutMod.createLayout({
+          kind: 'session',
+          sessionId: 'A',
+          projectPath: PROJECT,
+        })
+        viewMod.restoreLayout(single)
+        viewMod.useViewStore.setState({
+          terminalPlacement: 'side',
+          sidePane: { A: retainedKind },
+          sideLast: {},
+          sideTabs: retainedKind === 'files' ? { A: ['files'] } : {},
+          sideOrder: {},
+          sideDocs: {},
+          sideDoc: {},
+          bottomTerminalOpen: {},
+          retainedSidePanel: null,
+        })
+        // Split session B onto the right; B takes focus while A's side panel stays retained.
+        viewMod.openInSplit(
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+          'right',
+          SPLIT_SIZE,
+        )
+        const state = viewMod.useViewStore.getState()
+        const resolved = viewMod.resolveSplitSidePanel(state, { compact: false, phone: false })
+        expect(resolved.panel).toBe('A')
+        expect(resolved.retained).toBe(true)
+      }
+
+      // 1. A retains 'files', focus is on B (no terminals): first toggleTerminal('B') creates B's terminal.
+      resetSplitWithRetained('files')
+      viewMod.toggleTerminal('B')
+      expect(viewMod.useViewStore.getState().sidePane['B']).toBe('terminal')
+      expect(viewMod.useViewStore.getState().retainedSidePanel).toBeNull()
+
+      const trackedFromFiles = termsMod.trackTerminalOpen(
+        { panel: 'A', open: false },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(trackedFromFiles).toEqual({ opening: true, explicitOpen: true })
+
+      // Second StrictMode/effect pass on the same open preserves explicitOpen.
+      expect(
+        termsMod.trackTerminalOpen(
+          { panel: 'B', open: true },
+          { panel: 'B', open: true },
+          trackedFromFiles.opening,
+        ),
+      ).toEqual({ opening: true, explicitOpen: true })
+
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: trackedFromFiles.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      await vi.waitFor(() => {
+        expect(terminalsMock).toHaveBeenCalledWith(
+          'terminals.create',
+          expect.objectContaining({ projectPath: PROJECT, sessionId: 'B' }),
+        )
+      })
+      expect(viewMod.useViewStore.getState().sidePane['B']).toBe('terminal')
+
+      // 2. A retains 'terminal', focus is on B (no terminals): panel changes A->B while open stays true->true.
+      terminalsMock.mockClear()
+      resetSplitWithRetained('terminal')
+      viewMod.toggleTerminal('B')
+      const trackedFromTerminal = termsMod.trackTerminalOpen(
+        { panel: 'A', open: true },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(trackedFromTerminal).toEqual({ opening: true, explicitOpen: true })
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: trackedFromTerminal.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      await vi.waitFor(() => {
+        expect(terminalsMock).toHaveBeenCalledTimes(1)
+      })
+
+      // 3. Passive switch/restore (B already has sidePane['B']='terminal' without toggleTerminal)
+      //    must NOT create a terminal and must fold B's empty terminal pane.
+      terminalsMock.mockClear()
+      resetSplitWithRetained('files')
+      viewMod.useViewStore.setState((s) => ({
+        sidePane: { ...s.sidePane, B: 'terminal' },
+      }))
+      const passive = termsMod.trackTerminalOpen(
+        { panel: 'A', open: false },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(passive).toEqual({ opening: false, explicitOpen: false })
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: passive.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      expect(terminalsMock).not.toHaveBeenCalled()
+      expect(viewMod.useViewStore.getState().sidePane['B']).not.toBe('terminal')
+
+      // 4. Load failure / stale response guards remain intact, and an unconsumed request clears on close.
+      terminalsMock.mockClear()
+      resetSplitWithRetained('files')
+      viewMod.toggleTerminal('B')
+      const failedRun = termsMod.trackTerminalOpen(
+        { panel: 'A', open: false },
+        { panel: 'B', open: true },
+        false,
+      )
+      expect(failedRun.explicitOpen).toBe(true)
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: failedRun.explicitOpen,
+        stale: false,
+        loaded: false,
+      })
+      termsMod.finishTerminalLoad(PROJECT, 'B', {
+        explicitOpen: failedRun.explicitOpen,
+        stale: true,
+        loaded: true,
+      })
+      expect(terminalsMock).not.toHaveBeenCalled()
+      expect(viewMod.useViewStore.getState().sidePane['B']).toBe('terminal')
+
+      // Switching away and passively back to B does not re-trigger the already consumed request.
+      expect(
+        termsMod.trackTerminalOpen({ panel: 'A', open: false }, { panel: 'B', open: true }, false),
+      ).toEqual({ opening: false, explicitOpen: false })
+
+      // Closing before consumption drops the pending request so a passive reopen does not auto-create.
+      resetSplitWithRetained('files')
+      viewMod.toggleTerminal('B')
+      viewMod.closeSidePanel('B')
+      expect(
+        termsMod.trackTerminalOpen({ panel: 'A', open: false }, { panel: 'B', open: true }, false),
+      ).toEqual({ opening: false, explicitOpen: false })
+    })
+
+    it('focuses the owning split pane when moving an unfocused retained terminal to the bottom dock (#7166)', async () => {
+      stubWideWindow()
+      const [viewMod, termsMod, layoutMod, openSurfacesMod] = await Promise.all([
+        import('./view'),
+        import('./terminals'),
+        import('@renderer/features/split/layout'),
+        import('@renderer/features/shell/open-surfaces'),
+      ])
+
+      const setupUnfocusedRetainedTerminal = (withFilesTab: boolean) => {
+        const t1 = makeTerminal('term-a-1', 'A', 1_000)
+        termsMod.useTerminalsStore.setState({
+          byId: { [t1.id]: { ...t1, activity: false, stale: false } },
+          active: { A: t1.id },
+          order: {},
+          split: {},
+          focusedSide: {},
+          focusing: null,
+          errors: {},
+          controls: {},
+        })
+        const single = layoutMod.createLayout({
+          kind: 'session',
+          sessionId: 'A',
+          projectPath: PROJECT,
+        })
+        viewMod.restoreLayout(single)
+        viewMod.useViewStore.setState({
+          terminalPlacement: 'side',
+          sidePane: { A: 'terminal' },
+          sideLast: {},
+          sideTabs: withFilesTab ? { A: ['files'] } : {},
+          sideOrder: withFilesTab
+            ? { A: ['files:', `terminal:${t1.id}`] }
+            : { A: [`terminal:${t1.id}`] },
+          sideDocs: {},
+          sideDoc: {},
+          bottomTerminalOpen: {},
+          sidePaneMaximized: false,
+          retainedSidePanel: null,
+        })
+        // Split session B to the right; focus moves to B while A's terminal stays retained on the right.
+        viewMod.openInSplit(
+          { kind: 'session', sessionId: 'B', projectPath: PROJECT },
+          'right',
+          SPLIT_SIZE,
+        )
+        const [paneA, paneB] = layoutMod.allPanes(viewMod.useViewStore.getState().layout)
+        expect(viewMod.useViewStore.getState().layout.focus).toBe(paneB!.id)
+        expect(viewMod.useViewStore.getState().retainedSidePanel).toEqual({
+          paneId: paneA!.id,
+          panel: 'A',
+        })
+        return { paneA: paneA!.id, paneB: paneB!.id, termId: t1.id }
+      }
+
+      // 1. A only has its terminal tab open; moving to bottom from retained side panel focuses A so bottom dock shows immediately.
+      const solo = setupUnfocusedRetainedTerminal(false)
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      const afterSolo = viewMod.useViewStore.getState()
+      expect(afterSolo.terminalPlacement).toBe('bottom')
+      expect(afterSolo.layout.focus).toBe(solo.paneA)
+      expect(afterSolo.main).toEqual({ kind: 'session', sessionId: 'A' })
+      expect(afterSolo.retainedSidePanel).toBeNull()
+      expect(afterSolo.sidePane['A']).toBeUndefined()
+      expect(afterSolo.bottomTerminalOpen['A']).toBe(true)
+      expect(viewMod.isBottomTerminalOpen(afterSolo, 'A')).toBe(true)
+      expect(termsMod.terminalsOf(termsMod.useTerminalsStore.getState().byId, 'A')).toHaveLength(1)
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe(solo.termId)
+
+      // 2. A also has a Files tab; moving to bottom keeps Files open on the right, focuses A, and opens A's bottom dock.
+      const withFiles = setupUnfocusedRetainedTerminal(true)
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      const afterWithFiles = viewMod.useViewStore.getState()
+      expect(afterWithFiles.terminalPlacement).toBe('bottom')
+      expect(afterWithFiles.layout.focus).toBe(withFiles.paneA)
+      expect(afterWithFiles.retainedSidePanel).toBeNull()
+      expect(afterWithFiles.sidePane['A']).toBe('files')
+      expect(afterWithFiles.bottomTerminalOpen['A']).toBe(true)
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe(withFiles.termId)
+
+      // 3. Moving A's bottom terminal back to side while B has a retained side panel clears retention and displays A's terminal.
+      viewMod.useViewStore.setState({
+        sidePane: { B: 'files' },
+        sideTabs: { B: ['files'] },
+        retainedSidePanel: { paneId: withFiles.paneB, panel: 'B' },
+      })
+      openSurfacesMod.moveTerminalPlacement('side', 'A')
+      const afterBackToSide = viewMod.useViewStore.getState()
+      expect(afterBackToSide.terminalPlacement).toBe('side')
+      expect(afterBackToSide.sidePane['A']).toBe('terminal')
+      expect(afterBackToSide.bottomTerminalOpen).toEqual({})
+      expect(afterBackToSide.retainedSidePanel).toBeNull()
+    })
+
+    it('preserves manually dragged terminal tab order and selection across side <-> bottom moves (#7167)', async () => {
+      stubWideWindow()
+      const [viewMod, termsMod, surfaceTabsMod, openSurfacesMod] = await Promise.all([
+        import('./view'),
+        import('./terminals'),
+        import('./surface-tabs'),
+        import('@renderer/features/shell/open-surfaces'),
+      ])
+
+      const t1 = makeTerminal('T1', 'A', 100)
+      const t2 = makeTerminal('T2', 'A', 200)
+      const t3 = makeTerminal('T3', 'A', 300)
+      const b1 = makeTerminal('B1', 'B', 100)
+      const b2 = makeTerminal('B2', 'B', 200)
+
+      // 1. Two terminals in side panel: drag T2 before T1, move to bottom, reorder in bottom, move back to side.
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          T1: { ...t1, activity: false, stale: false },
+          T2: { ...t2, activity: false, stale: false },
+        },
+        active: { A: 'T2' },
+        order: {},
+        split: {},
+        focusedSide: {},
+        focusing: null,
+        errors: {},
+        controls: {},
+      })
+      viewMod.useViewStore.setState({
+        terminalPlacement: 'side',
+        sidePane: { A: 'terminal' },
+        sideTabs: {},
+        sideOrder: { A: ['terminal:T1', 'terminal:T2'] },
+        sideDocs: {},
+        sideDoc: {},
+        bottomTerminalOpen: {},
+      })
+
+      surfaceTabsMod.moveSurfaceTab('A', ['terminal:T1', 'terminal:T2'], 'terminal:T2', 0)
+      expect(viewMod.useViewStore.getState().sideOrder['A']).toEqual(['terminal:T2', 'terminal:T1'])
+
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      expect(
+        termsMod
+          .terminalsOf(
+            termsMod.useTerminalsStore.getState().byId,
+            'A',
+            termsMod.useTerminalsStore.getState().order['A'],
+          )
+          .map((t) => t.id),
+      ).toEqual(['T2', 'T1'])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T2')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('T2')
+
+      // Drag T1 back ahead of T2 in the bottom dock, then move back to side.
+      termsMod.moveTerminal('A', 'T1', 0)
+      openSurfacesMod.moveTerminalPlacement('side', 'A')
+      expect(
+        surfaceTabsMod.arrangeSurfaceKeys(viewMod.useViewStore.getState().sideOrder['A'], [
+          'terminal:T1',
+          'terminal:T2',
+        ]),
+      ).toEqual(['terminal:T1', 'terminal:T2'])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T2')
+
+      // 2. Mixed with files + second panel affected globally: preserve terminal relative order and non-terminal relative positions.
+      termsMod.useTerminalsStore.setState({
+        byId: {
+          T1: { ...t1, activity: false, stale: false },
+          T2: { ...t2, activity: false, stale: false },
+          T3: { ...t3, activity: false, stale: false },
+          B1: { ...b1, activity: false, stale: false },
+          B2: { ...b2, activity: false, stale: false },
+        },
+        active: { A: 'T3', B: 'B2' },
+        order: {},
+        split: {},
+        focusedSide: {},
+        focusing: null,
+        errors: {},
+        controls: {},
+      })
+      viewMod.useViewStore.setState({
+        terminalPlacement: 'side',
+        sidePane: { A: 'terminal', B: 'terminal' },
+        sideTabs: { A: ['files'], B: ['git'] },
+        sideDocs: {
+          A: [{ kind: 'file', id: `${PROJECT}/a.ts`, preview: false }],
+          B: [{ kind: 'file', id: `${PROJECT}/b.ts`, preview: false }],
+        },
+        sideOrder: {
+          A: ['files:', 'terminal:T3', `file:${PROJECT}/a.ts`, 'terminal:T1', 'terminal:T2'],
+          B: [`file:${PROJECT}/b.ts`, 'terminal:B2', 'git:', 'terminal:B1'],
+        },
+        sideDoc: {},
+        bottomTerminalOpen: {},
+      })
+
+      // Move to bottom from panel A: both A and B sync their side order into terminals.order.
+      openSurfacesMod.moveTerminalPlacement('bottom', 'A')
+      expect(
+        termsMod
+          .terminalsOf(
+            termsMod.useTerminalsStore.getState().byId,
+            'A',
+            termsMod.useTerminalsStore.getState().order['A'],
+          )
+          .map((t) => t.id),
+      ).toEqual(['T3', 'T1', 'T2'])
+      expect(
+        termsMod
+          .terminalsOf(
+            termsMod.useTerminalsStore.getState().byId,
+            'B',
+            termsMod.useTerminalsStore.getState().order['B'],
+          )
+          .map((t) => t.id),
+      ).toEqual(['B2', 'B1'])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T3')
+
+      // Simulate SurfaceTabs re-recording remaining non-terminal tabs in A while docked at bottom.
+      surfaceTabsMod.recordSurfaceOrder('A', ['files:', `file:${PROJECT}/a.ts`])
+
+      // Reorder terminals in bottom dock for both A and B, then move back to side.
+      termsMod.moveTerminal('A', 'T2', 0) // T2, T3, T1
+      termsMod.moveTerminal('B', 'B1', 0) // B1, B2
+      openSurfacesMod.moveTerminalPlacement('side', 'A')
+
+      const finalOrderA = viewMod.useViewStore.getState().sideOrder['A'] ?? []
+      expect(finalOrderA.filter((k) => !k.startsWith('terminal:'))).toEqual([
+        'files:',
+        `file:${PROJECT}/a.ts`,
+      ])
+      expect(finalOrderA.filter((k) => k.startsWith('terminal:'))).toEqual([
+        'terminal:T2',
+        'terminal:T3',
+        'terminal:T1',
+      ])
+
+      const finalOrderB = viewMod.useViewStore.getState().sideOrder['B'] ?? []
+      expect(finalOrderB.filter((k) => !k.startsWith('terminal:'))).toEqual([
+        `file:${PROJECT}/b.ts`,
+        'git:',
+      ])
+      expect(finalOrderB.filter((k) => k.startsWith('terminal:'))).toEqual([
+        'terminal:B1',
+        'terminal:B2',
+      ])
+      expect(termsMod.useTerminalsStore.getState().active['A']).toBe('T3')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('T3')
+    })
+  })
 })
