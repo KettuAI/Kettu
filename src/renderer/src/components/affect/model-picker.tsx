@@ -25,6 +25,16 @@ import {
   shouldRecordTriggerWidth,
 } from "@shared/model-picker-morph";
 import { computeFlyoutVerticalLayout } from "@shared/model-picker-flyout";
+import {
+  isModelPickerReducedMotion,
+  MODEL_PICKER_SWAP_CSS,
+  MODEL_PICKER_SWAP_OUT_MS,
+  MODEL_PICKER_SWAP_REDUCED_MOTION_CSS,
+  nextModelPickerSwapState,
+  resolveVisibleOutgoingSwap,
+  type SwapLine,
+  type SwapState,
+} from "@shared/model-picker-swap";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
 import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
@@ -309,8 +319,13 @@ const STRENGTHS = [
 const ease = (t: number) => 1 - Math.pow(1 - t, 4);
 const reduced = () =>
   typeof window !== "undefined" &&
-  (document.documentElement.dataset.reduceMotion === "always" ||
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  isModelPickerReducedMotion({
+    reduceMotionAttr: document.documentElement.dataset.reduceMotion,
+    motionNoneAttr: document.documentElement.hasAttribute("data-motion-none"),
+    prefersReducedMotion:
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  });
 const clamp = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(5, Math.round(n))) : 0);
 const pad = (n: number) => String(n).padStart(2, "0");
 /** 2.1s under a minute, then 2m 05s and 1h 04m – a long think never reads 125.0s */
@@ -367,26 +382,46 @@ function useRolling(target: Record<string, number>, duration: number) {
  * Text that changes without a jump: the old line stays for a moment and fades out underneath while the new one fades in.
  * Quick changes just retarget – nothing piles up.
  */
-export function Swap({ id, children }: { id: string; children: ReactNode }) {
-  type Line = { id: string; node: ReactNode };
-  const last = useRef<Line>({ id, node: children });
-  const [shownId, setShownId] = useState(id);
-  const [out, setOut] = useState<Line | null>(null);
-  if (shownId !== id) {
-    setShownId(id);
-    setOut(last.current);
+export function Swap({
+  id,
+  children,
+  allowOutgoing = true,
+}: {
+  id: string;
+  children: ReactNode;
+  allowOutgoing?: boolean;
+}) {
+  const last = useRef<SwapLine<ReactNode>>({ id, node: children });
+  const [swap, setSwap] = useState<SwapState<ReactNode>>({ shownId: id, outgoing: null });
+  const isReduced = reduced();
+  const nextSwap = nextModelPickerSwapState({
+    state: swap,
+    nextId: id,
+    previous: last.current,
+    reducedMotion: isReduced,
+    allowOutgoing,
+  });
+  if (nextSwap !== swap) {
+    setSwap(nextSwap);
+  } else {
+    last.current = { id, node: children };
   }
-  last.current = { id, node: children };
+  const visibleOut = resolveVisibleOutgoingSwap(nextSwap.outgoing, {
+    reducedMotion: isReduced,
+    allowOutgoing,
+  });
   useEffect(() => {
-    if (!out) return;
-    const timer = window.setTimeout(() => setOut(null), 260);
+    if (!visibleOut) return;
+    const timer = window.setTimeout(() => {
+      setSwap((cur) => (cur.outgoing ? { shownId: cur.shownId, outgoing: null } : cur));
+    }, MODEL_PICKER_SWAP_OUT_MS);
     return () => window.clearTimeout(timer);
-  }, [out]);
+  }, [visibleOut]);
   return (
     <span className="ui-mdpc__swap">
-      {out && (
-        <span key={`out-${out.id}`} className="ui-mdpc__swap-item" data-out="" aria-hidden="true">
-          {out.node}
+      {visibleOut && (
+        <span key={`out-${visibleOut.id}`} className="ui-mdpc__swap-item" data-out="" aria-hidden="true">
+          {visibleOut.node}
         </span>
       )}
       <span key={id} className="ui-mdpc__swap-item" dir="auto">
@@ -2342,7 +2377,7 @@ export function ModelPicker({
             aria-hidden="true"
             title={typeof caption === "string" ? caption : undefined}
           >
-            <Swap id={captionKey}>{caption}</Swap>
+            <Swap id={captionKey} allowOutgoing={false}>{caption}</Swap>
           </span>
           {footerAction ?? (
             <span className="ui-mdpc__keys" aria-hidden="true">
@@ -2599,19 +2634,7 @@ const css = /* css */ `
 .ui-mdpc__seg-btn[aria-checked="false"]:hover { background: var(--ui-mdpc-wash); color: var(--ui-mdpc-ink); }
 
 /* ----- Last row: what the model you point at costs you ----- */
-.ui-mdpc__foot { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px 6px 12px; border-top: 0.5px solid var(--ui-mdpc-line); }
-.ui-mdpc__caption { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ui-mdpc__dot { color: var(--ui-mdpc-faint); }
-.ui-mdpc__swap { display: grid; min-width: 0; }
-.ui-mdpc__swap-item { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: ui-mdpc-swap-in 320ms ease both; }
-.ui-mdpc__swap-item[data-out] { animation: ui-mdpc-swap-out 220ms ease both; }
-/* The caption may take two lines – a price or a long description is never cut off on one */
-.ui-mdpc__caption .ui-mdpc__swap-item { display: -webkit-box; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.ui-mdpc__keys { display: flex; flex: none; gap: 2px; }
-.ui-mdpc__keys kbd { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: var(--aui-radius-sm, 5px); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); font-family: inherit; font-size: 11px; font-weight: 500; line-height: 16px; color: var(--ui-mdpc-muted); }
-
-@keyframes ui-mdpc-swap-in { from { opacity: 0; filter: blur(2px); } }
-@keyframes ui-mdpc-swap-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
+${MODEL_PICKER_SWAP_CSS}
 @keyframes ui-mdpc-pop { from { opacity: 0; transform: scale(0.6); } }
 @keyframes ui-mdpc-fill { 0% { transform: scaleY(1); } 45% { transform: scaleY(1.6); } 100% { transform: scaleY(1); } }
 
@@ -2638,6 +2661,7 @@ const css = /* css */ `
 :root[data-reduce-motion="always"] .ui-mdpc *::before,
 :root[data-reduce-motion="always"] .ui-mdpc *::after { animation: none !important; transition: none !important; }
 :root[data-reduce-motion="always"] .ui-mdpc__fill { transition: opacity 120ms ease-out !important; }
+${MODEL_PICKER_SWAP_REDUCED_MOTION_CSS}
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */
 :where(.dark, [data-theme="dark"]) .ui-mdpc {
