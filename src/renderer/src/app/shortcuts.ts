@@ -4,6 +4,7 @@ import { canTriggerPromptStashShortcut, isPromptStashShortcutEvent } from '@shar
 import { stepZoom, type ZoomStep } from '@shared/settings'
 import {
   CUSTOMIZABLE_SHORTCUT_IDS,
+  canTriggerFindInSession,
   isCustomizedShortcut,
   matchesShortcutEvent,
   pageHandlesCustomizableShortcut,
@@ -24,7 +25,12 @@ import { dialogOpen, hasVisibleOverlay, layerOpen, popupOpen } from '@renderer/l
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { closeBotSwarm, openBotSwarm, useBotPanelStore } from '@renderer/stores/bot-panel'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
+import {
+  parseShownProjectBotIds,
+  resolveShownBotChatSession,
+  shownProjectBotIdsKey,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
 import { toggleSideChatFocus } from '@renderer/stores/side-chat'
@@ -660,19 +666,46 @@ export function useKeyboardShortcuts(): void {
           return run(event, () => emitAppEvent({ kind: 'find-in-file', target }))
         }
       }
-      // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
-      // the key when they were used last, and Settings has its own search.
-      if (
-        key === 'f' &&
-        !event.shiftKey &&
-        !editing &&
-        !inTerminal &&
-        view.main.kind === 'session' &&
-        !view.settings.open &&
-        !usedPane() &&
-        !layerOpen()
-      ) {
-        return run(event, () => emitAppEvent({ kind: 'find-in-session' }))
+      // Finding in the session or active Bot chat on screen; the Files pane's editor, a terminal,
+      // the browser, Bot sub-views, and Settings keep the key when active.
+      if (key === 'f') {
+        const bot =
+          view.main.kind === 'bot'
+            ? (() => {
+                const { botId } = view.main
+                const botPanelState = useBotPanelStore.getState()
+                const botsState = useBotsStore.getState()
+                const chatSessionId = resolveShownBotChatSession(
+                  botsState.byId[botId],
+                  botsState.chatShown,
+                )
+                return {
+                  manageBotId: view.botManage?.botId ?? null,
+                  memoryDocBotId: botPanelState.memoryDoc?.botId ?? null,
+                  recordBotId: botPanelState.record,
+                  diffPreviewBotId: botPanelState.diffPreview?.botId ?? null,
+                  chatSessionId,
+                  hasChatSummary:
+                    chatSessionId !== null &&
+                    Boolean(useSessionsStore.getState().byId[chatSessionId]),
+                }
+              })()
+            : undefined
+        if (
+          canTriggerFindInSession({
+            shiftKey: event.shiftKey,
+            inCodeEditor: editing,
+            inTerminal,
+            inBrowser,
+            settingsOpen: view.settings.open,
+            hasUsedPane: usedPane() !== null,
+            layerOpen: layerOpen(),
+            main: view.main,
+            bot,
+          })
+        ) {
+          return run(event, () => emitAppEvent({ kind: 'find-in-session' }))
+        }
       }
       if (
         key === 'a' &&

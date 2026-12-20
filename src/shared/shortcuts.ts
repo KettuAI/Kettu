@@ -1057,3 +1057,67 @@ export function pageHandlesCustomizableShortcut(
   if (!def.macMenu) return true
   return !menuRegistersAcceleratorOnMac(id, overrides)
 }
+
+/** Bot workbench state snapshot used to gate in-session find (`Mod+F`). */
+export interface BotFindInSessionContext {
+  /** Bot ID whose settings sub-view is currently open (`view.botManage?.botId`). */
+  manageBotId: string | null
+  /** Bot ID whose full-sheet memory document editor is open (`botPanel.memoryDoc?.botId`). */
+  memoryDocBotId: string | null
+  /** Bot ID whose full-sheet work record is open (`botPanel.record`). */
+  recordBotId: string | null
+  /** Bot ID whose read-only diff dialog is open (`botPanel.diffPreview?.botId`). */
+  diffPreviewBotId: string | null
+  /** Active chat session ID currently shown on the Bot page, or null for a blank chat. */
+  chatSessionId: string | null
+  /** True when `chatSessionId` has a loaded summary so `SessionView` (and `FindInSession`) is mounted. */
+  hasChatSummary: boolean
+}
+
+/** View and focus snapshot used to decide whether `Mod+F` emits `find-in-session`. */
+export interface FindInSessionContext {
+  shiftKey: boolean
+  inCodeEditor: boolean
+  inTerminal: boolean
+  inBrowser: boolean
+  settingsOpen: boolean
+  hasUsedPane: boolean
+  layerOpen: boolean
+  main: { kind: 'session' } | { kind: 'bot'; botId: string } | { kind: string }
+  bot?: BotFindInSessionContext
+}
+
+/**
+ * Whether plain `Mod+F` should emit `find-in-session` for the visible chat thread:
+ * - Standard session view (`main.kind === 'session'`) keeps existing focus/pane/overlay guards.
+ * - Bot workbench (`main.kind === 'bot'`) allows it only when no full-page/dialog Bot sub-view
+ *   (`botManage`, `memoryDoc`, `record`, `diffPreview`) covers the chat and a live chat session
+ *   with a loaded summary is mounted (never on `BotEmptyComposer` or loading skeletons).
+ */
+export function canTriggerFindInSession(ctx: FindInSessionContext): boolean {
+  if (
+    ctx.shiftKey ||
+    ctx.inCodeEditor ||
+    ctx.inTerminal ||
+    ctx.inBrowser ||
+    ctx.settingsOpen ||
+    ctx.hasUsedPane ||
+    ctx.layerOpen
+  ) {
+    return false
+  }
+  if (ctx.main.kind === 'session') return true
+  if (ctx.main.kind !== 'bot' || !('botId' in ctx.main)) return false
+  const bot = ctx.bot
+  if (!bot) return false
+  const { botId } = ctx.main
+  if (
+    bot.manageBotId === botId ||
+    bot.memoryDocBotId === botId ||
+    bot.recordBotId === botId ||
+    bot.diffPreviewBotId === botId
+  ) {
+    return false
+  }
+  return bot.chatSessionId !== null && bot.hasChatSummary
+}
