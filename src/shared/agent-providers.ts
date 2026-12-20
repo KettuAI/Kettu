@@ -1,8 +1,8 @@
 // 按智能体与按会话选用纯静态模型服务商的共享契约与兼容规则。
 // 仅直连上游（或用户自用的本地反代如 Magpie / CLIProxy），不包含内置本地网关概念。
 
-import { harnessOf } from './agents'
-import { carriedEffort } from './effort'
+import { canonicalClaudeModel, harnessOf } from './agents'
+import { carriedEffort, modelHasNoLevels } from './effort'
 import {
   isLoopbackUrl,
   modelProtocols,
@@ -1265,6 +1265,31 @@ export function hasUsableEffortChoices(
   )
 }
 
+const CLAUDE_PROVIDER_DEFAULT_EFFORT: readonly [pattern: RegExp, level: string][] = [
+  [/(opus|sonnet|haiku)-5-5/, 'medium'],
+  [/fable-5-2/, 'medium'],
+  [/opus-4-7/, 'xhigh'],
+]
+
+function defaultProviderEffort(
+  harnessId: HarnessId,
+  model: Pick<ProviderModel, 'id'> | null | undefined,
+  levels: readonly string[],
+): string {
+  if (harnessId === 'claude-code') {
+    const normalized = model?.id ? canonicalClaudeModel(model.id).replace(/[\s.]+/g, '-') : ''
+    const documented =
+      (normalized
+        ? CLAUDE_PROVIDER_DEFAULT_EFFORT.find(([pattern]) => pattern.test(normalized))?.[1]
+        : undefined) ?? 'high'
+    const carried = carriedEffort(levels, documented)
+    if (carried) return carried
+  }
+  return levels.includes('medium')
+    ? 'medium'
+    : (levels.find((level) => !NON_TUNABLE_EFFORT_VALUES.has(level)) ?? levels[0]!)
+}
+
 /**
  * Builds a `thought_level` `ConfigOption` for a third-party provider model on `harnessId`,
  * carrying `currentValue` when supported (or lowering to the nearest supported tier).
@@ -1279,11 +1304,7 @@ export function buildProviderEffortOption(
   const levels = providerModelEffortLevels(harnessId, model)
   if (levels.length === 0) return null
   const carried = currentValue ? carriedEffort(levels, currentValue) : null
-  const value =
-    carried ??
-    (levels.includes('medium')
-      ? 'medium'
-      : (levels.find((level) => !NON_TUNABLE_EFFORT_VALUES.has(level)) ?? levels[0]!))
+  const value = carried ?? defaultProviderEffort(harnessId, model, levels)
   return {
     id: optionId,
     name: harnessId === 'codex' ? 'Reasoning effort' : harnessId === 'pi' ? 'Thinking' : 'Effort',
@@ -1416,6 +1437,229 @@ export function resolveBotPickedProviderEffort({
   const chosen = effortOpt.choices.find((c) => c.value === carried)
   if (!chosen || /^default$/i.test(chosen.value) || /^default\b/i.test(chosen.name)) return null
   return chosen.value
+}
+
+export interface ResolveSideChatEffortParams {
+  targetAgentId: AgentId | null
+  isOwnAgent: boolean
+  modelOverride: string | null
+  effortOverride?: string | null
+  sessionConfig: readonly ConfigOption[]
+  sessionProvider: SessionProviderView | null
+  targetCached:
+    | {
+        config?: readonly ConfigOption[]
+        levels?: Readonly<Record<string, ConfigOption>>
+        noLevels?: readonly string[]
+      }
+    | undefined
+  targetProviderConfig: AgentProvidersConfig | null | undefined
+  providers: readonly ProviderRouteCandidate[]
+  defaultProviderModelValue?: string | null
+}
+
+export interface ResolvedSideChatEffort {
+  /** Target `thought_level` option with `.value` reflecting the inherited or agent-default effort. */
+  option: SelectConfigOption | null
+  /** Whether `.value` is inherited/carried from the parent session's active effort. */
+  followsSession: boolean
+  /** Effective explicit effort override clamped to `option`, or null when following / unsupported. */
+  effectiveOverride: string | null
+}
+
+function isSelectOptionWithChoices(
+  option: ConfigOption | null | undefined,
+): option is SelectConfigOption {
+  return option?.type === 'select' && Array.isArray(option.choices) && option.choices.length > 0
+}
+
+function findSelectByCategory(
+  config: readonly ConfigOption[] | undefined,
+  category: 'model' | 'thought_level',
+): SelectConfigOption | undefined {
+  return config?.find(
+    (option): option is SelectConfigOption =>
+      option.category === category && isSelectOptionWithChoices(option),
+  )
+}
+
+function peerModelAlias(
+  modelOption: SelectConfigOption | undefined,
+  modelValue: string,
+): string | undefined {
+  if (!modelOption) return undefined
+  const choice = modelOption.choices.find((item) => item.value === modelValue)
+  return choice?.shownAs ?? modelOption.choices.find((item) => item.shownAs === modelValue)?.value
+}
+
+/**
+ * Clamps an explicit side-chat effort override to `option`'s choices: preserves exact matches,
+ * carries down to the nearest lower supported level when ranked, and clears unsupported overrides.
+ */
+export function carrySideChatEffortOverride(
+  option: SelectConfigOption | null | undefined,
+  wantedEffort: string | null | undefined,
+): string | null {
+  if (!wantedEffort || !option) return null
+  if (option.choices.some((choice) => choice.value === wantedEffort)) return wantedEffort
+  return carriedEffort(
+    option.choices.map((choice) => choice.value),
+    wantedEffort,
+  )
+}
+
+/**
+ * Resolves the side-chat `thought_level` select option, inherited effort value, and clamped
+ * explicit override in lockstep with the main composer and host execution path:
+ * - Custom Model API targets use `resolveProviderEffortOption` with the parent session's live
+ *   effort as fallback when answering on the session's own agent (never baking `effortOverride`
+ *   into the option's inherited `.value`).
+ * - Official models on the session's own agent carry the parent session's active effort onto the
+ *   target model's supported levels, matching host fork/hidden inheritance.
+ * - Cross-agent targets and models without parent effort use the target agent/model default.
+ */
+export function resolveSideChatEffort({
+  targetAgentId,
+  isOwnAgent,
+  modelOverride,
+  effortOverride = null,
+  sessionConfig,
+  sessionProvider,
+  targetCached,
+  targetProviderConfig,
+  providers,
+  defaultProviderModelValue = null,
+}: ResolveSideChatEffortParams): ResolvedSideChatEffort {
+  if (!targetAgentId) {
+    return { option: null, followsSession: false, effectiveOverride: null }
+  }
+  const targetHarness = harnessOf(targetAgentId)
+  const liveModelOpt = isOwnAgent ? findSelectByCategory(sessionConfig, 'model') : undefined
+  const liveEffortOpt = isOwnAgent
+    ? findSelectByCategory(sessionConfig, 'thought_level')
+    : undefined
+  const liveEffortVal =
+    typeof liveEffortOpt?.value === 'string' && liveEffortOpt.value.trim() !== ''
+      ? liveEffortOpt.value
+      : undefined
+
+  const explicitProvider = modelOverride ? decodeProviderModelChoice(modelOverride) : null
+  const providerTarget: SessionProviderView | null = explicitProvider
+    ? { providerId: explicitProvider.providerId, model: explicitProvider.modelId }
+    : modelOverride === null && isOwnAgent && sessionProvider
+      ? sessionProvider
+      : modelOverride === null &&
+          supportsModelProviders(targetHarness) &&
+          targetProviderConfig?.officialDisabled === true
+        ? (() => {
+            const decodedDefault = defaultProviderModelValue
+              ? decodeProviderModelChoice(defaultProviderModelValue)
+              : null
+            if (decodedDefault) {
+              return { providerId: decodedDefault.providerId, model: decodedDefault.modelId }
+            }
+            return resolveAgentDefaultProviderView({
+              harnessId: targetHarness,
+              providerConfig: targetProviderConfig,
+              providers,
+            })
+          })()
+        : null
+
+  if (providerTarget) {
+    const providerRecord = providers.find((provider) => provider.id === providerTarget.providerId)
+    const resolved = resolveProviderEffortOption({
+      harnessId: targetHarness,
+      providerView: providerTarget,
+      providerRecord,
+      knownLevels: targetCached?.levels,
+      fallbackOption: isOwnAgent ? liveEffortOpt : undefined,
+      pickedValue: undefined,
+    })
+    if (!resolved) {
+      return { option: null, followsSession: false, effectiveOverride: null }
+    }
+    const carriedSession =
+      isOwnAgent && liveEffortVal ? carrySideChatEffortOverride(resolved, liveEffortVal) : null
+    const option =
+      carriedSession !== null && carriedSession !== resolved.value
+        ? { ...resolved, value: carriedSession }
+        : resolved
+    return {
+      option,
+      followsSession: carriedSession !== null,
+      effectiveOverride: carrySideChatEffortOverride(option, effortOverride),
+    }
+  }
+
+  if (isOwnAgent && !sessionProvider) {
+    const liveActiveChoice =
+      liveModelOpt && typeof liveModelOpt.value === 'string'
+        ? liveModelOpt.choices.find((choice) => choice.value === liveModelOpt.value)
+        : undefined
+    const matchesLiveModel =
+      modelOverride === null ||
+      (liveModelOpt !== undefined &&
+        (modelOverride === liveModelOpt.value ||
+          modelOverride === liveActiveChoice?.shownAs ||
+          (liveActiveChoice?.modelId !== undefined && modelOverride === liveActiveChoice.modelId)))
+    if (matchesLiveModel) {
+      if (liveEffortOpt) {
+        return {
+          option: liveEffortOpt,
+          followsSession: true,
+          effectiveOverride: carrySideChatEffortOverride(liveEffortOpt, effortOverride),
+        }
+      }
+      if (liveModelOpt) {
+        return { option: null, followsSession: false, effectiveOverride: null }
+      }
+    }
+  }
+
+  const cachedModelOpt = findSelectByCategory(targetCached?.config, 'model')
+  const lookupModelOpt = liveModelOpt ?? cachedModelOpt
+  const effectiveOfficialModel =
+    modelOverride ?? (typeof cachedModelOpt?.value === 'string' ? cachedModelOpt.value : null)
+  const peer = effectiveOfficialModel
+    ? peerModelAlias(lookupModelOpt, effectiveOfficialModel)
+    : undefined
+
+  if (
+    modelHasNoLevels(targetCached?.noLevels, effectiveOfficialModel) ||
+    (peer !== undefined && modelHasNoLevels(targetCached?.noLevels, peer))
+  ) {
+    return { option: null, followsSession: false, effectiveOverride: null }
+  }
+
+  const perModel =
+    (effectiveOfficialModel ? targetCached?.levels?.[effectiveOfficialModel] : undefined) ??
+    (peer ? targetCached?.levels?.[peer] : undefined)
+  const baseOption =
+    (isSelectOptionWithChoices(perModel) ? perModel : undefined) ??
+    findSelectByCategory(targetCached?.config, 'thought_level') ??
+    (isOwnAgent ? liveEffortOpt : undefined)
+
+  if (!baseOption) {
+    const optionsKnown = liveModelOpt !== undefined || targetCached !== undefined
+    return {
+      option: null,
+      followsSession: false,
+      effectiveOverride: optionsKnown ? null : (effortOverride ?? null),
+    }
+  }
+
+  const carriedSession =
+    isOwnAgent && liveEffortVal ? carrySideChatEffortOverride(baseOption, liveEffortVal) : null
+  const option =
+    carriedSession !== null && carriedSession !== baseOption.value
+      ? { ...baseOption, value: carriedSession }
+      : baseOption
+  return {
+    option,
+    followsSession: carriedSession !== null,
+    effectiveOverride: carrySideChatEffortOverride(option, effortOverride),
+  }
 }
 
 type ProviderRouteCandidate = Pick<ModelProvider, 'id' | 'endpoints' | 'models'> & {

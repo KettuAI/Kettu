@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildProviderEffortOption,
+  carrySideChatEffortOverride,
   classifyProviderSwitch,
   encodeProviderModelChoice,
   hasUsableBoundProvider,
@@ -18,6 +19,7 @@ import {
   resolvePickerEffortOption,
   resolveProviderEffortOption,
   resolveProviderRoute,
+  resolveSideChatEffort,
   routeUpstreamProtocol,
   type SelectConfigOption,
 } from './agent-providers'
@@ -2031,5 +2033,348 @@ describe('a harness that routes a model by its name (Stakpak)', () => {
     expect(
       resolveProviderRoute('kiro', { endpoints: { chat } }, null, { id: 'gpt-4o' }),
     ).toMatchObject({ kind: 'unavailable', reason: 'unsupported-agent' })
+  })
+})
+
+describe('Claude Code provider default effort and resolveSideChatEffort (#7481)', () => {
+  const opencodeProvider = {
+    id: 'opencode',
+    endpoints: { anthropic: 'https://opencode.example/v1' },
+    models: [
+      {
+        id: 'deepseek-v4.1-flash-1214',
+        name: 'DeepSeek V4.1 Flash 1214',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+      },
+      {
+        id: 'claude-opus-4-7',
+        name: 'Opus 4.7 Relay',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+      },
+      {
+        id: 'claude-opus-5-5',
+        name: 'Opus 5.5 Relay',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
+      },
+      {
+        id: 'restricted-two-tier',
+        name: 'Restricted Two Tier',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: true,
+        reasoningLevels: ['low', 'medium'] as const,
+      },
+      {
+        id: 'plain-chat',
+        name: 'Plain Chat',
+        contextWindow: null,
+        price: null,
+        enabled: true,
+        source: 'custom' as const,
+        reasoning: false,
+      },
+    ],
+  }
+
+  const claudeModelsOption: SelectConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'opus',
+    choices: [
+      { value: 'default', name: 'Default', shownAs: 'opus', modelId: 'claude-opus-4-7' },
+      { value: 'opus', name: 'Opus 4.7', modelId: 'claude-opus-4-7' },
+      { value: 'sonnet', name: 'Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+      { value: 'haiku', name: 'Haiku 4.5', modelId: 'claude-haiku-4-5' },
+    ],
+  }
+
+  const opus47Effort = makeEffortOption('effort', 'xhigh', [
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ])
+  const sonnet46Effort = makeEffortOption('effort', 'high', ['low', 'medium', 'high', 'max'])
+
+  it('aligns Claude Code buildProviderEffortOption defaults with documented Claude effort defaults', () => {
+    // Non-versioned custom provider models default to Claude's documented high effort, not medium.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[0], null)?.value).toBe(
+      'high',
+    )
+    // Opus 4.7 with xhigh supported defaults to xhigh; Opus 5.5 defaults to medium.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[1], null)?.value).toBe(
+      'xhigh',
+    )
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[2], null)?.value).toBe(
+      'medium',
+    )
+    // Restricted levels clamp Claude's default down to the highest supported tier.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[3], null)?.value).toBe(
+      'medium',
+    )
+    // Explicit currentValue always overrides the default.
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[0], 'low')?.value).toBe(
+      'low',
+    )
+    expect(buildProviderEffortOption('claude-code', opencodeProvider.models[4], 'high')).toBeNull()
+  })
+
+  it('inherits parent session live effort on Claude Code custom Model API sessions without corrupting follow-session label', () => {
+    const sessionProvider = {
+      providerId: 'opencode',
+      protocol: 'anthropic' as const,
+      model: 'deepseek-v4.1-flash-1214',
+    }
+    const sessionConfig: ConfigOption[] = [
+      { ...claudeModelsOption, value: 'deepseek-v4.1-flash-1214' },
+      makeEffortOption('effort', 'high', ['low', 'medium', 'high', 'max']),
+    ]
+
+    // Following parent session: must report High (not hardcoded Medium).
+    const following = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: null,
+      sessionConfig,
+      sessionProvider,
+      targetCached: undefined,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(following.followsSession).toBe(true)
+    expect(following.option?.value).toBe('high')
+    expect(following.option?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+    expect(following.effectiveOverride).toBeNull()
+
+    // Overriding side-chat effort to Low must keep option.value at High for "Follow session (High)".
+    const overridden = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: 'low',
+      sessionConfig,
+      sessionProvider,
+      targetCached: undefined,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(overridden.followsSession).toBe(true)
+    expect(overridden.option?.value).toBe('high')
+    expect(overridden.effectiveOverride).toBe('low')
+
+    // Changing the parent session effort to Max or Low propagates immediately.
+    for (const parentLevel of ['low', 'medium', 'max']) {
+      const updated = resolveSideChatEffort({
+        targetAgentId: 'claude-code',
+        isOwnAgent: true,
+        modelOverride: null,
+        effortOverride: null,
+        sessionConfig: [
+          { ...claudeModelsOption, value: 'deepseek-v4.1-flash-1214' },
+          makeEffortOption('effort', parentLevel, ['low', 'medium', 'high', 'max']),
+        ],
+        sessionProvider,
+        targetCached: undefined,
+        targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+        providers: [opencodeProvider],
+      })
+      expect(updated.followsSession).toBe(true)
+      expect(updated.option?.value).toBe(parentLevel)
+    }
+  })
+
+  it('carries parent session effort and clamps overrides when switching Claude Code side-chat models', () => {
+    const cachedClaude = {
+      config: [claudeModelsOption, opus47Effort],
+      levels: {
+        default: opus47Effort,
+        opus: opus47Effort,
+        sonnet: sonnet46Effort,
+      },
+      noLevels: ['haiku'],
+    }
+
+    // Opus 4.7 at Low -> side-chat picks Sonnet 4.6: inherits Low (matches host fork).
+    const opusLowToSonnet = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'sonnet',
+      effortOverride: null,
+      sessionConfig: [
+        claudeModelsOption,
+        makeEffortOption('effort', 'low', ['low', 'medium', 'high', 'xhigh', 'max']),
+      ],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(opusLowToSonnet.followsSession).toBe(true)
+    expect(opusLowToSonnet.option?.value).toBe('low')
+    expect(opusLowToSonnet.option?.choices.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ])
+
+    // Opus 4.7 at Xhigh -> side-chat picks Sonnet 4.6 (no xhigh): clamps inherited effort to High.
+    const opusXhighToSonnet = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'sonnet',
+      effortOverride: null,
+      sessionConfig: [claudeModelsOption, opus47Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(opusXhighToSonnet.followsSession).toBe(true)
+    expect(opusXhighToSonnet.option?.value).toBe('high')
+
+    // Explicit xhigh override clamps to High on Sonnet 4.6 and clears on Haiku 4.5.
+    expect(carrySideChatEffortOverride(sonnet46Effort, 'xhigh')).toBe('high')
+    expect(carrySideChatEffortOverride(sonnet46Effort, 'max')).toBe('max')
+    expect(carrySideChatEffortOverride(null, 'xhigh')).toBeNull()
+
+    const toHaiku = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'haiku',
+      effortOverride: 'xhigh',
+      sessionConfig: [claudeModelsOption, opus47Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(toHaiku.option).toBeNull()
+    expect(toHaiku.effectiveOverride).toBeNull()
+
+    // Parent on Haiku 4.5 (no effort) -> side-chat picks Opus 4.7: uses agent default Xhigh.
+    const haikuToOpus = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'opus',
+      effortOverride: null,
+      sessionConfig: [{ ...claudeModelsOption, value: 'haiku' }],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(haikuToOpus.followsSession).toBe(false)
+    expect(haikuToOpus.option?.value).toBe('xhigh')
+
+    // Parent on custom provider with restricted levels -> side-chat picks official Opus 4.7:
+    // does not reuse custom provider choices; uses official Opus 4.7 levels and carries parent Low.
+    const customToOfficial = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: 'opus',
+      effortOverride: null,
+      sessionConfig: [claudeModelsOption, makeEffortOption('effort', 'low', ['low', 'medium'])],
+      sessionProvider: {
+        providerId: 'opencode',
+        protocol: 'anthropic',
+        model: 'restricted-two-tier',
+      },
+      targetCached: cachedClaude,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(customToOfficial.followsSession).toBe(true)
+    expect(customToOfficial.option?.value).toBe('low')
+    expect(customToOfficial.option?.choices.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+
+    // Parent session switches live from Opus 4.7 to Sonnet 4.6 while side-chat has override 'xhigh':
+    // clamps effectiveOverride to 'high'.
+    const liveParentSwitched = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: 'xhigh',
+      sessionConfig: [{ ...claudeModelsOption, value: 'sonnet' }, sonnet46Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: null,
+      providers: [opencodeProvider],
+    })
+    expect(liveParentSwitched.followsSession).toBe(true)
+    expect(liveParentSwitched.option?.value).toBe('high')
+    expect(liveParentSwitched.effectiveOverride).toBe('high')
+
+    // Switching side-chat to a non-reasoning provider model hides effort and clears override.
+    const toNonReasoningProvider = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: encodeProviderModelChoice('opencode', 'plain-chat'),
+      effortOverride: 'high',
+      sessionConfig: [claudeModelsOption, opus47Effort],
+      sessionProvider: null,
+      targetCached: cachedClaude,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }] },
+      providers: [opencodeProvider],
+    })
+    expect(toNonReasoningProvider.option).toBeNull()
+    expect(toNonReasoningProvider.effectiveOverride).toBeNull()
+  })
+
+  it('keeps cross-agent side-chat on target agent defaults and preserves overrides before cold options load', () => {
+    const crossAgent = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: false,
+      modelOverride: encodeProviderModelChoice('opencode', 'deepseek-v4.1-flash-1214'),
+      effortOverride: null,
+      sessionConfig: [makeEffortOption('reasoning_effort', 'low', ['low', 'medium', 'high'])],
+      sessionProvider: null,
+      targetCached: undefined,
+      targetProviderConfig: { bindings: [{ providerId: 'opencode' }], officialDisabled: true },
+      providers: [opencodeProvider],
+    })
+    expect(crossAgent.followsSession).toBe(false)
+    expect(crossAgent.option?.value).toBe('high')
+    expect(crossAgent.effectiveOverride).toBeNull()
+
+    // Cold unloaded state (no sessionConfig, no targetCached, no provider): do not discard override.
+    const unloaded = resolveSideChatEffort({
+      targetAgentId: 'claude-code',
+      isOwnAgent: true,
+      modelOverride: null,
+      effortOverride: 'low',
+      sessionConfig: [],
+      sessionProvider: null,
+      targetCached: undefined,
+      targetProviderConfig: null,
+      providers: [],
+    })
+    expect(unloaded.option).toBeNull()
+    expect(unloaded.effectiveOverride).toBe('low')
   })
 })

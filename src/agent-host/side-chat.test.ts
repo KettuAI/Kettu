@@ -832,6 +832,76 @@ describe('side-chat model, effort and fast overrides', () => {
     expect(parsed?.entries[1]?.fast).toBeUndefined()
   })
 
+  it('resolves modelId aliases in answerFork before carrying effort onto the target model', async () => {
+    const setCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
+    const runtime = {
+      connection: {
+        hiddenSessions: true,
+        collect: async () => ['Alias fork answer'],
+        cancel: async () => {},
+        removeHidden: async () => {},
+        setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+          setCalls.push({ sessionId, optionId, value })
+          if (optionId === 'model' && value === 'sonnet') {
+            return [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model' as const,
+                type: 'select' as const,
+                value: 'sonnet',
+                choices: [
+                  {
+                    value: 'default',
+                    name: 'Default',
+                    shownAs: 'opus',
+                    modelId: 'claude-opus-4-7',
+                  },
+                  { value: 'opus', name: 'Opus 4.7', modelId: 'claude-opus-4-7' },
+                  { value: 'sonnet', name: 'Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+                ],
+              },
+              selectOpt('effort', 'thought_level', 'high', ['low', 'medium', 'high', 'max']),
+            ]
+          }
+          return []
+        },
+      },
+    } as unknown as HiddenRuntime
+
+    const answer = await answerFork(runtime, {
+      open: async () => ({
+        sessionId: 'fork-alias',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default', shownAs: 'opus', modelId: 'claude-opus-4-7' },
+              { value: 'opus', name: 'Opus 4.7', modelId: 'claude-opus-4-7' },
+              { value: 'sonnet', name: 'Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+            ],
+          },
+          selectOpt('effort', 'thought_level', 'xhigh', ['low', 'medium', 'high', 'xhigh', 'max']),
+        ],
+      }),
+      prompt: 'Check alias model',
+      model: 'claude-sonnet-4-6',
+      effort: 'low',
+      signal: new AbortController().signal,
+      text: () => {},
+      log: () => {},
+    })
+    expect(answer).toBe('Alias fork answer')
+    expect(setCalls).toEqual([
+      { sessionId: 'fork-alias', optionId: 'model', value: 'sonnet' },
+      { sessionId: 'fork-alias', optionId: 'effort', value: 'low' },
+    ])
+  })
+
   it('aligns SIDE_INSTRUCTIONS with read-only hidden permissions and forbids shell/MCP execution (#5722)', () => {
     expect(SIDE_INSTRUCTIONS).not.toContain('Run a command only')
     expect(SIDE_INSTRUCTIONS).toContain('Do not run shell commands')
