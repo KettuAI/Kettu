@@ -308,6 +308,126 @@ describe('prepareInlineDiff (#4067)', () => {
   })
 })
 
+describe('prepareInlineDiff large insertion truncation (#7093)', () => {
+  it('omits trailing unchanged line instead of marking it deleted when truncating a 250-line insertion', () => {
+    for (const trailingNewline of ['\n', '']) {
+      const inserted = Array.from({ length: 250 }, (_, i) => `inserted line ${i + 1}`)
+      const oldText = `start\nend${trailingNewline}`
+      const newText = `start\n${inserted.join('\n')}\nend${trailingNewline}`
+
+      const view = prepareInlineDiff(
+        makeFile('notes.txt'),
+        makeDiff({ path: 'notes.txt', oldText, newText }),
+        null,
+      )
+      expect(view.kind).toBe('diff')
+      if (view.kind !== 'diff') throw new Error('expected diff')
+      expect(view.partial).toBe(false)
+      expect(view.truncated).toBe(true)
+      expect(view.shownLines).toBe(INLINE_DIFF_MAX_LINES)
+      expect(view.totalLines).toBe(252)
+      expect(view.patch).toBeDefined()
+      expect(view.patch).not.toContain('\n-end')
+      expect(view.patch).toContain('@@ -1,1 +1,200 @@')
+
+      const parsed = parsePatchFiles(view.patch!, { throwOnError: true })
+      const hunk = parsed[0]?.files[0]?.hunks[0]
+      expect(hunk).toBeDefined()
+      expect(hunk?.deletionLines).toBe(0)
+      expect(hunk?.additionLines).toBe(199)
+      expect(hunk?.unifiedLineCount).toBe(view.shownLines)
+    }
+  })
+
+  it('preserves trailing unchanged line as context for small insertions (10 lines)', () => {
+    for (const trailingNewline of ['\n', '']) {
+      const inserted = Array.from({ length: 10 }, (_, i) => `inserted line ${i + 1}`)
+      const oldText = `start\nend${trailingNewline}`
+      const newText = `start\n${inserted.join('\n')}\nend${trailingNewline}`
+
+      const view = prepareInlineDiff(
+        makeFile('notes.txt'),
+        makeDiff({ path: 'notes.txt', oldText, newText }),
+        null,
+      )
+      expect(view.kind).toBe('diff')
+      if (view.kind !== 'diff') throw new Error('expected diff')
+      expect(view.truncated).toBe(false)
+      expect(view.shownLines).toBe(12)
+      expect(view.totalLines).toBe(12)
+      expect(view.patch).toContain('\n end')
+      expect(view.patch).not.toContain('\n-end')
+
+      const parsed = parsePatchFiles(view.patch!, { throwOnError: true })
+      const hunk = parsed[0]?.files[0]?.hunks[0]
+      expect(hunk?.deletionLines).toBe(0)
+      expect(hunk?.additionLines).toBe(10)
+      expect(hunk?.unifiedLineCount).toBe(12)
+    }
+  })
+
+  it('handles 250-line insertions at line 1 and 250-line deletions without inventing opposite edits', () => {
+    const inserted = Array.from({ length: 250 }, (_, i) => `top line ${i + 1}`)
+    const prepended = prepareInlineDiff(
+      makeFile('top.txt'),
+      makeDiff({ path: 'top.txt', oldText: 'end\n', newText: `${inserted.join('\n')}\nend\n` }),
+      null,
+    )
+    expect(prepended.kind).toBe('diff')
+    if (prepended.kind !== 'diff') throw new Error('expected diff')
+    expect(prepended.truncated).toBe(true)
+    expect(prepended.shownLines).toBe(INLINE_DIFF_MAX_LINES)
+    expect(prepended.totalLines).toBe(251)
+    expect(prepended.patch).toContain('@@ -0,0 +1,200 @@')
+    expect(prepended.patch).not.toContain('\n-end')
+    const parsedPrepended = parsePatchFiles(prepended.patch!, { throwOnError: true })
+    expect(parsedPrepended[0]?.files[0]?.hunks[0]?.deletionLines).toBe(0)
+    expect(parsedPrepended[0]?.files[0]?.hunks[0]?.additionLines).toBe(INLINE_DIFF_MAX_LINES)
+
+    const deleted = prepareInlineDiff(
+      makeFile('del.txt'),
+      makeDiff({
+        path: 'del.txt',
+        oldText: `start\n${inserted.join('\n')}\nend\n`,
+        newText: 'start\nend\n',
+      }),
+      null,
+    )
+    expect(deleted.kind).toBe('diff')
+    if (deleted.kind !== 'diff') throw new Error('expected diff')
+    expect(deleted.truncated).toBe(true)
+    expect(deleted.shownLines).toBe(INLINE_DIFF_MAX_LINES)
+    expect(deleted.totalLines).toBe(252)
+    expect(deleted.patch).not.toContain('\n+end')
+    const parsedDeleted = parsePatchFiles(deleted.patch!, { throwOnError: true })
+    expect(parsedDeleted[0]?.files[0]?.hunks[0]?.additionLines).toBe(0)
+    expect(parsedDeleted[0]?.files[0]?.hunks[0]?.deletionLines).toBe(199)
+  })
+
+  it('truncates pure insertions larger than Myers maxD (>1500 lines) cleanly without false deletions', () => {
+    const inserted = Array.from({ length: 2_000 }, (_, i) => `bulk line ${i + 1}`)
+    const view = prepareInlineDiff(
+      makeFile('bulk.txt'),
+      makeDiff({
+        path: 'bulk.txt',
+        oldText: 'start\nend\n',
+        newText: `start\n${inserted.join('\n')}\nend\n`,
+      }),
+      null,
+    )
+    expect(view.kind).toBe('diff')
+    if (view.kind !== 'diff') throw new Error('expected diff')
+    expect(view.truncated).toBe(true)
+    expect(view.shownLines).toBe(INLINE_DIFF_MAX_LINES)
+    expect(view.totalLines).toBe(2_002)
+    expect(view.patch).not.toContain('\n-end')
+    const parsed = parsePatchFiles(view.patch!, { throwOnError: true })
+    expect(parsed[0]?.files[0]?.hunks[0]?.deletionLines).toBe(0)
+    expect(parsed[0]?.files[0]?.hunks[0]?.additionLines).toBe(199)
+    expect(parsed[0]?.files[0]?.hunks[0]?.unifiedLineCount).toBe(INLINE_DIFF_MAX_LINES)
+  })
+})
+
 describe('prepareDiffTabView (#4067)', () => {
   it('prefers bounded patch when tooLarge is true and patch has valid hunks', () => {
     const patch = [

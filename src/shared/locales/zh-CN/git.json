@@ -236,7 +236,8 @@
       "emptyText": "这个分支上的提交会出现在这里。",
       "toPull": "待拉取",
       "notPushed": "未推送",
-      "pushed": "已推送"
+      "pushed": "已推送",
+      "recentLimit": "仅显示最近 {{count}} 条"
     },
     "pr": {
       "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",

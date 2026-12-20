@@ -667,3 +667,113 @@ describe('GitService.status probe failure vs confirmed non-Git / unborn distinct
     },
   )
 })
+
+describe('readStatus untracked folder expansion (#7096)', () => {
+  it('expands untracked directories via ls-files so status.changes.untracked counts individual files', async () => {
+    const porcelain = `# branch.oid ${OID_1}\0# branch.head main\0? new/\0`
+    let lsFilesCalls = 0
+    const exec: Exec = async (_file, args) => {
+      const cmd = args[0]
+      if (cmd === 'rev-parse') return ok(`${REPO}\n${GIT_DIR}\n${GIT_DIR}\n`)
+      if (cmd === 'status') return ok(porcelain)
+      if (cmd === 'ls-files') {
+        lsFilesCalls += 1
+        return ok('new/a.txt\0new/b.txt\0new/c.txt\0')
+      }
+      if (cmd === 'config') return ok('')
+      if (cmd === 'for-each-ref') return ok('')
+      if (cmd === 'log') return ok(`${OID_1}\x00init\x001700000000\n`)
+      return ok('')
+    }
+
+    const result = await readStatus({
+      projectPath: REPO,
+      exec,
+      cache: createRepoCache(),
+      now: () => 1_700_000_000_000,
+      watcherAlive: true,
+      lstat: async () => ({ size: 10, mtimeMs: 1_000 }),
+    })
+
+    expect(lsFilesCalls).toBe(1)
+    expect(result.status.changes.untracked).toBe(3)
+    expect(result.status.changes.untrackedExact).toBe(true)
+    expect(result.changedCount).toBe(3)
+  })
+
+  it('marks untrackedExact false when ls-files fails or encounters an untracked nested repo directory', async () => {
+    const porcelain = `# branch.oid ${OID_1}\0# branch.head main\0? new/\0`
+    const baseExec =
+      (lsResult: ExecResult): Exec =>
+      async (_file, args) => {
+        const cmd = args[0]
+        if (cmd === 'rev-parse') return ok(`${REPO}\n${GIT_DIR}\n${GIT_DIR}\n`)
+        if (cmd === 'status') return ok(porcelain)
+        if (cmd === 'ls-files') return lsResult
+        if (cmd === 'config') return ok('')
+        if (cmd === 'for-each-ref') return ok('')
+        if (cmd === 'log') return ok(`${OID_1}\x00init\x001700000000\n`)
+        return ok('')
+      }
+
+    const truncated = await readStatus({
+      projectPath: REPO,
+      exec: baseExec({
+        code: null,
+        stdout: '',
+        stderr: '',
+        failure: 'max-buffer',
+        message: 'maxBuffer exceeded',
+      }),
+      cache: createRepoCache(),
+      now: () => 1_700_000_000_000,
+      watcherAlive: true,
+      lstat: async () => ({ size: 10, mtimeMs: 1_000 }),
+    })
+    expect(truncated.status.changes.untracked).toBe(1)
+    expect(truncated.status.changes.untrackedExact).toBe(false)
+
+    const nestedRepo = await readStatus({
+      projectPath: REPO,
+      exec: baseExec(ok('nested/\0new/a.txt\0new/b.txt\0')),
+      cache: createRepoCache(),
+      now: () => 1_700_000_000_000,
+      watcherAlive: true,
+      lstat: async () => ({ size: 10, mtimeMs: 1_000 }),
+    })
+    expect(nestedRepo.status.changes.untracked).toBe(3)
+    expect(nestedRepo.status.changes.untrackedExact).toBe(false)
+  })
+
+  it('keeps root-level untracked files exact without invoking ls-files', async () => {
+    const porcelain = `# branch.oid ${OID_1}\0# branch.head main\0? a.txt\0? b.txt\0? c.txt\0`
+    let lsFilesCalls = 0
+    const exec: Exec = async (_file, args) => {
+      const cmd = args[0]
+      if (cmd === 'rev-parse') return ok(`${REPO}\n${GIT_DIR}\n${GIT_DIR}\n`)
+      if (cmd === 'status') return ok(porcelain)
+      if (cmd === 'ls-files') {
+        lsFilesCalls += 1
+        return ok('')
+      }
+      if (cmd === 'config') return ok('')
+      if (cmd === 'for-each-ref') return ok('')
+      if (cmd === 'log') return ok(`${OID_1}\x00init\x001700000000\n`)
+      return ok('')
+    }
+
+    const result = await readStatus({
+      projectPath: REPO,
+      exec,
+      cache: createRepoCache(),
+      now: () => 1_700_000_000_000,
+      watcherAlive: true,
+      lstat: async () => ({ size: 10, mtimeMs: 1_000 }),
+    })
+
+    expect(lsFilesCalls).toBe(0)
+    expect(result.status.changes.untracked).toBe(3)
+    expect(result.status.changes.untrackedExact).toBe(true)
+    expect(result.changedCount).toBe(3)
+  })
+})
