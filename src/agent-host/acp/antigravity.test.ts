@@ -4649,6 +4649,7 @@ describe('agy per-session app_data_dir routing', () => {
 describe('hidden reply-tail next-message marker stripping (#3185)', () => {
   function markerAgy(
     options: {
+      agentId?: AcpHooks['agentId']
       version?: string
       onLoad?: (
         sessionId: string,
@@ -4700,7 +4701,7 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
       account: () => {},
       ignored: () => {},
       log: () => {},
-      agentId: 'antigravity',
+      agentId: options.agentId ?? 'antigravity',
       name: 'Google Antigravity',
       agyTailReader: null,
       ...(options.agyStore ? { agyStore: options.agyStore } : {}),
@@ -5080,6 +5081,111 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     agy.end()
     await turn
     agy.connection.close()
+  })
+
+  it('strips leaked Antigravity <SYSTEM_MESSAGE> blocks across streaming chunks, replay, and cancel while keeping fenced examples and suggestion markers (#7856)', async () => {
+    const leaked = [
+      'user',
+      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
+      '',
+      '<SYSTEM_MESSAGE>',
+      '[Message] timestamp=2026-12-07T13:37:52Z sender=s-1/task-2627 priority=MESSAGE_PRIORITY_HIGH content=Task finished',
+      'Log: file:///tmp/.system_generated/tasks/task-2627.log',
+      '</SYSTEM_MESSAGE>',
+    ].join('\n')
+
+    const agy = markerAgy({
+      agentId: 'antigravity~work',
+      onLoad: async (sessionId, client) => {
+        if (sessionId !== 's-replay-sys') return
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `Replayed reply.\n${leaked}` },
+          },
+        })
+      },
+    })
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    // Turn 1: fenced literal example + real outside leak split across tiny chunks + trailing suggestion.
+    const fencedExample = ['```text', leaked, '```'].join('\n')
+    const fullTurn1 = `Summary:\n${fencedExample}\n${leaked}\n<!--kettu-next: Run tests-->`
+    const turn1 = agy.connection.prompt(sessionId, text('run checks'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    for (let i = 0; i < fullTurn1.length; i += 7) {
+      await agy.notify({
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm-sys-1',
+        content: { type: 'text', text: fullTurn1.slice(i, i + 7) },
+      })
+    }
+    agy.end()
+    const res1 = await turn1
+    expect(agentMarkdowns(base)).toEqual([`Summary:\n${fencedExample}`])
+    expect(res1.markerSuggestion).toEqual({ text: 'Run tests', status: 'hit' })
+
+    // Turn 2: cancelled mid-leak discards the confirmed preamble without leaking.
+    const turn2 = agy.connection.prompt(sessionId, text('cancel mid-leak'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(2))
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'm-sys-2',
+      content: {
+        type: 'text',
+        text:
+          'Halfway done.\nuser\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. ' +
+          'It is provided by the system',
+      },
+    })
+    await agy.connection.cancel(sessionId)
+    const res2 = await turn2
+    expect(res2.stopReason).toBe('cancelled')
+    expect(agentMarkdowns(base)).toEqual([`Summary:\n${fencedExample}`, 'Halfway done.'])
+
+    // History replay strips leaked blocks before persisting/emitting.
+    const replay = threadTarget()
+    const replayTarget: SessionTarget = {
+      ...replay.target,
+      context: () => ({ ...replay.target.context(), replaying: true }),
+    }
+    agy.connection.register('s-replay-sys', replayTarget)
+    await agy.connection.loadSession('s-replay-sys', '/repo')
+    expect(agentMarkdowns(replay)).toEqual(['Replayed reply.'])
+    agy.connection.close()
+  })
+
+  it('does not strip <SYSTEM_MESSAGE> templates for non-Antigravity ACP agents (#7856)', async () => {
+    const payload = [
+      'Normal output.',
+      'user',
+      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
+      '',
+      '<SYSTEM_MESSAGE>',
+      '[Message] literal from another agent',
+      '</SYSTEM_MESSAGE>',
+    ].join('\n')
+
+    const nonAgy = markerAgy({ agentId: 'gemini' })
+    await nonAgy.connection.initialize('1.0.0')
+    const { sessionId } = await nonAgy.connection.newSession('/repo')
+    const base = threadTarget()
+    nonAgy.connection.register(sessionId, base.target)
+
+    const turn = nonAgy.connection.prompt(sessionId, text('echo template'))
+    await vi.waitFor(() => expect(nonAgy.prompts).toHaveLength(1))
+    await nonAgy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: payload },
+    })
+    nonAgy.end()
+    await turn
+    expect(agentMarkdowns(base)).toEqual([payload])
+    nonAgy.connection.close()
   })
 })
 

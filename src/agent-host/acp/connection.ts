@@ -147,6 +147,7 @@ import {
   type AgySessionCleaner,
 } from './agy-clean'
 import { compactsAgy, sentCompact } from './agy-compact'
+import { AgySystemMessageStripper, stripAgySystemMessage } from './agy-system-message'
 import {
   agyInlineMediaBudgetErrorText,
   formatAgyInlineMediaBudgetError,
@@ -810,8 +811,9 @@ interface AgyPlan {
   options: PermissionOption[]
 }
 
-/** Per-session streaming marker stripper and turn tracking for Antigravity next-message suggestions. */
+/** Per-session streaming strippers and turn tracking for Antigravity replies. */
 interface AgySuggestionState {
+  systemMessageStripper: AgySystemMessageStripper
   stripper: AgySuggestionStripper
   messageId: string | null
   pendingMarker: MarkerOutcome | null
@@ -2230,6 +2232,7 @@ export class AcpConnection implements AgentConnection {
     let state = this.agySuggestions.get(sessionId)
     if (!state) {
       state = {
+        systemMessageStripper: new AgySystemMessageStripper(),
         stripper: new AgySuggestionStripper(),
         messageId: null,
         pendingMarker: null,
@@ -2342,7 +2345,10 @@ export class AcpConnection implements AgentConnection {
     const state = this.agySuggestions.get(sessionId)
     if (!state) return
     const messageId = state.messageId
-    const { text, marker } = state.stripper.flushBoundary()
+    const sysFlushed = state.systemMessageStripper.flushBoundary()
+    const pushed = sysFlushed !== '' ? state.stripper.push(sysFlushed) : ''
+    const { text: suggestionFlushed, marker } = state.stripper.flushBoundary()
+    const text = pushed + suggestionFlushed
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgentText(sessionId, target, text, messageId)
     else if (target) this.reconcileAgySwarmDeadHint(target, messageId)
@@ -2363,10 +2369,13 @@ export class AcpConnection implements AgentConnection {
     const state = this.agySuggestions.get(sessionId)
     if (!state) return undefined
     const messageId = state.messageId
+    const sysFlushed = state.systemMessageStripper.finish(mode)
+    const pushed = sysFlushed !== '' ? state.stripper.push(sysFlushed) : ''
     const result = state.stripper.finish(mode)
+    const finalText = pushed + result.text
     state.messageId = null
-    if (result.text !== '' && target) {
-      this.emitStrippedAgentText(sessionId, target, result.text, messageId)
+    if (finalText !== '' && target) {
+      this.emitStrippedAgentText(sessionId, target, finalText, messageId)
     } else if (target) {
       this.reconcileAgySwarmDeadHint(target, messageId)
     }
@@ -2499,7 +2508,8 @@ export class AcpConnection implements AgentConnection {
       }
       if (nextMessageId !== null) state.messageId = nextMessageId
       if (!replaying && update.content.text !== '') state.hadReplyText = true
-      const clean = state.stripper.push(update.content.text)
+      const withoutSystem = state.systemMessageStripper.push(update.content.text)
+      const clean = withoutSystem === '' ? '' : state.stripper.push(withoutSystem)
       if (clean === '') return
       if (!replaying && clean.trim() !== '') state.pendingMarker = null
       const filtered: SessionUpdate = {
@@ -4490,6 +4500,7 @@ export class AcpConnection implements AgentConnection {
     if (this.agy) {
       this.agyTurnNotice.delete(sessionId)
       const state = this.agySuggestionOf(sessionId)
+      state.systemMessageStripper.reset()
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
@@ -4537,6 +4548,7 @@ export class AcpConnection implements AgentConnection {
     const resetForAgyRetry = (): void => {
       this.agyTurnNotice.delete(sessionId)
       const state = this.agySuggestionOf(sessionId)
+      state.systemMessageStripper.reset()
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
@@ -5549,7 +5561,9 @@ export class AcpConnection implements AgentConnection {
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     return {
-      texts: messages.map((message) => message.text),
+      texts: messages.map((message) =>
+        this.agy ? stripAgySystemMessage(message.text) : message.text,
+      ),
       tokens: totalTokens,
       model: totalModels[0]?.model ?? null,
       models: totalModels,
