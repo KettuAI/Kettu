@@ -441,6 +441,31 @@ describe('suggestPrBranchName and planDefaultBranchPrSteps', () => {
       },
     })
     expect(planDefaultBranchPrSteps(allDone)).toEqual([])
+
+    // Branch pushed without -u (upstream inferred from refs/remotes/<remote>/<branch>, setUpstream: false)
+    // requires no redundant push when in sync and only a push step when locally ahead.
+    const inferredAhead = makeStatus({
+      head: { branch: 'feat/no-u', oid: 'def5678', detached: false },
+      upstream: { name: 'origin/feat/no-u', ahead: 1, behind: 0 },
+      push: {
+        kind: 'remote',
+        remote: 'origin',
+        github: { owner: 'octo', repo: 'repo' },
+        branch: 'feat/no-u',
+        setUpstream: false,
+      },
+    })
+    expect(planDefaultBranchPrSteps(inferredAhead)).toEqual(['push'])
+    expect(evaluateBoardPrAction(inferredAhead, null, false)).toEqual({
+      kind: 'open-create',
+      enabled: true,
+      unpublished: false,
+    })
+    expect(evaluateBoardPrAction(inferredAhead, { number: 77 }, false)).toEqual({
+      kind: 'open-existing',
+      enabled: true,
+      prNumber: 77,
+    })
   })
 })
 

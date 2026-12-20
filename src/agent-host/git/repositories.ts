@@ -13,9 +13,10 @@ import {
   parsePorcelainEntries,
   parsePorcelainStatus,
   pickRemote,
+  resolvePushTarget,
   type ParseGitlabRemoteOptions,
 } from './parse'
-import { globalConfigFiles } from './status'
+import { GIT_CONFIG_PATTERN, globalConfigFiles, readRemoteBranchUpstream } from './status'
 
 export interface RepositoryTarget {
   root: string
@@ -129,12 +130,7 @@ async function readRepositorySummaryDetailed(
     run(exec, root, ['status', '--porcelain=v2', '--branch', '-z', untrackedArg], options.priority),
     options.configEntries !== undefined
       ? Promise.resolve(null)
-      : run(exec, root, [
-          'config',
-          '-z',
-          '--get-regexp',
-          '^(remote\\..+\\.url|branch\\..+\\.remote)$',
-        ]),
+      : run(exec, root, ['config', '-z', '--get-regexp', GIT_CONFIG_PATTERN]),
   ])
   const statusDurationMs = status?.durationMs ?? Math.max(0, clock() - statusStartedAt)
   const statusTimedOut = status?.failure === 'timeout'
@@ -154,15 +150,36 @@ async function readRepositorySummaryDetailed(
   // An unborn branch has a name in git's output but no commit to compare.
   const unborn = parsed.oid === null
   const branch = unborn ? null : parsed.branch
-  const published = parsed.upstream !== null && parsed.ahead !== null
   const configEntries = options.configEntries ?? fetchedConfigEntries
   const remote = configEntries ? pickRemote(configEntries, branch) : null
+  let upstreamName: string | null =
+    parsed.upstream !== null && parsed.ahead !== null ? parsed.upstream : null
+  let ahead = upstreamName !== null ? (parsed.ahead ?? 0) : 0
+  let behind = upstreamName !== null ? parsed.behind : 0
+  if (parsed.oid !== null && parsed.upstream === null && branch !== null && configEntries) {
+    const push = resolvePushTarget(configEntries, branch, gitlabOptions)
+    if (push.kind === 'remote' && push.setUpstream) {
+      const inferred = await readRemoteBranchUpstream(
+        exec,
+        root,
+        push.remote,
+        push.branch,
+        parsed.oid,
+        options.priority,
+      )
+      if (inferred !== null) {
+        upstreamName = inferred.upstream.name
+        ahead = inferred.upstream.ahead
+        behind = inferred.upstream.behind
+      }
+    }
+  }
   return {
     value: {
       branch,
-      upstream: published ? parsed.upstream : null,
-      ahead: published ? (parsed.ahead ?? 0) : 0,
-      behind: published ? parsed.behind : 0,
+      upstream: upstreamName,
+      ahead,
+      behind,
       changed: entries.paths.length + entries.untrackedPaths.length + entries.folders.length,
       github: remote ? parseGithubRemote(remote.url) : null,
       gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
