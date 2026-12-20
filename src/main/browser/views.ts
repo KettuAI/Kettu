@@ -22,6 +22,7 @@ import {
   samePageSize,
   SIZE_LINE_ROOM,
   type BrowserBounds,
+  type BrowserCertError,
   type BrowserConsoleError,
   type BrowserConsoleErrorsEvent,
   type BrowserDevToolsFreezeResult,
@@ -39,6 +40,7 @@ import {
   type PageSize,
   type PanePageSizeMode,
 } from '@shared/browser'
+import { httpFallbackUrlForSslError, isCertErrorDescription } from '@shared/browser-address'
 import {
   IDLE_CONTROL,
   type ControlAgent,
@@ -62,6 +64,12 @@ import {
   parseBindingMessage,
   sanitizeAnnotatedPayload,
 } from './annotate'
+import {
+  BrowserCertExceptions,
+  buildBrowserCertError,
+  certFingerprintSha256,
+  httpsOriginOf,
+} from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
@@ -191,6 +199,8 @@ interface Tab {
   lastUrl: string | null
   lastTitle: string | null
   notice: BrowserNotice | null
+  /** Pending main-frame TLS certificate error waiting on explicit user decision. */
+  pendingCertError: BrowserCertError | null
   /** 最近一次可见或离开视野的时间戳（用于上限 LRU 与隐藏空闲释放计时）。 */
   lastShown: number
   /** 当前页面视图是否处于屏幕可见状态，用于在从可见切换为隐藏瞬间刷新 `lastShown`。 */
@@ -560,7 +570,9 @@ export class BrowserViews {
   private idleReleaseTimer: ReturnType<typeof setTimeout> | null = null
   private schedulingIdleRelease = false
   private readonly idleReleaseMs: number
+  private readonly certExceptions = new BrowserCertExceptions()
   private nextDialogId = 1
+  private nextCertErrorId = 1
 
   constructor(private readonly deps: BrowserViewsDeps) {
     this.idleReleaseMs = deps.idleReleaseMs ?? IDLE_TAB_RELEASE_MS
@@ -651,6 +663,65 @@ export class BrowserViews {
       void contents.debugger.sendCommand('Page.handleJavaScriptDialog', params).catch(() => {})
     }
     this.scheduleIdleRelease()
+    return true
+  }
+
+  /**
+   * Explicitly grants a session-only in-memory TLS exception for the currently pending certificate
+   * error on `sessionId`'s selected tab and reloads that URL. Strictly gated on manual user control
+   * (never callable by agents or read-only Bot sessions, and keyed by main's own observed
+   * `(origin, cert SHA-256 fingerprint)`).
+   */
+  acceptCertError(sessionId: string, certErrorId: number): boolean {
+    if (this.isReadOnly(sessionId) || !this.paneControl(sessionId)) return false
+    const browser = this.browsers.get(sessionId)
+    if (!browser) return false
+    const tab = this.selectedTab(browser)
+    const pending = tab?.pendingCertError
+    if (!tab || !pending || pending.id !== certErrorId) return false
+    const granted = this.certExceptions.grant({
+      origin: pending.origin,
+      fingerprint: pending.fingerprint,
+      subject: pending.subject,
+      issuer: pending.issuer,
+      validStart: pending.validStart,
+      validExpiry: pending.validExpiry,
+      error: pending.error,
+    })
+    if (!granted) return false
+    tab.pendingCertError = null
+    tab.notice = null
+    this.open(tab, pending.url)
+    this.emitAll()
+    return true
+  }
+
+  /**
+   * Revokes an in-memory TLS exception for `origin`, closes pooled session connections so Chromium
+   * cannot reuse an existing TLS socket, and reloads any open tabs at that origin to re-enforce TLS.
+   */
+  async revokeCertException(sessionId: string, origin: string): Promise<boolean> {
+    if (this.isReadOnly(sessionId)) return false
+    const canonical = httpsOriginOf(origin)
+    if (!canonical) return false
+    if (!this.certExceptions.revoke(canonical)) return false
+    if (typeof this.browserSession.closeAllConnections === 'function') {
+      await this.browserSession.closeAllConnections().catch(() => {})
+    }
+    for (const tab of this.tabs.values()) {
+      const tabUrl = this.urlOf(tab)
+      if (!tabUrl || httpsOriginOf(tabUrl) !== canonical) continue
+      const contents = this.contentsOf(tab)
+      if (!contents || contents.isDestroyed()) continue
+      tab.pendingCertError = null
+      tab.notice = null
+      if (typeof contents.reloadIgnoringCache === 'function') {
+        contents.reloadIgnoringCache()
+      } else {
+        contents.reload()
+      }
+    }
+    this.emitAll()
     return true
   }
 
@@ -2393,8 +2464,13 @@ export class BrowserViews {
   }
 
   async clearData(): Promise<void> {
+    const hadExceptions = this.certExceptions.clear()
+    if (hadExceptions && typeof this.browserSession.closeAllConnections === 'function') {
+      await this.browserSession.closeAllConnections().catch(() => {})
+    }
     await this.browserSession.clearStorageData()
     await this.browserSession.clearCache()
+    if (hadExceptions) this.emitAll()
   }
 
   /** Tears down a session's browser completely and notifies listeners that it ended and was removed. */
@@ -2602,6 +2678,7 @@ export class BrowserViews {
       lastUrl: null,
       lastTitle: null,
       notice: null,
+      pendingCertError: null,
       lastShown: Date.now(),
       shown: false,
       loading: false,
@@ -2880,6 +2957,7 @@ export class BrowserViews {
     this.syncHostFocus(tab.hostWindow)
     void this.disableAnnotate(tab)
     this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
+    tab.pendingCertError = null
     tab.notice = null
     if (tab.view) tab.view.webContents.reload()
     else if (tab.lastUrl) this.open(tab, tab.lastUrl)
@@ -2902,6 +2980,7 @@ export class BrowserViews {
     this.syncHostFocus(tab.hostWindow)
     tab.lastUrl = url
     tab.lastTitle = null
+    tab.pendingCertError = null
     tab.notice = null
     tab.loading = true
     this.place(tab)
@@ -3577,6 +3656,7 @@ export class BrowserViews {
     this.clearConsoleErrorFlush(tab)
     this.closeDevToolsForTab(tab, false)
     tab.findActive = false
+    tab.pendingCertError = null
     tab.consoleErrors = []
     if (this.overlayTab === tab.id) {
       this.overlay.hide()
@@ -3723,8 +3803,10 @@ export class BrowserViews {
     })
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
+      if (details.url.startsWith('chrome-error://')) return
       this.syncHostFocus(tab.hostWindow)
       void this.disableAnnotate(tab, details.isSameDocument)
+      if (!details.isSameDocument) tab.pendingCertError = null
       tab.notice = null
       emit()
     })
@@ -3733,6 +3815,7 @@ export class BrowserViews {
       if (tab.dialog) tab.dialog = null
       if (tab.findActive) this.clearFind(tab, true)
       if (tab.consoleErrors.length > 0) this.resetConsoleErrors(tab, false)
+      if (code > 0) tab.pendingCertError = null
       if (isAllowedNavigation(url)) tab.lastUrl = url
       this.syncDevToolsWindowTitle(tab)
       // A page that failed to load commits too, with no response.
@@ -3771,12 +3854,59 @@ export class BrowserViews {
         this.closeDevToolsForTab(tab)
       }
     })
-    contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    contents.on('certificate-error', (event, url, error, certificate, callback, isMainFrame) => {
+      event.preventDefault()
+      const origin = httpsOriginOf(url)
+      const fingerprint = certFingerprintSha256(certificate)
+      if (!origin || !fingerprint) {
+        callback(false)
+        return
+      }
+      const check = this.certExceptions.check(origin, fingerprint)
+      if (check.allowed) {
+        callback(true)
+        return
+      }
+      if (check.invalidated) {
+        // Server presented a different certificate fingerprint; immediately clear stale badges.
+        this.emitAll()
+      }
+      callback(false)
+      if (!isMainFrame) return
+      const certError = buildBrowserCertError({
+        id: this.nextCertErrorId++,
+        url,
+        origin,
+        error,
+        certificate,
+        fingerprint,
+      })
+      tab.pendingCertError = certError
+      tab.notice = { kind: 'cert-error', error: certError }
+      emit()
+    })
+    contents.on('did-fail-load', (_event, code, description, validatedURL, isMainFrame) => {
       // -3 is ERR_ABORTED, which a cancelled or replaced navigation reports.
       if (!isMainFrame || code === -3) return
       void this.disableAnnotate(tab, false)
       log.warn(`A page failed to load: ${description} (${code})`)
-      tab.notice = { kind: 'load-failed', description }
+      const pendingCert = tab.pendingCertError
+      const failedUrl = validatedURL || tab.lastUrl
+      if (
+        pendingCert &&
+        (isCertErrorDescription(description, code) ||
+          (failedUrl !== null && httpsOriginOf(failedUrl) === pendingCert.origin))
+      ) {
+        tab.notice = { kind: 'cert-error', error: pendingCert }
+      } else {
+        tab.pendingCertError = null
+        const httpFallbackUrl = httpFallbackUrlForSslError(failedUrl, description, code)
+        tab.notice = {
+          kind: 'load-failed',
+          description,
+          ...(httpFallbackUrl ? { httpFallbackUrl } : {}),
+        }
+      }
       tab.loading = false
       emit()
       if (tab.asking) return
@@ -4491,6 +4621,7 @@ export class BrowserViews {
     if (tab.dialog !== null) return false
     if (
       tab.notice?.kind === 'load-failed' ||
+      tab.notice?.kind === 'cert-error' ||
       tab.notice?.kind === 'crashed' ||
       tab.notice?.kind === 'unresponsive'
     ) {
@@ -4773,6 +4904,10 @@ export class BrowserViews {
     if (browser?.strip.has(tab.id)) this.emit(browser)
   }
 
+  private emitAll(): void {
+    for (const browser of this.browsers.values()) this.emit(browser)
+  }
+
   private emit(browser: Browser): void {
     const tabs: BrowserTab[] = this.tabsOf(browser).map((tab) => ({
       id: tab.id,
@@ -4786,12 +4921,18 @@ export class BrowserViews {
     }))
     const selected = this.selectedTab(browser)
     const contents = this.contentsOf(selected)
+    const selectedUrl = selected ? this.urlOf(selected) : null
+    const selectedOrigin = selectedUrl ? httpsOriginOf(selectedUrl) : null
+    const certException =
+      selectedOrigin && selected?.notice?.kind !== 'cert-error'
+        ? this.certExceptions.get(selectedOrigin)
+        : null
     this.deps.send({
       sessionId: browser.sessionId,
       tabs,
       selected: browser.strip.selected,
       agentTab: browser.strip.agent,
-      url: selected ? this.urlOf(selected) : null,
+      url: selectedUrl,
       page: contents !== null,
       viewport: selected ? this.viewportOf(selected) : null,
       agentUsed: selected?.used ?? false,
@@ -4800,6 +4941,7 @@ export class BrowserViews {
       canGoBack: contents?.navigationHistory.canGoBack() ?? false,
       canGoForward: contents?.navigationHistory.canGoForward() ?? false,
       notice: selected?.notice ?? null,
+      certException,
       control: this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL,
       originRequest: this.origins.requestOf(browser.sessionId),
       dialog: selected?.dialog ?? null,

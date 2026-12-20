@@ -1019,6 +1019,16 @@ export interface IpcInvokeContract {
     args: [sessionId: string, dialogId: number, accept: boolean, promptText: string | null]
     result: void
   }
+  /** Explicitly accepts a pending TLS certificate error on the selected tab for this app run only. */
+  'browser:accept-cert-error': {
+    args: [sessionId: string, certErrorId: number]
+    result: boolean
+  }
+  /** Revokes an in-memory TLS certificate exception for `origin` and reloads matching tabs. */
+  'browser:revoke-cert-exception': {
+    args: [sessionId: string, origin: string]
+    result: boolean
+  }
   /** The user's own browsers and profiles, with how many sites have sign-ins in each. */
   'sign-ins:sources': { args: []; result: SignInSource[] }
   /** A profile's sites with sign-ins; hosts and times only. */
@@ -2061,6 +2071,10 @@ export interface KettuApi {
       accept: boolean,
       promptText?: string | null,
     ): Promise<void>
+    /** Explicitly accepts a pending TLS certificate error on the selected tab for this app run only. */
+    acceptCertError(sessionId: string, certErrorId: number): Promise<boolean>
+    /** Revokes an in-memory TLS certificate exception for `origin` and reloads to re-enforce TLS. */
+    revokeCertException(sessionId: string, origin: string): Promise<boolean>
     /** The sites each project always lets agents open. */
     allowedSites(): Promise<AllowedSites[]>
     removeAllowedSite(projectPath: string, origin: string): Promise<void>

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
   BROWSER_DIALOG_LIMITS,
+  BROWSER_TOOL_NAMES,
   MAX_SESSION_TABS,
   type BrowserBounds,
   type BrowserOriginAnswer,
@@ -52,6 +54,7 @@ class FakeWebContents extends EventEmitter {
   goBackHandler: (() => void) | null = null
   goForwardCount = 0
   reloadCount = 0
+  reloadIgnoringCacheCount = 0
   reloadHandler: (() => void) | null = null
   readonly navigationHistory = {
     canGoBack: () => this.historyIndex > 0,
@@ -104,6 +107,11 @@ class FakeWebContents extends EventEmitter {
 
   reload(): void {
     this.reloadCount += 1
+    this.reloadHandler?.()
+  }
+
+  reloadIgnoringCache(): void {
+    this.reloadIgnoringCacheCount += 1
     this.reloadHandler?.()
   }
 
@@ -264,6 +272,7 @@ class FakeBrowserWindow extends EventEmitter {
 }
 
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
+const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('electron', () => ({
   BrowserWindow: FakeBrowserWindow,
@@ -285,6 +294,7 @@ vi.mock('electron', () => ({
       setPermissionCheckHandler: () => {},
       setDevicePermissionHandler: () => {},
       on: () => {},
+      closeAllConnections: closeAllConnectionsSpy,
       clearStorageData: async () => {},
       clearCache: async () => {},
     }),
@@ -305,6 +315,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
 
   afterEach(async () => {
     createdViews.length = 0
+    closeAllConnectionsSpy.mockClear()
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
@@ -1797,5 +1808,264 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     // 4. Closing the host window (`detachWindow`) dismisses all pending dialogs cleanly.
     views.detachWindow(win as unknown as BrowserWindow)
     expect(dialogCommandsOf(bgView).at(-1)?.params).toEqual({ accept: false })
+  })
+
+  it('handles TLS certificate errors per-(origin, sha256) in memory, revokes immediately, blocks agents from auto-accepting, and offers HTTP fallback on private IP SSL errors (#3536)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, setControl } = await setup(win)
+    const sessionId = 'sess-cert-3536'
+    const bounds: BrowserBounds = { x: 420, y: 48, width: 640, height: 720, radius: 12 }
+    views.show(sessionId, null)
+    views.setBounds(sessionId, bounds)
+
+    const makeCert = (seed: string, subjectName = '192.168.1.50', issuerName = 'Internal CA') => {
+      const digest = createHash('sha256').update(seed).digest()
+      const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0').toUpperCase()).join(':')
+      return {
+        hex,
+        cert: {
+          data: '',
+          fingerprint: `sha256/${digest.toString('base64')}`,
+          subjectName,
+          issuerName,
+          serialNumber: '01',
+          validStart: 1_700_000_000,
+          validExpiry: 1_800_000_000,
+          subject: {
+            commonName: subjectName,
+            organizations: ['Lab'],
+            organizationUnits: [],
+            locality: '',
+            state: '',
+            country: '',
+          },
+          issuer: {
+            commonName: issuerName,
+            organizations: ['Lab'],
+            organizationUnits: [],
+            locality: '',
+            state: '',
+            country: '',
+          },
+        },
+      }
+    }
+
+    const emitCertError = (
+      view: FakeWebContentsView,
+      url: string,
+      cert: ReturnType<typeof makeCert>['cert'],
+      error = 'net::ERR_CERT_AUTHORITY_INVALID',
+      isMainFrame = true,
+    ) => {
+      let prevented = false
+      let trusted: boolean | null = null
+      view.webContents.emit(
+        'certificate-error',
+        {
+          preventDefault: () => {
+            prevented = true
+          },
+        },
+        url,
+        error,
+        cert,
+        (ok: boolean) => {
+          trusted = ok
+        },
+        isMainFrame,
+      )
+      return { prevented, trusted }
+    }
+
+    const cert1 = makeCert('lan-cert-v1')
+    const cert2 = makeCert('lan-cert-v2')
+    const targetUrl = 'https://192.168.1.50:8443/dashboard'
+    const origin = 'https://192.168.1.50:8443'
+
+    // 1. Manual navigation hitting an untrusted cert rejects by default and surfaces cert-error details.
+    views.navigate(sessionId, targetUrl)
+    const view = createdViews.at(-1)!
+    const firstAttempt = emitCertError(view, targetUrl, cert1.cert)
+    expect(firstAttempt).toEqual({ prevented: true, trusted: false })
+
+    // Subsequent did-fail-load preserves the cert-error banner rather than degrading to generic load-failed.
+    view.webContents.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', targetUrl, true)
+    const afterFail = states.at(-1)!
+    expect(afterFail.certException).toBeNull()
+    expect(afterFail.notice?.kind).toBe('cert-error')
+    if (afterFail.notice?.kind !== 'cert-error') throw new Error('expected cert-error notice')
+    expect(afterFail.notice.error).toMatchObject({
+      origin,
+      url: targetUrl,
+      error: 'ERR_CERT_AUTHORITY_INVALID',
+      subject: '192.168.1.50 (Lab)',
+      issuer: 'Internal CA (Lab)',
+      validStart: 1_700_000_000_000,
+      validExpiry: 1_800_000_000_000,
+      fingerprint: cert1.hex,
+    })
+
+    // Wrong / stale certErrorId is ignored.
+    const certErrorId = afterFail.notice.error.id
+    expect(views.acceptCertError(sessionId, certErrorId + 99)).toBe(false)
+
+    // 2. Explicit user acceptance grants exact (origin, sha256) in memory and reloads targetUrl.
+    expect(views.acceptCertError(sessionId, certErrorId)).toBe(true)
+    expect(views.acceptCertError(sessionId, certErrorId)).toBe(false)
+    expect(view.webContents.loadedUrls.at(-1)).toBe(targetUrl)
+
+    // Matching (origin, sha256) on main frame and same-origin subresource now passes.
+    expect(
+      emitCertError(view, targetUrl, cert1.cert, 'net::ERR_CERT_AUTHORITY_INVALID', true),
+    ).toEqual({
+      prevented: true,
+      trusted: true,
+    })
+    expect(
+      emitCertError(
+        view,
+        `${origin}/api/health`,
+        cert1.cert,
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        false,
+      ),
+    ).toEqual({
+      prevented: true,
+      trusted: true,
+    })
+    view.webContents.emit('did-navigate', {}, targetUrl, 200)
+    view.webContents.emit('did-stop-loading')
+    expect(states.at(-1)?.notice).toBeNull()
+    expect(states.at(-1)?.certException).toMatchObject({
+      origin,
+      fingerprint: cert1.hex,
+    })
+
+    // 3. Different origin (different port) and subresource from another origin are still rejected
+    // without spoofing the main page's notice.
+    expect(
+      emitCertError(
+        view,
+        'https://192.168.1.50:9443/sub.js',
+        cert1.cert,
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        false,
+      ),
+    ).toEqual({ prevented: true, trusted: false })
+    expect(states.at(-1)?.notice).toBeNull()
+    expect(states.at(-1)?.certException?.origin).toBe(origin)
+
+    // 4. Rotated certificate fingerprint on the same origin is rejected AND invalidates the stale exception.
+    expect(emitCertError(view, targetUrl, cert2.cert)).toEqual({ prevented: true, trusted: false })
+    view.webContents.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', targetUrl, true)
+    const afterRotate = states.at(-1)!
+    expect(afterRotate.certException).toBeNull()
+    expect(afterRotate.notice?.kind).toBe('cert-error')
+    if (afterRotate.notice?.kind !== 'cert-error')
+      throw new Error('expected cert-error after rotation')
+    expect(afterRotate.notice.error.fingerprint).toBe(cert2.hex)
+
+    // Re-accept cert2, then verify revoke immediately clears exception, closes pooled connections,
+    // reloads ignoring cache, and blocks subsequent TLS attempts.
+    expect(views.acceptCertError(sessionId, afterRotate.notice.error.id)).toBe(true)
+    expect(states.at(-1)?.certException?.fingerprint).toBe(cert2.hex)
+
+    const reloadsBeforeRevoke = view.webContents.reloadIgnoringCacheCount
+    expect(await views.revokeCertException(sessionId, origin)).toBe(true)
+    expect(closeAllConnectionsSpy).toHaveBeenCalledTimes(1)
+    expect(view.webContents.reloadIgnoringCacheCount).toBe(reloadsBeforeRevoke + 1)
+    expect(states.at(-1)?.certException).toBeNull()
+    expect(emitCertError(view, targetUrl, cert2.cert)).toEqual({ prevented: true, trusted: false })
+
+    // 5. Agent security boundary: agent-controlled tabs NEVER auto-accept cert errors, navigation
+    // fails cleanly, acceptCertError is rejected while agent holds input, and no agent tool can grant exceptions.
+    expect(BROWSER_TOOL_NAMES.some((name) => name.includes('cert'))).toBe(false)
+    const agentSession = 'sess-agent-cert-3536'
+    views.show(agentSession, null)
+    views.setBounds(agentSession, bounds)
+    views.setStrictOrigins(agentSession, false)
+    setControl({ kind: 'agent', acting: true })
+    const agentUrl = 'https://10.0.0.42:8443/internal'
+    const loadPromise = views.load(agentSession, agentUrl)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const agentTabId = views.agentTab(agentSession)!
+    const agentContents = views.tabContents(agentTabId) as unknown as FakeWebContents
+    const agentView = createdViews.find((candidate) => candidate.webContents === agentContents)!
+    expect(agentView).toBeDefined()
+    const agentCertAttempt = emitCertError(agentView, agentUrl, cert1.cert)
+    expect(agentCertAttempt).toEqual({ prevented: true, trusted: false })
+    agentView.webContents.emit(
+      'did-fail-load',
+      {},
+      -202,
+      'ERR_CERT_AUTHORITY_INVALID',
+      agentUrl,
+      true,
+    )
+    const agentResult = await loadPromise
+    expect(agentResult).toEqual({ ok: false, error: 'ERR_CERT_AUTHORITY_INVALID' })
+    const agentState = states.filter((s) => s.sessionId === agentSession).at(-1)!
+    expect(agentState.notice?.kind).toBe('cert-error')
+    if (agentState.notice?.kind === 'cert-error') {
+      // Blocked while agent owns the tab.
+      expect(views.acceptCertError(agentSession, agentState.notice.error.id)).toBe(false)
+    }
+
+    // Read-only Bot sessions cannot grant or revoke certificate exceptions.
+    setControl({ kind: 'idle' })
+    const roSession = 'sess-ro-cert-3536'
+    views.show(roSession, null, true)
+    views.setBounds(roSession, bounds)
+    views.navigate(roSession, targetUrl)
+    const roView = createdViews.at(-1)!
+    emitCertError(roView, targetUrl, cert1.cert)
+    const roState = states.filter((s) => s.sessionId === roSession).at(-1)!
+    if (roState.notice?.kind === 'cert-error') {
+      expect(views.acceptCertError(roSession, roState.notice.error.id)).toBe(false)
+    }
+    expect(await views.revokeCertException(roSession, origin)).toBe(false)
+
+    // 6. ERR_SSL_PROTOCOL_ERROR on private/LAN IP offers httpFallbackUrl; public IP does NOT.
+    views.navigate(sessionId, 'https://192.168.1.50:8080/app?x=1')
+    view.webContents.emit(
+      'did-fail-load',
+      {},
+      -107,
+      'ERR_SSL_PROTOCOL_ERROR',
+      'https://192.168.1.50:8080/app?x=1',
+      true,
+    )
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_SSL_PROTOCOL_ERROR',
+      httpFallbackUrl: 'http://192.168.1.50:8080/app?x=1',
+    })
+
+    views.navigate(sessionId, 'https://8.8.8.8:8443/app')
+    view.webContents.emit(
+      'did-fail-load',
+      {},
+      -107,
+      'ERR_SSL_PROTOCOL_ERROR',
+      'https://8.8.8.8:8443/app',
+      true,
+    )
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_SSL_PROTOCOL_ERROR',
+    })
+
+    // 7. clearData() clears all in-memory certificate exceptions and closes connections.
+    views.navigate(sessionId, targetUrl)
+    emitCertError(view, targetUrl, cert1.cert)
+    const beforeClear = states.filter((s) => s.sessionId === sessionId).at(-1)!
+    if (beforeClear.notice?.kind !== 'cert-error')
+      throw new Error('expected cert-error before clear')
+    expect(views.acceptCertError(sessionId, beforeClear.notice.error.id)).toBe(true)
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).not.toBeNull()
+    await views.clearData()
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).toBeNull()
+    expect(emitCertError(view, targetUrl, cert1.cert)).toEqual({ prevented: true, trusted: false })
   })
 })
