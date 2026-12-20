@@ -3,7 +3,7 @@
 
 import { execFile, type ExecFileException } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { constants, type Stats } from 'node:fs'
+import { constants, type BigIntStats, type Stats } from 'node:fs'
 import {
   access,
   chmod,
@@ -277,6 +277,16 @@ function decode(bytes: Buffer): { text: string; editable: boolean } {
 
 const versionOf = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 
+// Prefix distinguishes stat+sample tokens for >limit files from raw SHA-256 content hashes.
+const OVERSIZE_VERSION_PREFIX = 'stat:'
+const OVERSIZE_SAMPLE_BYTES = 8 * 1024
+
+/** `FileContent` with a version token on `binary` and `too-large` results for conflict checks. */
+export type VersionedFileContent =
+  | Exclude<FileContent, { kind: 'binary' | 'too-large' }>
+  | (Extract<FileContent, { kind: 'binary' }> & { version: string })
+  | (Extract<FileContent, { kind: 'too-large' }> & { version: string })
+
 // Windows refuses to replace a file another program holds open; a write in place still works.
 const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
@@ -483,14 +493,49 @@ export async function readBytes(
   handle: Pick<InPlaceHandle, 'read'>,
   length: number,
 ): Promise<Buffer> {
+  return readBytesAt(handle, 0, length)
+}
+
+async function readBytesAt(
+  handle: Pick<InPlaceHandle, 'read'>,
+  position: number,
+  length: number,
+): Promise<Buffer> {
   const buffer = Buffer.allocUnsafe(length)
   let filled = 0
   while (filled < length) {
-    const { bytesRead } = await handle.read(buffer, filled, length - filled, filled)
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, position + filled)
     if (bytesRead === 0) break
     filled += bytesRead
   }
   return buffer.subarray(0, filled)
+}
+
+/**
+ * Computes a conflict-check token for a file larger than the read limit without loading it into
+ * memory: combines device, inode, byte size, nanosecond mtime, and bounded head/mid/tail samples.
+ */
+async function oversizeVersionFromHandle(handle: FileHandle, info: BigIntStats): Promise<string> {
+  const hash = createHash('sha256')
+  hash.update(
+    `${info.dev.toString()}:${info.ino.toString()}:${info.size.toString()}:${info.mtimeNs.toString()}\0`,
+  )
+  if (info.size <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    const size = Number(info.size)
+    const sample = Math.min(OVERSIZE_SAMPLE_BYTES, size)
+    const head = sample > 0 ? await readBytesAt(handle, 0, sample) : Buffer.alloc(0)
+    const midStart = Math.max(0, Math.floor((size - sample) / 2))
+    const mid = midStart > 0 ? await readBytesAt(handle, midStart, sample) : Buffer.alloc(0)
+    const tailStart = Math.max(0, size - sample)
+    const tail =
+      tailStart > midStart ? await readBytesAt(handle, tailStart, sample) : Buffer.alloc(0)
+    for (const chunk of [head, mid, tail]) {
+      hash.update(`${chunk.byteLength}:`)
+      hash.update(chunk)
+      hash.update('\0')
+    }
+  }
+  return `${OVERSIZE_VERSION_PREFIX}${hash.digest('hex')}`
 }
 
 /** Writes all of `data` starting at `startOffset`, looping across short writes and failing on zero progress. */
@@ -1131,19 +1176,19 @@ export class FilesService {
    * bytes say so; `asText` reads
    * it as any other file. A paired `device` gets media described instead of granted.
    */
-  read(root: string, relativePath: string, asText?: boolean): Promise<FileContent>
+  read(root: string, relativePath: string, asText?: boolean): Promise<VersionedFileContent>
   read(
     root: string,
     relativePath: string,
     asText: boolean | undefined,
     device: boolean,
-  ): Promise<FileContent | DeviceFileContent>
+  ): Promise<VersionedFileContent | DeviceFileContent>
   async read(
     root: string,
     relativePath: string,
     asText = false,
     device = false,
-  ): Promise<FileContent | DeviceFileContent> {
+  ): Promise<VersionedFileContent | DeviceFileContent> {
     const relative = this.normalize(relativePath)
     const real = await this.resolveInside(root, relative)
     const info = await this.fileStat(real, relative)
@@ -1154,30 +1199,107 @@ export class FilesService {
       const grant = await this.deps.media(real, info)
       if (grant) return { kind: 'media', path: relative, grant }
     }
-    return this.content(real, relative, info)
+    return this.content(real, relative)
   }
 
   /**
    * The regular file at `real`, a real path the caller has allowed, read as `read` reads a file
    * named as no media, under the name `shown`.
    */
-  async readAllowed(real: string, shown: string): Promise<FileContent> {
-    return this.content(real, shown, await this.fileStat(real, shown))
+  async readAllowed(real: string, shown: string): Promise<VersionedFileContent> {
+    await this.fileStat(real, shown)
+    return this.content(real, shown)
   }
 
   private readLimit(shown: string): number {
     return fileReadLimit(shown, this.limits.read, this.limits.htmlRead)
   }
 
-  private async content(real: string, shown: string, info: Stats): Promise<FileContent> {
-    const { size } = info
+  private async content(real: string, shown: string): Promise<VersionedFileContent> {
     const limit = this.readLimit(shown)
-    if (size > limit) {
-      return { kind: 'too-large', path: shown, size, limit }
+    let handle: FileHandle
+    try {
+      handle = await open(real, 'r')
+    } catch (error) {
+      throw this.fsError(error, shown)
     }
-    const bytes = await this.readFile(real, size)
-    if (isBinary(bytes)) return { kind: 'binary', path: shown, size }
-    return { kind: 'text', path: shown, size, ...decode(bytes), version: versionOf(bytes) }
+    try {
+      const current = await handle.stat({ bigint: true })
+      if (!current.isFile()) {
+        throw invalidParams(
+          t('files.notFile', { path: shown }),
+          current.isDirectory() ? { reason: 'is_directory' } : undefined,
+        )
+      }
+      const size = Number(current.size)
+      if (size > limit) {
+        const version = await oversizeVersionFromHandle(handle, current)
+        return { kind: 'too-large', path: shown, size, limit, version }
+      }
+      let bytes = await readBytes(handle, size)
+      // Re-check for growth during the read so we never hash a truncated prefix.
+      const probe = Buffer.allocUnsafe(1)
+      const { bytesRead } = await handle.read(probe, 0, 1, bytes.byteLength)
+      if (bytesRead > 0) {
+        const grown = await handle.stat({ bigint: true })
+        const grownSize = Number(grown.size)
+        if (grownSize > limit) {
+          const version = await oversizeVersionFromHandle(handle, grown)
+          return { kind: 'too-large', path: shown, size: grownSize, limit, version }
+        }
+        const rest = await readBytesAt(handle, bytes.byteLength, grownSize - bytes.byteLength)
+        bytes = Buffer.concat([bytes, rest])
+      }
+      if (isBinary(bytes)) {
+        return { kind: 'binary', path: shown, size: bytes.byteLength, version: versionOf(bytes) }
+      }
+      return {
+        kind: 'text',
+        path: shown,
+        size: bytes.byteLength,
+        ...decode(bytes),
+        version: versionOf(bytes),
+      }
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      throw this.fsError(error, shown)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  private async matchesVersion(
+    real: string,
+    relative: string,
+    expectedVersion: string,
+    limit: number,
+  ): Promise<boolean> {
+    let handle: FileHandle
+    try {
+      handle = await open(real, 'r')
+    } catch (error) {
+      throw this.fsError(error, relative)
+    }
+    try {
+      const info = await handle.stat({ bigint: true })
+      if (!info.isFile()) return false
+      const size = Number(info.size)
+      if (size > limit) {
+        if (!expectedVersion.startsWith(OVERSIZE_VERSION_PREFIX)) return false
+        return (await oversizeVersionFromHandle(handle, info)) === expectedVersion
+      }
+      if (expectedVersion.startsWith(OVERSIZE_VERSION_PREFIX)) return false
+      const bytes = await readBytes(handle, size)
+      const probe = Buffer.allocUnsafe(1)
+      const { bytesRead } = await handle.read(probe, 0, 1, bytes.byteLength)
+      if (bytesRead > 0) return false
+      return versionOf(bytes) === expectedVersion
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      throw this.fsError(error, relative)
+    } finally {
+      await handle.close()
+    }
   }
 
   /**
@@ -1258,8 +1380,7 @@ export class FilesService {
         if (this.lockKey(currentReal) !== key) return null
         const info = await this.fileStat(currentReal, relative)
         if (version !== null) {
-          const current = info.size > limit ? null : await this.readFile(currentReal, info.size)
-          if (current === null || versionOf(current) !== version) {
+          if (!(await this.matchesVersion(currentReal, relative, version, limit))) {
             throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
           }
         }

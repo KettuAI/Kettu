@@ -115,6 +115,7 @@ import {
   readAgain,
   renewOpenFile,
   revealFolder,
+  saveEditsAsCopy,
   saveFile,
   showMarkdownRendered,
   showSvgSource,
@@ -900,32 +901,71 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
     )
   }
   if (file.changedOnDisk) {
+    const canKeepMine = file.diskVersion !== null
+    const notice = canKeepMine
+      ? file.diskKind === 'binary'
+        ? t('preview.changedOnDiskBinary')
+        : file.diskKind === 'too-large'
+          ? t('preview.changedOnDiskTooLarge')
+          : t('preview.changedOnDisk')
+      : file.diskKind === 'binary'
+        ? t('preview.changedOnDiskBinaryUnverifiable')
+        : file.diskKind === 'too-large'
+          ? t('preview.changedOnDiskTooLargeUnverifiable')
+          : t('preview.changedOnDiskUnverifiable')
+    const extraSaveError = file.saveError && file.saveError !== notice ? file.saveError : null
     return (
-      <Bar tone="notice">
-        <span className="min-w-0 flex-1">{t('preview.changedOnDisk')}</span>
-        <button
-          type="button"
-          className="kp-btn kp-btn--sm"
-          data-skip-autosave=""
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => {
-            backToEditor(event.currentTarget)
-            discardEdits(projectPath, file.path)
-          }}
-        >
-          {t('preview.reload')}
-        </button>
-        <button
-          type="button"
-          className="kp-btn kp-btn--sm"
-          onClick={(event) => {
-            backToEditor(event.currentTarget)
-            keepEdits(projectPath, file.path)
-          }}
-        >
-          {t('preview.keepMine')}
-        </button>
-      </Bar>
+      <>
+        <Bar tone="notice">
+          <span className="min-w-0 flex-1">{notice}</span>
+          <button
+            type="button"
+            className="kp-btn kp-btn--sm"
+            data-skip-autosave=""
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => {
+              backToEditor(event.currentTarget)
+              discardEdits(projectPath, file.path)
+            }}
+          >
+            {t('preview.reload')}
+          </button>
+          {canKeepMine ? (
+            <button
+              type="button"
+              className="kp-btn kp-btn--sm"
+              onClick={(event) => {
+                backToEditor(event.currentTarget)
+                keepEdits(projectPath, file.path)
+              }}
+            >
+              {t('preview.keepMine')}
+            </button>
+          ) : (
+            !file.agent && (
+              <button
+                type="button"
+                className="kp-btn kp-btn--sm"
+                data-skip-autosave=""
+                disabled={file.saving}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  void saveEditsAsCopy(projectPath, file.path)
+                }}
+              >
+                {t('preview.saveCopy')}
+              </button>
+            )
+          )}
+        </Bar>
+        {extraSaveError && (
+          <Bar tone="error">
+            <span className="min-w-0 flex-1">
+              {t('preview.saveFailed', { message: extraSaveError })}
+            </span>
+          </Bar>
+        )}
+      </>
     )
   }
   if (file.saveError) {

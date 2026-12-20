@@ -1112,6 +1112,7 @@ describe('FilesService read and write size limits', () => {
       path: 'oversize.html',
       size: HTML_PREVIEW_LIMIT + 1,
       limit: HTML_PREVIEW_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
 
     // Non-HTML files remain capped at FILE_READ_LIMIT (1 MB).
@@ -1120,12 +1121,14 @@ describe('FilesService read and write size limits', () => {
       path: 'notes.txt',
       size: FILE_READ_LIMIT + 1,
       limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
     expect(await files.read(root, 'backup.html.bak')).toEqual({
       kind: 'too-large',
       path: 'backup.html.bak',
       size: FILE_READ_LIMIT + 1,
       limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
 
     // Agent-owned HTML files read through readAllowed follow the same HTML vs non-HTML limits.
@@ -1141,6 +1144,7 @@ describe('FilesService read and write size limits', () => {
       path: path.join(root, 'oversize.html'),
       size: HTML_PREVIEW_LIMIT + 1,
       limit: HTML_PREVIEW_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
     expect(
       await files.readAllowed(path.join(root, 'notes.txt'), path.join(root, 'notes.txt')),
@@ -1149,6 +1153,7 @@ describe('FilesService read and write size limits', () => {
       path: path.join(root, 'notes.txt'),
       size: FILE_READ_LIMIT + 1,
       limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
 
     // Saving edits on a 2.5 MB HTML file succeeds, while > 10 MB HTML and > 1 MB non-HTML fail.
@@ -1180,6 +1185,7 @@ describe('FilesService read and write size limits', () => {
       path: 'a.txt',
       size: 11,
       limit: 10,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
     expect((await files.read(base, 'a.html')).kind).toBe('text')
     expect(await files.read(base, 'b.html')).toEqual({
@@ -1187,6 +1193,7 @@ describe('FilesService read and write size limits', () => {
       path: 'b.html',
       size: 51,
       limit: 50,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
   })
 
@@ -2788,5 +2795,104 @@ describe('FilesService non-git content search size limits (#7250)', () => {
       matches: [],
       truncated: false,
     })
+  })
+})
+
+describe('FilesService binary and too-large version conflict handling (#7247)', () => {
+  it('versions binary files on read and enforces optimistic conflict checks on write', async () => {
+    const { root, files } = await setup()
+    const target = path.join(root, 'sample.txt')
+    await writeFile(target, 'A')
+
+    const initial = await files.read(root, 'sample.txt', true)
+    expect(initial.kind).toBe('text')
+    if (initial.kind !== 'text') return
+
+    // External overwrite turns the file into binary containing NUL bytes.
+    const bin1 = Buffer.from([0x41, 0x00, 0x42, 0x00])
+    await writeFile(target, bin1)
+
+    const binaryRead = await files.read(root, 'sample.txt', true)
+    expect(binaryRead).toEqual({
+      kind: 'binary',
+      path: 'sample.txt',
+      size: 4,
+      version: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+    if (binaryRead.kind !== 'binary') return
+    expect(binaryRead.version).not.toBe(initial.version)
+
+    // Writing against the stale text version still fails with conflict.
+    await rejectsWith(files.write(root, 'sample.txt', 'B', initial.version), 'conflict')
+    expect(await readFile(target)).toEqual(bin1)
+
+    // Writing against the binary read's version succeeds once.
+    const written = await files.write(root, 'sample.txt', 'B', binaryRead.version)
+    expect(written.size).toBe(1)
+    expect(await readFile(target, 'utf8')).toBe('B')
+
+    // Another external binary modification after reading still triggers conflict.
+    await writeFile(target, bin1)
+    const beforeSecondEdit = await files.read(root, 'sample.txt', true)
+    expect(beforeSecondEdit.kind).toBe('binary')
+    if (beforeSecondEdit.kind !== 'binary') return
+
+    const bin2 = Buffer.from([0x41, 0x00, 0x42, 0x01])
+    await writeFile(target, bin2)
+    await rejectsWith(files.write(root, 'sample.txt', 'B', beforeSecondEdit.version), 'conflict')
+    expect(await readFile(target)).toEqual(bin2)
+  })
+
+  it('versions oversized files on read without loading full content and rejects subsequent changes', async () => {
+    const { root, files } = await setup()
+    const target = path.join(root, 'sample.txt')
+    await writeFile(target, 'A')
+
+    const initial = await files.read(root, 'sample.txt', true)
+    expect(initial.kind).toBe('text')
+    if (initial.kind !== 'text') return
+
+    // External overwrite exceeds the 1 MiB text read limit by 1 byte.
+    const largeA = Buffer.alloc(FILE_READ_LIMIT + 1, 0x41)
+    await writeFile(target, largeA)
+
+    const largeRead = await files.read(root, 'sample.txt', true)
+    expect(largeRead).toEqual({
+      kind: 'too-large',
+      path: 'sample.txt',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
+    })
+    if (largeRead.kind !== 'too-large') return
+
+    // Stale text version is rejected with conflict.
+    await rejectsWith(files.write(root, 'sample.txt', 'B', initial.version), 'conflict')
+    expect((await stat(target)).size).toBe(FILE_READ_LIMIT + 1)
+
+    // Matching the oversize version allows keeping user edits once.
+    const written = await files.write(root, 'sample.txt', 'B', largeRead.version)
+    expect(written.size).toBe(1)
+    expect(await readFile(target, 'utf8')).toBe('B')
+
+    // An external rewrite to another oversized payload (same size) after read is rejected.
+    await writeFile(target, largeA)
+    const snap1 = await files.read(root, 'sample.txt', true)
+    expect(snap1.kind).toBe('too-large')
+    if (snap1.kind !== 'too-large') return
+
+    const largeC = Buffer.alloc(FILE_READ_LIMIT + 1, 0x43)
+    await writeFile(target, largeC)
+    await rejectsWith(files.write(root, 'sample.txt', 'B', snap1.version), 'conflict')
+    expect((await readFile(target)).subarray(0, 4).toString('utf8')).toBe('CCCC')
+
+    // Shrinking back below the limit after capturing an oversize version also conflicts.
+    const snap2 = await files.read(root, 'sample.txt', true)
+    expect(snap2.kind).toBe('too-large')
+    if (snap2.kind !== 'too-large') return
+
+    await writeFile(target, 'C')
+    await rejectsWith(files.write(root, 'sample.txt', 'B', snap2.version), 'conflict')
+    expect(await readFile(target, 'utf8')).toBe('C')
   })
 })
