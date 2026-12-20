@@ -12,6 +12,7 @@ import { BROWSER_NO_WINDOW, BROWSER_TOOL_NAMES, MAX_SESSION_TABS } from '@shared
 import {
   CONTROL_WAIT_MS,
   ControlWait,
+  IDLE_CONTROL,
   SURFACE_ACCESS_WAIT_MS,
   SurfaceControls,
   type ControlOutcome,
@@ -169,9 +170,16 @@ export class BrowserTools {
     })
   }
 
-  /** The state of a session's page. */
+  /** The state of a session's controlled tab. */
   control(sessionId: string): SurfaceControl {
     return this.controls.state(sessionId)
+  }
+
+  /** The control state scoped to a specific tab of `sessionId` (`idle` for non-controlled tabs). */
+  controlForTab(sessionId: string, tabId: string): SurfaceControl {
+    return this.currentControlledTab(sessionId) === tabId
+      ? this.controls.state(sessionId)
+      : IDLE_CONTROL
   }
 
   /** A tab's page was made: its debugger's events flow to the tab's buffers from here on. */
@@ -184,19 +192,44 @@ export class BrowserTools {
     this.cdp.reattached(tabId, contents)
   }
 
-  /** Take over, from the label, the pill or the bubble: the page is the user's until Hand back. */
-  takeOver(sessionId: string): boolean {
+  /** Take over, from the label, the pill or the bubble: the controlled tab is the user's until Hand back. */
+  takeOver(sessionId: string, tabId?: string | null): boolean {
+    if (tabId !== undefined && tabId !== null && this.currentControlledTab(sessionId) !== tabId) {
+      return false
+    }
     return this.controls.takeOver(sessionId)
   }
 
+  /** Reverts an ambiguous tab-switch detach takeover without emitting a user handedBack note. */
+  revertTakeOver(sessionId: string, tabId?: string | null): boolean {
+    if (tabId !== undefined && tabId !== null && this.currentControlledTab(sessionId) !== tabId) {
+      return false
+    }
+    return this.controls.revertTakeOver(sessionId)
+  }
+
   /** Hand back: the agent goes on, and its waiting calls with it. */
-  handBack(sessionId: string): boolean {
+  handBack(sessionId: string, tabId?: string | null): boolean {
+    if (tabId !== undefined && tabId !== null && this.currentControlledTab(sessionId) !== tabId) {
+      return false
+    }
     return this.controls.handBack(sessionId)
   }
 
   /** Done or Skip on the step the agent asked for, from the label, the pill or the thread. */
-  answerAsk(sessionId: string, outcome: ControlOutcome): boolean {
+  answerAsk(sessionId: string, outcome: ControlOutcome, tabId?: string | null): boolean {
+    if (tabId !== undefined && tabId !== null && this.currentControlledTab(sessionId) !== tabId) {
+      return false
+    }
     return this.controls.answer(sessionId, outcome)
+  }
+
+  private currentControlledTab(sessionId: string): string | null {
+    const useExternal =
+      this.deps.external !== undefined && this.deps.external.engineOf(sessionId) !== 'builtin'
+    return useExternal
+      ? (this.deps.external?.agentTab(sessionId) ?? null)
+      : this.deps.views.agentTab(sessionId)
   }
 
   /** The turn that used the session's page ended: the page is nobody's, and waiting calls end. */

@@ -916,9 +916,11 @@ async function start(): Promise<void> {
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
     forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
-    userTakeOver: (sessionId) => browserTools?.takeOver(sessionId),
-    userHandBack: (sessionId) => browserTools?.handBack(sessionId),
-    userAnswerAsk: (sessionId, outcome) => browserTools?.answerAsk(sessionId, outcome),
+    userTakeOver: (sessionId, tabId) => browserTools?.takeOver(sessionId, tabId),
+    revertUserTakeOver: (sessionId, tabId) => browserTools?.revertTakeOver(sessionId, tabId),
+    userHandBack: (sessionId, tabId) => browserTools?.handBack(sessionId, tabId),
+    userAnswerAsk: (sessionId, outcome, tabId) =>
+      browserTools?.answerAsk(sessionId, outcome, tabId),
     agentTabClosed: (sessionId) => browserTools?.agentTabClosed(sessionId),
     focusKettu: () => {
       const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())

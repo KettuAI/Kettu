@@ -235,6 +235,19 @@ export class SurfaceControls {
   }
 
   /**
+   * Reverts a transient takeover back to agent control without recording a user `handedBack`
+   * event (used when an ambiguous tab-switch debugger detach race settles on another tab).
+   */
+  revertTakeOver(key: string): boolean {
+    const surface = this.surfaces.get(key)
+    if (surface?.state.kind !== 'you') return false
+    surface.state = { kind: 'agent', acting: false }
+    this.release(surface)
+    this.emit(key)
+    return true
+  }
+
+  /**
    * The agent asks the user to do a step on the surface, which is theirs while it waits. A call
    * made again while the step waits, after an earlier one returned `asking`, waits for the same
    * step; an answer given between the two is its outcome.
