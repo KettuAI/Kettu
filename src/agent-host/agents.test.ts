@@ -29,6 +29,7 @@ import { CODEBUDDY } from './agents/codebuddy'
 import { CODEX } from './agents/codex'
 import { CURSOR } from './agents/cursor'
 import { DEVIN } from './agents/devin'
+import { GEMINI } from './agents/gemini'
 import { HERMES } from './agents/hermes'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
@@ -51,6 +52,7 @@ import { Diagnostics } from './diagnostics'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
 import type { AgentsFile, JsonFile } from './storage'
+import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
 import { tempFolder } from './testing/temp'
 
 /** 构造测试用 HostSettings，按需覆盖 agents 配置或禁用列表。 */
@@ -6166,6 +6168,229 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
       })
       expect(autoCompact.all).toBe(96000)
     } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', () => {
+  function makeWinNvmFs(
+    files: Record<string, string>,
+    realpaths: Record<string, string> = {},
+  ): WindowsNvmProxyFs {
+    const keyOf = (file: string): string => {
+      const normalized = path.win32.normalize(file).toLowerCase()
+      return /^[a-z]:\\$/.test(normalized) ? normalized : normalized.replace(/\\+$/, '')
+    }
+    const fileMap = new Map<string, string>()
+    const dirSet = new Set<string>()
+    const children = new Map<string, Map<string, string>>()
+    const realMap = new Map<string, string>()
+
+    const registerDir = (dir: string): void => {
+      let current = path.win32.normalize(dir)
+      while (current) {
+        const key = keyOf(current)
+        dirSet.add(key)
+        const parent = path.win32.dirname(current)
+        if (!parent || keyOf(parent) === key) break
+        const parentKey = keyOf(parent)
+        const base = path.win32.basename(current)
+        let map = children.get(parentKey)
+        if (!map) {
+          map = new Map()
+          children.set(parentKey, map)
+        }
+        map.set(base.toLowerCase(), base)
+        current = parent
+      }
+    }
+
+    for (const [filePath, content] of Object.entries(files)) {
+      const normalized = path.win32.normalize(filePath)
+      fileMap.set(keyOf(normalized), content)
+      const dir = path.win32.dirname(normalized)
+      registerDir(dir)
+      const dirKey = keyOf(dir)
+      const base = path.win32.basename(normalized)
+      let map = children.get(dirKey)
+      if (!map) {
+        map = new Map()
+        children.set(dirKey, map)
+      }
+      map.set(base.toLowerCase(), base)
+    }
+    for (const [from, to] of Object.entries(realpaths)) {
+      realMap.set(keyOf(from), path.win32.normalize(to))
+    }
+
+    return {
+      isDir: async (dir) => dirSet.has(keyOf(dir)),
+      isFile: async (file) => fileMap.has(keyOf(file)),
+      readDir: async (dir) => [...(children.get(keyOf(dir))?.values() ?? [])],
+      readText: async (file, limit = 64 * 1024) => {
+        const text = fileMap.get(keyOf(file))
+        return text !== undefined && Buffer.byteLength(text, 'utf8') <= limit ? text : null
+      },
+      realpath: async (file) => {
+        const normalized = path.win32.normalize(file)
+        const exact = realMap.get(keyOf(normalized))
+        if (exact) return exact
+        for (const [fromKey, target] of realMap) {
+          if (keyOf(normalized).startsWith(`${fromKey}\\`)) {
+            return path.win32.join(target, normalized.slice(fromKey.length + 1))
+          }
+        }
+        return normalized
+      },
+    }
+  }
+
+  it('detects npm global installs behind NVM 2.0 .nodejs proxies for OpenCode and Gemini and surfaces the update plan', async () => {
+    const root = await tempFolder('kettu-win-nvm2-proxy-')
+    const home = 'C:\\Users\\alice'
+    const localAppData = `${home}\\AppData\\Local`
+    const nvmRoot = `${localAppData}\\Author Software\\nvm`
+    const v24 = `${nvmRoot}\\installs\\v24.22.2`
+    const openCodeProxy = `${nvmRoot}\\.nodejs\\opencode.exe`
+    const geminiProxy = `${nvmRoot}\\.nodejs\\gemini.exe`
+    const nodeProxy = `${nvmRoot}\\.nodejs\\node.exe`
+    const npmProxy = `${nvmRoot}\\.nodejs\\npm.exe`
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    let openCodeVersion = '2.6.4'
+    const runs: Array<{ program: string; args: string[] }> = []
+
+    const nvmFs = makeWinNvmFs(
+      {
+        [`${nvmRoot}\\proxy.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\node.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\npm.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\opencode.exe`]: 'MZ',
+        [`${nvmRoot}\\.shim\\gemini.exe`]: 'MZ',
+        [`${v24}\\node.exe`]: 'MZ',
+        [`${v24}\\opencode.cmd`]:
+          '@ECHO off\r\nSET dp0=%~dp0\r\n"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe" %*\r\n',
+        [`${v24}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`]: 'MZ',
+        [`${v24}\\gemini.cmd`]:
+          '@ECHO off\r\nSET dp0=%~dp0\r\n"%dp0%\\node.exe" "%dp0%\\node_modules\\@google\\gemini-cli\\dist\\index.js" %*\r\n',
+        [`${v24}\\node_modules\\@google\\gemini-cli\\dist\\index.js`]: 'console.log(1)\n',
+      },
+      {
+        [`${nvmRoot}\\.nodejs`]: `${nvmRoot}\\.shim`,
+      },
+    )
+
+    const nodeRuntime = { command: nodeProxy, env: {} }
+    const env = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime,
+      baseEnv: {
+        PATH: `${nvmRoot}\\.nodejs`,
+        USERPROFILE: home,
+        LOCALAPPDATA: localAppData,
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({
+        nodeVersion: 'v24.22.2',
+        npmPath: npmProxy,
+        nodePath: nodeProxy,
+      }),
+    })
+
+    const agents = new AgentManager({
+      catalog: [OPENCODE, GEMINI],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      settings: () =>
+        makeSettings({
+          agents: {
+            opencode: { enabled: true },
+            gemini: { enabled: true },
+          },
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      windowsNvmProxy: {
+        fs: nvmFs,
+        readRegistry: async () => null,
+      },
+      detect: async (def) => {
+        if (def.id === 'opencode') {
+          return {
+            ...availableBinaryDetection(openCodeProxy),
+            cli: { path: openCodeProxy, version: openCodeVersion, variable: null, problem: null },
+          }
+        }
+        return {
+          ...availableBinaryDetection(geminiProxy, ['--acp']),
+          cli: { path: geminiProxy, version: '0.1.0', variable: null, problem: null },
+        }
+      },
+      fetchLatest: async ({ package: pkg }) => ({
+        adapterVersion: pkg === '@opencode/cli' ? '2.6.5' : '0.2.0',
+        cliVersion: null,
+      }),
+      runProgram: async (run) => {
+        runs.push({ program: run.program, args: [...run.args] })
+        openCodeVersion = '2.6.5'
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(1024),
+          stdout: 'updated\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      expect(agents.status('opencode').cli?.method).toBe('npm')
+      expect(agents.status('gemini').cli?.method).toBe('npm')
+
+      await agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(agents.status('opencode').cli?.update).toEqual({
+          version: '2.6.5',
+          command: `npm install -g --prefix '${v24}' '@opencode/cli@latest'`,
+        })
+        expect(agents.status('gemini').cli?.update).toEqual({
+          version: '0.2.0',
+          command: `npm install -g --prefix '${v24}' '@google/gemini-cli@latest'`,
+        })
+      })
+
+      await agents.updateCli('opencode')
+      expect(runs).toHaveLength(1)
+      expect(runs[0]?.program).toBe(npmProxy)
+      expect(runs[0]?.args.slice(0, 5)).toEqual([
+        'install',
+        '-g',
+        '--prefix',
+        v24,
+        '@opencode/cli@latest',
+      ])
+      expect(agents.status('opencode').cli?.update).toBeNull()
+    } finally {
+      homedirSpy.mockRestore()
       await agents.stopAll()
     }
   })
