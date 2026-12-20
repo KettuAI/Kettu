@@ -236,6 +236,7 @@ import {
   AUTO_MODE,
   FULL_ACCESS,
   HELD_MODE,
+  ROUTER_CAPABILITIES_NOTIFICATION,
   SESSION_FLAG_META,
   mergePreservedConfig,
   needsRestore,
@@ -1010,6 +1011,13 @@ export class AcpConnection implements AgentConnection {
   private fullAccess = false
   /** CodeBuddy's session router advertised `--no-session-persistence` for hidden option probes. */
   private codebuddyNoPersist = false
+  /** Session removal capabilities captured at `initialize`, reused on deferred router updates. */
+  private initCapabilities: Pick<
+    AgentInit['capabilities'],
+    'closeSession' | 'deleteSession'
+  > | null = null
+  /** Latest authoritative `_kettu/router_capabilities` payload from the session router, if any. */
+  private routerCapabilitiesMeta: Record<string, unknown> | null = null
 
   /** Exposed only for Antigravity connections, where full access depends on the router flag. */
   readonly offersFullAccess?: () => boolean
@@ -1657,6 +1665,11 @@ export class AcpConnection implements AgentConnection {
         GOOSE_SESSION_UPDATE,
         (params: unknown) => params,
         (ctx) => this.countGooseCall(ctx.params),
+      )
+      .onNotification(
+        ROUTER_CAPABILITIES_NOTIFICATION,
+        (params: unknown) => params,
+        (ctx) => this.applyRouterCapabilities(ctx.params),
       )
       .onNotification('*', (ctx) => {
         // `$/cancel_request` is handled by the SDK itself before it reaches here.
@@ -3146,19 +3159,14 @@ export class AcpConnection implements AgentConnection {
     this.agyAcpUsageSupported =
       this.agy && versionAtLeast(result.version, ANTIGRAVITY_ACP_USAGE_VERSION)
     this.canCloseSession = result.capabilities.closeSession
-    this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
-    this.codebuddyNoPersist =
-      this.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG)
-    this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
+    this.initCapabilities = {
+      closeSession: result.capabilities.closeSession,
+      deleteSession: result.capabilities.deleteSession,
+    }
     this.appendsSystemPrompt = this.agy && takesSystemPromptAppend(result.version, caps)
     this.supportsAdditionalDirectories = result.capabilities.additionalDirectories === true
     this.naming = mcpNaming(init.agentInfo)
-    this.removal = hiddenRemoval(
-      this.hooks.agentId,
-      result.capabilities,
-      result.version,
-      init._meta,
-    )
+    this.applyRouterFlags(this.routerCapabilitiesMeta ?? init._meta)
     this.subagents?.stop()
     this.subagents =
       this.agy && followsSubagents(result.version)
@@ -6509,6 +6517,43 @@ export class AcpConnection implements AgentConnection {
     )
   }
 
+  private applyRouterCapabilities(params: unknown): void {
+    if (typeof params !== 'object' || params === null || Array.isArray(params)) return
+    const meta = params as Record<string, unknown>
+    this.routerCapabilitiesMeta = meta
+    if (this.initCapabilities === null) return
+    this.applyRouterFlags(meta)
+  }
+
+  private applyRouterFlags(meta: unknown): void {
+    const prevFullAccess = this.fullAccess
+    this.fullAccess = this.agy && offersFullAccess(this.version, meta)
+    this.codebuddyNoPersist = this.codebuddy && offersSessionFlag(meta, CODEBUDDY_NO_PERSIST_FLAG)
+    this.agyAppDataDirRouting = this.agy && offersSessionArg(meta, AGY_APP_DATA_DIR_FLAG)
+    if (this.initCapabilities !== null) {
+      this.removal = hiddenRemoval(this.hooks.agentId, this.initCapabilities, this.version, meta)
+    }
+    if (this.agy && this.fullAccess !== prevFullAccess) {
+      this.refreshAgyModeOffers()
+    }
+  }
+
+  private refreshAgyModeOffers(): void {
+    for (const [sessionId, access] of this.agyAccess) {
+      if (access.switching !== null) continue
+      if (!this.fullAccess && access.pending === FULL_ACCESS) {
+        access.pending = null
+      }
+      const next = this.formatAgyConfig(access.config, access, this.pendingState(sessionId, access))
+      access.config = next
+      this.agySessionConfigs.set(sessionId, next)
+      this.targets.get(sessionId)?.apply({
+        patches: [{ op: 'session.update', changes: { config: next } }],
+        effects: [],
+      })
+    }
+  }
+
   // agy 的托管模式与完全访问切换。
 
   /** 按当前托管状态组装展示给 UI 的 agy 配置列表。 */
@@ -7313,7 +7358,7 @@ export class AcpConnection implements AgentConnection {
           access.full = before.full
           access.managedAuto = before.managedAuto
           access.rawMode = before.rawMode
-          access.config = before.config
+          access.config = this.formatAgyConfig(before.config, before)
         } finally {
           access.switching = null
         }
