@@ -244,11 +244,19 @@ function diffLocations(
   platform: Platform = process.platform as Platform,
 ): ToolEntry['locations'] {
   const locations: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  const push = (raw: unknown): void => {
+    if (typeof raw !== 'string' || raw === '') return
+    const normalized = normalizeLocalPath(raw, platform)
+    if (seen.has(normalized)) return
+    seen.add(normalized)
+    locations.push({ path: normalized })
+  }
   for (const change of diff.changes) {
-    const path = (change as Record<string, unknown>).path
-    if (typeof path === 'string' && path !== '') {
-      locations.push({ path: normalizeLocalPath(path, platform) })
+    if (acp.DiffChange.isMove(change)) {
+      push(change.oldPath)
     }
+    push((change as Record<string, unknown>).path)
   }
   return locations
 }

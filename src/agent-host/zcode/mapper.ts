@@ -9,6 +9,7 @@ import {
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
+import { extractMutationInputPaths, extractPatchInputPaths } from '../patch-paths'
 import {
   addEntry,
   addTokenTotals,
@@ -132,12 +133,24 @@ function toolContentOf(text: string): ToolContent[] {
   return text ? [{ type: 'markdown', markdown: text }] : []
 }
 
-function extractToolLocations(input: unknown): { path: string }[] {
+function extractToolLocations(toolName: string, input: unknown): { path: string }[] {
+  const lower = toolName.toLowerCase()
+  if (/^(?:patch|apply_?patch)/.test(lower)) {
+    return extractPatchInputPaths(input).map((target) => ({ path: target }))
+  }
+  const kind = zcodeToolKind(toolName)
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') {
+    return extractMutationInputPaths(kind, input).map((target) => ({ path: target }))
+  }
   if (!isRecord(input)) return []
   const out: { path: string }[] = []
+  const seen = new Set<string>()
   for (const key of ['filePath', 'file_path', 'path', 'targetPath', 'target_path']) {
     const candidate = str(input[key])
-    if (candidate) out.push({ path: candidate })
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate)
+      out.push({ path: candidate })
+    }
   }
   return out
 }
@@ -487,7 +500,7 @@ export class ZCodeTurnMapper {
     const existing = this.tools.get(toolCallId)
     const rawText = rawInputText(rawInput)
     const description = commandDescription(rawInput)
-    const locations = extractToolLocations(rawInput)
+    const locations = extractToolLocations(toolName, rawInput)
 
     if (existing) {
       const before = existing.entry.status

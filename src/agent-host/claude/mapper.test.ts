@@ -789,4 +789,35 @@ describe('system/session_title_changed', () => {
       { kind: 'title', title: 'Renamed By Hook' },
     ])
   })
+
+  it('classifies MultiEdit as edit with target locations and diffs (#8118)', () => {
+    const target = `${os.tmpdir()}/docs/guide.md`
+    const { entries } = run([
+      {
+        type: 'assistant',
+        message: {
+          id: 'msg-multi-edit',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-multi-1',
+              name: 'MultiEdit',
+              input: {
+                file_path: target,
+                edits: [{ old_string: 'before', new_string: 'after' }],
+              },
+            },
+          ],
+        },
+      },
+    ])
+    expect(entries).toMatchObject([
+      {
+        kind: 'tool',
+        toolKind: 'edit',
+        locations: [{ path: target }],
+        content: [{ type: 'diff', path: target, oldText: 'before', newText: 'after' }],
+      },
+    ])
+  })
 })

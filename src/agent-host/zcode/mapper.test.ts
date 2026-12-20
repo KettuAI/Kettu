@@ -201,4 +201,40 @@ describe('ZCodeTurnMapper', () => {
       cacheWrite: null,
     })
   })
+
+  it('extracts target locations for apply_patch and move tools (#8118)', () => {
+    const h = createMapperHarness()
+    h.feed({
+      type: 'tool.updated',
+      payload: {
+        kind: 'started',
+        toolCallId: 'call-patch',
+        toolName: 'apply_patch',
+        input: {
+          patchText:
+            '*** Begin Patch\n*** Update File: docs/guide.md\n*** Move to: src/moved.md\n@@\n-a\n+b\n*** End Patch',
+        },
+      },
+    })
+    h.feed({
+      type: 'tool.updated',
+      payload: {
+        kind: 'started',
+        toolCallId: 'call-move',
+        toolName: 'rename_file',
+        input: { from: 'docs/guide.md', to: 'src/other.md' },
+      },
+    })
+    const entries = h.state().order.map((id) => h.state().byId[id]!)
+    expect(entries[0]).toMatchObject({
+      kind: 'tool',
+      toolKind: 'edit',
+      locations: [{ path: 'docs/guide.md' }, { path: 'src/moved.md' }],
+    })
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      toolKind: 'move',
+      locations: [{ path: 'docs/guide.md' }, { path: 'src/other.md' }],
+    })
+  })
 })
