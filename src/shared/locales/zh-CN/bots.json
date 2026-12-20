@@ -707,6 +707,7 @@
     "neverWorked": "没干过活",
     "dialogNote": "需要的先在 Bot 的设置里导出。留下的不再提醒，直到下次干完活又闲满 30 天。",
     "keepAll": "全部保留",
+    "deleteSelected_zero": "删除",
     "deleteSelected_one": "删除 {{count}} 个 Bot",
     "deleteSelected_other": "删除 {{count}} 个 Bot",
     "deleting": "正在删除…",

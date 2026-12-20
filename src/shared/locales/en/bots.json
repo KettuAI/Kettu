@@ -707,6 +707,7 @@
     "neverWorked": "Never worked",
     "dialogNote": "Export anything you need from a Bot’s settings first. Kept Bots won’t be flagged again until they work and stay idle for 30 days.",
     "keepAll": "Keep all",
+    "deleteSelected_zero": "Delete",
     "deleteSelected_one": "Delete {{count}} Bot",
     "deleteSelected_other": "Delete {{count}} Bots",
     "deleting": "Deleting…",

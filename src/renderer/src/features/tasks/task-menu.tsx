@@ -21,6 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -201,6 +202,20 @@ export function DeleteTaskDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
+          {task.archivedAt === null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              className="sm:mr-auto"
+              onClick={() => {
+                onOpenChange(false)
+                archiveTask(task)
+              }}
+            >
+              {t('sidebar:row.archiveInstead')}
+            </Button>
+          )}
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void remove()}>
             {t('sidebar:row.delete')}

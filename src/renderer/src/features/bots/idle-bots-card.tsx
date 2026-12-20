@@ -185,24 +185,24 @@ export function IdleBotsReviewDialog({
   const allBots = useBotsStore((s) => s.byId)
   const removeBot = useBotsStore((s) => s.remove)
   const dismissIdle = useBotsStore((s) => s.dismissIdle)
-  // Track Bots the user unchecked so every listed idle Bot defaults to checked on open.
-  const [unchecked, setUnchecked] = useState<Set<string>>(() => new Set())
+  // Start with none ticked so the user explicitly chooses which idle Bots to delete.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
 
-  const selectedIds = bots.filter((b) => !unchecked.has(b.id)).map((b) => b.id)
-  const keptIds = bots.filter((b) => unchecked.has(b.id)).map((b) => b.id)
+  const selectedIds = bots.filter((b) => checked.has(b.id)).map((b) => b.id)
+  const keptIds = bots.filter((b) => !checked.has(b.id)).map((b) => b.id)
 
   const handleOpenChange = (next: boolean) => {
     if (busy) return
-    if (!next) setUnchecked(new Set())
+    if (!next) setChecked(new Set())
     onOpenChange(next)
   }
 
-  const toggle = (botId: string, checked: boolean) => {
-    setUnchecked((prev) => {
+  const toggle = (botId: string, nextChecked: boolean) => {
+    setChecked((prev) => {
       const next = new Set(prev)
-      if (checked) next.delete(botId)
-      else next.add(botId)
+      if (nextChecked) next.add(botId)
+      else next.delete(botId)
       return next
     })
   }
@@ -212,7 +212,7 @@ export function IdleBotsReviewDialog({
     setBusy(true)
     try {
       await dismissIdle(bots.map((b) => b.id))
-      setUnchecked(new Set())
+      setChecked(new Set())
       onOpenChange(false)
     } finally {
       setBusy(false)
@@ -237,7 +237,7 @@ export function IdleBotsReviewDialog({
       if (failures.length > 0) {
         toast(failures[0]!, undefined, { tone: 'warning' })
       } else {
-        setUnchecked(new Set())
+        setChecked(new Set())
         onOpenChange(false)
       }
     } finally {
@@ -269,7 +269,7 @@ export function IdleBotsReviewDialog({
 
         <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
           {bots.map((bot) => {
-            const checked = !unchecked.has(bot.id)
+            const isChecked = checked.has(bot.id)
             const subline = formatIdleBotSubline(bot, allBots, t, i18n.language)
             return (
               <label
@@ -277,7 +277,7 @@ export function IdleBotsReviewDialog({
                 className="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-border-soft bg-(--dialog-well) px-3 py-2 text-control transition-colors hover:bg-hover"
               >
                 <Checkbox
-                  checked={checked}
+                  checked={isChecked}
                   disabled={busy}
                   onCheckedChange={(value) => toggle(bot.id, value === true)}
                 />

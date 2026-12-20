@@ -986,7 +986,7 @@ function Browser({
           {selected.length === 0
             ? t('attachments.remoteFilePicker.attachEmpty')
             : t('attachments.remoteFilePicker.attach', { count: selected.length })}
-          <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--button-primary-fg)_12%,transparent)] px-1 text-key text-(--button-primary-fg) shadow-none">
+          <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_12%,transparent)] px-1 text-key text-(--primary-foreground) shadow-none">
             {formatShortcut('Mod+Enter')}
           </Kbd>
         </Button>

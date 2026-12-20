@@ -137,7 +137,7 @@ export function CloudSwitchRow() {
                 label: t('common:dialog.goes'),
                 tone: 'gone',
                 items: [
-                  t('general.cloud.offSignOut', { email: shown ?? '' }),
+                  ...(shown ? [t('general.cloud.offSignOut', { email: shown })] : []),
                   t('general.cloud.offNewSharing'),
                 ],
               },
