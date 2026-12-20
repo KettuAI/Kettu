@@ -656,6 +656,7 @@
 
 .mx-drop {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   height: 28px;
@@ -667,6 +668,9 @@
   font: 400 12.5px/18px var(--font);
   white-space: nowrap;
   cursor: pointer;
+}
+.mx-drop > svg {
+  flex: none;
 }
 .mx-drop b {
   font-weight: 500;

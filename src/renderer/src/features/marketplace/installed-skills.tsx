@@ -434,7 +434,7 @@ export function InstalledSkillsTab({
                 aria-haspopup="menu"
                 onClick={toggle}
               >
-                <span>{t('installedView.skillsTab.publisherLabel')}</span>
+                <span>{t('installedView.skillsTab.publisherLabel')}</span>{' '}
                 <b>{activePublisherLabel}</b>
                 <Icon icon={ArrowDown01Icon} size={14} />
               </button>
@@ -459,8 +459,7 @@ export function InstalledSkillsTab({
               aria-haspopup="menu"
               onClick={toggle}
             >
-              <span>{t('installedView.skillsTab.groupByLabel')}</span>
-              <b>{groupByLabel}</b>
+              <span>{t('installedView.skillsTab.groupByLabel')}</span> <b>{groupByLabel}</b>
               <Icon icon={ArrowDown01Icon} size={14} />
             </button>
           )}

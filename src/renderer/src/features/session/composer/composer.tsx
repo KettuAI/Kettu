@@ -907,7 +907,7 @@ function CrossHostDelegateModal({
   const { t: tSession } = useTranslation('session')
   const accountStatus = useAccountStore((s) => s.status)
   const hostsStatus = useHostsStore((s) => s.status)
-  const selfName = t('place.thisComputer', isMac ? { context: 'mac' } : {})
+  const selfName = isMac ? t('place.thisComputer_mac') : t('place.thisComputer')
   const crossHostTargets = useMemo(
     () =>
       pairedHostTargets({
@@ -1272,7 +1272,7 @@ function ComposerInner({
   const signedInAccountId = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : null,
   )
-  const selfName = t('place.thisComputer', isMac ? { context: 'mac' } : {})
+  const selfName = isMac ? t('place.thisComputer_mac') : t('place.thisComputer')
   const crossHostMenu = useHostsStore(
     useShallow((s) => {
       if (!canDelegate || isWeb || signedInAccountId === null) {
