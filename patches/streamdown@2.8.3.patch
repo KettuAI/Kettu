@@ -1,0 +1,13 @@
+diff --git a/styles.css b/styles.css
+index bc77a76..e55f7fa 100644
+--- a/styles.css
++++ b/styles.css
+@@ -14,7 +14,7 @@
+   }
+   to {
+     opacity: 1;
+-    filter: blur(0);
++    filter: none;
+   }
+ }
+ 
