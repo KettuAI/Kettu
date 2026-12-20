@@ -78,6 +78,7 @@ import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { BrowserFindBar } from './browser-find-bar'
 import { attachBrowserGlideController } from './browser-glide'
+import { JavaScriptDialogBar } from './dialog-bar'
 import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
@@ -637,6 +638,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     maximized,
     state?.notice,
     state?.originRequest,
+    state?.dialog,
     state?.selected,
     state?.viewport,
   ])
@@ -952,6 +954,23 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                     decision,
                   )
                 }
+              />
+            )}
+            {!readOnly && sessionId && state.dialog && (
+              <JavaScriptDialogBar
+                key={state.dialog.id}
+                dialog={state.dialog}
+                onAnswer={(accept, promptText) => {
+                  const dialogId = state.dialog!.id
+                  void window.kettu.browser
+                    .answerDialog(sessionId, dialogId, accept, promptText ?? null)
+                    .catch((error: unknown) =>
+                      console.error('Could not answer browser dialog', error),
+                    )
+                  requestAnimationFrame(() => {
+                    void window.kettu.browser.focusPage(sessionId).catch(() => {})
+                  })
+                }}
               />
             )}
             {state.notice && (

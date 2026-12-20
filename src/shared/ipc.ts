@@ -1014,6 +1014,11 @@ export interface IpcInvokeContract {
     args: [sessionId: string, requestId: number, decision: BrowserOriginDecision]
     result: void
   }
+  /** Answers a pending JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) on a tab. */
+  'browser:answer-dialog': {
+    args: [sessionId: string, dialogId: number, accept: boolean, promptText: string | null]
+    result: void
+  }
   /** The user's own browsers and profiles, with how many sites have sign-ins in each. */
   'sign-ins:sources': { args: []; result: SignInSource[] }
   /** A profile's sites with sign-ins; hosts and times only. */
@@ -2048,6 +2053,13 @@ export interface KettuApi {
       sessionId: string,
       requestId: number,
       decision: BrowserOriginDecision,
+    ): Promise<void>
+    /** Answers a pending JavaScript dialog on the session's browser tab. */
+    answerDialog(
+      sessionId: string,
+      dialogId: number,
+      accept: boolean,
+      promptText?: string | null,
     ): Promise<void>
     /** The sites each project always lets agents open. */
     allowedSites(): Promise<AllowedSites[]>

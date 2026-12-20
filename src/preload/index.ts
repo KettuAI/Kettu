@@ -715,6 +715,8 @@ const api: KettuApi = {
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),
+    answerDialog: (id, dialogId, accept, promptText = null) =>
+      invoke('browser:answer-dialog', id, dialogId, accept, promptText),
     allowedSites: () => invoke('browser:allowed-sites'),
     removeAllowedSite: (projectPath, origin) =>
       invoke('browser:remove-allowed-site', projectPath, origin),

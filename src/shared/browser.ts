@@ -537,12 +537,45 @@ export interface BrowserState {
   control: SurfaceControl
   /** A new site that waits for the user, or the answer just given, for the pane's bar. */
   originRequest: BrowserOriginRequest | null
+  /** A pending JavaScript dialog on the selected tab while the user browses manually. */
+  dialog: BrowserJavaScriptDialog | null
   /** Whether element annotation mode is active on the selected tab. */
   annotating: boolean
   /** Display mode of the selected tab's DevTools panel. */
   devtoolsMode: BrowserDevToolsMode
   /** Number of captured console errors on the selected tab. */
   consoleErrorCount: number
+}
+
+/** Types of JavaScript dialogs Chromium reports over CDP `Page.javascriptDialogOpening`. */
+export const BROWSER_DIALOG_TYPES = ['alert', 'confirm', 'prompt', 'beforeunload'] as const
+export type BrowserDialogType = (typeof BROWSER_DIALOG_TYPES)[number]
+
+export function isBrowserDialogType(value: unknown): value is BrowserDialogType {
+  return (BROWSER_DIALOG_TYPES as readonly unknown[]).includes(value)
+}
+
+/** Character limits for untrusted webpage strings carried through JavaScript dialog IPC. */
+export const BROWSER_DIALOG_LIMITS = {
+  message: 2_000,
+  defaultPrompt: 2_000,
+  promptText: 10_000,
+  url: 2_048,
+} as const
+
+/** Pending JavaScript dialog on a built-in browser tab waiting for manual user response. */
+export interface BrowserJavaScriptDialog {
+  /** Monotonic positive id identifying this dialog instance so stale answers are ignored. */
+  id: number
+  /** Tab that triggered the dialog. */
+  tabId: string
+  type: BrowserDialogType
+  /** Plain-text message from the page, clamped to `BROWSER_DIALOG_LIMITS.message`. */
+  message: string
+  /** Default input value for `prompt` dialogs, clamped to `BROWSER_DIALOG_LIMITS.defaultPrompt`. */
+  defaultPrompt: string
+  /** Page URL reported with the dialog, used to display the originating site. */
+  url: string | null
 }
 
 /** Display mode of the built-in browser's DevTools for a tab. */

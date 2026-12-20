@@ -43,6 +43,8 @@ vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5173')
 const {
   absolutePath,
   browserDevToolsMode,
+  browserDialogId,
+  browserDialogPromptText,
   browserFindOptions,
   browserFindText,
   browserTabId,
@@ -905,6 +907,25 @@ describe('openSshConfigFile', () => {
       expect(showItemInFolder).not.toHaveBeenCalled()
     } finally {
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('browser dialog IPC validation (#7241)', () => {
+  it('validates positive integer dialog ids and bounded optional prompt text', () => {
+    expect(browserDialogId(1)).toBe(1)
+    expect(browserDialogId(42)).toBe(42)
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '1', null, undefined]) {
+      expect(() => browserDialogId(bad)).toThrow(/positive integer/i)
+    }
+
+    expect(browserDialogPromptText(null)).toBeUndefined()
+    expect(browserDialogPromptText(undefined)).toBeUndefined()
+    expect(browserDialogPromptText('')).toBe('')
+    expect(browserDialogPromptText('hello')).toBe('hello')
+    expect(browserDialogPromptText('a'.repeat(10_000))).toBe('a'.repeat(10_000))
+    for (const bad of [123, true, {}, [], 'a'.repeat(10_001)]) {
+      expect(() => browserDialogPromptText(bad)).toThrow(/browser dialog prompt/i)
     }
   })
 })
