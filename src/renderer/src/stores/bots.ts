@@ -5,6 +5,7 @@
 
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
+import { applyPackAvatarAcrossHosts } from '@shared/avatar-packs'
 import {
   authorizedHostsFromGrants,
   grantLevelOfScope,
@@ -72,6 +73,7 @@ import {
   learnBotHost,
   learnBotRequestHost,
 } from '@renderer/lib/host'
+import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import {
   migratePromptStashScope,
   removeStashedPromptsByScope,
@@ -485,6 +487,7 @@ interface BotsStore {
     packId: string,
     avatarId: string,
     palette?: BotAvatarPalette,
+    options?: { sourceHostId?: string | null },
   ): Promise<BotView>
   ensureAvatarLoaded(botId: string, fileKey: string): Promise<void>
   handoff(params: {
@@ -1747,20 +1750,44 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
-  async applyPackAvatar(botId, packId, avatarId, palette) {
+  async applyPackAvatar(botId, packId, avatarId, palette, options) {
     const home = get().homes[botId] ?? botHost(botId)
     if (home !== null && !hasBotOnHost(botId, home)) learnBotHost(botId, home)
-    const bot = scopeBotView(
-      home,
-      await hostAt(home, 'bots.applyPackAvatar', {
+    const rawBot = await applyPackAvatarAcrossHosts(
+      {
         botId,
+        targetHostId: home,
         packId,
         avatarId,
         ...(palette ? { palette } : {}),
-      }),
+        ...(options?.sourceHostId !== undefined ? { sourceHostId: options.sourceHostId } : {}),
+      },
+      {
+        applyOnHost: (targetHostId, params) => hostAt(targetHostId, 'bots.applyPackAvatar', params),
+        readBundleFromHost: async (sourceHostId, targetPackId, targetAvatarId) => {
+          const res = await hostAt(sourceHostId, 'avatarPacks.readAvatar', {
+            packId: targetPackId,
+            avatarId: targetAvatarId,
+          })
+          return res?.bundle ?? null
+        },
+        listPacksOnHost: async (sourceHostId) => {
+          const store = useAvatarPacksStore.getState()
+          const cached = store.packsByHost[avatarPackHostKey(sourceHostId)]
+          return cached ?? (await store.refresh(sourceHostId))
+        },
+        readAssetDataUrlOnHost: async (sourceHostId, targetPackId, assetPath) => {
+          const res = await hostAt(sourceHostId, 'avatarPacks.asset', {
+            packId: targetPackId,
+            path: assetPath,
+          })
+          return res?.dataUrl ?? null
+        },
+      },
     )
-    get().receiveBot(bot, home)
-    // Clear stale cached avatar data URLs for this Bot so freshly copied state images load cleanly.
+    const bot = scopeBotView(home, rawBot)
+    // Clear stale cached avatar data URLs for this Bot before updating its record so freshly
+    // copied state images and rig JSON load cleanly even when filenames match.
     const prefix = `${bot.id}:`
     set((state) => {
       const nextAvatars: Record<string, string> = {}
@@ -1769,6 +1796,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
       return { avatars: nextAvatars }
     })
+    get().receiveBot(bot, home)
     return bot
   },
 

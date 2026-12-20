@@ -1,12 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   AVATAR_PACK_MAX_BYTES,
+  AVATAR_PACK_MAX_IMAGE_BYTES,
+  applyPackAvatarAcrossHosts,
+  mergeAvatarPickerPacks,
+  parsePackAvatarDataUrl,
   resolveAvatarPackLocaleText,
   validateAvatarAssetBytes,
   validateAvatarPackFiles,
   validateAvatarSvg,
+  validatePackAvatarBundle,
   type AvatarPackFileEntry,
+  type InstalledAvatarPack,
+  type PackAvatarBundle,
 } from './avatar-packs'
+import { PortRequestError } from './port-rpc'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 
@@ -205,5 +213,435 @@ describe('avatar-packs shared validator', () => {
       { path: 'assets/moss.png', bytes: fakePng(256, 256) },
     ])
     expect(badColor.ok).toBe(false)
+  })
+})
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
+const SAFE_SVG_B64 = b64(enc(SAFE_SVG))
+const ALT_SVG_B64 = b64(
+  enc(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="18" y="18" width="64" height="64" fill="currentColor"/></svg>',
+  ),
+)
+const VALID_PNG_B64 = b64(fakePng(256, 256))
+
+function makeInstalledPack(id: string, name: string, avatarId = 'hero'): InstalledAvatarPack {
+  return {
+    id,
+    name,
+    description: `${name} pack`,
+    version: '1.0.0',
+    source: { kind: 'local' },
+    avatars: [
+      {
+        id: avatarId,
+        name: 'Hero',
+        mode: 'tinted',
+        defaultPalette: 'indigo',
+        states: {
+          idle: `assets/${avatarId}-idle.svg`,
+          working: `assets/${avatarId}-working.svg`,
+        },
+      },
+    ],
+    states: ['idle', 'working'],
+    modes: ['tinted'],
+    installedAt: 100,
+    previews: { [avatarId]: `data:image/svg+xml;base64,${SAFE_SVG_B64}` },
+  }
+}
+
+describe('cross-host pack avatar bundle validation and transfer (#8209)', () => {
+  it('validates and sanitizes multi-state and rigged bundles while stripping extra fields', () => {
+    const validRig = {
+      v: 1 as const,
+      box: [0, 0, 128, 128] as [number, number, number, number],
+      bg: '#F4F0FF',
+      body: {
+        o: [64, 78] as [number, number],
+        shapes: [{ k: 'sprite' as const, asset: 'assets/body.svg', x: 0, y: 0, w: 128, h: 128 }],
+      },
+      face: {
+        kind: 'pill-morph' as const,
+        fill: '#FFFFFF',
+        ex: 70,
+        ey: 62,
+        sp: 22,
+        idleTilt: [-13, -11] as [number, number],
+      },
+    }
+
+    const res = validatePackAvatarBundle({
+      mode: 'tinted',
+      defaultPalette: 'indigo',
+      extraTop: 'ignored',
+      files: {
+        idle: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64, extra: 1 },
+        working: { mime: 'image/png', dataBase64: VALID_PNG_B64 },
+      },
+      rig: validRig,
+      rigAssetFiles: {
+        'assets/body.svg': { mime: 'image/svg+xml', dataBase64: ALT_SVG_B64, extra: true },
+      },
+    })
+
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.mode).toBe('tinted')
+    expect(res.defaultPalette).toBe('indigo')
+    expect(res.files.idle?.mime).toBe('image/svg+xml')
+    expect(res.files.working?.mime).toBe('image/png')
+    expect(res.rig?.v).toBe(1)
+    expect(res.rigAssetFiles?.['assets/body.svg']?.mime).toBe('image/svg+xml')
+    expect(res.bundle).toEqual({
+      mode: 'tinted',
+      defaultPalette: 'indigo',
+      files: {
+        idle: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+        working: { mime: 'image/png', dataBase64: VALID_PNG_B64 },
+      },
+      rig: validRig,
+      rigAssetFiles: {
+        'assets/body.svg': { mime: 'image/svg+xml', dataBase64: ALT_SVG_B64 },
+      },
+    })
+
+    // Pure-vector rig with no sprite layers is also accepted.
+    const vectorRigRes = validatePackAvatarBundle({
+      mode: 'fullBleed',
+      files: { idle: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 } },
+      rig: {
+        v: 1,
+        box: [0, 0, 128, 128],
+        body: { o: [64, 64], shapes: [{ k: 'circle', cx: 64, cy: 64, r: 40, fill: '#6366F1' }] },
+      },
+    })
+    expect(vectorRigRes.ok).toBe(true)
+  })
+
+  it('rejects unsafe SVG, bad bitmaps, oversized base64, traversal paths, and rig mismatches', () => {
+    const base: PackAvatarBundle = {
+      mode: 'fullBleed',
+      files: { idle: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 } },
+    }
+
+    expect(validatePackAvatarBundle({ ...base, mode: 'unknown' }).ok).toBe(false)
+    expect(validatePackAvatarBundle({ ...base, defaultPalette: 'neon' }).ok).toBe(false)
+    expect(validatePackAvatarBundle({ mode: 'fullBleed', files: {} }).ok).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: {
+          idle: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+          evil: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: { idle: { mime: 'image/jpeg', dataBase64: VALID_PNG_B64 } },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: { idle: { mime: 'image/svg+xml', dataBase64: 'not!valid!base64' } },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: {
+          idle: {
+            mime: 'image/svg+xml',
+            dataBase64: b64(enc('<svg><script>alert(1)</script></svg>')),
+          },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: {
+          idle: {
+            mime: 'image/svg+xml',
+            dataBase64: b64(enc('<svg onload="evil()"><circle/></svg>')),
+          },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: {
+          idle: { mime: 'image/png', dataBase64: b64(fakePng(256, 128)) },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        mode: 'fullBleed',
+        files: {
+          idle: {
+            mime: 'image/png',
+            dataBase64: b64(new Uint8Array(AVATAR_PACK_MAX_IMAGE_BYTES + 1)),
+          },
+        },
+      }).ok,
+    ).toBe(false)
+
+    // rigAssetFiles without rig
+    expect(
+      validatePackAvatarBundle({
+        ...base,
+        rigAssetFiles: {
+          'assets/body.svg': { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+        },
+      }).ok,
+    ).toBe(false)
+
+    // Path traversal & extension/MIME mismatch in rigAssetFiles
+    const spriteRig = {
+      v: 1 as const,
+      box: [0, 0, 128, 128] as [number, number, number, number],
+      body: {
+        o: [64, 64] as [number, number],
+        shapes: [{ k: 'sprite' as const, asset: 'assets/body.svg', x: 0, y: 0, w: 128, h: 128 }],
+      },
+    }
+    expect(
+      validatePackAvatarBundle({
+        ...base,
+        rig: spriteRig,
+        rigAssetFiles: {
+          '../escape.svg': { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+        },
+      }).ok,
+    ).toBe(false)
+    expect(
+      validatePackAvatarBundle({
+        ...base,
+        rig: spriteRig,
+        rigAssetFiles: {
+          'assets/body.svg': { mime: 'image/png', dataBase64: VALID_PNG_B64 },
+        },
+      }).ok,
+    ).toBe(false)
+    // Missing referenced sprite
+    expect(
+      validatePackAvatarBundle({
+        ...base,
+        rig: spriteRig,
+      }).ok,
+    ).toBe(false)
+    // Extra unreferenced sprite asset
+    expect(
+      validatePackAvatarBundle({
+        ...base,
+        rig: spriteRig,
+        rigAssetFiles: {
+          'assets/body.svg': { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+          'assets/extra.svg': { mime: 'image/svg+xml', dataBase64: ALT_SVG_B64 },
+        },
+      }).ok,
+    ).toBe(false)
+  })
+
+  it('parses valid avatar pack data URLs and rejects invalid ones', () => {
+    expect(parsePackAvatarDataUrl(`data:image/svg+xml;base64,${SAFE_SVG_B64}`)).toEqual({
+      mime: 'image/svg+xml',
+      dataBase64: SAFE_SVG_B64,
+    })
+    expect(parsePackAvatarDataUrl(`data:image/png;base64,${VALID_PNG_B64}`)).toEqual({
+      mime: 'image/png',
+      dataBase64: VALID_PNG_B64,
+    })
+    expect(parsePackAvatarDataUrl('data:image/jpeg;base64,AAAA')).toBeNull()
+    expect(parsePackAvatarDataUrl('https://evil.example/avatar.png')).toBeNull()
+    expect(parsePackAvatarDataUrl('data:image/svg+xml;base64,not-valid!')).toBeNull()
+  })
+
+  it('merges target-host and local-host avatar packs with deduplication preferring target host', () => {
+    const localMicah = makeInstalledPack('micah', 'Micah (Desktop)')
+    const localPixel = makeInstalledPack('pixel', 'Pixel (Desktop)')
+    const wslMicah = makeInstalledPack('micah', 'Micah (WSL2)')
+    const wslClay = makeInstalledPack('clay', 'Clay (WSL2)')
+
+    expect(mergeAvatarPickerPacks(null, [localMicah], [localMicah, localPixel])).toEqual([
+      { pack: localMicah, sourceHostId: null },
+    ])
+
+    expect(mergeAvatarPickerPacks('host-wsl2', [], [localMicah, localPixel])).toEqual([
+      { pack: localMicah, sourceHostId: null },
+      { pack: localPixel, sourceHostId: null },
+    ])
+
+    expect(
+      mergeAvatarPickerPacks('host-wsl2', [wslMicah, wslClay], [localMicah, localPixel]),
+    ).toEqual([
+      { pack: wslMicah, sourceHostId: 'host-wsl2' },
+      { pack: wslClay, sourceHostId: 'host-wsl2' },
+      { pack: localPixel, sourceHostId: null },
+    ])
+  })
+
+  it('applies pack avatars directly on same host and transfers bundle across hosts', async () => {
+    const bundle: PackAvatarBundle = {
+      mode: 'tinted',
+      defaultPalette: 'indigo',
+      files: {
+        idle: { mime: 'image/svg+xml', dataBase64: SAFE_SVG_B64 },
+        working: { mime: 'image/svg+xml', dataBase64: ALT_SVG_B64 },
+      },
+    }
+
+    // 1. Same host (local Bot + local pack): skips readBundleFromHost and sends no bundle.
+    const applyOnHost = vi.fn(async () => ({ ok: true }))
+    const readBundleFromHost = vi.fn(async () => bundle)
+    await applyPackAvatarAcrossHosts(
+      {
+        botId: 'bot-local1',
+        targetHostId: null,
+        sourceHostId: null,
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'amber',
+      },
+      { applyOnHost, readBundleFromHost },
+    )
+    expect(readBundleFromHost).not.toHaveBeenCalled()
+    expect(applyOnHost).toHaveBeenCalledWith(null, {
+      botId: 'bot-local1',
+      packId: 'micah',
+      avatarId: 'hero',
+      palette: 'amber',
+    })
+
+    // 2. Same remote host (WSL2 Bot + WSL2 pack): skips readBundleFromHost.
+    applyOnHost.mockClear()
+    await applyPackAvatarAcrossHosts(
+      {
+        botId: 'kettu-host:host-wsl2:bot-wsl1',
+        targetHostId: 'host-wsl2',
+        sourceHostId: 'host-wsl2',
+        packId: 'micah',
+        avatarId: 'hero',
+      },
+      { applyOnHost, readBundleFromHost },
+    )
+    expect(readBundleFromHost).not.toHaveBeenCalled()
+    expect(applyOnHost).toHaveBeenCalledWith('host-wsl2', {
+      botId: 'kettu-host:host-wsl2:bot-wsl1',
+      packId: 'micah',
+      avatarId: 'hero',
+    })
+
+    // 3. Cross-host (Desktop local pack -> WSL2 Bot): reads bundle from null and transfers it.
+    applyOnHost.mockClear()
+    readBundleFromHost.mockClear()
+    await applyPackAvatarAcrossHosts(
+      {
+        botId: 'kettu-host:host-wsl2:bot-wsl1',
+        targetHostId: 'host-wsl2',
+        sourceHostId: null,
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'rose',
+      },
+      { applyOnHost, readBundleFromHost },
+    )
+    expect(readBundleFromHost).toHaveBeenCalledWith(null, 'micah', 'hero')
+    expect(applyOnHost).toHaveBeenCalledWith('host-wsl2', {
+      botId: 'kettu-host:host-wsl2:bot-wsl1',
+      packId: 'micah',
+      avatarId: 'hero',
+      palette: 'rose',
+      bundle,
+    })
+
+    // 4. Cross-host fallback when an older source host lacks `avatarPacks.readAvatar`.
+    const legacyPack = makeInstalledPack('micah', 'Micah')
+    const legacyApply = vi.fn(async () => ({ ok: true }))
+    const legacyRead = vi.fn(async () => {
+      throw new PortRequestError({
+        code: 'unknown_method',
+        message: 'Unknown method avatarPacks.readAvatar',
+      })
+    })
+    const listPacksOnHost = vi.fn(async () => [legacyPack])
+    const readAssetDataUrlOnHost = vi.fn(
+      async (_hostId: string | null, _packId: string, rel: string) =>
+        rel.endsWith('-working.svg')
+          ? `data:image/svg+xml;base64,${ALT_SVG_B64}`
+          : `data:image/svg+xml;base64,${SAFE_SVG_B64}`,
+    )
+    await applyPackAvatarAcrossHosts(
+      {
+        botId: 'kettu-host:host-wsl2:bot-wsl1',
+        targetHostId: 'host-wsl2',
+        sourceHostId: 'host-older',
+        packId: 'micah',
+        avatarId: 'hero',
+      },
+      {
+        applyOnHost: legacyApply,
+        readBundleFromHost: legacyRead,
+        listPacksOnHost,
+        readAssetDataUrlOnHost,
+      },
+    )
+    expect(legacyApply).toHaveBeenCalledWith('host-wsl2', {
+      botId: 'kettu-host:host-wsl2:bot-wsl1',
+      packId: 'micah',
+      avatarId: 'hero',
+      bundle,
+    })
+
+    // 5. Implicit sourceHostId on remote Bot falls back to local host bundle on avatar not_found,
+    //    but never masks Bot not_found or offline errors.
+    const fallbackApply = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new PortRequestError({ code: 'not_found', message: 'Avatar micah/hero not found' }),
+      )
+      .mockResolvedValueOnce({ ok: true })
+    readBundleFromHost.mockClear()
+    await applyPackAvatarAcrossHosts(
+      {
+        botId: 'kettu-host:host-wsl2:bot-wsl1',
+        targetHostId: 'host-wsl2',
+        packId: 'micah',
+        avatarId: 'hero',
+      },
+      { applyOnHost: fallbackApply, readBundleFromHost },
+    )
+    expect(readBundleFromHost).toHaveBeenCalledWith(null, 'micah', 'hero')
+    expect(fallbackApply).toHaveBeenCalledTimes(2)
+    expect(fallbackApply).toHaveBeenLastCalledWith('host-wsl2', {
+      botId: 'kettu-host:host-wsl2:bot-wsl1',
+      packId: 'micah',
+      avatarId: 'hero',
+      bundle,
+    })
+
+    const missingBotApply = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new PortRequestError({ code: 'not_found', message: 'Bot bot-wsl1 not found' }),
+      )
+    readBundleFromHost.mockClear()
+    await expect(
+      applyPackAvatarAcrossHosts(
+        {
+          botId: 'kettu-host:host-wsl2:bot-wsl1',
+          targetHostId: 'host-wsl2',
+          packId: 'micah',
+          avatarId: 'hero',
+        },
+        { applyOnHost: missingBotApply, readBundleFromHost },
+      ),
+    ).rejects.toThrow(/Bot bot-wsl1 not found/)
+    expect(readBundleFromHost).not.toHaveBeenCalled()
   })
 })

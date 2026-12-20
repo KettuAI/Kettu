@@ -34,6 +34,8 @@ import { HostError } from '../errors'
 import { MemoryService } from '../memory/service'
 import { RoutinesManager } from '../routines/manager'
 import { routinesFile } from '../storage'
+import { parseStoredAvatarRig } from '@shared/avatar-rig'
+import { AvatarPackStore } from './avatar-packs'
 import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
 import { BotStorage } from './storage'
 import {
@@ -465,6 +467,179 @@ describe('BotManager & BotTools', () => {
     expect(updated.avatar.kind).toBe('image')
     const dataUrl = await manager.readAvatar(bot.id)
     expect(dataUrl?.dataUrl).toMatch(/^data:image\/png;base64,/)
+  })
+
+  it('applies desktop-installed avatar pack bundles to a remote/WSL2 Bot without local pack installation (#8209)', async () => {
+    const bot = await manager.create({
+      name: 'WSL2 Bot',
+      handle: 'wslbot',
+      agentId: 'claude-code',
+    })
+
+    // Simulate a separate desktop host with packs installed while the Bot's own host has none.
+    const desktopDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-desktop-packs-'))
+    try {
+      const enc = (s: string) => new TextEncoder().encode(s)
+      const idleSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>'
+      const workSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>'
+      const desktopPacks = new AvatarPackStore(desktopDir)
+
+      const installedTinted = await desktopPacks.installFromFiles(
+        [
+          {
+            path: 'avatars.json',
+            bytes: enc(
+              JSON.stringify({
+                format: 1,
+                id: 'micah',
+                version: '1.0.0',
+                name: 'Micah',
+                description: 'Desktop pack',
+                avatars: [
+                  {
+                    id: 'alex',
+                    name: 'Alex',
+                    mode: 'tinted',
+                    defaultPalette: 'indigo',
+                    states: {
+                      idle: 'assets/alex-idle.svg',
+                      working: 'assets/alex-working.svg',
+                    },
+                  },
+                ],
+              }),
+            ),
+          },
+          { path: 'assets/alex-idle.svg', bytes: enc(idleSvg) },
+          { path: 'assets/alex-working.svg', bytes: enc(workSvg) },
+        ],
+        { kind: 'local', path: '/tmp/micah' },
+      )
+      expect(installedTinted.ok).toBe(true)
+
+      // Target host has no packs installed, so applying without a bundle fails with not_found.
+      expect(await manager.avatarPacks.list()).toEqual([])
+      await expect(manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber')).rejects.toMatchObject(
+        { code: 'not_found' },
+      )
+
+      // Transferring the bundle from desktop host writes self-contained state files to the Bot dir.
+      const bundle = await desktopPacks.readAvatarBundle('micah', 'alex')
+      expect(bundle).not.toBeNull()
+      const applied = await manager.applyPackAvatar(bot.id, 'micah', 'alex', 'amber', bundle!)
+      expect(applied.avatar).toEqual({
+        kind: 'pack',
+        packId: 'micah',
+        avatarId: 'alex',
+        mode: 'tinted',
+        palette: 'amber',
+        file: 'avatar-idle.svg',
+        stateFiles: {
+          idle: 'avatar-idle.svg',
+          working: 'avatar-working.svg',
+        },
+      })
+
+      // Even after uninstalling the pack on the desktop host, the target Bot serves every state.
+      await desktopPacks.remove('micah')
+      const idleRead = await manager.readAvatar(bot.id, 'avatar-idle.svg')
+      const workingRead = await manager.readAvatar(bot.id, 'avatar-working.svg')
+      expect(idleRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+      expect(workingRead?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+      expect(idleRead?.dataUrl).not.toBe(workingRead?.dataUrl)
+
+      // Also verify a rigged fullBleed pack with sprite assets transfers cleanly and cleans old files.
+      const installedRig = await desktopPacks.installFromFiles(
+        [
+          {
+            path: 'avatars.json',
+            bytes: enc(
+              JSON.stringify({
+                format: 1,
+                id: 'rig-pack',
+                version: '1.0.0',
+                name: 'Rig Pack',
+                description: 'Rigged desktop pack',
+                avatars: [
+                  {
+                    id: 'ghost',
+                    name: 'Ghost',
+                    mode: 'fullBleed',
+                    states: { idle: 'assets/ghost-idle.svg' },
+                    rig: {
+                      v: 1,
+                      box: [0, 0, 128, 128],
+                      bg: '#F4F0FF',
+                      body: {
+                        o: [64, 78],
+                        shapes: [
+                          {
+                            k: 'sprite',
+                            asset: 'assets/ghost-body.svg',
+                            x: 0,
+                            y: 0,
+                            w: 128,
+                            h: 128,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              }),
+            ),
+          },
+          { path: 'assets/ghost-idle.svg', bytes: enc(idleSvg) },
+          { path: 'assets/ghost-body.svg', bytes: enc(workSvg) },
+        ],
+        { kind: 'local', path: '/tmp/rig-pack' },
+      )
+      expect(installedRig.ok).toBe(true)
+      const rigBundle = await desktopPacks.readAvatarBundle('rig-pack', 'ghost')
+      expect(rigBundle).not.toBeNull()
+
+      const rigged = await manager.applyPackAvatar(
+        bot.id,
+        'rig-pack',
+        'ghost',
+        undefined,
+        rigBundle!,
+      )
+      expect(rigged.avatar).toEqual({
+        kind: 'pack',
+        packId: 'rig-pack',
+        avatarId: 'ghost',
+        mode: 'fullBleed',
+        file: 'avatar-idle.svg',
+        stateFiles: { idle: 'avatar-idle.svg' },
+        rigFile: 'avatar-rig.json',
+        rigAssets: ['avatar-rig-0.svg'],
+      })
+      const rigData = await manager.readAvatar(bot.id, 'avatar-rig.json')
+      expect(rigData?.dataUrl).toMatch(/^data:application\/json;base64,/)
+      const parsedRig = parseStoredAvatarRig(rigData!.dataUrl)
+      expect(parsedRig?.body.shapes[0]).toMatchObject({ k: 'sprite', asset: 'avatar-rig-0.svg' })
+      const spriteData = await manager.readAvatar(bot.id, 'avatar-rig-0.svg')
+      expect(spriteData?.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+
+      // Reject unsafe transferred bundles directly in BotManager without clobbering existing avatar.
+      await expect(
+        manager.applyPackAvatar(bot.id, 'rig-pack', 'ghost', undefined, {
+          mode: 'fullBleed',
+          files: {
+            idle: {
+              mime: 'image/svg+xml',
+              dataBase64: Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64'),
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      expect((await manager.get(bot.id)).avatar).toEqual(rigged.avatar)
+    } finally {
+      await rm(desktopDir, { recursive: true, force: true })
+    }
   })
 
   it('syncs existing session identity snapshots when renaming a Bot or changing its handle', async () => {

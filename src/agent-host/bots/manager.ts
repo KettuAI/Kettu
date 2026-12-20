@@ -19,6 +19,16 @@ import {
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
+import {
+  isValidAvatarPackAvatarId,
+  isValidAvatarPackId,
+  validatePackAvatarBundle,
+  type AvatarPackImageMime,
+  type AvatarPackMode,
+  type AvatarPackState,
+  type PackAvatarBundle,
+} from '@shared/avatar-packs'
+import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
@@ -75,6 +85,7 @@ import {
   inferBotFolderPlatform,
   isAbsoluteBotFolderPath,
   isBotAuthorizedHost,
+  isBotAvatarPalette,
   isBotWebhookAuthMode,
   normalizeBotAvatar,
   isBotGrant,
@@ -8284,34 +8295,68 @@ export class BotManager {
   }
 
   /**
-   * Applies an avatar from an installed avatar pack to a Bot by copying its 1–5 expression state
-   * assets into the Bot directory (so uninstalling the pack never breaks the Bot).
+   * Applies an avatar from an installed avatar pack (or a validated cross-host bundle transferred
+   * from another host's pack) to a Bot by copying its 1-5 expression state assets and optional rig
+   * into the Bot directory (so uninstalling the pack or disconnecting the source host never breaks
+   * the Bot).
    */
   async applyPackAvatar(
     botId: string,
     packId: string,
     avatarId: string,
     palette?: BotAvatarPalette,
+    bundle?: PackAvatarBundle,
   ): Promise<BotView> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
-    if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
+    if (!isValidAvatarPackId(packId)) throw invalidParams(`Invalid avatar pack id: ${packId}`)
+    if (!isValidAvatarPackAvatarId(avatarId)) throw invalidParams(`Invalid avatar id: ${avatarId}`)
+    if (palette !== undefined && !isBotAvatarPalette(palette)) {
+      throw invalidParams('Invalid Bot avatar palette')
+    }
+
+    let resolvedPackId: string
+    let resolvedAvatarId: string
+    let mode: AvatarPackMode
+    let defaultPalette: BotAvatarPalette | undefined
+    let files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>
+    let rig: AvatarRig | undefined
+    let rigAssetFiles: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }> | undefined
+
+    if (bundle !== undefined) {
+      const checked = validatePackAvatarBundle(bundle)
+      if (!checked.ok) throw invalidParams(checked.message)
+      resolvedPackId = packId
+      resolvedAvatarId = avatarId
+      mode = checked.mode
+      defaultPalette = checked.defaultPalette
+      files = checked.files
+      rig = checked.rig
+      rigAssetFiles = checked.rigAssetFiles
+    } else {
+      const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
+      if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
+      resolvedPackId = loaded.packId
+      resolvedAvatarId = loaded.avatar.id
+      mode = loaded.avatar.mode
+      defaultPalette = loaded.avatar.defaultPalette
+      files = loaded.files
+      rig = loaded.rig
+      rigAssetFiles = loaded.rigAssetFiles
+    }
+
     const saved = await this.storage.savePackAvatarFiles(
       botId,
-      loaded.files,
-      loaded.rig ? { rig: loaded.rig, assetFiles: loaded.rigAssetFiles } : undefined,
+      files,
+      rig ? { rig, assetFiles: rigAssetFiles } : undefined,
     )
-    const chosenPalette =
-      loaded.avatar.mode === 'tinted'
-        ? (palette ?? loaded.avatar.defaultPalette ?? 'fox')
-        : undefined
+    const chosenPalette = mode === 'tinted' ? (palette ?? defaultPalette ?? 'fox') : undefined
     return this.update(botId, {
       avatar: {
         kind: 'pack',
-        packId: loaded.packId,
-        avatarId: loaded.avatar.id,
-        mode: loaded.avatar.mode,
+        packId: resolvedPackId,
+        avatarId: resolvedAvatarId,
+        mode,
         ...(chosenPalette ? { palette: chosenPalette } : {}),
         file: saved.file,
         stateFiles: saved.stateFiles,

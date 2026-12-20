@@ -1,4 +1,9 @@
-import type { AvatarPackProblem, InstalledAvatarPack, MarketAvatarPackAsset } from './avatar-packs'
+import type {
+  AvatarPackProblem,
+  InstalledAvatarPack,
+  MarketAvatarPackAsset,
+  PackAvatarBundle,
+} from './avatar-packs'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -2717,6 +2722,8 @@ export interface HostContract {
       packId: string
       avatarId: string
       palette?: BotAvatarPalette
+      /** Optional self-contained character bundle transferred when the pack lives on another host. */
+      bundle?: PackAvatarBundle
     }
     result: BotView
   }
@@ -2743,6 +2750,10 @@ export interface HostContract {
   'avatarPacks.asset': {
     params: { packId: string; path: string }
     result: { dataUrl: string } | null
+  }
+  'avatarPacks.readAvatar': {
+    params: { packId: string; avatarId: string }
+    result: { bundle: PackAvatarBundle } | null
   }
   'avatarPacks.previewAsset': {
     params: { asset: MarketAvatarPackAsset }
@@ -4992,6 +5003,7 @@ export const HOST_METHODS = [
   'avatarPacks.installMarketplace',
   'avatarPacks.remove',
   'avatarPacks.asset',
+  'avatarPacks.readAvatar',
   'avatarPacks.previewAsset',
   'bots.listTargets',
   'bots.checkFolder',
