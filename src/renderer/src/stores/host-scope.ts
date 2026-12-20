@@ -269,6 +269,8 @@ export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): vo
     byId: Object.fromEntries(valid.map((s) => [s.id, s])),
     order: sortAgentIds(valid.map((s) => s.id)),
     loaded: true,
+    loadStatus: 'loaded',
+    loadError: null,
   })
 }
 

@@ -38,6 +38,9 @@ export interface HostAgents {
   order: AgentId[]
 }
 
+/** Lifecycle of reading a host's full agent list. */
+export type AgentsLoadStatus = 'idle' | 'loading' | 'loaded' | 'failed'
+
 export interface AgentsStore extends HostAgents {
   /** The agents of each other host this computer connects to, by its id; the rest is this computer's. */
   hosts: Record<string, HostAgents>
@@ -54,6 +57,9 @@ export interface AgentsStore extends HostAgents {
   /** Each agent's page in Settings, read when it shows; kept so it does not flash empty. */
   details: Partial<Record<AgentId, AgentDetails>>
   loaded: boolean
+  loadStatus: AgentsLoadStatus
+  /** Error message from the latest failed `agents.list` call before a list is loaded, else null. */
+  loadError: string | null
   /** The update check the user started in Settings › Agents, and its outcome. */
   updateCheck: { running: boolean; finishedAt: number | null; error: string | null }
   /** Agents updated in this run, so their row can say so until the app restarts. */
@@ -97,6 +103,7 @@ export function createAgentsStore(
   options?: { onStatuses?: (statuses: AgentStatus[]) => void },
 ): AgentsStoreHook {
   const cancellingTasks = new Map<HarnessId, Promise<void>>()
+  let listGeneration = 0
   const store: AgentsStoreHook = create<AgentsStore>()((set, get) => ({
     byId: {},
     order: [],
@@ -107,12 +114,15 @@ export function createAgentsStore(
     environment: null,
     details: {},
     loaded: false,
+    loadStatus: 'idle',
+    loadError: null,
     updateCheck: { running: false, finishedAt: null, error: null },
     updated: {},
     taskErrors: {},
     setAll(statuses) {
+      listGeneration += 1
       const valid = filterValidAgentStatuses<AgentStatus>(statuses)
-      set({ ...listOf(valid), loaded: true })
+      set({ ...listOf(valid), loaded: true, loadStatus: 'loaded', loadError: null })
       options?.onStatuses?.(valid)
     },
     remove(agentId) {
@@ -134,16 +144,29 @@ export function createAgentsStore(
       }))
     },
     async refresh() {
-      // 并行请求列表与环境信息并在各自返回时立即生效，避免等待 environment 期间被新到的
-      // `agent.status` 事件超车后又被旧快照 `setAll` 覆写。
-      await Promise.all([
-        request('agents.list', undefined).then((statuses) => {
+      const generation = ++listGeneration
+      set((state) => (state.loaded ? state : { loadStatus: 'loading', loadError: null }))
+      // Request list and environment in parallel and apply each on resolution so a slower
+      // environment read never delays list updates or lets a stale snapshot overwrite newer events.
+      const listPromise = (async () => {
+        try {
+          const statuses = await request('agents.list', undefined)
+          if (generation !== listGeneration) return
           get().setAll(statuses)
-        }),
-        request('agents.environment', undefined).then((environment) => {
-          set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
-        }),
-      ])
+        } catch (error) {
+          if (generation === listGeneration) {
+            set((state) =>
+              state.loaded ? state : { loadStatus: 'failed', loadError: errorMessage(error) },
+            )
+          }
+          throw error
+        }
+      })()
+      const environmentPromise = (async () => {
+        const environment = await request('agents.environment', undefined)
+        set((state) => ({ environment: laterEnvironment(state.environment, environment) }))
+      })()
+      await Promise.all([listPromise, environmentPromise])
     },
     async check(agentId) {
       get().setAll(await request('agents.check', agentId ? { agentId } : {}))
