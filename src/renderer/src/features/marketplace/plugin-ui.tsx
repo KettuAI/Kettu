@@ -35,6 +35,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
 import { homeShort } from './model'
@@ -130,6 +131,7 @@ function AsksForMore({ plugin }: { plugin: InstalledKettuPlugin }) {
 export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const [updating, setUpdating] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
@@ -185,7 +187,12 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
               </Button>
             )}
             {plugin.held && (
-              <Button size="md" variant="secondary" onClick={() => setUpdating(true)}>
+              <Button
+                size="md"
+                variant="secondary"
+                disabled={offline}
+                onClick={() => setUpdating(true)}
+              >
                 {t('plugin.row.viewUpdate')}
               </Button>
             )}
@@ -194,6 +201,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
                 size="md"
                 variant="ghost"
                 loading={busy}
+                disabled={offline}
                 icon={<Icon icon={ArrowReloadHorizontalIcon} size={14} />}
                 aria-label={t('plugin.menu.reloadName', { name: title })}
                 onClick={() => void reloadPlugin(scope, plugin)}
@@ -204,7 +212,7 @@ export function PluginInstalledRow({ plugin }: { plugin: InstalledKettuPlugin })
             <SettingSwitch
               label={t('listing.switch', { name: title })}
               checked={plugin.enabled}
-              disabled={busy}
+              disabled={busy || offline}
               onChange={(on) => void setPluginOn(scope, plugin, on)}
             />
           </>
@@ -227,6 +235,7 @@ export function PluginControls({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const cloudOff = useCloudOffHere()
   const catalogOff = useMarketplaceCatalogOffHere()
   const publishedStore = usePublishedStore()
@@ -270,7 +279,7 @@ export function PluginControls({
       <SettingSwitch
         label={t('listing.switch', { name: title })}
         checked={plugin.enabled}
-        disabled={busy}
+        disabled={busy || offline}
         onChange={(on) => void setPluginOn(scope, plugin, on)}
       />
       <Dropdown
@@ -280,13 +289,13 @@ export function PluginControls({
             ? {
                 label: t('plugin.menu.reload'),
                 icon: ArrowReloadHorizontalIcon,
-                disabled: busy,
+                disabled: busy || offline,
                 onSelect: () => void reloadPlugin(scope, plugin),
               }
             : {
                 label: busy ? t('updates.checking') : t('plugin.menu.checkUpdates'),
                 icon: ArrowReloadHorizontalIcon,
-                disabled: busy,
+                disabled: busy || offline,
                 onSelect: handleCheckUpdates,
               },
           ...(plugin.previous
@@ -296,7 +305,7 @@ export function PluginControls({
                     ? t('plugin.menu.rollBackTo', { version: rollBackTo })
                     : t('plugin.menu.rollBack'),
                   icon: Undo02Icon,
-                  disabled: busy,
+                  disabled: busy || offline,
                   onSelect: () => void rollBackPlugin(scope, plugin),
                 },
               ]
@@ -305,6 +314,7 @@ export function PluginControls({
             label: t('listing.uninstall'),
             icon: Delete02Icon,
             danger: true,
+            disabled: offline,
             divider: true,
             onSelect: () => setRemoving(true),
           },
@@ -719,6 +729,8 @@ export function PluginRowAction({
   onOpen: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const name = communityName(item, i18n.language)
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
@@ -730,6 +742,7 @@ export function PluginRowAction({
       <Button
         size="md"
         variant="secondary"
+        disabled={offline}
         loading={reading}
         aria-label={t('row.action', { action: t('row.install'), name })}
         onClick={() =>
@@ -752,6 +765,8 @@ export function PluginListingAction({
   back: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const install = usePluginInstall()
   const plugin = usePluginOfListing(listing.id)
   const [updating, setUpdating] = useState(false)
@@ -762,7 +777,9 @@ export function PluginListingAction({
       <>
         {plugin.held && (
           <>
-            <Button onClick={() => setUpdating(true)}>{t('plugin.row.viewUpdate')}</Button>
+            <Button disabled={offline} onClick={() => setUpdating(true)}>
+              {t('plugin.row.viewUpdate')}
+            </Button>
             <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
           </>
         )}
@@ -773,6 +790,7 @@ export function PluginListingAction({
   return (
     <>
       <Button
+        disabled={offline}
         loading={reading}
         onClick={() =>
           void install.start(source, {

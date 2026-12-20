@@ -22,6 +22,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
 import {
@@ -185,6 +186,7 @@ export function WorkflowUpdateButton({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const listingId = listingOrigin(entry)?.listingId ?? ''
   const busy = useBusy(busyKey('community', listingId))
   const knownRisk = scope.useMarketplaceStore((s) => s.workflowUpdateRisks[entry.id])
@@ -230,6 +232,7 @@ export function WorkflowUpdateButton({
       <Button
         size={size}
         variant={size ? 'secondary' : 'primary'}
+        disabled={offline}
         loading={busy || inspecting}
         aria-label={t('row.action', { action: label, name })}
         onClick={() => void handleClick()}

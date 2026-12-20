@@ -490,7 +490,7 @@ export interface ThingAskEntry<T> {
   value: T
 }
 
-/** FIFO queue state for interactive installs (plugins and OAuth/key MCPs) in InstalledComputersView. */
+/** FIFO queue state for interactive installs (plugins and OAuth/key MCPs) in `useThingInstaller`. */
 export interface ThingAskQueueState<T> {
   entries: readonly ThingAskEntry<T>[]
   /** Number of active multi-item install batches (such as "Set up like") still enqueueing items. */
@@ -752,4 +752,389 @@ export function resolveMultiHostPluginBatchOutcome(
     shouldDiscardInitialPlan: !initialSucceeded,
     shouldClose: true,
   }
+}
+
+/** Explicit computer choice made inside the Marketplace rail picker. */
+export interface MarketplaceComputerPickState {
+  /** Selected host id (`null` for this computer), or `undefined` when following the sidebar scope. */
+  pickedHostId: string | null | undefined
+  /** Sidebar `hostFilter` value that was active when the user picked in the Marketplace. */
+  forSidebarFilter: string | null | undefined
+}
+
+export const INITIAL_MARKETPLACE_COMPUTER_PICK: MarketplaceComputerPickState = {
+  pickedHostId: undefined,
+  forSidebarFilter: undefined,
+}
+
+/** Resets any explicit Marketplace computer pick whenever the sidebar scope changes. */
+export function reconcileMarketplaceComputerPick(
+  state: MarketplaceComputerPickState,
+  sidebarHostFilter: string | null,
+): MarketplaceComputerPickState {
+  if (state.forSidebarFilter === sidebarHostFilter) return state
+  return { pickedHostId: undefined, forSidebarFilter: sidebarHostFilter }
+}
+
+/** Records an explicit Marketplace computer pick without modifying the sidebar scope. */
+export function pickMarketplaceComputer(
+  hostId: string | null,
+  sidebarHostFilter: string | null,
+): MarketplaceComputerPickState {
+  return { pickedHostId: hostId, forSidebarFilter: sidebarHostFilter }
+}
+
+/**
+ * Resolves the single computer every Marketplace page acts on:
+ * 1. Explicit deep-link `pinnedHostId` if still known.
+ * 2. Explicit Marketplace rail pick while the sidebar scope has not changed and the host is still
+ *    known (an offline host stays chosen instead of switching silently).
+ * 3. Otherwise the sidebar's single host, or this computer (`null`) when the sidebar shows every
+ *    computer.
+ */
+export function resolveMarketplaceComputer(input: {
+  pick: MarketplaceComputerPickState
+  sidebarHostFilter: string | null
+  sidebarVisibleHostIds: readonly (string | null)[]
+  pinnedHostId?: string | null
+  knownHostIds: readonly string[]
+}): string | null {
+  const isKnown = (id: string | null): boolean => id === null || input.knownHostIds.includes(id)
+  if (input.pinnedHostId !== undefined && isKnown(input.pinnedHostId)) {
+    return input.pinnedHostId
+  }
+  if (
+    input.pick.pickedHostId !== undefined &&
+    input.pick.forSidebarFilter === input.sidebarHostFilter &&
+    isKnown(input.pick.pickedHostId)
+  ) {
+    return input.pick.pickedHostId
+  }
+  if (input.sidebarVisibleHostIds.length === 1) {
+    const single = input.sidebarVisibleHostIds[0]!
+    return isKnown(single) ? single : null
+  }
+  return null
+}
+
+/** Minimum computer count at which the rail computer menu shows its name filter input. */
+export const RAIL_PICKER_FILTER_THRESHOLD = 9
+
+/**
+ * Orders computers for the Marketplace rail picker:
+ * this computer first, then online computers (most things needing attention first, then by name),
+ * then offline computers by most recently seen (`lastOnlineAt` desc, then by name).
+ */
+export function orderRailComputers<T extends ComputerFacts>(
+  computers: readonly T[],
+  needsByHost: ReadonlyMap<string | null, number>,
+): T[] {
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  return [...computers].sort((a, b) => {
+    if (a.thisComputer !== b.thisComputer) return a.thisComputer ? -1 : 1
+    const aReachable = a.online || a.connecting
+    const bReachable = b.online || b.connecting
+    if (aReachable !== bReachable) return aReachable ? -1 : 1
+    if (aReachable && bReachable) {
+      if (a.online !== b.online) return a.online ? -1 : 1
+      const aNeeds = needsByHost.get(a.id) ?? 0
+      const bNeeds = needsByHost.get(b.id) ?? 0
+      if (aNeeds !== bNeeds) return bNeeds - aNeeds
+      return collator.compare(a.name, b.name)
+    }
+    const aSeen = a.lastOnlineAt ?? -1
+    const bSeen = b.lastOnlineAt ?? -1
+    if (aSeen !== bSeen) return bSeen - aSeen
+    return collator.compare(a.name, b.name)
+  })
+}
+
+/** Filters ordered rail computers by name (case-insensitive substring match). */
+export function filterRailComputers<T extends Pick<ComputerFacts, 'name'>>(
+  computers: readonly T[],
+  query: string,
+): T[] {
+  const needle = query.trim().toLocaleLowerCase()
+  if (!needle) return [...computers]
+  return computers.filter((computer) => computer.name.toLocaleLowerCase().includes(needle))
+}
+
+/** One item present on other online computers that is not yet on the chosen computer. */
+export interface OtherComputerItem {
+  key: string
+  thing: ComputerThing
+  /** Online other computers (including this computer when another is chosen) that hold it. */
+  hostIds: (string | null)[]
+  /** Number of online other computers that have this item. */
+  count: number
+  /** True when Kettu can install it onto the chosen computer from here. */
+  installable: boolean
+}
+
+/**
+ * Computes items on other online computers (plus this computer) that are missing from `chosenId`
+ * and can run on `chosenId`. Sorted by how many computers have the item (desc), then installable
+ * items ahead of self-only ones, then by name. Offline computers do not count toward it.
+ */
+export function computeOnOtherComputers(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  chosenId: string | null,
+  kind?: MatrixKind,
+): OtherComputerItem[] {
+  const chosen = computers.find((computer) => computer.id === chosenId)
+  if (!chosen) return []
+  const chosenKeys = new Set((thingsByComputer.get(chosen.id) ?? []).map((thing) => thing.key))
+  const byKey = new Map<string, { thing: ComputerThing; hostIds: (string | null)[] }>()
+
+  for (const computer of computers) {
+    if (computer.id === chosen.id) continue
+    if (!computer.owned || (!computer.thisComputer && !computer.online)) continue
+    for (const thing of thingsByComputer.get(computer.id) ?? []) {
+      if (kind && thing.kind !== kind) continue
+      if (chosenKeys.has(thing.key)) continue
+      if (!canRunOn(chosen, thing)) continue
+      const existing = byKey.get(thing.key)
+      if (existing) {
+        if (!existing.hostIds.includes(computer.id)) existing.hostIds.push(computer.id)
+        if (!existing.thing.portable && thing.portable) existing.thing = thing
+      } else {
+        byKey.set(thing.key, { thing, hostIds: [computer.id] })
+      }
+    }
+  }
+
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  return [...byKey.values()]
+    .map(({ thing, hostIds }): OtherComputerItem => ({
+      key: thing.key,
+      thing,
+      hostIds,
+      count: hostIds.length,
+      installable:
+        thing.portable &&
+        chosen.owned &&
+        (thing.remoteInstallable !== false || chosen.thisComputer),
+    }))
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        (a.installable === b.installable ? 0 : a.installable ? -1 : 1) ||
+        collator.compare(a.thing.name, b.thing.name),
+    )
+}
+
+/**
+ * Picks the best default source computer for "Set up <target> like <source>": the online computer
+ * (other than `targetId`) with the most installable missing items for `targetId`.
+ */
+export function pickBestSourceForTarget(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  targetId: string | null,
+): string | null {
+  const target = computers.find((computer) => computer.id === targetId)
+  const others = computers.filter((computer) => computer.id !== targetId)
+  if (!target || others.length === 0) return others[0]?.id ?? null
+  const targetThings = thingsByComputer.get(target.id) ?? []
+  let bestId: string | null | undefined
+  let bestMissing = -1
+  let bestTotal = -1
+  for (const from of others) {
+    if (!from.thisComputer && !from.online) continue
+    const fromThings = thingsByComputer.get(from.id) ?? []
+    const missing = missingOn(fromThings, targetThings, target).length
+    if (missing > bestMissing || (missing === bestMissing && fromThings.length > bestTotal)) {
+      bestId = from.id
+      bestMissing = missing
+      bestTotal = fromThings.length
+    }
+  }
+  return bestId !== undefined ? bestId : others[0]!.id
+}
+
+export const MIN_COMPARE_COMPUTERS = 2
+export const MAX_COMPARE_COMPUTERS = 4
+
+function computerDifferenceCount(
+  aThings: readonly ComputerThing[],
+  bThings: readonly ComputerThing[],
+): number {
+  const aMap = new Map(aThings.map((thing) => [thing.key, thing.state]))
+  const bMap = new Map(bThings.map((thing) => [thing.key, thing.state]))
+  let diffs = 0
+  for (const [key, state] of aMap) {
+    if (bMap.get(key) !== state) diffs += 1
+  }
+  for (const key of bMap.keys()) {
+    if (!aMap.has(key)) diffs += 1
+  }
+  return diffs
+}
+
+/**
+ * Picks the default computers for Compare (2 to 3 computers, max 4):
+ * this computer, the chosen computer, and the online computer(s) with the most differences
+ * relative to the chosen computer. Falls back to offline computers only if fewer than 2 computers
+ * would otherwise be selected.
+ */
+export function pickDefaultCompareIds(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  chosenId: string | null,
+): (string | null)[] {
+  if (computers.length <= MIN_COMPARE_COMPUTERS) return computers.map((computer) => computer.id)
+  const picked: (string | null)[] = []
+  const add = (id: string | null) => {
+    if (!picked.includes(id) && computers.some((computer) => computer.id === id)) picked.push(id)
+  }
+  const local = computers.find((computer) => computer.thisComputer)
+  if (local) add(local.id)
+  add(chosenId)
+
+  const chosenThings = thingsByComputer.get(chosenId) ?? []
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  const onlineCandidates = computers
+    .filter(
+      (computer) => !picked.includes(computer.id) && (computer.thisComputer || computer.online),
+    )
+    .map((computer) => ({
+      id: computer.id,
+      name: computer.name,
+      diffs: computerDifferenceCount(chosenThings, thingsByComputer.get(computer.id) ?? []),
+    }))
+    .sort((a, b) => b.diffs - a.diffs || collator.compare(a.name, b.name))
+
+  const targetCount = Math.min(3, computers.length)
+  for (const candidate of onlineCandidates) {
+    if (picked.length >= targetCount) break
+    picked.push(candidate.id)
+  }
+  if (picked.length < MIN_COMPARE_COMPUTERS) {
+    for (const computer of computers) {
+      if (picked.length >= MIN_COMPARE_COMPUTERS) break
+      add(computer.id)
+    }
+  }
+  return picked.slice(0, MAX_COMPARE_COMPUTERS)
+}
+
+/** Whether a compare row is identical across every compared computer (all have it cleanly). */
+export function isIdenticalCompareRow(
+  row: MatrixRow,
+  comparedIds: readonly (string | null)[],
+): boolean {
+  if (comparedIds.length === 0) return true
+  let commonState: ThingState | null = null
+  for (const id of comparedIds) {
+    const cell = row.cells.get(id)
+    if (!cell || cell.kind !== 'has') return false
+    if (isAttention(cell.state) || cell.state === 'update') return false
+    if (commonState === null) commonState = cell.state
+    else if (cell.state !== commonState) return false
+  }
+  return true
+}
+
+/** Filters compare matrix groups when "Only differences" is toggled, returning shown and hidden counts. */
+export function filterCompareGroups(
+  groups: readonly MatrixGroup[],
+  comparedIds: readonly (string | null)[],
+  onlyDifferences: boolean,
+): { groups: MatrixGroup[]; shownCount: number; hiddenCount: number } {
+  let shownCount = 0
+  let hiddenCount = 0
+  const filtered: MatrixGroup[] = []
+  for (const group of groups) {
+    const rows = onlyDifferences
+      ? group.rows.filter((row) => {
+          const same = isIdenticalCompareRow(row, comparedIds)
+          if (same) hiddenCount += 1
+          return !same
+        })
+      : group.rows
+    if (rows.length > 0) {
+      shownCount += rows.length
+      filtered.push({ kind: group.kind, rows })
+    }
+  }
+  return { groups: filtered, shownCount, hiddenCount }
+}
+
+/** One non-Marketplace item matching a search query only on another computer. */
+export interface OtherComputerSearchMatch {
+  hostId: string | null
+  hostName: string
+  hostOnline: boolean
+  thingKey: string
+  thingName: string
+  kind: MatrixKind
+}
+
+/**
+ * Counts how many owned computers hold each item key, and how many computers other than `chosenId`
+ * hold it (for the quiet "on N of your computers" note on search rows).
+ */
+export function buildItemPresenceCounts(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  chosenId: string | null,
+): Map<string, { total: number; otherCount: number }> {
+  const hostsByKey = new Map<string, Set<string | null>>()
+  for (const computer of computers) {
+    if (!computer.owned) continue
+    for (const thing of thingsByComputer.get(computer.id) ?? []) {
+      let set = hostsByKey.get(thing.key)
+      if (!set) {
+        set = new Set()
+        hostsByKey.set(thing.key, set)
+      }
+      set.add(computer.id)
+    }
+  }
+  const out = new Map<string, { total: number; otherCount: number }>()
+  for (const [key, set] of hostsByKey) {
+    const hasChosen = set.has(chosenId)
+    out.set(key, { total: set.size, otherCount: set.size - (hasChosen ? 1 : 0) })
+  }
+  return out
+}
+
+/**
+ * Finds non-Marketplace items (manually added servers, local skills, local plugins, custom
+ * workflows) matching `query` on other computers that are not present on `chosenId` or in the
+ * Marketplace results.
+ */
+export function findOtherComputerOnlyMatches(input: {
+  query: string
+  chosenId: string | null
+  computers: readonly ComputerFacts[]
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>
+  marketplaceKeys?: ReadonlySet<string>
+}): OtherComputerSearchMatch[] {
+  const needle = input.query.trim().toLocaleLowerCase()
+  if (!needle) return []
+  const chosenKeys = new Set(
+    (input.thingsByComputer.get(input.chosenId) ?? []).map((thing) => thing.key),
+  )
+  const out: OtherComputerSearchMatch[] = []
+  for (const computer of input.computers) {
+    if (computer.id === input.chosenId || !computer.owned) continue
+    for (const thing of input.thingsByComputer.get(computer.id) ?? []) {
+      if (thing.portable) continue
+      if (chosenKeys.has(thing.key)) continue
+      if (input.marketplaceKeys?.has(thing.key)) continue
+      const hay = `${thing.name} ${thing.meta}`.toLocaleLowerCase()
+      if (!hay.includes(needle)) continue
+      out.push({
+        hostId: computer.id,
+        hostName: computer.name,
+        hostOnline: computer.thisComputer || computer.online,
+        thingKey: thing.key,
+        thingName: thing.name,
+        kind: thing.kind,
+      })
+    }
+  }
+  return out
 }

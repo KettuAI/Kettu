@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  INITIAL_MARKETPLACE_COMPUTER_PICK,
   beginThingAskBatch,
+  buildItemPresenceCounts,
   buildMatrix,
   buildPluginInstallRetry,
   canRunOn,
   collectNeedsYou,
   combinePluginInstallRetries,
+  computeOnOtherComputers,
   countMatrix,
   countUpdates,
   createPluginRetryRegistry,
@@ -15,11 +18,21 @@ import {
   endThingAskBatch,
   enqueueThingAsk,
   executePluginInspect,
+  filterCompareGroups,
+  filterRailComputers,
+  findOtherComputerOnlyMatches,
   finishThingAsk,
+  isIdenticalCompareRow,
   missingOn,
+  orderRailComputers,
+  pickBestSourceForTarget,
+  pickDefaultCompareIds,
+  pickMarketplaceComputer,
   pickSetUpGap,
+  reconcileMarketplaceComputerPick,
   resolveComputerChoices,
   resolveMultiHostPluginBatchOutcome,
+  resolveMarketplaceComputer,
   shapeRailRow,
   shouldLandAfterPluginInstall,
   shouldStayAfterPluginAsk,
@@ -941,5 +954,269 @@ describe('Multi-host plugin failure retry and plan token lifecycle', () => {
       otherHostIds: ['box', null],
       meta: { publisher: 'acme', official: true },
     })
+  })
+})
+
+describe('Marketplace chosen computer (default, explicit pick, and sidebar reset)', () => {
+  it('defaults to the sidebar single computer, or this computer when sidebar shows all computers', () => {
+    expect(
+      resolveMarketplaceComputer({
+        pick: INITIAL_MARKETPLACE_COMPUTER_PICK,
+        sidebarHostFilter: 'mini',
+        sidebarVisibleHostIds: ['mini'],
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBe('mini')
+
+    expect(
+      resolveMarketplaceComputer({
+        pick: INITIAL_MARKETPLACE_COMPUTER_PICK,
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini', 'box'],
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBeNull()
+  })
+
+  it('keeps an explicit Marketplace pick (including when offline) until the sidebar scope changes', () => {
+    const picked = pickMarketplaceComputer('studio', null)
+    expect(
+      resolveMarketplaceComputer({
+        pick: picked,
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini', 'studio'],
+        knownHostIds: ['mini', 'studio'],
+      }),
+    ).toBe('studio')
+
+    // Changing the sidebar scope resets the explicit pick back to the new sidebar computer.
+    const reconciled = reconcileMarketplaceComputerPick(picked, 'mini')
+    expect(reconciled.pickedHostId).toBeUndefined()
+    expect(
+      resolveMarketplaceComputer({
+        pick: reconciled,
+        sidebarHostFilter: 'mini',
+        sidebarVisibleHostIds: ['mini'],
+        knownHostIds: ['mini', 'studio'],
+      }),
+    ).toBe('mini')
+  })
+
+  it('ignores stale explicit picks when sidebar scope differs without reconciliation yet', () => {
+    const picked = pickMarketplaceComputer('box', null)
+    expect(
+      resolveMarketplaceComputer({
+        pick: picked,
+        sidebarHostFilter: 'mini',
+        sidebarVisibleHostIds: ['mini'],
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBe('mini')
+  })
+
+  it('falls back to this computer when a picked host is removed, and honors a known pinnedHostId', () => {
+    const picked = pickMarketplaceComputer('removed-host', null)
+    expect(
+      resolveMarketplaceComputer({
+        pick: picked,
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini'],
+        knownHostIds: ['mini'],
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveMarketplaceComputer({
+        pick: pickMarketplaceComputer('mini', null),
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini', 'box'],
+        pinnedHostId: 'box',
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBe('box')
+  })
+})
+
+describe('orderRailComputers and filterRailComputers', () => {
+  it('orders this computer first, then online by attention desc then name, then offline by last seen desc', () => {
+    const build1: ComputerFacts = { ...BOX, id: 'b1', name: 'build-01' }
+    const build2: ComputerFacts = { ...BOX, id: 'b2', name: 'build-02' }
+    const offOld: ComputerFacts = { ...STUDIO, id: 'off-old', name: 'build-03', lastOnlineAt: 100 }
+    const offNew: ComputerFacts = { ...STUDIO, id: 'off-new', name: 'build-11', lastOnlineAt: 900 }
+    const needs = new Map<string | null, number>([
+      ['b2', 2],
+      ['mini', 1],
+    ])
+
+    const ordered = orderRailComputers([offOld, build1, offNew, MINI, build2, MACBOOK], needs)
+    expect(ordered.map((c) => c.id)).toEqual([null, 'b2', 'mini', 'b1', 'off-new', 'off-old'])
+  })
+
+  it('filters computers by case-insensitive name substring', () => {
+    const build1: ComputerFacts = { ...BOX, id: 'b1', name: 'build-01' }
+    const build2: ComputerFacts = { ...BOX, id: 'b2', name: 'Build-02' }
+    const list = [MACBOOK, MINI, build1, build2]
+    expect(filterRailComputers(list, 'BUILD').map((c) => c.id)).toEqual(['b1', 'b2'])
+    expect(filterRailComputers(list, '  ').map((c) => c.id)).toEqual([null, 'mini', 'b1', 'b2'])
+  })
+})
+
+describe('computeOnOtherComputers', () => {
+  const linear = thing({ key: 'mcp:linear', name: 'Linear' })
+  const notion = thing({ key: 'mcp:notion', name: 'Notion', ask: 'sign-in' })
+  const testing = thing({ key: 'skills:testing', kind: 'skills', name: 'Webapp testing' })
+  const island = thing({
+    key: 'plugins:native:island',
+    kind: 'plugins',
+    name: 'Dynamic Island',
+    desktopOnly: true,
+    platforms: ['darwin'],
+    remoteInstallable: false,
+  })
+  const manual = thing({
+    key: 'mcp:manual:local',
+    name: 'local-api',
+    portable: false,
+  })
+  const studioOnly = thing({ key: 'mcp:studio', name: 'Studio Only' })
+
+  const things = new Map<string | null, ComputerThing[]>([
+    [null, [linear, notion, testing, island, manual]],
+    ['mini', [linear]],
+    ['box', [linear, testing]],
+    ['studio', [studioOnly]],
+  ])
+
+  it('excludes already installed items, offline computers, and sorts by count desc then installable then name', () => {
+    const missing = computeOnOtherComputers(ALL, things, 'mini')
+    expect(missing.map((item) => [item.thing.name, item.count, item.installable])).toEqual([
+      ['Webapp testing', 2, true],
+      ['Notion', 1, true],
+      ['Dynamic Island', 1, false],
+      ['local-api', 1, false],
+    ])
+  })
+
+  it('skips items that cannot run on the chosen computer and respects kind filtering', () => {
+    const missingOnLinux = computeOnOtherComputers(ALL, things, 'box')
+    expect(missingOnLinux.some((item) => item.thing.name === 'Dynamic Island')).toBe(false)
+
+    const onlyMcp = computeOnOtherComputers(ALL, things, 'mini', 'mcp')
+    expect(onlyMcp.map((item) => item.thing.name)).toEqual(['Notion', 'local-api'])
+  })
+
+  it('marks self-only items as installable when targeting this computer', () => {
+    const miniIsland = new Map<string | null, ComputerThing[]>([
+      [null, []],
+      ['mini', [island]],
+    ])
+    const items = computeOnOtherComputers([MACBOOK, MINI], miniIsland, null)
+    expect(items).toHaveLength(1)
+    expect(items[0]!.installable).toBe(true)
+  })
+})
+
+describe('Compare helpers and pickBestSourceForTarget', () => {
+  const a = thing({ key: 'mcp:a', name: 'A' })
+  const b = thing({ key: 'mcp:b', name: 'B' })
+  const c = thing({ key: 'mcp:c', name: 'C' })
+  const things = new Map<string | null, ComputerThing[]>([
+    [null, [a, b, c]],
+    ['mini', [a, b]],
+    ['box', [a]],
+    ['studio', []],
+  ])
+
+  it('picks the best online source with the most installable missing items for a target', () => {
+    expect(pickBestSourceForTarget(ALL, things, 'box')).toBeNull()
+    expect(pickBestSourceForTarget(ALL, things, null)).toBe('mini')
+  })
+
+  it('picks default compare ids: this computer, chosen computer, and the most-different online computer', () => {
+    expect(pickDefaultCompareIds(ALL, things, 'mini')).toEqual([null, 'mini', 'box'])
+  })
+
+  it('hides identical clean rows when Only differences is on, while keeping updates and attention visible', () => {
+    const same = thing({ key: 'mcp:same', name: 'Same' })
+    const outdated = thing({ key: 'mcp:outdated', name: 'Outdated', state: 'update' })
+    const cleanOutdated = thing({ key: 'mcp:outdated', name: 'Outdated', state: 'ok' })
+    const matrix = buildMatrix(
+      [MACBOOK, MINI],
+      new Map<string | null, ComputerThing[]>([
+        [null, [same, outdated]],
+        ['mini', [same, cleanOutdated]],
+      ]),
+    )
+    const rows = matrix[0]!.rows
+    expect(
+      isIdenticalCompareRow(
+        rows.find((r) => r.name === 'Same')!,
+        [null, 'mini'],
+      ),
+    ).toBe(true)
+    expect(
+      isIdenticalCompareRow(
+        rows.find((r) => r.name === 'Outdated')!,
+        [null, 'mini'],
+      ),
+    ).toBe(false)
+
+    const filtered = filterCompareGroups(matrix, [null, 'mini'], true)
+    expect(filtered.hiddenCount).toBe(1)
+    expect(filtered.shownCount).toBe(1)
+    expect(filtered.groups[0]!.rows.map((r) => r.name)).toEqual(['Outdated'])
+  })
+})
+
+describe('Search presence counts and other-computer-only matches', () => {
+  const notion = thing({ key: 'mcp:notion', name: 'Notion' })
+  const localNotion = thing({
+    key: 'mcp:manual:notion-local',
+    name: 'notion-local',
+    portable: false,
+  })
+  const things = new Map<string | null, ComputerThing[]>([
+    [null, [notion]],
+    ['mini', [notion]],
+    ['box', [notion, localNotion]],
+  ])
+
+  it('counts total and other computers holding each item', () => {
+    const counts = buildItemPresenceCounts([MACBOOK, MINI, BOX], things, 'mini')
+    expect(counts.get('mcp:notion')).toEqual({ total: 3, otherCount: 2 })
+    expect(counts.get('mcp:manual:notion-local')).toEqual({ total: 1, otherCount: 1 })
+
+    const countsOnBox = buildItemPresenceCounts([MACBOOK, MINI, BOX], things, 'box')
+    expect(countsOnBox.get('mcp:manual:notion-local')).toEqual({ total: 1, otherCount: 0 })
+  })
+
+  it('finds non-Marketplace items on other computers not present on the chosen computer', () => {
+    const matches = findOtherComputerOnlyMatches({
+      query: 'notion',
+      chosenId: 'mini',
+      computers: [MACBOOK, MINI, BOX],
+      thingsByComputer: things,
+      marketplaceKeys: new Set(['mcp:notion']),
+    })
+    expect(matches).toEqual([
+      {
+        hostId: 'box',
+        hostName: 'build-box',
+        hostOnline: true,
+        thingKey: 'mcp:manual:notion-local',
+        thingName: 'notion-local',
+        kind: 'mcp',
+      },
+    ])
+
+    // When switched to build-box, notion-local is on the chosen computer so no other-only note appears.
+    const matchesOnBox = findOtherComputerOnlyMatches({
+      query: 'notion',
+      chosenId: 'box',
+      computers: [MACBOOK, MINI, BOX],
+      thingsByComputer: things,
+      marketplaceKeys: new Set(['mcp:notion']),
+    })
+    expect(matchesOnBox).toEqual([])
   })
 })

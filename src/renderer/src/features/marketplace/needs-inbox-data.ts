@@ -813,6 +813,6 @@ export function useMarketInboxMonitor(): void {
 
 /** Convenience hook returning the scoped computer count for empty-state wording. */
 export function useInboxComputerCount(): number {
-  const { targetHosts } = useMarketplaceScopeInfo()
-  return targetHosts.length
+  const { allHosts } = useMarketplaceScopeInfo()
+  return allHosts.length
 }

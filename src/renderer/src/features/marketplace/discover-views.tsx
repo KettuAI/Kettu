@@ -1,7 +1,14 @@
 // Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
 // uniform-height row grid, Skills scenario page, and relevance-ranked Search results with Best matches.
 
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -24,7 +31,13 @@ import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/mar
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import { themeVariant } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
-import { thingKey } from '@shared/marketplace-computers'
+import {
+  buildItemPresenceCounts,
+  canRunOn,
+  findOtherComputerOnlyMatches,
+  thingKey,
+} from '@shared/marketplace-computers'
+import { platformName } from '@shared/platform'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -34,11 +47,13 @@ import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
-import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
 import { LocalCatalogOffCard } from './catalog-off-card'
+import { pluginListingKey, useComputerThings, workflowListingKey } from './computer-things'
 import {
   MCP_CATEGORY_ORDER,
   SKILL_SCENARIO_ORDER,
@@ -62,32 +77,20 @@ import {
 } from './discover-model'
 import { summarizeListDescription } from '@shared/marketplace-discover'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
+import { HostSentence } from './host-tile'
 import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
 import { SearchInstalledSection } from './search-installed'
 import type { InstalledSearchMatches } from './search-installed-hooks'
 import { PublisherField } from './market-card'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
-import {
-  runBatchHostInstall,
-  useMarketplaceScopeInfo,
-  useMultiHostMcpStatus,
-  useMultiHostPluginStatus,
-  useMultiHostSkillStatus,
-  useMultiHostWorkflowStatus,
-} from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
+import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
 import { MarketPagination } from './pagination'
 import { useMarketPagination } from './pagination-model'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
-import {
-  installOnComputers,
-  usePluginInstall,
-  usePluginOfListing,
-  useSourceReading,
-} from './plugin-hooks'
+import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { requestQuickAgents } from './quick-agents'
 import { useMarketplaceThemeAction } from './theme-hooks'
@@ -169,11 +172,13 @@ export function GetPill({
   state,
   label,
   ariaLabel,
+  disabled = false,
   onClick,
 }: {
   state: GetPillState
   label: string
   ariaLabel: string
+  disabled?: boolean
   onClick: () => void
 }) {
   return (
@@ -181,7 +186,7 @@ export function GetPill({
       type="button"
       className="mx-get"
       data-state={state}
-      disabled={state === 'busy'}
+      disabled={state === 'busy' || disabled}
       aria-label={ariaLabel}
       onClick={(event) => {
         event.stopPropagation()
@@ -205,6 +210,7 @@ interface PresentationFrameProps {
   verified: boolean
   publisher: string
   kindLabel: string | null
+  alsoCount?: number
   description: string | null
   whyText?: string | null
   query?: string
@@ -217,17 +223,28 @@ function MetaLine({
   publisher,
   verified,
   kindLabel,
+  alsoCount,
 }: {
   publisher: string
   verified: boolean
   kindLabel: string | null
+  alsoCount?: number
 }) {
-  if (!publisher && !kindLabel) return null
+  const { t } = useTranslation('marketplace')
+  if (!publisher && !kindLabel && !(alsoCount && alsoCount > 0)) return null
   return (
     <>
       {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
       {publisher && kindLabel && <span> · </span>}
       {kindLabel && <span>{kindLabel}</span>}
+      {alsoCount !== undefined && alsoCount > 0 && (
+        <>
+          {(publisher || kindLabel) && <span> · </span>}
+          <span className="mk4-also">
+            {t('computers.search.onYourComputers', { count: alsoCount })}
+          </span>
+        </>
+      )}
     </>
   )
 }
@@ -272,6 +289,7 @@ function EntryPresentationFrame({
   verified,
   publisher,
   kindLabel,
+  alsoCount,
   description: rawDescription,
   whyText,
   query,
@@ -341,7 +359,12 @@ function EntryPresentationFrame({
             <HighlightedText text={name} query={query} />
           </div>
           <div className="mx-hit__meta">
-            <MetaLine publisher={publisher} verified={verified} kindLabel={kindLabel} />
+            <MetaLine
+              publisher={publisher}
+              verified={verified}
+              kindLabel={kindLabel}
+              alsoCount={alsoCount}
+            />
           </div>
         </div>
         <p className="mx-hit__desc" title={description ?? undefined}>
@@ -378,7 +401,12 @@ function EntryPresentationFrame({
           </div>
         )}
         <div className="mx-drow__meta">
-          <MetaLine publisher={publisher} verified={verified} kindLabel={kindLabel} />
+          <MetaLine
+            publisher={publisher}
+            verified={verified}
+            kindLabel={kindLabel}
+            alsoCount={alsoCount}
+          />
         </div>
       </div>
       <div
@@ -463,6 +491,7 @@ function McpDiscoverItem({
   tab,
   variant,
   hideKind,
+  alsoCount,
   query,
   first,
   whyText,
@@ -471,74 +500,46 @@ function McpDiscoverItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
   whyText?: string | null
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const matched = useMatchedServer(server.id, server.spec)
   const busy = useInstalling(server.id)
   const flow = useConnectFlow(server.id)
-  const multi = useMultiHostMcpStatus(server.id, server.spec, isMultiHost)
-  const [dialogTarget, setDialogTarget] = useState<{
-    open: boolean
-    hostIds: (string | null)[]
-  }>({ open: false, hostIds: [] })
+  const [dialogOpen, setDialogOpen] = useState(false)
 
   const installed = Boolean(matched && !flow?.fresh)
   const needsDialog = Boolean(oauthFlow(server.spec) || asksFirst(server.spec))
   const working = busy || Boolean(flow && flow.phase !== 'failed')
 
   const open = () => {
-    if (!isMultiHost && matched && matched.id !== server.id) {
+    if (matched && matched.id !== server.id) {
       openMarketplace({ item: keptItemKey('mcp', matched.id), tab })
     } else {
       openMarketplace({ item: itemKey({ kind: 'mcp', id: server.id }), tab })
     }
   }
 
-  const installOn = (targetHostId: string | null) => {
+  const handleInstall = () => {
+    if (offline) return
     if (needsDialog) {
-      setDialogTarget({ open: true, hostIds: [targetHostId] })
+      setDialogOpen(true)
       return
     }
-    const targetScope = scopeOfHost(targetHostId)
     void installServer(
-      targetScope,
+      scope,
       server,
       'all',
       {},
       {
         changeAgents: () =>
-          requestQuickAgents({ kind: 'mcp', id: server.id, hostId: targetHostId }),
+          requestQuickAgents({ kind: 'mcp', id: server.id, hostId: scope.hostId }),
       },
-    )
-  }
-
-  const installAllOnline = (hostIds: (string | null)[]) => {
-    if (needsDialog) {
-      setDialogTarget({ open: true, hostIds })
-      return
-    }
-    void runBatchHostInstall(
-      server.title,
-      targetHosts,
-      hostIds,
-      (targetScope, _host, fail) =>
-        installServer(
-          targetScope,
-          server,
-          'all',
-          {},
-          {
-            silentToast: true,
-            silentError: true,
-            onError: fail,
-          },
-        ),
-      { key: thingKey('mcp', server.id), kind: 'mcp' },
     )
   }
 
@@ -554,22 +555,14 @@ function McpDiscoverItem({
         verified={server.official}
         publisher={formatCatalogPublisher(server.publisher, server.id)}
         kindLabel={hideKind ? null : t('kind.mcp')}
+        alsoCount={alsoCount}
         description={server.description || null}
         whyText={whyText}
         query={query}
         first={first}
         onOpen={open}
         action={
-          isMultiHost ? (
-            <MultiHostInstallAction
-              itemName={server.title}
-              summary={multi.summary}
-              busy={multi.busy}
-              onInstallHost={installOn}
-              onInstallAllOnline={installAllOnline}
-              onOpen={open}
-            />
-          ) : installed ? (
+          installed ? (
             <GetPill
               state="done"
               label={t('listing.installed')}
@@ -581,18 +574,14 @@ function McpDiscoverItem({
               state={working ? 'busy' : 'install'}
               label={working ? t('row.installing') : t('row.install')}
               ariaLabel={t('row.action', { action: t('row.install'), name: server.title })}
-              onClick={() => installOn(scope.hostId)}
+              disabled={offline}
+              onClick={handleInstall}
             />
           )
         }
       />
       {needsDialog && (
-        <McpInstallDialog
-          server={server}
-          initialHostIds={dialogTarget.hostIds}
-          open={dialogTarget.open}
-          onOpenChange={(openNext) => setDialogTarget((prev) => ({ ...prev, open: openNext }))}
-        />
+        <McpInstallDialog server={server} open={dialogOpen} onOpenChange={setDialogOpen} />
       )}
     </>
   )
@@ -603,6 +592,7 @@ function SkillDiscoverItem({
   tab,
   variant,
   hideKind,
+  alsoCount,
   query,
   first,
   whyText,
@@ -611,13 +601,14 @@ function SkillDiscoverItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
   whyText?: string | null
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const kept = useKeptSkill(skill.id)
   const keptRecord = scope.useSettingsStore((s) =>
     s.settings.marketplace.skills.find((x) => x.id === skill.id),
@@ -629,13 +620,13 @@ function SkillDiscoverItem({
   const sameName = scope.useSettingsStore((s) =>
     s.settings.marketplace.skills.some((x) => x.name === skill.name && x.id !== skill.id),
   )
-  const multi = useMultiHostSkillStatus(skill.id, skill.name, isMultiHost)
 
   const title = displayTitle(skill.name)
   const verified = skill.official || skill.trust === 'official' || skill.trust === 'verified'
   const open = () => openMarketplace({ item: itemKey({ kind: 'skill', id: skill.id }), tab })
 
   const handleInstall = () => {
+    if (offline) return
     if (sameName) {
       open()
       return
@@ -644,29 +635,6 @@ function SkillDiscoverItem({
       changeAgents: (installedId) =>
         requestQuickAgents({ kind: 'skill', id: installedId, hostId: scope.hostId }),
     })
-  }
-
-  const handleMultiInstallHost = (targetHostId: string | null) => {
-    const targetScope = scopeOfHost(targetHostId)
-    void installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-      changeAgents: (installedId) =>
-        requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
-    })
-  }
-
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    void runBatchHostInstall(
-      title,
-      targetHosts,
-      hostIds,
-      (targetScope, _host, fail) =>
-        installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-          silentToast: true,
-          silentError: true,
-          onError: fail,
-        }),
-      { key: thingKey('skills', skill.id), kind: 'skills' },
-    )
   }
 
   const subject = skillSubject(skill.name, inferSkillScenario(skill))
@@ -680,31 +648,20 @@ function SkillDiscoverItem({
       verified={verified}
       publisher={formatCatalogPublisher(skill.publisher)}
       kindLabel={hideKind ? null : t('kind.skill')}
+      alsoCount={alsoCount}
       description={skill.description || null}
       whyText={whyText}
       query={query}
       first={first}
       onOpen={open}
       action={
-        isMultiHost ? (
-          <MultiHostInstallAction
-            itemName={title}
-            summary={multi.summary}
-            busy={multi.busy}
-            hostReason={(hostId) => {
-              const clash = multi.conflictNameForHost(hostId)
-              return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
-            }}
-            onInstallHost={handleMultiInstallHost}
-            onInstallAllOnline={handleMultiInstallAll}
-            onOpen={open}
-          />
-        ) : kept ? (
+        kept ? (
           hasSkillUpdate && keptRecord ? (
             <GetPill
               state={busy ? 'busy' : 'update'}
               label={busy ? t('row.updating') : t('workflow.update.button')}
               ariaLabel={t('row.action', { action: t('workflow.update.button'), name: title })}
+              disabled={offline}
               onClick={() => void updateManagedSkill(scope, keptRecord)}
             />
           ) : (
@@ -720,6 +677,7 @@ function SkillDiscoverItem({
             state={busy ? 'busy' : 'install'}
             label={busy ? t('row.installing') : t('row.install')}
             ariaLabel={t('row.action', { action: t('row.install'), name: title })}
+            disabled={offline}
             onClick={handleInstall}
           />
         )
@@ -733,6 +691,7 @@ function WorkflowDiscoverItem({
   tab,
   variant,
   hideKind,
+  alsoCount,
   query,
   first,
   whyText,
@@ -741,28 +700,20 @@ function WorkflowDiscoverItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
   whyText?: string | null
 }) {
   const { t, i18n } = useTranslation('marketplace')
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const name = workflowName(entry, i18n.language)
   const kettu = kettuPublisher(entry)
-  const communityListingId = entry.origin?.kind === 'community' ? entry.origin.listingId : null
-  const multi = useMultiHostWorkflowStatus(
-    communityListingId,
-    isMultiHost && Boolean(communityListingId),
-  )
   const publisher = kettu
     ? 'Kettu'
     : entry.origin?.kind === 'community'
       ? formatPublisherLabel(entry.origin.handle, false)
       : t('workflow.by.you')
-  const open = () =>
-    isMultiHost && communityListingId
-      ? openMarketplace({ item: itemKey({ kind: 'community', id: communityListingId }), tab })
-      : openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
+  const open = () => openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
   const { update } = useWorkflowStanding(entry)
 
   const subject = workflowSubject(entry)
@@ -776,6 +727,7 @@ function WorkflowDiscoverItem({
       verified={kettu !== null}
       publisher={publisher}
       kindLabel={hideKind ? null : t('kind.workflow')}
+      alsoCount={alsoCount}
       description={entryDescription(
         {
           kind: 'workflow',
@@ -791,44 +743,7 @@ function WorkflowDiscoverItem({
       first={first}
       onOpen={open}
       action={
-        isMultiHost && communityListingId ? (
-          <MultiHostInstallAction
-            itemName={name}
-            summary={multi.summary}
-            busy={multi.busy}
-            onInstallHost={(targetHostId) =>
-              void addCommunityWorkflow(
-                scopeOfHost(targetHostId),
-                { id: communityListingId, name },
-                { tab, stay: true, approve: true },
-              )
-            }
-            onInstallAllOnline={(hostIds) =>
-              void runBatchHostInstall(
-                name,
-                targetHosts,
-                hostIds,
-                async (targetScope, _host, fail) => {
-                  const outcome = await addCommunityWorkflow(
-                    targetScope,
-                    { id: communityListingId, name },
-                    {
-                      tab,
-                      stay: true,
-                      approve: true,
-                      silentSuccess: true,
-                      silentError: true,
-                      onError: fail,
-                    },
-                  )
-                  return outcome === 'updated'
-                },
-                { key: thingKey('workflows', communityListingId), kind: 'workflows' },
-              )
-            }
-            onOpen={open}
-          />
-        ) : update ? (
+        update ? (
           <WorkflowUpdateButton entry={entry} name={name} tab={tab} size="sm" />
         ) : (
           <GetPill
@@ -970,6 +885,7 @@ function CommunityDiscoverItem({
   tab,
   variant,
   hideKind,
+  alsoCount,
   query,
   first,
   whyText,
@@ -978,6 +894,7 @@ function CommunityDiscoverItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
   whyText?: string | null
@@ -1001,6 +918,7 @@ function CommunityDiscoverItem({
       tab={tab}
       variant={variant}
       hideKind={hideKind}
+      alsoCount={alsoCount}
       query={query}
       first={first}
       whyText={whyText}
@@ -1013,6 +931,7 @@ function CommunityNonThemeDiscoverItem({
   tab,
   variant,
   hideKind,
+  alsoCount,
   query,
   first,
   whyText,
@@ -1021,6 +940,7 @@ function CommunityNonThemeDiscoverItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
   whyText?: string | null
@@ -1055,6 +975,7 @@ function CommunityNonThemeDiscoverItem({
       verified={item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t(`kind.${kindKey}`)}
+      alsoCount={alsoCount}
       description={description}
       whyText={whyText}
       query={query}
@@ -1100,7 +1021,7 @@ function CommunitySkillPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const id = kettuId(item.id)
   const kept = useKeptSkill(id)
   const keptRecord = scope.useSettingsStore((s) =>
@@ -1109,38 +1030,6 @@ function CommunitySkillPill({
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const nextVer = keptRecord ? updateFor(standing, keptRecord.version) : null
   const busy = useBusy(busyKey('skill', id))
-  const multi = useMultiHostSkillStatus(id, undefined, isMultiHost)
-
-  if (isMultiHost) {
-    return (
-      <MultiHostInstallAction
-        itemName={name}
-        summary={multi.summary}
-        busy={multi.busy}
-        onInstallHost={(targetHostId) =>
-          void installSkill(scopeOfHost(targetHostId), { kind: 'kettu', id: item.id }, 'all', id, {
-            changeAgents: (installedId) =>
-              requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
-          })
-        }
-        onInstallAllOnline={(hostIds) =>
-          void runBatchHostInstall(
-            name,
-            targetHosts,
-            hostIds,
-            (targetScope, _host, fail) =>
-              installSkill(targetScope, { kind: 'kettu', id: item.id }, 'all', id, {
-                silentToast: true,
-                silentError: true,
-                onError: fail,
-              }),
-            { key: thingKey('skills', id), kind: 'skills' },
-          )
-        }
-        onOpen={onOpen}
-      />
-    )
-  }
 
   if (kept) {
     if (nextVer && keptRecord) {
@@ -1149,6 +1038,7 @@ function CommunitySkillPill({
           state={busy ? 'busy' : 'update'}
           label={busy ? t('row.updating') : t('workflow.update.button')}
           ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+          disabled={offline}
           onClick={() => void updateCommunitySkill(scope, keptRecord)}
         />
       )
@@ -1167,6 +1057,7 @@ function CommunitySkillPill({
       state={busy ? 'busy' : 'install'}
       label={busy ? t('row.installing') : t('row.install')}
       ariaLabel={t('row.action', { action: t('row.install'), name })}
+      disabled={offline}
       onClick={() =>
         void installSkill(scope, { kind: 'kettu', id: item.id }, 'all', id, {
           changeAgents: (installedId) =>
@@ -1190,48 +1081,10 @@ function CommunityWorkflowPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const added = useListingWorkflow(item.id)
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const busy = useBusy(busyKey('community', item.id))
-  const multi = useMultiHostWorkflowStatus(item.id, isMultiHost)
-
-  if (isMultiHost) {
-    return (
-      <MultiHostInstallAction
-        itemName={name}
-        summary={multi.summary}
-        busy={multi.busy}
-        onInstallHost={(targetHostId) =>
-          void addCommunityWorkflow(scopeOfHost(targetHostId), item, {
-            tab,
-            stay: true,
-            approve: true,
-          })
-        }
-        onInstallAllOnline={(hostIds) =>
-          void runBatchHostInstall(
-            name,
-            targetHosts,
-            hostIds,
-            async (targetScope, _host, fail) => {
-              const outcome = await addCommunityWorkflow(targetScope, item, {
-                tab,
-                stay: true,
-                approve: true,
-                silentSuccess: true,
-                silentError: true,
-                onError: fail,
-              })
-              return outcome === 'updated'
-            },
-            { key: thingKey('workflows', item.id), kind: 'workflows' },
-          )
-        }
-        onOpen={onOpen}
-      />
-    )
-  }
 
   if (added) {
     const installedVer = added.origin?.kind === 'community' ? added.origin.version : null
@@ -1253,6 +1106,7 @@ function CommunityWorkflowPill({
       state={busy ? 'busy' : 'install'}
       label={busy ? t('row.installing') : t('row.install')}
       ariaLabel={t('row.action', { action: t('row.install'), name })}
+      disabled={offline}
       onClick={() => void addCommunityWorkflow(scope, item, { tab, stay: true, approve: true })}
     />
   )
@@ -1269,38 +1123,21 @@ function CommunityPluginPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
   const [reviewOpen, setReviewOpen] = useState(false)
   const source = { kind: 'kettu', id: item.id } as const
   const reading = useSourceReading(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
-  const multi = useMultiHostPluginStatus(item.id, isMultiHost)
 
-  if (isMultiHost) {
+  if (hasMultipleComputers && item.runtimeTier === 3 && chosen.desktop === false) {
     return (
-      <>
-        <MultiHostInstallAction
-          itemName={name}
-          summary={multi.summary}
-          busy={multi.busy}
-          onInstallHost={(targetHostId) =>
-            void install.start(source, {
-              scope: scopeOfHost(targetHostId),
-              meta: { publisher: item.handle, official: item.official },
-            })
-          }
-          onInstallAllOnline={(hostIds) =>
-            installOnComputers(install, source, hostIds, {
-              publisher: item.handle,
-              official: item.official,
-            })
-          }
-          onOpen={onOpen}
-        />
-        {install.dialogs}
-      </>
+      <span className="mk4-cant">
+        {t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
+      </span>
     )
   }
 
@@ -1312,6 +1149,7 @@ function CommunityPluginPill({
             state="update"
             label={t('mcp.review')}
             ariaLabel={t('row.action', { action: t('mcp.review'), name })}
+            disabled={offline}
             onClick={() => setReviewOpen(true)}
           />
           {reviewOpen && (
@@ -1327,6 +1165,7 @@ function CommunityPluginPill({
             state={updating ? 'busy' : 'update'}
             label={updating ? t('row.updating') : t('workflow.update.button')}
             ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+            disabled={offline}
             onClick={() =>
               void applyAvailablePluginUpdate(scope, plugin, () => setReviewOpen(true))
             }
@@ -1353,6 +1192,7 @@ function CommunityPluginPill({
         state={reading ? 'busy' : 'install'}
         label={reading ? t('row.installing') : t('row.install')}
         ariaLabel={t('row.action', { action: t('row.install'), name })}
+        disabled={offline}
         onClick={() =>
           void install.start(source, { meta: { publisher: item.handle, official: item.official } })
         }
@@ -1373,7 +1213,7 @@ function CommunityServerPill({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const id = kettuId(item.id)
   const keptRecord = scope.useSettingsStore((s) =>
     s.settings.marketplace.mcp.find((x) => x.id === id),
@@ -1381,20 +1221,6 @@ function CommunityServerPill({
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const nextVer = keptRecord ? updateFor(standing, keptRecord.version) : null
   const busy = useInstalling(id)
-  const multi = useMultiHostMcpStatus(id, null, isMultiHost)
-
-  if (isMultiHost) {
-    return (
-      <MultiHostInstallAction
-        itemName={name}
-        summary={multi.summary}
-        busy={multi.busy}
-        item={{ oneAtATime: true }}
-        onInstallHost={() => onOpen()}
-        onOpen={onOpen}
-      />
-    )
-  }
 
   if (keptRecord) {
     if (nextVer) {
@@ -1403,6 +1229,7 @@ function CommunityServerPill({
           state={busy ? 'busy' : 'update'}
           label={busy ? t('row.updating') : t('workflow.update.button')}
           ariaLabel={t('row.action', { action: t('workflow.update.button'), name })}
+          disabled={offline}
           onClick={onOpen}
         />
       )
@@ -1421,6 +1248,7 @@ function CommunityServerPill({
       state={busy ? 'busy' : 'install'}
       label={busy ? t('row.installing') : t('row.install')}
       ariaLabel={t('row.action', { action: t('row.install'), name })}
+      disabled={offline}
       onClick={onOpen}
     />
   )
@@ -1431,6 +1259,7 @@ function NativePluginDiscoverItem({
   tab,
   variant,
   hideKind,
+  alsoCount,
   query,
   first,
   whyText,
@@ -1439,28 +1268,45 @@ function NativePluginDiscoverItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
   whyText?: string | null
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const [busy, setBusy] = useState(false)
   const [guardOpen, setGuardOpen] = useState(false)
   const text = nativePluginLocaleText(plugin.manifest, locale)
-  const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
-  const installed = plugin.installState === 'installed'
+  const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab })
+  const installed = chosen.thisComputer && plugin.installState === 'installed'
   const installing =
-    busy || plugin.installState === 'downloading' || plugin.installState === 'verifying'
+    chosen.thisComputer &&
+    (busy || plugin.installState === 'downloading' || plugin.installState === 'verifying')
   const hasUpdate = installed && Boolean(plugin.updateAvailable)
+  const runnableOnChosen = canRunOn(chosen, {
+    desktopOnly: !plugin.manifest.headless,
+    platforms: plugin.manifest.platforms,
+    remoteInstallable: false,
+  })
 
   const install = async () => {
     setBusy(true)
     try {
       await window.kettu.nativePlugins.install(plugin.id)
-      toast(t('nativePlugins.toast.installed', { name: text.title }), undefined, {
-        tone: 'success',
-      })
+      const undoAction = {
+        label: t('redesign.toast.undo'),
+        onClick: () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
+      }
+      toast(
+        hasMultipleComputers
+          ? t('multiHost.toast.pluginInstalledOn', { name: text.title, host: chosen.name })
+          : t('nativePlugins.toast.installed', { name: text.title }),
+        undoAction,
+        { tone: 'success' },
+      )
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -1511,13 +1357,20 @@ function NativePluginDiscoverItem({
           plugin.manifest.official ? 'Kettu' : formatCatalogPublisher(plugin.manifest.publisher)
         }
         kindLabel={hideKind ? null : t('kind.plugin')}
+        alsoCount={alsoCount}
         description={text.summary ?? text.description ?? null}
         whyText={whyText}
         query={query}
         first={first}
         onOpen={open}
         action={
-          installed ? (
+          !chosen.thisComputer ? (
+            <span className="mk4-cant">
+              {runnableOnChosen
+                ? t('computers.otherNotHere.installItself', { name: chosen.name })
+                : t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
+            </span>
+          ) : installed ? (
             hasUpdate ? (
               plugin.updateDeferred ? (
                 <span className="mx-deferred-pill">{t('updates.afterDisconnectShort')}</span>
@@ -1561,11 +1414,35 @@ function NativePluginDiscoverItem({
   )
 }
 
+function presenceKeyOf(entry: DiscoverEntry): string | null {
+  switch (entry.kind) {
+    case 'mcp':
+      return thingKey('mcp', entry.server.id)
+    case 'skill':
+      return thingKey('skills', entry.skill.id)
+    case 'workflow':
+      return entry.workflow.origin?.kind === 'community'
+        ? workflowListingKey(entry.workflow.origin.listingId)
+        : thingKey('workflows', entry.workflow.id)
+    case 'native':
+      return thingKey('native', entry.plugin.id)
+    case 'community':
+      if (entry.item.kind === 'skill') return thingKey('skills', kettuId(entry.item.id))
+      if (entry.item.kind === 'mcp-server') return thingKey('mcp', kettuId(entry.item.id))
+      if (entry.item.kind === 'agent-plugin' || entry.item.kind === 'plugin') {
+        return pluginListingKey(entry.item.id)
+      }
+      if (entry.item.kind === 'workflow') return workflowListingKey(entry.item.id)
+      return null
+  }
+}
+
 export function DiscoverEntryItem({
   entry,
   tab,
   variant,
   hideKind = false,
+  alsoCount,
   query,
   first,
 }: {
@@ -1573,6 +1450,7 @@ export function DiscoverEntryItem({
   tab: MarketplaceTab
   variant: PresentationVariant
   hideKind?: boolean
+  alsoCount?: number
   query?: string
   first?: boolean
 }) {
@@ -1586,6 +1464,7 @@ export function DiscoverEntryItem({
           tab={tab}
           variant={variant}
           hideKind={hideKind}
+          alsoCount={alsoCount}
           query={query}
           first={first}
           whyText={resolvedWhy}
@@ -1598,6 +1477,7 @@ export function DiscoverEntryItem({
           tab={tab}
           variant={variant}
           hideKind={hideKind}
+          alsoCount={alsoCount}
           query={query}
           first={first}
           whyText={resolvedWhy}
@@ -1610,6 +1490,7 @@ export function DiscoverEntryItem({
           tab={tab}
           variant={variant}
           hideKind={hideKind}
+          alsoCount={alsoCount}
           query={query}
           first={first}
           whyText={resolvedWhy}
@@ -1622,6 +1503,7 @@ export function DiscoverEntryItem({
           tab={tab}
           variant={variant}
           hideKind={hideKind}
+          alsoCount={alsoCount}
           query={query}
           first={first}
           whyText={resolvedWhy}
@@ -1634,6 +1516,7 @@ export function DiscoverEntryItem({
           tab={tab}
           variant={variant}
           hideKind={hideKind}
+          alsoCount={alsoCount}
           query={query}
           first={first}
           whyText={resolvedWhy}
@@ -1682,12 +1565,14 @@ export function DiscoverRowColumns({
   pending = 0,
   tab,
   hideKind = false,
+  presenceCounts,
   query,
 }: {
   entries: readonly DiscoverEntry[]
   pending?: number
   tab: MarketplaceTab
   hideKind?: boolean
+  presenceCounts?: ReadonlyMap<string, { total: number; otherCount: number }>
   query?: string
 }) {
   if (entries.length === 0 && pending > 0) {
@@ -1710,16 +1595,22 @@ export function DiscoverRowColumns({
 
   return (
     <div className="mx-rows">
-      {entries.map((entry) => (
-        <DiscoverEntryItem
-          key={entry.key}
-          entry={entry}
-          tab={tab}
-          variant="row"
-          hideKind={hideKind}
-          query={query}
-        />
-      ))}
+      {entries.map((entry) => {
+        const pKey = presenceCounts ? presenceKeyOf(entry) : null
+        const presence = pKey ? presenceCounts?.get(pKey) : undefined
+        const alsoCount = presence && presence.otherCount > 0 ? presence.total : undefined
+        return (
+          <DiscoverEntryItem
+            key={entry.key}
+            entry={entry}
+            tab={tab}
+            variant="row"
+            hideKind={hideKind}
+            alsoCount={alsoCount}
+            query={query}
+          />
+        )
+      })}
       {Array.from({ length: extraSkeletons }, (_, idx) => (
         <div key={`skel-${idx}`} className="mx-drow mx-drow--skeleton" aria-hidden="true">
           <Skeleton className="k-mkt-skeleton__tile" />
@@ -1779,6 +1670,8 @@ export function SortDropdown({
 export function McpKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const [category, setCategory] = useState<McpCategory | 'all'>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
 
@@ -1803,8 +1696,19 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('sections.mcp')}
-        subtitle={t('kindIntro.mcp')}
-        showScope
+        subtitle={
+          hasMultipleComputers ? (
+            <>
+              <HostSentence
+                render={(token) => t('computers.kind.installsOn', { name: token })}
+                facts={chosen}
+              />{' '}
+              · {t('kindIntro.mcp')}
+            </>
+          ) : (
+            t('kindIntro.mcp')
+          )
+        }
         end={<SortDropdown sort={sort} onChange={setSort} />}
       />
 
@@ -1883,6 +1787,8 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
 export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
 
@@ -1906,8 +1812,19 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.plugins')}
-        subtitle={t('kindIntro.plugins')}
-        showScope
+        subtitle={
+          hasMultipleComputers ? (
+            <>
+              <HostSentence
+                render={(token) => t('computers.kind.installsOn', { name: token })}
+                facts={chosen}
+              />{' '}
+              · {t('kindIntro.plugins')}
+            </>
+          ) : (
+            t('kindIntro.plugins')
+          )
+        }
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
@@ -1961,6 +1878,8 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
 export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
 
@@ -1984,8 +1903,19 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.workflow')}
-        subtitle={t('redesign.workflows.intro')}
-        showScope
+        subtitle={
+          hasMultipleComputers ? (
+            <>
+              <HostSentence
+                render={(token) => t('computers.kind.installsOn', { name: token })}
+                facts={chosen}
+              />{' '}
+              · {t('redesign.workflows.intro')}
+            </>
+          ) : (
+            t('redesign.workflows.intro')
+          )
+        }
         end={
           catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
             <SortDropdown sort={sort} onChange={setSort} />
@@ -2036,6 +1966,8 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
 export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const sectionRef = useRef<HTMLElement | null>(null)
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
   const [publisher, setPublisher] = useState<string>('all')
   const [sort, setSort] = useState<CatalogSort>('popular')
@@ -2074,8 +2006,19 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     <>
       <MarketPageHead
         title={t('page.tabs.skills')}
-        subtitle={t('skillsPage.intro')}
-        showScope
+        subtitle={
+          hasMultipleComputers ? (
+            <>
+              <HostSentence
+                render={(token) => t('computers.kind.installsOn', { name: token })}
+                facts={chosen}
+              />{' '}
+              · {t('skillsPage.intro')}
+            </>
+          ) : (
+            t('skillsPage.intro')
+          )
+        }
         end={
           <>
             <Popover open={pubOpen} onOpenChange={setPubOpen}>
@@ -2220,12 +2163,44 @@ export function DiscoverSearchView({
   onOpenAddGithub: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
+  const { computers, things } = useComputerThings(hasMultipleComputers)
   const [selected, setSelected] = useState<{ q: string; kind: DiscoverKind }>({
     q: query,
     kind: 'all',
   })
   const kind: DiscoverKind = selected.q === query ? selected.kind : 'all'
   const setKind = (next: DiscoverKind) => setSelected({ q: query, kind: next })
+
+  const presenceCounts = useMemo(
+    () =>
+      hasMultipleComputers ? buildItemPresenceCounts(computers, things, chosen.id) : undefined,
+    [hasMultipleComputers, computers, things, chosen.id],
+  )
+
+  const marketplaceKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const entry of buckets.all) {
+      const k = presenceKeyOf(entry)
+      if (k) keys.add(k)
+    }
+    return keys
+  }, [buckets.all])
+
+  const otherOnlyMatches = useMemo(
+    () =>
+      hasMultipleComputers
+        ? findOtherComputerOnlyMatches({
+            query,
+            chosenId: chosen.id,
+            computers,
+            thingsByComputer: things,
+            marketplaceKeys,
+          })
+        : [],
+    [hasMultipleComputers, query, chosen.id, computers, things, marketplaceKeys],
+  )
 
   const countForKind = (id: DiscoverKind): number =>
     buckets.counts[id] > 0 ? buckets.counts[id] : installedMatches.counts[id]
@@ -2238,9 +2213,29 @@ export function DiscoverSearchView({
   const visibleInstalledCount =
     effectiveKind === 'all' ? installedMatches.total : installedMatches.counts[effectiveKind]
 
-  const subtitle = (() => {
+  const subtitle: ReactNode = (() => {
     const total = buckets.counts.all
     const installed = installedMatches.total
+    if (hasMultipleComputers) {
+      if (total > 0 || installed > 0) {
+        return (
+          <>
+            <HostSentence
+              render={(token) =>
+                t('computers.search.subtitle', {
+                  total,
+                  installed,
+                  name: token,
+                })
+              }
+              facts={chosen}
+            />{' '}
+            · {t('computers.search.subtitleInstallTail', { name: chosen.name })}
+          </>
+        )
+      }
+      return buckets.pending ? undefined : t('search.noneTitle')
+    }
     if (total > 0 && installed > 0) {
       return t('search.resultsSubtitleWithInstalled', { total, installed })
     }
@@ -2250,10 +2245,12 @@ export function DiscoverSearchView({
   })()
 
   const hasAnyMatches = buckets.counts.all > 0 || installedMatches.total > 0
+  const primaryOtherMatch =
+    otherOnlyMatches.find((match) => match.hostOnline) ?? otherOnlyMatches[0] ?? null
 
   return (
     <>
-      <MarketPageHead title={t('search.resultsTitle', { query })} subtitle={subtitle} showScope />
+      <MarketPageHead title={t('search.resultsTitle', { query })} subtitle={subtitle} />
 
       {hasAnyMatches && (
         <div
@@ -2308,15 +2305,21 @@ export function DiscoverSearchView({
                 <h2>{t('search.bestMatches')}</h2>
               </div>
               <div className="mx-best">
-                {buckets.bestMatches.map((entry) => (
-                  <DiscoverEntryItem
-                    key={entry.key}
-                    entry={entry}
-                    tab="all"
-                    variant="hit"
-                    query={query}
-                  />
-                ))}
+                {buckets.bestMatches.map((entry) => {
+                  const pKey = presenceCounts ? presenceKeyOf(entry) : null
+                  const presence = pKey ? presenceCounts?.get(pKey) : undefined
+                  const alsoCount = presence && presence.otherCount > 0 ? presence.total : undefined
+                  return (
+                    <DiscoverEntryItem
+                      key={entry.key}
+                      entry={entry}
+                      tab="all"
+                      variant="hit"
+                      alsoCount={alsoCount}
+                      query={query}
+                    />
+                  )
+                })}
               </div>
             </section>
           )}
@@ -2342,7 +2345,12 @@ export function DiscoverSearchView({
                     </div>
                   )}
                 </div>
-                <DiscoverRowColumns entries={preview} tab={groupKind} query={query} />
+                <DiscoverRowColumns
+                  entries={preview}
+                  tab={groupKind}
+                  presenceCounts={presenceCounts}
+                  query={query}
+                />
               </section>
             )
           })}
@@ -2353,8 +2361,40 @@ export function DiscoverSearchView({
             <h2>{kindTitle(effectiveKind)}</h2>
             <span className="mx-sechead__n">{activeEntries.length}</span>
           </div>
-          <DiscoverRowColumns entries={activeEntries} tab={effectiveKind} query={query} />
+          <DiscoverRowColumns
+            entries={activeEntries}
+            tab={effectiveKind}
+            presenceCounts={presenceCounts}
+            query={query}
+          />
         </section>
+      )}
+
+      {primaryOtherMatch && (
+        <p className="mk4-note">
+          <Icon icon={InformationCircleIcon} size={15} />
+          <span>
+            {otherOnlyMatches.length === 1
+              ? t('computers.search.otherOnlyOne', {
+                  item: primaryOtherMatch.thingName,
+                  computer: primaryOtherMatch.hostName,
+                })
+              : t('computers.search.otherOnlyMany', {
+                  count: otherOnlyMatches.length,
+                  item: primaryOtherMatch.thingName,
+                  computer: primaryOtherMatch.hostName,
+                })}{' '}
+            {primaryOtherMatch.hostOnline && (
+              <button
+                type="button"
+                className="mk4-note__link"
+                onClick={() => selectHost(primaryOtherMatch.hostId)}
+              >
+                {t('computers.search.switchToSee', { computer: primaryOtherMatch.hostName })}
+              </button>
+            )}
+          </span>
+        </p>
       )}
 
       <div className="mx-tailnote">

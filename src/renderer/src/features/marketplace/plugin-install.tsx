@@ -27,15 +27,11 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
-  buildPluginInstallRetry,
-  resolveComputerChoices,
-  resolveMultiHostPluginBatchOutcome,
   shouldLandAfterPluginInstall,
   type PluginInstallMeta,
   type PluginInstallStay,
 } from '@shared/marketplace-computers'
 import {
-  sameConsent,
   settingTitle,
   type InstalledKettuPlugin,
   type PluginContents,
@@ -58,28 +54,20 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { scopeOfHost, useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { toast } from '@renderer/components/ui/toast'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useInstallFailures } from './computer-failures'
+import { pluginKeyOf } from './computer-things'
 import {
   applyHeldUpdate,
   declineHeldUpdate,
   discardPlan,
-  inspectPlugin,
   installPlan,
+  uninstallPlugin,
 } from './plugin-actions'
-import { pluginKeyOf } from './computer-things'
-import { usePickedComputers } from './computer-picks'
-import { SheetComputers } from './install-picker'
-import {
-  formatHostList,
-  showBatchInstallToast,
-  useComputerFacts,
-  useMarketplaceScopeInfo,
-  useMultiHostPluginStatus,
-} from './multi-host'
+import { useMarketplaceScopeInfo } from './multi-host'
 import { landOnPlugin } from './plugin-landing'
 import {
   ITEM_ICON,
@@ -103,8 +91,6 @@ export interface PluginInstall {
     source: PluginSource,
     options?: {
       scope?: HostScope
-      /** Other computers the one consent also covers; each reads the package again first. */
-      others?: readonly HostScope[]
       meta?: PluginMeta
       /** Keeps the current page open instead of opening the plugin's page after installing. */
       stay?: PluginInstallStay
@@ -507,7 +493,6 @@ function ConsentHeader({
 export function PluginConsent({
   plan,
   meta,
-  others,
   stay,
   onInstalled,
   onSettled,
@@ -516,8 +501,6 @@ export function PluginConsent({
 }: {
   plan: PluginPlan
   meta: PluginMeta
-  /** Other computers the same consent covers; the card lists them to pick from. */
-  others?: readonly HostScope[]
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledKettuPlugin) => void
@@ -529,6 +512,7 @@ export function PluginConsent({
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const { contents } = plan
   const name = pluginTitle(contents, currentLocale())
   const [busy, setBusy] = useState(false)
@@ -546,29 +530,9 @@ export function PluginConsent({
     stayRef.current = stay
   }, [stay])
   const rows = permissionRows(contents.permissions)
-  // Several computers: the card lists them, and installs on the ones picked.
-  const several = (others?.length ?? 0) > 0
-  const { isMultiHost } = useMarketplaceScopeInfo()
-  const computers = useComputerFacts()
-  const listingId = plan.source.kind === 'kettu' ? plan.source.id : null
-  const status = useMultiHostPluginStatus(listingId, several && isMultiHost)
-  const choices = resolveComputerChoices(computers, {}, new Set(status.summary.installedHostIds))
-  const { picked, toggle, pickAll, pickableCount } = usePickedComputers(
-    choices,
-    several ? [scope.hostId, ...(others ?? []).map((other) => other.hostId)] : undefined,
-  )
-  const targets: HostScope[] = several
-    ? computers
-        .filter((computer) => picked.has(computer.id))
-        .map((computer) => scopeOfHost(computer.id))
-    : [scope]
-  const remoteHost =
-    several && targets.length > 0
-      ? formatHostList(targets.map((target) => resolveHostLabel(target.hostId)))
-      : scope.hostId !== null
-        ? resolveHostLabel(scope.hostId)
-        : null
-  const byline = useByline(plan, meta, remoteHost)
+  const targetHostLabel =
+    hasMultipleComputers || scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+  const byline = useByline(plan, meta, targetHostLabel)
 
   const releaseInitialPlan = () => {
     if (done.current) return
@@ -582,83 +546,11 @@ export function PluginConsent({
     releaseInitialPlan()
     onClose()
   }
-  // One consent for every computer picked: each reads the package again, and installs it only
-  // when it asks for exactly what was shown.
-  const installOnPicked = async () => {
-    const key = pluginKeyOf(plan.source)
-    const results = await Promise.all(
-      targets.map(async (target) => {
-        const hostName = resolveHostLabel(target.hostId)
-        try {
-          if (target.hostId === scope.hostId) {
-            await installPlan(target, plan)
-          } else {
-            const other = await inspectPlugin(target, plan.source)
-            if (other.blocked || !sameConsent(plan, other)) {
-              discardPlan(target, other.token)
-              throw new Error(other.blocked ?? t('computers.sheet.packageChanged'))
-            }
-            try {
-              await installPlan(target, other)
-            } catch (installError) {
-              discardPlan(target, other.token)
-              throw installError
-            }
-          }
-          useInstallFailures.getState().clear(target.hostId, key)
-          return { hostId: target.hostId, hostName, ok: true }
-        } catch (e) {
-          const reason = errorMessage(e)
-          useInstallFailures.getState().record({
-            hostId: target.hostId,
-            key,
-            kind: 'plugins',
-            name,
-            meta: '',
-            reason,
-            at: Date.now(),
-            retry: buildPluginInstallRetry({
-              source: plan.source,
-              targetHostId: target.hostId,
-              meta,
-              stay: stayRef.current,
-            }),
-          })
-          return { hostId: target.hostId, hostName, ok: false, error: reason }
-        }
-      }),
-    )
-    const outcome = resolveMultiHostPluginBatchOutcome(scope.hostId, results)
-    if (outcome.allFailed) {
-      if (!mountedRef.current) {
-        releaseInitialPlan()
-        return
-      }
-      setError(results.find((result) => result.error)?.error ?? '')
-      return
-    }
-    if (outcome.shouldDiscardInitialPlan) {
-      releaseInitialPlan()
-    } else {
-      done.current = true
-      onSettled?.()
-    }
-    onClose()
-    showBatchInstallToast(name, results)
-  }
   const install = async () => {
-    if (several && targets.length === 0) {
-      setError(t('computers.sheet.pickOne'))
-      return
-    }
     setBusy(true)
     onInFlightChange?.(true)
     setError(null)
     try {
-      if (several && !(targets.length === 1 && targets[0]?.hostId === scope.hostId)) {
-        await installOnPicked()
-        return
-      }
       const plugin = await installPlan(scope, plan)
       done.current = true
       onSettled?.()
@@ -666,12 +558,16 @@ export function PluginConsent({
       const land = shouldLandAfterPluginInstall(stayRef.current)
       onInstalled?.(plugin)
       onClose()
-      if (remoteHost) {
-        toast(t('multiHost.toast.pluginInstalledOn', { name, host: remoteHost }), undefined, {
+      const undoAction = {
+        label: t('redesign.toast.undo'),
+        onClick: () => void uninstallPlugin(scope, plugin).catch(() => {}),
+      }
+      if (targetHostLabel) {
+        toast(t('multiHost.toast.pluginInstalledOn', { name, host: targetHostLabel }), undoAction, {
           tone: 'success',
         })
       } else if (!land) {
-        toast(t('plugin.toast.installed', { name }), undefined, { tone: 'success' })
+        toast(t('plugin.toast.installed', { name }), undoAction, { tone: 'success' })
       }
       if (land) landOnPlugin(plugin, scope.hostId)
     } catch (e) {
@@ -705,16 +601,6 @@ export function PluginConsent({
           onClose={() => !busy && close()}
         />
         <div className="mx-sheet-body">
-          {several && (
-            <SheetComputers
-              computers={computers}
-              choices={choices}
-              picked={picked}
-              pickableCount={pickableCount}
-              onToggle={toggle}
-              onPickAll={pickAll}
-            />
-          )}
           {plan.blocked && (
             <div className="mx-errbox" role="alert">
               <span className="mx-errbox__ic" aria-hidden="true">

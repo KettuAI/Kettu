@@ -28,6 +28,8 @@ import {
   type NativePluginWhereDescriptor,
 } from '@shared/native-plugins'
 import { acceleratorKeys, defaultStopShortcut } from '@shared/computer-use'
+import { canRunOn } from '@shared/marketplace-computers'
+import { platformName } from '@shared/platform'
 import { describePermission } from '@shared/plugins'
 import type {
   RemoteDesktopHostStatus,
@@ -54,6 +56,7 @@ import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { backLabelForTab } from './item-page-model'
 import { PublisherField } from './market-card'
+import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
@@ -496,6 +499,8 @@ export function NativePluginHome({
 }: NativePluginHomeProps) {
   const { t } = useTranslation('marketplace')
   const locale = currentLocale()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const { plugin, loading, error } = useNativePlugin(id)
   const [busy, setBusy] = useState<
     | 'install'
@@ -536,8 +541,9 @@ export function NativePluginHome({
   const isRemoteDesktop = plugin.id === REMOTE_DESKTOP_PLUGIN_ID
   // Started by the agent host when a session needs it, so it has nothing to switch or restart.
   const onDemand = plugin.id === PROTOCOL_BRIDGE_PLUGIN_ID
-  const installed = installState === 'installed'
-  const installing = installState === 'downloading' || installState === 'verifying'
+  const installed = chosen.thisComputer && installState === 'installed'
+  const installing =
+    chosen.thisComputer && (installState === 'downloading' || installState === 'verifying')
   const sizeLabel = formatNativePluginBytes(plugin.diskBytes ?? manifest.sizeBytes)
 
   const runStatusText = !installed
@@ -560,7 +566,17 @@ export function NativePluginHome({
     setBusy('install')
     try {
       await window.kettu.nativePlugins.install(plugin.id)
-      toast(t('nativePlugins.toast.installed', { name: title }), undefined, { tone: 'success' })
+      const undoAction = {
+        label: t('redesign.toast.undo'),
+        onClick: () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
+      }
+      toast(
+        hasMultipleComputers
+          ? t('multiHost.toast.pluginInstalledOn', { name: title, host: chosen.name })
+          : t('nativePlugins.toast.installed', { name: title }),
+        undoAction,
+        { tone: 'success' },
+      )
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -822,7 +838,17 @@ export function NativePluginHome({
         </span>
 
         <span className="k-mkt-head__act">
-          {installed ? (
+          {!chosen.thisComputer ? (
+            <span className="mk4-cant">
+              {canRunOn(chosen, {
+                desktopOnly: !manifest.headless,
+                platforms: manifest.platforms,
+                remoteInstallable: false,
+              })
+                ? t('computers.otherNotHere.installItself', { name: chosen.name })
+                : t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
+            </span>
+          ) : installed ? (
             <>
               {!onDemand && (
                 <SettingSwitch

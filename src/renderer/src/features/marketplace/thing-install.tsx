@@ -90,7 +90,7 @@ export interface ThingInstaller {
 }
 
 export function useThingInstaller(): ThingInstaller {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const [queue, setQueue] = useState<ThingAskQueueState<AskItem>>(createThingAskQueue)
   const queueRef = useRef(queue)
 
@@ -127,16 +127,17 @@ export function useThingInstaller(): ThingInstaller {
         updateQueue((current) => enqueueThingAsk(current, { read, hostId: target.id }).state)
         return 'asks'
       }
+      const silent = Boolean(options.silentToast)
       const run = async (
         installOne: (scope: HostScope, fail: (reason: string) => void) => Promise<boolean>,
       ): Promise<InstallOutcome> => {
         const results = await runBatchHostInstall(
           thing.name,
-          targetHosts,
+          allHosts,
           [target.id],
           (scope, _host, fail) => installOne(scope, fail),
           { key: thing.key, kind: thing.kind, meta: thing.meta },
-          { silentToast: options.silentToast },
+          { silentToast: true },
         )
         return results[0]?.ok ? 'done' : 'failed'
       }
@@ -147,8 +148,8 @@ export function useThingInstaller(): ThingInstaller {
           if (!skillSource) return 'failed'
           return run((scope, fail) =>
             installSkill(scope, skillSource, agentsOn(scope, skill.agents), skill.id, {
-              silentToast: true,
-              silentError: true,
+              silentToast: silent,
+              silentError: silent,
               onError: fail,
             }),
           )
@@ -164,8 +165,8 @@ export function useThingInstaller(): ThingInstaller {
                 tab: 'installed',
                 stay: true,
                 approve: true,
-                silentSuccess: true,
-                silentError: true,
+                silentSuccess: silent,
+                silentError: silent,
                 onError: fail,
               },
             )
@@ -182,8 +183,8 @@ export function useThingInstaller(): ThingInstaller {
               agentsOn(scope, source.server.agents),
               {},
               {
-                silentToast: true,
-                silentError: true,
+                silentToast: silent,
+                silentError: silent,
                 onError: fail,
               },
             ),
@@ -195,7 +196,7 @@ export function useThingInstaller(): ThingInstaller {
           return 'failed'
       }
     },
-    [targetHosts, updateQueue],
+    [allHosts, updateQueue],
   )
 
   const head = queue.entries[0]

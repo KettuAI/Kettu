@@ -69,3 +69,27 @@ export function useComputerSummary(enabled: boolean): ComputerSummary {
     }
   }, [computers, things, failures])
 }
+
+/** Per-computer attention counts (things needing the user on each online computer). */
+export function useNeedsCountByHost(enabled: boolean): Map<string | null, number> {
+  const { computers, things } = useComputerThings(enabled)
+  const failures = useInstallFailures((state) => state.failures)
+  return useMemo(() => {
+    const counts = new Map<string | null, number>()
+    if (!enabled) return counts
+    for (const computer of computers) {
+      if ((!computer.thisComputer && !computer.online) || !computer.owned) continue
+      const here = new Set<string>()
+      let count = 0
+      for (const thing of things.get(computer.id) ?? []) {
+        here.add(thing.key)
+        if (isAttention(thing.state)) count += 1
+      }
+      for (const failure of Object.values(failures)) {
+        if (failure.hostId === computer.id && !here.has(failure.key)) count += 1
+      }
+      if (count > 0) counts.set(computer.id, count)
+    }
+    return counts
+  }, [enabled, computers, things, failures])
+}

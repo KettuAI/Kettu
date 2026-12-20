@@ -3726,7 +3726,62 @@
     "picker": {
       "heading": "把 {{name}} 安装到",
       "allAgents": "每台电脑上所有智能体可用",
-      "installOn_other": "安装到 {{count}} 台"
+      "installOn_other": "安装到 {{count}} 台",
+      "switchComputer": "切换电脑",
+      "findByName": "按名字找电脑",
+      "addComputer": "添加电脑…",
+      "noMatch": "没有叫“{{query}}”的电脑。",
+      "matchFootnote": "{{total}} 台里有 {{matched}} 台叫 {{query}}"
+    },
+    "offline": {
+      "bar": "{{name}} 已离线，上线后再安装。",
+      "barSince": "{{name}} 已离线 · {{time}}离线。上线后再安装。"
+    },
+    "discover": {
+      "subtitle": "装到 {{name}}，它上面的所有智能体都能用。换电脑在左下角。",
+      "footerNote": "“已安装”显示的是 {{name}} 上的状态，换电脑在左下角。"
+    },
+    "kind": {
+      "installsOn": "装到 {{name}}"
+    },
+    "notOnPlatform": "{{system}} 上用不了",
+    "installedItemsCount_other": "{{count}} 项",
+    "needYouCount_other": "{{count}} 件待处理",
+    "onComputerHeading_other": "{{name}} 上的 {{count}} 项",
+    "otherNotHere": {
+      "heading": "别的电脑有、{{name}} 还没有",
+      "sub": "点“安装”只装到 {{name}}",
+      "installAll": "全部装上 {{count}}",
+      "installItself": "到 {{name}} 上装",
+      "onCount_other": "{{count}} 台电脑上有",
+      "signInAfter": "装好后在 {{name}} 上登录一次",
+      "ownTokenAfter": "{{name}} 要用它自己的机器人令牌",
+      "desktopOnlyNote": "桌面应用，只能在 {{name}} 上自己装",
+      "addedOnComputer": "你在 {{computer}} 上自己添加的",
+      "showMore": "再显示 {{count}} 项"
+    },
+    "search": {
+      "subtitle": "市场中共 {{total}} 项 · {{name}} 上已安装 {{installed}} 项",
+      "subtitleInstallTail": "点“安装”装到 {{name}}",
+      "installedOn": "{{name}} 上已安装",
+      "installedSub": "包括你自己添加的、市场里没有的",
+      "onYourComputers": "你的 {{count}} 台电脑上有",
+      "otherOnlyOne": "别的电脑上还有 1 项匹配：{{computer}} 上的 {{item}}，市场里没有。",
+      "otherOnlyMany": "别的电脑上还有 {{count}} 项匹配，包括 {{computer}} 上的 {{item}}，市场里没有。",
+      "switchToSee": "切到 {{computer}} 查看。"
+    },
+    "compare": {
+      "button": "对比",
+      "title": "对比电脑",
+      "subtitle": "挑 2 到 4 台并排看。默认是左栏选的 {{name}}，加上这台电脑和差异最多的一台在线电脑。",
+      "subtitleLocal": "挑 2 到 4 台并排看。默认是 {{name}} 和差异最多的在线电脑。",
+      "label": "对比",
+      "addComputer": "再加一台",
+      "remove": "从对比中移除 {{name}}",
+      "onlyDifferences": "只看不同",
+      "diffSummary": "{{shown}} 处不同 · 另 {{hidden}} 项都一样，已藏起",
+      "allSame_other": "这几台电脑上的 {{count}} 项完全一致。",
+      "footerNote": "“—”表示那台电脑无法运行或只能在那台电脑上直接安装。最多对比 4 台；要看别的，在左下角换一台。"
     },
     "picked": "已选 {{count}} 台",
     "pickAllOnline": "全选在线电脑",

@@ -6,7 +6,6 @@ import { mcpFingerprint, type McpSpec } from '@shared/marketplace'
 import type { ComputerFacts, MatrixKind } from '@shared/marketplace-computers'
 import {
   aggregateMarketplaceHostStatus,
-  isMultiHostMarketplace,
   resolveMarketplaceTargetHosts,
   summarizeBatchInstallResults,
   type BatchInstallHostResult,
@@ -19,8 +18,6 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import {
   cachedHostScopeOf,
-  getInstalledThemesForHost,
-  loadHostThemes,
   LOCAL_SCOPE,
   scopeOfHost,
   subscribeHostThemes,
@@ -28,23 +25,24 @@ import {
 } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { busyKey } from '@renderer/stores/marketplace'
-import { useThemesStore } from '@renderer/stores/themes'
-import { useHostName, useWindowHosts } from '@renderer/stores/window-host'
+import { useHostName } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { useInstallFailures } from './computer-failures'
-import { useNativePluginsStore } from './native-plugin-hooks'
+import { selectMarketplaceComputer, useMarketplaceComputerId } from './marketplace-computer'
 import { pluginBusy, sourceKey } from './plugin-actions'
 import { listingOrigin } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
 export interface MarketplaceScopeValue {
-  /** Explicitly pinned host from a deep link or an embedded computer group; undefined when following sidebar. */
-  pinnedHostId: string | null | undefined
-  /** Ordered visible target hosts for the current Marketplace view. */
-  targetHosts: readonly MarketplaceTargetHost[]
-  /** True when following the sidebar's global host switcher and > 1 computer is visible. */
-  isMultiHost: boolean
+  /** The single computer every Marketplace page currently acts on (`null` = this computer). */
+  chosenHostId: string | null
+  /** Every computer known to this client (this computer first, then paired hosts). */
+  allHosts: readonly MarketplaceTargetHost[]
+  /** True when this desktop client has more than one computer. */
+  hasMultipleComputers: boolean
+  /** Switches the Marketplace's chosen computer without changing the sidebar or Settings. */
+  selectHost: (hostId: string | null) => void
 }
 
 const DEFAULT_LOCAL_HOST: MarketplaceTargetHost = {
@@ -59,40 +57,43 @@ const DEFAULT_LOCAL_HOST: MarketplaceTargetHost = {
 }
 
 export const MarketplaceScopeContext = createContext<MarketplaceScopeValue>({
-  pinnedHostId: undefined,
-  targetHosts: [DEFAULT_LOCAL_HOST],
-  isMultiHost: false,
+  chosenHostId: null,
+  allHosts: [DEFAULT_LOCAL_HOST],
+  hasMultipleComputers: false,
+  selectHost: selectMarketplaceComputer,
 })
 
-/** Reads the active Marketplace multi-host context. */
+/** Reads the active Marketplace computer context. */
 export function useMarketplaceScopeInfo(): MarketplaceScopeValue {
   return useContext(MarketplaceScopeContext)
 }
 
-/** Resolves the ordered target hosts and multi-host flag from `pinnedHostId` + sidebar host switcher. */
+/** Resolves the chosen computer and all known computers for the Marketplace rail and pages. */
 export function useResolvedMarketplaceScope(
   pinnedHostId: string | null | undefined,
 ): MarketplaceScopeValue {
-  const windowHostIds = useWindowHosts()
+  const chosenHostId = useMarketplaceComputerId(pinnedHostId)
   const others = useOtherHosts()
   const hostName = useHostName()
   const localName = hostName(null)
   const localPlatform = hostPlatform()
 
   return useMemo(() => {
-    const visibleHostIds =
-      pinnedHostId !== undefined ? [pinnedHostId] : isWeb ? [null] : windowHostIds
-    const targetHosts = resolveMarketplaceTargetHosts({
+    const visibleHostIds: (string | null)[] = isWeb
+      ? [null]
+      : [null, ...others.map((host) => host.id)]
+    const allHosts = resolveMarketplaceTargetHosts({
       visibleHostIds,
       localHost: { name: localName, platform: localPlatform },
       otherHosts: others,
     })
     return {
-      pinnedHostId,
-      targetHosts,
-      isMultiHost: !isWeb && isMultiHostMarketplace(pinnedHostId, visibleHostIds),
+      chosenHostId,
+      allHosts,
+      hasMultipleComputers: !isWeb && allHosts.length > 1,
+      selectHost: selectMarketplaceComputer,
     }
-  }, [pinnedHostId, windowHostIds, others, localName, localPlatform])
+  }, [chosenHostId, others, localName, localPlatform])
 }
 
 /** Whether `hostId`'s computer runs the desktop app: this computer does, another says so itself. */
@@ -103,20 +104,20 @@ function desktopOf(host: MarketplaceTargetHost): boolean | null {
 }
 
 /**
- * What the picker and the lists of computers need to know of each computer the Marketplace
- * shows, in display order. Every computer a paired device lists is the person's own.
+ * What the rail picker and cross-computer views need to know of every computer known to this
+ * client, in display order. Every computer a paired device lists is the person's own.
  */
 export function useComputerFacts(): ComputerFacts[] {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const signal = useMultiHostSignal(
-    targetHosts,
+    allHosts,
     INFO_CHANNELS,
-    () => targetHosts.map((h) => `${h.id ?? ''}:${String(desktopOf(h))}`).join('|'),
+    () => allHosts.map((h) => `${h.id ?? ''}:${String(desktopOf(h))}`).join('|'),
     true,
   )
   return useMemo(() => {
     void signal
-    return targetHosts.map((host): ComputerFacts => ({
+    return allHosts.map((host): ComputerFacts => ({
       id: host.id,
       name: host.name,
       platform: host.platform,
@@ -127,7 +128,29 @@ export function useComputerFacts(): ComputerFacts[] {
       desktop: desktopOf(host),
       owned: true,
     }))
-  }, [signal, targetHosts])
+  }, [signal, allHosts])
+}
+
+/** Facts for the single computer currently chosen in the Marketplace. */
+export function useChosenComputerFacts(): ComputerFacts {
+  const { chosenHostId } = useMarketplaceScopeInfo()
+  const computers = useComputerFacts()
+  return useMemo(
+    () =>
+      computers.find((computer) => computer.id === chosenHostId) ??
+      computers[0] ?? {
+        id: null,
+        name: '',
+        platform: hostPlatform(),
+        thisComputer: true,
+        online: true,
+        connecting: false,
+        lastOnlineAt: null,
+        desktop: !isWeb,
+        owned: true,
+      },
+    [computers, chosenHostId],
+  )
 }
 
 type Channel = 'settings' | 'marketplace' | 'workflows' | 'themes' | 'info'
@@ -287,7 +310,6 @@ const SKILL_CHANNELS: readonly Channel[] = ['settings', 'marketplace']
 const MCP_CHANNELS: readonly Channel[] = ['settings', 'marketplace']
 const WORKFLOW_CHANNELS: readonly Channel[] = ['workflows', 'marketplace']
 const PLUGIN_CHANNELS: readonly Channel[] = ['marketplace']
-const THEME_CHANNELS: readonly Channel[] = ['themes', 'marketplace']
 
 export interface MultiHostSkillState {
   summary: MultiHostInstallSummary
@@ -297,20 +319,20 @@ export interface MultiHostSkillState {
   conflictNameForHost: (hostId: string | null) => string | null
 }
 
-/** Aggregates skill installed/busy/name-conflict status across all visible target hosts. */
+/** Aggregates skill installed/busy/name-conflict status across all known computers. */
 export function useMultiHostSkillStatus(
   skillId: string,
   skillName?: string,
   enabled = true,
 ): MultiHostSkillState {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const busyId = busyKey('skill', skillId)
 
   const read = () => {
     const installed = new Set<string | null>()
     const busySet = new Set<string | null>()
     const conflicts = new Map<string | null, string>()
-    for (const host of targetHosts) {
+    for (const host of allHosts) {
       const scope = readScope(host.id)
       if (!scope) continue
       const skills = scope.useSettingsStore.getState().settings.marketplace.skills
@@ -328,11 +350,11 @@ export function useMultiHostSkillStatus(
   }
 
   const signal = useMultiHostSignal(
-    targetHosts,
+    allHosts,
     SKILL_CHANNELS,
     () => {
       const { installed, busySet, conflicts } = read()
-      return targetHosts
+      return allHosts
         .map(
           (h) =>
             `${h.id ?? ''}:${h.online ? 1 : 0}:${installed.has(h.id) ? 1 : 0}:${busySet.has(h.id) ? 1 : 0}:${conflicts.has(h.id) ? 1 : 0}`,
@@ -346,7 +368,7 @@ export function useMultiHostSkillStatus(
     void signal
     const { installed, busySet, conflicts } = read()
     const summary = aggregateMarketplaceHostStatus(
-      targetHosts,
+      allHosts,
       (id) => installed.has(id),
       (id) => !conflicts.has(id),
     )
@@ -358,7 +380,7 @@ export function useMultiHostSkillStatus(
       conflictNameForHost: (id) => conflicts.get(id) ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, skillId, skillName])
+  }, [signal, allHosts, skillId, skillName])
 }
 
 export interface MultiHostMcpState {
@@ -369,20 +391,20 @@ export interface MultiHostMcpState {
   matchedIdForHost: (hostId: string | null) => string | null
 }
 
-/** Aggregates MCP server installed/connecting/busy status across visible target hosts. */
+/** Aggregates MCP server installed/connecting/busy status across all known computers. */
 export function useMultiHostMcpStatus(
   serverId: string,
   spec: McpSpec | null | undefined,
   enabled = true,
 ): MultiHostMcpState {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const fp = spec ? mcpFingerprint(spec) : null
   const busyId = busyKey('mcp', serverId)
 
   const read = () => {
     const matched = new Map<string | null, string>()
     const busySet = new Set<string | null>()
-    for (const host of targetHosts) {
+    for (const host of allHosts) {
       const scope = readScope(host.id)
       if (!scope) continue
       const servers = scope.useSettingsStore.getState().settings.marketplace.mcp
@@ -402,11 +424,11 @@ export function useMultiHostMcpStatus(
   }
 
   const signal = useMultiHostSignal(
-    targetHosts,
+    allHosts,
     MCP_CHANNELS,
     () => {
       const { matched, busySet } = read()
-      return targetHosts
+      return allHosts
         .map(
           (h) =>
             `${h.id ?? ''}:${h.online ? 1 : 0}:${matched.get(h.id) ?? ''}:${busySet.has(h.id) ? 1 : 0}`,
@@ -419,7 +441,7 @@ export function useMultiHostMcpStatus(
   return useMemo(() => {
     void signal
     const { matched, busySet } = read()
-    const summary = aggregateMarketplaceHostStatus(targetHosts, (id) => matched.has(id))
+    const summary = aggregateMarketplaceHostStatus(allHosts, (id) => matched.has(id))
     return {
       summary,
       busy: busySet.size > 0,
@@ -428,7 +450,7 @@ export function useMultiHostMcpStatus(
       matchedIdForHost: (id) => matched.get(id) ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, serverId, fp])
+  }, [signal, allHosts, serverId, fp])
 }
 
 export interface MultiHostWorkflowState {
@@ -439,12 +461,12 @@ export interface MultiHostWorkflowState {
   workflowIdForHost: (hostId: string | null) => string | null
 }
 
-/** Aggregates community workflow installed/busy status across visible target hosts. */
+/** Aggregates community workflow installed/busy status across all known computers. */
 export function useMultiHostWorkflowStatus(
   listingId: string | null,
   enabled = true,
 ): MultiHostWorkflowState {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const busyId = listingId ? busyKey('community', listingId) : ''
 
   const read = () => {
@@ -452,7 +474,7 @@ export function useMultiHostWorkflowStatus(
     const busySet = new Set<string | null>()
     if (!listingId) return { matched, busySet }
     const byHost = useWorkflowsStore.getState().byHost
-    for (const host of targetHosts) {
+    for (const host of allHosts) {
       const entries = byHost[workflowsKey(host.id)]?.entries ?? []
       const found = entries.find((entry) => listingOrigin(entry)?.listingId === listingId)
       if (found) matched.set(host.id, found.id)
@@ -465,11 +487,11 @@ export function useMultiHostWorkflowStatus(
   }
 
   const signal = useMultiHostSignal(
-    targetHosts,
+    allHosts,
     WORKFLOW_CHANNELS,
     () => {
       const { matched, busySet } = read()
-      return targetHosts
+      return allHosts
         .map(
           (h) =>
             `${h.id ?? ''}:${h.online ? 1 : 0}:${matched.get(h.id) ?? ''}:${busySet.has(h.id) ? 1 : 0}`,
@@ -482,7 +504,7 @@ export function useMultiHostWorkflowStatus(
   return useMemo(() => {
     void signal
     const { matched, busySet } = read()
-    const summary = aggregateMarketplaceHostStatus(targetHosts, (id) => matched.has(id))
+    const summary = aggregateMarketplaceHostStatus(allHosts, (id) => matched.has(id))
     return {
       summary,
       busy: busySet.size > 0,
@@ -491,7 +513,7 @@ export function useMultiHostWorkflowStatus(
       workflowIdForHost: (id) => matched.get(id) ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, listingId])
+  }, [signal, allHosts, listingId])
 }
 
 export interface MultiHostPluginState {
@@ -502,19 +524,19 @@ export interface MultiHostPluginState {
   pluginIdForHost: (hostId: string | null) => string | null
 }
 
-/** Aggregates community Kettu plugin installed/reading status across visible target hosts. */
+/** Aggregates community Kettu plugin installed/reading status across all known computers. */
 export function useMultiHostPluginStatus(
   listingId: string | null,
   enabled = true,
 ): MultiHostPluginState {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const busyId = listingId ? pluginBusy(sourceKey({ kind: 'kettu', id: listingId })) : ''
 
   const read = () => {
     const matched = new Map<string | null, string>()
     const busySet = new Set<string | null>()
     if (!listingId) return { matched, busySet }
-    for (const host of targetHosts) {
+    for (const host of allHosts) {
       const scope = readScope(host.id)
       if (!scope) continue
       const market = scope.useMarketplaceStore.getState()
@@ -528,11 +550,11 @@ export function useMultiHostPluginStatus(
   }
 
   const signal = useMultiHostSignal(
-    targetHosts,
+    allHosts,
     PLUGIN_CHANNELS,
     () => {
       const { matched, busySet } = read()
-      return targetHosts
+      return allHosts
         .map(
           (h) =>
             `${h.id ?? ''}:${h.online ? 1 : 0}:${matched.get(h.id) ?? ''}:${busySet.has(h.id) ? 1 : 0}`,
@@ -545,7 +567,7 @@ export function useMultiHostPluginStatus(
   return useMemo(() => {
     void signal
     const { matched, busySet } = read()
-    const summary = aggregateMarketplaceHostStatus(targetHosts, (id) => matched.has(id))
+    const summary = aggregateMarketplaceHostStatus(allHosts, (id) => matched.has(id))
     return {
       summary,
       busy: busySet.size > 0,
@@ -554,125 +576,5 @@ export function useMultiHostPluginStatus(
       pluginIdForHost: (id) => matched.get(id) ?? null,
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, listingId])
-}
-
-export interface MultiHostThemeState {
-  summary: MultiHostInstallSummary
-  isHostInstalled: (hostId: string | null) => boolean
-  themeIdForHost: (hostId: string | null) => string | null
-  localInUse: boolean
-}
-
-/** Aggregates community theme installed status across visible target hosts. */
-export function useMultiHostThemeStatus(listingId: string, enabled = true): MultiHostThemeState {
-  const { targetHosts } = useMarketplaceScopeInfo()
-
-  const read = () => {
-    const matched = new Map<string | null, string>()
-    for (const host of targetHosts) {
-      const list = getInstalledThemesForHost(host.id)
-      const found = list.find((item) => item.marketplace?.listingId === listingId)
-      if (found) matched.set(host.id, found.id)
-    }
-    const localState = useThemesStore.getState().state
-    const localId = matched.get(null)
-    const localInUse = Boolean(localId && localState.chosen === localId && !localState.failed)
-    return { matched, localInUse }
-  }
-
-  const signal = useMultiHostSignal(
-    targetHosts,
-    THEME_CHANNELS,
-    () => {
-      const { matched, localInUse } = read()
-      return `${localInUse ? 1 : 0}|${targetHosts
-        .map((h) => `${h.id ?? ''}:${h.online ? 1 : 0}:${matched.get(h.id) ?? ''}`)
-        .join('|')}`
-    },
-    enabled,
-  )
-
-  return useMemo(() => {
-    void signal
-    const { matched, localInUse } = read()
-    const summary = aggregateMarketplaceHostStatus(targetHosts, (id) => matched.has(id))
-    return {
-      summary,
-      isHostInstalled: (id) => matched.has(id),
-      themeIdForHost: (id) => matched.get(id) ?? null,
-      localInUse,
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, listingId])
-}
-
-/**
- * Aggregates update-check running state & latest checked timestamp across all visible online hosts
- * in multi-host mode, and exposes a handler that checks updates across all visible online hosts.
- */
-export function useMultiHostUpdateCheck() {
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
-  const nativePlugins = useNativePluginsStore((s) => s.plugins)
-
-  const read = () => {
-    let checking = false
-    let latest = 0
-    for (const host of targetHosts) {
-      if (!host.online) continue
-      const scope = readScope(host.id)
-      if (!scope) continue
-      const market = scope.useMarketplaceStore.getState()
-      if (market.checkingUpdates) checking = true
-      if (market.lastCheckedAt && market.lastCheckedAt > latest) latest = market.lastCheckedAt
-      if (host.id === null && !isWeb) {
-        for (const np of nativePlugins) {
-          if (np.lastCheckedAt && np.lastCheckedAt > latest) latest = np.lastCheckedAt
-        }
-      }
-    }
-    return { checking, latest: latest > 0 ? latest : null }
-  }
-
-  const signal = useMultiHostSignal(
-    targetHosts,
-    PLUGIN_CHANNELS,
-    () => {
-      const state = read()
-      return `${state.checking ? 1 : 0}:${state.latest ?? 0}`
-    },
-    isMultiHost,
-  )
-
-  const state = useMemo(() => {
-    void signal
-    return read()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signal, targetHosts, nativePlugins])
-
-  const checkAllOnline = useCallback(() => {
-    const onlineHosts = targetHosts.filter((h) => h.online)
-    void Promise.allSettled(
-      onlineHosts.map((host) => {
-        const scope = scopeOfHost(host.id)
-        const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
-        const isLocalDesktop = host.id === null && !isWeb
-        return Promise.allSettled([
-          loadHostThemes(host.id, true),
-          scope.useMarketplaceStore.getState().checkAllUpdates({
-            hasSkills,
-            checkNative: isLocalDesktop
-              ? () => useNativePluginsStore.getState().checkUpdates()
-              : undefined,
-          }),
-        ])
-      }),
-    )
-  }, [targetHosts])
-
-  return {
-    checkingUpdates: state.checking,
-    latestCheckedAt: state.latest,
-    checkAllOnline,
-  }
+  }, [signal, allHosts, listingId])
 }
