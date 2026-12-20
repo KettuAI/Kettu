@@ -334,6 +334,12 @@
   --primary-foreground: #0a59cc;
   /* White on the red of a filled destructive button. */
   --destructive-foreground: #ffffff;
+  /* Destructive button tint: danger ink on a faint danger wash, shared by both button components. */
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: color-mix(in srgb, var(--danger) 8%, transparent);
+  --button-danger-hover-bg: color-mix(in srgb, var(--danger) 12%, transparent);
+  /* Recessed well for ledgers, lists, option rows and code blocks inside dialogs. */
+  --dialog-well: rgb(0 0 0 / 3.5%);
 
   /* On, checked and chosen controls in affectUI's blue: a switch, a check box, a radio, an option
      tile. Each reaches 3:1 on the page; the tint, which follows it, fills a chosen tile. */
@@ -1220,6 +1226,10 @@
     --primary-foreground: #a3c6ff;
     /* On the dark page's lighter red the ink reads, where white falls to 2.4:1. */
     --destructive-foreground: #121213;
+    --button-danger-fg: var(--danger);
+    --button-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+    --button-danger-hover-bg: color-mix(in srgb, var(--danger) 19%, transparent);
+    --dialog-well: rgb(255 255 255 / 4.5%);
 
     --control-on: #5b9aff;
     --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
@@ -1864,6 +1874,10 @@
   --primary-foreground: #a3c6ff;
   /* On the dark page's lighter red the ink reads, where white falls to 2.4:1. */
   --destructive-foreground: #121213;
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+  --button-danger-hover-bg: color-mix(in srgb, var(--danger) 19%, transparent);
+  --dialog-well: rgb(255 255 255 / 4.5%);
 
   --control-on: #5b9aff;
   --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
@@ -2475,6 +2489,16 @@
     var(--button-destructive-bg) 88%,
     var(--text-primary)
   );
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: light-dark(
+    color-mix(in srgb, var(--danger) 8%, transparent),
+    color-mix(in srgb, var(--danger) 13%, transparent)
+  );
+  --button-danger-hover-bg: light-dark(
+    color-mix(in srgb, var(--danger) 12%, transparent),
+    color-mix(in srgb, var(--danger) 19%, transparent)
+  );
+  --dialog-well: color-mix(in srgb, var(--fill-ink) 4%, transparent);
   --tab-active-bg: var(--pane-tab-card);
   --subagent-bg: var(--thread-card);
   --subagent-shadow: 0 0 0 var(--hairline) var(--subagent-border), var(--elevation-card);
