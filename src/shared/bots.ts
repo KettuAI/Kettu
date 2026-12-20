@@ -1923,6 +1923,49 @@ export interface BotRequestSource {
 /** Maximum number of authorized root paths enforced on a single remote Bot dispatch. */
 export const BOT_MAX_AUTHORIZED_ROOTS = 32
 
+/** Maximum number of excluded prior remote session IDs retained on a single Bot request. */
+export const BOT_MAX_IGNORED_REMOTE_SESSIONS = 64
+
+const BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS = 256
+
+/**
+ * Normalizes excluded prior remote session IDs from storage or runtime input: trims entries,
+ * drops non-strings, blanks, and oversized values, deduplicates keeping the latest occurrence
+ * order, and caps at `BOT_MAX_IGNORED_REMOTE_SESSIONS` (retaining the newest entries). Returns
+ * `undefined` when empty so requests with no ignored sessions omit the field.
+ */
+export function normalizeIgnoredRemoteSessionIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (let i = raw.length - 1; i >= 0; i -= 1) {
+    const item = raw[i]
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS || seen.has(trimmed)) {
+      continue
+    }
+    seen.add(trimmed)
+    kept.push(trimmed)
+    if (kept.length >= BOT_MAX_IGNORED_REMOTE_SESSIONS) break
+  }
+  if (kept.length === 0) return undefined
+  kept.reverse()
+  return kept
+}
+
+/** Appends a replaced remote session ID to a request's excluded list, deduplicated and bounded. */
+export function appendIgnoredRemoteSessionId(
+  existing: readonly string[] | undefined,
+  sessionId: string,
+): string[] | undefined {
+  const clean = sessionId.trim()
+  if (!clean || clean.length > BOT_IGNORED_REMOTE_SESSION_ID_MAX_CHARS) {
+    return normalizeIgnoredRemoteSessionIds(existing)
+  }
+  return normalizeIgnoredRemoteSessionIds([...(existing ?? []), clean])
+}
+
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
 export interface BotRequest {
   id: string
@@ -1984,6 +2027,11 @@ export interface BotRequest {
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
+  /**
+   * Previously bound remote session IDs replaced by an explicit retry/restart so startup and
+   * waiting-host reconciliation never re-adopt an abandoned remote attempt after a restart.
+   */
+  ignoredRemoteSessionIds?: string[]
   status: BotRequestStatus
   /** Latest outcome summary or completion snippet. */
   summary: string | null
