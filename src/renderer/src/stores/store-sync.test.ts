@@ -4955,6 +4955,729 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('BotRoutinePage draft preservation and save-race coordination (#6909)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      onRender?: () => void
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      inst.onRender?.()
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T, onRender?: () => void) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        onRender,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function installReactHarnessMocks(): void {
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useId: () => {
+            const inst = activeHook
+            if (!inst) return actual.useId()
+            const idx = inst.cursor++
+            return `:r${idx}:`
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+    })
+
+    const makeBot = (overrides: Partial<BotView> = {}): BotView => ({
+      id: 'bot-1',
+      name: 'Release Bot',
+      handle: 'release-bot',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: {
+        maxDaily: null,
+        maxConcurrent: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+      paused: false,
+      mainSessionId: null,
+      chats: [],
+      createdAt: 1,
+      updatedAt: 1,
+      roleMarkdown: '',
+      authorizedHosts: [],
+      unassignedTargetPolicy: 'ask',
+      targetMode: 'local',
+      targets: [],
+      scope: { level: 'read', web: false },
+      status: 'idle',
+      unread: false,
+      activeCount: 0,
+      needsYouCount: 0,
+      pendingHostCount: 0,
+      todayCount: 0,
+      memoryCount: 0,
+      lastActivityAt: null,
+      ...overrides,
+    })
+
+    const makeRoutine = (overrides: Partial<RoutineView> = {}): RoutineView => ({
+      id: 'r-bot-1',
+      name: 'Daily triage',
+      prompt: 'Check open bugs',
+      agentId: 'codex',
+      projectPath: null,
+      botId: 'bot-1',
+      inheritBotAgent: true,
+      options: [],
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' },
+      },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: true,
+      createdAt: 1000,
+      updatedAt: 1000,
+      checkedThrough: 1000,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: null,
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 0,
+      sessions: 0,
+      ...overrides,
+    })
+
+    async function setupBotRoutineTest(initial?: Partial<RoutineView>) {
+      installReactHarnessMocks()
+      const routinesMod = await import('./routines')
+      const routineEntriesMod = await import('@renderer/features/bots/routine-entries')
+      const kitMod = await import('@renderer/features/routines/kit')
+      const rowsMod = await import('@renderer/features/settings/rows')
+      const controlsMod = await import('@renderer/features/settings/controls')
+
+      const base = makeRoutine(initial)
+      const bot = makeBot()
+      routinesMod.useRoutinesStore.setState({
+        byId: { [base.id]: base },
+        order: [base.id],
+        runs: {},
+        editingDrafts: {},
+      })
+
+      const updateCalls: Array<{
+        changes: Record<string, unknown>
+        control: Deferred<RoutineView>
+      }> = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'routines.runs') {
+          return Promise.resolve({ runs: [], older: null })
+        }
+        if (method === 'routines.update') {
+          const control = deferred<RoutineView>()
+          updateCalls.push({
+            changes: (params?.changes ?? {}) as Record<string, unknown>,
+            control,
+          })
+          return control.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const mountPage = () => {
+        let body: ReturnType<typeof mountComponent<ReactEl>> | null = null
+        const page = mountComponent(
+          () =>
+            routineEntriesMod.BotRoutinePage({
+              bot,
+              home: null,
+              routineId: base.id,
+              onBack: () => {},
+            }) as ReactEl,
+          () => {
+            if (body && isReactEl(page.current) && typeof page.current.type === 'function') {
+              body.rerender()
+            }
+          },
+        )
+        body = mountComponent(() => {
+          const el = page.current
+          if (!isReactEl(el) || typeof el.type !== 'function') {
+            throw new Error('Expected BotRoutinePage to render BotRoutineBody')
+          }
+          return (el.type as (props: Record<string, unknown>) => ReactEl)(el.props)
+        })
+
+        const getNameInput = (): ReactEl => {
+          const headers = collectElements(body!.current, (el) => el.type === rowsMod.ItemPageHeader)
+          expect(headers).toHaveLength(1)
+          const title = headers[0]!.props.title
+          if (!isReactEl(title)) throw new Error('Expected name input in ItemPageHeader.title')
+          return title
+        }
+
+        const getPromptTextarea = (): ReactEl => {
+          const areas = collectElements(body!.current, (el) => el.type === 'textarea')
+          expect(areas).toHaveLength(1)
+          return areas[0]!
+        }
+
+        const getPromptSaveButtons = (): ReactEl[] =>
+          collectElements(
+            body!.current,
+            (el) =>
+              el.type === controlsMod.SetButton && el.props.children === 'manage.routinePromptSave',
+          )
+
+        const getErrorMessages = (): unknown[] =>
+          collectElements(
+            body!.current,
+            (el) => el.type === kitMod.Notice && el.props.tone === 'red',
+          ).map((el) => el.props.children)
+
+        return {
+          getNameInput,
+          getPromptTextarea,
+          getPromptSaveButtons,
+          getErrorMessages,
+          unmount: () => {
+            body!.unmount()
+            page.unmount()
+          },
+        }
+      }
+
+      return { base, routinesMod, updateCalls, mountPage }
+    }
+
+    it('saveName clears draft on success, preserves draft on failure across remount and allows retry, and cancels cleanly on Escape', async () => {
+      const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
+      const view = mountPage()
+
+      try {
+        // 1. Success clears draft and updates displayed name.
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '  Morning triage  ' },
+        })
+        expect(view.getNameInput().props.value).toBe('  Morning triage  ')
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(1)
+        expect(updateCalls[0]!.changes).toEqual({ name: 'Morning triage' })
+
+        updateCalls[0]!.control.resolve(makeRoutine({ name: 'Morning triage', updatedAt: 2000 }))
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Morning triage')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(view.getErrorMessages()).toEqual([])
+
+        // 2. Failure preserves exact user draft and shows error notice.
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: '  Weekly audit  ' },
+        })
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(2)
+        expect(updateCalls[1]!.changes).toEqual({ name: 'Weekly audit' })
+
+        updateCalls[1]!.control.reject(new Error('Remote host offline'))
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('  Weekly audit  ')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          name: '  Weekly audit  ',
+        })
+        expect(view.getErrorMessages()).toEqual(['Remote host offline'])
+      } finally {
+        view.unmount()
+      }
+
+      // 3. Remounting after navigation keeps the failed draft and lets the user retry cleanly.
+      const remounted = mountPage()
+      try {
+        expect(remounted.getNameInput().props.value).toBe('  Weekly audit  ')
+        ;(remounted.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(3)
+        expect(updateCalls[2]!.changes).toEqual({ name: 'Weekly audit' })
+
+        updateCalls[2]!.control.resolve(makeRoutine({ name: 'Weekly audit', updatedAt: 3000 }))
+        await flushMicrotasks()
+
+        expect(remounted.getNameInput().props.value).toBe('Weekly audit')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(remounted.getErrorMessages()).toEqual([])
+
+        // 4. Escape discards a failed name draft without issuing another RPC.
+        ;(remounted.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Bad draft' },
+        })
+        ;(remounted.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(4)
+        updateCalls[3]!.control.reject(new Error('Validation error'))
+        await flushMicrotasks()
+        expect(remounted.getNameInput().props.value).toBe('Bad draft')
+        expect(remounted.getErrorMessages()).toEqual(['Validation error'])
+
+        const preventDefault = vi.fn()
+        const blur = vi.fn(() => {
+          ;(remounted.getNameInput().props.onBlur as () => void)()
+        })
+        ;(
+          remounted.getNameInput().props.onKeyDown as (e: {
+            key: string
+            nativeEvent: { isComposing: boolean }
+            preventDefault: () => void
+            currentTarget: { blur: () => void }
+          }) => void
+        )({
+          key: 'Escape',
+          nativeEvent: { isComposing: false },
+          preventDefault,
+          currentTarget: { blur },
+        })
+        await flushMicrotasks()
+
+        expect(preventDefault).toHaveBeenCalledOnce()
+        expect(blur).toHaveBeenCalledOnce()
+        expect(updateCalls).toHaveLength(4)
+        expect(remounted.getNameInput().props.value).toBe('Weekly audit')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(remounted.getErrorMessages()).toEqual([])
+      } finally {
+        remounted.unmount()
+      }
+    })
+
+    it('savePrompt deduplicates blur + button click, preserves draft and Save button on failure, and clears on retry success', async () => {
+      const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
+      const view = mountPage()
+
+      try {
+        expect(view.getPromptSaveButtons()).toHaveLength(0)
+
+        const draftPrompt = 'Check open PRs\nReport regressions with links'
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: draftPrompt },
+        })
+        expect(view.getPromptTextarea().props.value).toBe(draftPrompt)
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+
+        // Clicking Save blurs the textarea then invokes onClick; only one RPC should be sent.
+        ;(view.getPromptTextarea().props.onBlur as () => void)()
+        ;(view.getPromptSaveButtons()[0]!.props.onClick as () => void)()
+        expect(updateCalls).toHaveLength(1)
+        expect(updateCalls[0]!.changes).toEqual({ prompt: draftPrompt })
+
+        // Save fails: prompt draft stays intact, Save button remains available, error notice appears.
+        updateCalls[0]!.control.reject(new Error('Connection lost'))
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe(draftPrompt)
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          prompt: draftPrompt,
+        })
+        expect(view.getErrorMessages()).toEqual(['Connection lost'])
+
+        // Clicking Save retries and clears the draft and Save button once it succeeds.
+        ;(view.getPromptSaveButtons()[0]!.props.onClick as () => void)()
+        expect(updateCalls).toHaveLength(2)
+        expect(updateCalls[1]!.changes).toEqual({ prompt: draftPrompt })
+
+        updateCalls[1]!.control.resolve(makeRoutine({ prompt: draftPrompt, updatedAt: 2000 }))
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe(draftPrompt)
+        expect(view.getPromptSaveButtons()).toHaveLength(0)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(view.getErrorMessages()).toEqual([])
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it('guards against clearing newer name or prompt edits typed while an earlier save is in flight', async () => {
+      const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest({
+        name: 'Alpha',
+        prompt: 'Prompt A',
+      })
+      const view = mountPage()
+
+      try {
+        // 1. Concurrent name edit while RPC #1 is in flight -> late resolve of Beta must not wipe Gamma.
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Beta' },
+        })
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(1)
+        expect(updateCalls[0]!.changes).toEqual({ name: 'Beta' })
+
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Gamma' },
+        })
+        updateCalls[0]!.control.resolve(
+          makeRoutine({ name: 'Beta', prompt: 'Prompt A', updatedAt: 2000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Gamma')
+        expect(routinesMod.useRoutinesStore.getState().byId[base.id]?.name).toBe('Beta')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          name: 'Gamma',
+        })
+        expect(view.getErrorMessages()).toEqual([])
+
+        // 2. Concurrent name edit while RPC #2 rejects -> late failure must not wipe Delta or show stale error.
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(2)
+        expect(updateCalls[1]!.changes).toEqual({ name: 'Gamma' })
+
+        ;(view.getNameInput().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Delta' },
+        })
+        updateCalls[1]!.control.reject(new Error('Stale name failure'))
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Delta')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          name: 'Delta',
+        })
+        expect(view.getErrorMessages()).toEqual([])
+
+        // Committing Delta persists and clears name draft.
+        ;(view.getNameInput().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(3)
+        expect(updateCalls[2]!.changes).toEqual({ name: 'Delta' })
+        updateCalls[2]!.control.resolve(
+          makeRoutine({ name: 'Delta', prompt: 'Prompt A', updatedAt: 3000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getNameInput().props.value).toBe('Delta')
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+
+        // 3. Concurrent prompt edit while RPC #4 resolves and RPC #5 rejects -> newer prompt stays intact.
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Prompt B' },
+        })
+        ;(view.getPromptTextarea().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(4)
+        expect(updateCalls[3]!.changes).toEqual({ prompt: 'Prompt B' })
+
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Prompt C' },
+        })
+        updateCalls[3]!.control.resolve(
+          makeRoutine({ name: 'Delta', prompt: 'Prompt B', updatedAt: 4000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe('Prompt C')
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          prompt: 'Prompt C',
+        })
+
+        ;(view.getPromptTextarea().props.onBlur as () => void)()
+        expect(updateCalls).toHaveLength(5)
+        expect(updateCalls[4]!.changes).toEqual({ prompt: 'Prompt C' })
+
+        ;(view.getPromptTextarea().props.onChange as (e: { target: { value: string } }) => void)({
+          target: { value: 'Prompt D' },
+        })
+        updateCalls[4]!.control.reject(new Error('Stale prompt failure'))
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe('Prompt D')
+        expect(view.getPromptSaveButtons()).toHaveLength(1)
+        expect(view.getErrorMessages()).toEqual([])
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toEqual({
+          prompt: 'Prompt D',
+        })
+
+        ;(view.getPromptSaveButtons()[0]!.props.onClick as () => void)()
+        expect(updateCalls).toHaveLength(6)
+        expect(updateCalls[5]!.changes).toEqual({ prompt: 'Prompt D' })
+        updateCalls[5]!.control.resolve(
+          makeRoutine({ name: 'Delta', prompt: 'Prompt D', updatedAt: 5000 }),
+        )
+        await flushMicrotasks()
+
+        expect(view.getPromptTextarea().props.value).toBe('Prompt D')
+        expect(view.getPromptSaveButtons()).toHaveLength(0)
+        expect(routinesMod.useRoutinesStore.getState().editingDrafts[base.id]).toBeUndefined()
+        expect(view.getErrorMessages()).toEqual([])
+      } finally {
+        view.unmount()
+      }
+    })
+  })
+
   describe('remote reply file links and file index recovery (#5602)', () => {
     const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
 
