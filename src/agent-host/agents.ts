@@ -308,7 +308,9 @@ import {
 import {
   configuredClaudeAccount,
   hasClaudeAuthToken,
+  hasClaudeOAuthToken,
   hasCustomClaudeBaseUrl,
+  isOAuthTokenAuthStatus,
   mapAuthStatus,
   mergeClaudeSettings,
   OAUTH_ACCOUNT_LABEL,
@@ -907,6 +909,10 @@ class Slot {
   claudeAuthStatusReadAt = 0
   /** Upgrades an in-flight `claude auth status` probe to report signed-out state when refreshAccount joins it. */
   claudeAuthStatusReportSignedOut = false
+  /** True when the last `claude auth status` probe reported direct `oauth_token` authentication. */
+  claudeAuthStatusOAuthToken = false
+  /** True when `slot.account.email` was observed live from auth status or SDK, not restored from disk. */
+  claudeTokenIdentityAuthoritative = false
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
   /** Structured recovery details paired with `limitsError`, such as account verification. */
@@ -2049,7 +2055,12 @@ export class AgentManager {
       }
       if (
         slot.def.id === 'claude-code' &&
-        (slot.signIn === 'required' || slot.account === null || slot.account.kind === 'none')
+        (slot.signIn === 'required' ||
+          slot.account === null ||
+          slot.account.kind === 'none' ||
+          (slot.account.kind === 'account' &&
+            !slot.claudeTokenIdentityAuthoritative &&
+            (slot.account.email !== null || slot.account.tier !== undefined)))
       ) {
         configuredChecks.push(this.syncClaudeConfiguredAccount(slot))
       } else if (
@@ -5972,7 +5983,11 @@ export class AgentManager {
     }
   }
 
-  private setAccount(slot: Slot, account: AgentAccount): void {
+  private setAccount(
+    slot: Slot,
+    account: AgentAccount,
+    options?: { skipClaudeProfile?: boolean },
+  ): void {
     const beforeSnapshot = accountSnapshot(slot)
     const wasRequired = slot.signIn === 'required'
     const before = slot.account
@@ -6011,9 +6026,16 @@ export class AgentManager {
     const same =
       before?.kind === named.kind && before.label === named.label && before.email === named.email
     slot.account =
-      !agyPlanChanged && same && before.tier && !named.tier
+      !agyPlanChanged && !options?.skipClaudeProfile && same && before.tier && !named.tier
         ? { ...named, tier: before.tier }
         : named
+    if (slot.def.id === 'claude-code') {
+      slot.claudeTokenIdentityAuthoritative =
+        slot.account.kind === 'account' && slot.account.email !== null
+      if (slot.account.kind !== 'account') {
+        slot.claudeAuthStatusOAuthToken = false
+      }
+    }
     if (slot.def.id === 'antigravity' && slot.account.kind === 'account' && slot.account.label) {
       slot.agyPlanNeedsRefresh = false
     }
@@ -6065,7 +6087,11 @@ export class AgentManager {
     if (modelsMayHaveChanged && !(slot.def.id === 'antigravity' && slot.agyProbingOptions)) {
       this.scheduleOptionsRefresh(slot)
     }
-    if (slot.def.id === 'claude-code' && account.kind === 'account') {
+    if (
+      slot.def.id === 'claude-code' &&
+      account.kind === 'account' &&
+      !options?.skipClaudeProfile
+    ) {
       void this.readTier(slot, slot.account)
     }
     if (agyWithoutAuthStatus && account.kind === 'account') {
@@ -6073,24 +6099,50 @@ export class AgentManager {
     }
   }
 
+  private claudeHome(env: Env): string {
+    const { platform } = this.deps
+    const homeVar = platform === 'win32' ? 'USERPROFILE' : 'HOME'
+    return getEnv(env, homeVar, platform)?.trim() || this.deps.homeDir || os.homedir()
+  }
+
   /** Adds the subscription's tier, which only Claude Code's own `.claude.json` holds. */
   private async readTier(slot: Slot, account: AgentAccount): Promise<void> {
     const { platform } = this.deps
-    const env = this.deps.env.agentEnv(slot.id)
+    const env = this.startEnv(slot)
+    const settings = await this.readClaudeUserSettings(slot, env)
+    if (slot.account !== account) return
+    // CLAUDE_CODE_OAUTH_TOKEN authenticates independently of `.claude.json`'s cached oauthAccount;
+    // never fall back to that file's email, plan, or tier for token-authenticated agents.
+    if (hasClaudeOAuthToken(env, settings, platform) || slot.claudeAuthStatusOAuthToken) {
+      if (account.tier) {
+        slot.account = { kind: account.kind, label: account.label, email: account.email }
+        this.emit(slot)
+      }
+      return
+    }
+    const home = this.claudeHome(env)
     const folder = configLocations(
       slot.def.id,
       (name) => getEnv(env, name, platform),
-      os.homedir(),
+      home,
       platform,
       this.chosenFolder(slot),
     ).find((location) => location.id === 'folder')
     if (!folder) return
-    const file = claudeJsonPath(folder, os.homedir(), platform)
+    const file = claudeJsonPath(folder, home, platform)
     const profile = await readClaudeProfile(file, (level, message) =>
       this.deps.diagnostics.log(level, message),
     )
     // The account may have changed, or the agent been stopped and its account forgotten, meanwhile.
     if (!profile || slot.account !== account) return
+    // Do not apply cached `.claude.json` plan/tier metadata when its email belongs to another account.
+    if (
+      account.email !== null &&
+      profile.email !== null &&
+      account.email.trim().toLowerCase() !== profile.email.trim().toLowerCase()
+    ) {
+      return
+    }
     const email = account.email ?? profile.email
     // `auth status` has no plan name; the file's display name is the one Settings shows.
     const label =
@@ -6109,8 +6161,7 @@ export class AgentManager {
 
   private claudeSettingsPath(slot: Slot, env: Env): string {
     const { platform } = this.deps
-    const home =
-      getEnv(env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform)?.trim() || os.homedir()
+    const home = this.claudeHome(env)
     return (
       configLocations(
         slot.def.id,
@@ -6144,7 +6195,23 @@ export class AgentManager {
     const env = this.startEnv(slot)
     const settings = await this.readClaudeUserSettings(slot, env)
     const configured = configuredClaudeAccount(env, settings, this.deps.platform)
-    if (!configured) return null
+    if (!configured) {
+      // Clear unverified cached email/tier (for example restored from disk or kept before
+      // CLAUDE_CODE_OAUTH_TOKEN was set) so token-auth agents do not merge under a stale email.
+      if (
+        hasClaudeOAuthToken(env, settings, this.deps.platform) &&
+        !slot.claudeTokenIdentityAuthoritative &&
+        slot.account?.kind === 'account' &&
+        (slot.account.email !== null || slot.account.tier !== undefined)
+      ) {
+        this.setAccount(
+          slot,
+          { kind: 'account', label: OAUTH_ACCOUNT_LABEL, email: null },
+          { skipClaudeProfile: true },
+        )
+      }
+      return null
+    }
     const current = slot.account
     const withoutPlan = throughGateway(slot) || claudeWithoutSubscription(slot)
     const unchanged =
@@ -6208,6 +6275,8 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot || !this.has(agentId)) return
     if (slot.def.id === 'claude-code') {
+      slot.claudeTokenIdentityAuthoritative = false
+      slot.claudeAuthStatusOAuthToken = false
       await this.syncClaudeConfiguredAccount(slot)
       return
     }
@@ -6293,6 +6362,9 @@ export class AgentManager {
       customBaseUrl: hasCustomClaudeBaseUrl(env, settings, this.deps.platform),
     })
     if (!status) return
+    const usesOAuthToken =
+      hasClaudeOAuthToken(env, settings, this.deps.platform) || isOAuthTokenAuthStatus(run.stdout)
+    slot.claudeAuthStatusOAuthToken = status.kind === 'account' && usesOAuthToken
     const account = slot.account
     if (status.kind === 'none') {
       if (slot.claudeAuthStatusReportSignedOut) this.setAccount(slot, status)
@@ -6312,17 +6384,23 @@ export class AgentManager {
     // 显式账号刷新或登录后回调（claudeAuthStatusReportSignedOut）测得有效订阅时，必须把此前卡在 required 的状态恢复为 signed-in；
     // 静默探测保持谨慎，避免用本地未失效缓存覆盖刚被服务端拒绝的会话状态。
     const recoverRequired = slot.signIn === 'required' && slot.claudeAuthStatusReportSignedOut
+    const staleTokenIdentity =
+      usesOAuthToken &&
+      account?.kind === 'account' &&
+      ((status.email === null && account.email !== null) || Boolean(account.tier))
+    const accountUpdated =
+      account?.kind === 'account' &&
+      ((status.email !== null && account.email !== status.email) ||
+        (account.label === OAUTH_ACCOUNT_LABEL && status.label !== OAUTH_ACCOUNT_LABEL))
     if (
       recoverRequired ||
+      staleTokenIdentity ||
       (account === null && slot.signIn !== 'required') ||
       (account !== null && account.kind !== 'account') ||
-      (account?.kind === 'account' &&
-        account.email !== null &&
-        status.email !== null &&
-        account.email !== status.email)
+      accountUpdated
     ) {
       // No account was reported yet, the auth kind changed, or the stored sign-in is another one.
-      this.setAccount(slot, status)
+      this.setAccount(slot, status, usesOAuthToken ? { skipClaudeProfile: true } : undefined)
     }
   }
 
@@ -8861,6 +8939,8 @@ export class AgentManager {
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.claudeTokenIdentityAuthoritative = false
+    slot.claudeAuthStatusOAuthToken = false
     slot.grokIdentityCache = null
     slot.limits.clear()
     this.clearAntigravityLimitsDeferred(slot)
@@ -10764,6 +10844,8 @@ export class AgentManager {
       const slot = this.slots.get(agentId)
       if (!slot || !entry) continue
       slot.account = entry.account
+      slot.claudeTokenIdentityAuthoritative = false
+      slot.claudeAuthStatusOAuthToken = false
       // Drop persisted limits for harnesses that do not read plan limits, agents whose official
       // source is disabled, and any window an earlier run kept under one of Claude Code's other
       // names.
@@ -11852,6 +11934,8 @@ export class AgentManager {
     slot.signIn = 'required'
     slot.credentialExpired = false
     slot.account = null
+    slot.claudeTokenIdentityAuthoritative = false
+    slot.claudeAuthStatusOAuthToken = false
     slot.grokIdentityCache = null
     slot.limits.clear()
     slot.balances = []
@@ -12584,6 +12668,8 @@ export class AgentManager {
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
+    slot.claudeTokenIdentityAuthoritative = false
+    slot.claudeAuthStatusOAuthToken = false
     slot.providersReadAt = 0
     slot.providersNextReadAt = 0
     slot.limits.clear()

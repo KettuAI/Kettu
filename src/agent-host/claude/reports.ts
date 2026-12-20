@@ -96,6 +96,21 @@ export function hasClaudeAuthToken(
 }
 
 /**
+ * Whether Claude Code's effective environment supplies an OAuth token directly
+ * (`CLAUDE_CODE_OAUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`).
+ */
+export function hasClaudeOAuthToken(
+  env: Readonly<Env>,
+  settings: Record<string, unknown>,
+  platform: Platform,
+): boolean {
+  return (
+    effectiveClaudeEnv(env, settings, 'CLAUDE_CODE_OAUTH_TOKEN', platform) !== null ||
+    effectiveClaudeEnv(env, settings, 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', platform) !== null
+  )
+}
+
+/**
  * 判断 Claude Code 生效配置中是否设置了指向第三方端点（非 Anthropic 官方默认域名）的
  * `ANTHROPIC_BASE_URL`，用于识别无官方登录时的自定义第三方 API 或本地模型网关。
  */
@@ -179,6 +194,8 @@ function planLabel(plan: string): string {
 export function mapAccount(info: AccountInfo | undefined): AgentAccount | null {
   if (!info) return null
   const { apiProvider, apiKeySource, subscriptionType, tokenSource } = info
+  const email =
+    typeof info.email === 'string' && info.email.trim() !== '' ? info.email.trim() : null
   if (apiProvider === 'gateway')
     return { kind: 'gateway', label: t('claude.account.gateway'), email: null }
   if (apiProvider && apiProvider !== 'firstParty') {
@@ -192,9 +209,32 @@ export function mapAccount(info: AccountInfo | undefined): AgentAccount | null {
     return { kind: 'gateway', label: t('claude.account.gateway'), email: null }
   }
   if (subscriptionType) {
-    return { kind: 'account', label: planLabel(subscriptionType), email: info.email ?? null }
+    return { kind: 'account', label: planLabel(subscriptionType), email }
+  }
+  if (tokenSource === 'CLAUDE_CODE_OAUTH_TOKEN') {
+    return { kind: 'account', label: OAUTH_ACCOUNT_LABEL, email }
   }
   return null
+}
+
+/**
+ * Whether `claude auth status --json` reports direct OAuth token authentication
+ * (`authMethod: "oauth_token"` or `tokenSource: "CLAUDE_CODE_OAUTH_TOKEN"`), whose active
+ * account is independent of any cached `.claude.json` `oauthAccount` profile.
+ */
+export function isOAuthTokenAuthStatus(stdout: string): boolean {
+  let status: unknown
+  try {
+    status = JSON.parse(stdout)
+  } catch {
+    return false
+  }
+  if (typeof status !== 'object' || status === null || Array.isArray(status)) return false
+  const fields = status as Record<string, unknown>
+  return (
+    fields.loggedIn === true &&
+    (fields.authMethod === 'oauth_token' || fields.tokenSource === 'CLAUDE_CODE_OAUTH_TOKEN')
+  )
 }
 
 /**
@@ -247,10 +287,11 @@ function statusAccount(
     info.tokenSource = 'ANTHROPIC_AUTH_TOKEN'
   }
   const account = mapAccount(info)
-  if (account) return account
+  if (account && (fields.loggedIn || account.kind !== 'account')) return account
   const method = text('authMethod')
   if (fields.loggedIn && method && method !== 'none') {
-    return { kind: 'account', label: OAUTH_ACCOUNT_LABEL, email: null }
+    const email = info.email?.trim() || null
+    return { kind: 'account', label: OAUTH_ACCOUNT_LABEL, email }
   }
   // Logged in, but not in a way this knows: leave the account unknown rather than signed out.
   if (fields.loggedIn) return null

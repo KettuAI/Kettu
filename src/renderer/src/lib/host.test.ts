@@ -3061,6 +3061,103 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     const singleUsage = usageCards(singleHostMixed, singleReadings, {}, {}, now)
     expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
   })
+
+  it('never merges quotas across uncertain-identity Claude Code agents even when observedAt differs (#8060)', () => {
+    const now = 1_800_000_000_000
+    const makeClaude = (overrides: Partial<AgentStatus>): AgentStatus =>
+      ({
+        id: 'claude-code',
+        harnessId: 'claude-code',
+        harnessName: 'Claude Code',
+        name: 'Claude Code',
+        isDefault: true,
+        state: 'ready',
+        signIn: 'signed-in',
+        account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+        limits: [],
+        balances: [],
+        capabilities: {
+          reports: true,
+          sessions: true,
+          resume: true,
+          fork: false,
+          mcp: true,
+          prompt: null,
+        },
+        ...overrides,
+      }) as AgentStatus
+
+    const accountA = makeClaude({
+      id: 'claude-code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 19,
+          resetsAt: now + 3 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 10_000,
+        },
+      ],
+    })
+    const tokenB = makeClaude({
+      id: 'claude-code~token-b',
+      name: 'Claude Token B',
+      isDefault: false,
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 87,
+          resetsAt: now + 5 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 60_000,
+        },
+      ],
+    })
+    const tokenC = makeClaude({
+      id: 'claude-code~token-c',
+      name: 'Claude Token C',
+      isDefault: false,
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 42,
+          resetsAt: now + 2 * 86_400_000,
+          state: 'ok',
+          observedAt: now - 1_000,
+        },
+      ],
+    })
+
+    const hosts = [{ hostId: null, agents: [accountA, tokenB, tokenC] }]
+    const readings = newestReadings(hosts)
+
+    expect(newestLimits(readings, accountA).map((limit) => limit.usedPercent)).toEqual([19])
+    expect(newestLimits(readings, tokenB).map((limit) => limit.usedPercent)).toEqual([87])
+    expect(newestLimits(readings, tokenC).map((limit) => limit.usedPercent)).toEqual([42])
+
+    const entries = focusUnidentifiedAccounts(accountAgents(hosts, readings), null)
+    expect(entries).toHaveLength(3)
+    expect(entries.map((entry) => [entry.agent.id, entry.limits[0]?.usedPercent])).toEqual([
+      ['claude-code', 19],
+      ['claude-code~token-b', 87],
+      ['claude-code~token-c', 42],
+    ])
+
+    const cards = usageCards(hosts, readings, {}, {}, now).cards
+    expect(cards).toHaveLength(3)
+    expect(cards.map((card) => [card.agentId, card.email, card.rings[0]?.percent])).toEqual([
+      ['claude-code', 'alice@example.com', 19],
+      ['claude-code~token-b', null, 87],
+      ['claude-code~token-c', null, 42],
+    ])
+  })
 })
 
 describe('ssh.revokeLease host routing contract', () => {

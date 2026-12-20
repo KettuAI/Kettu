@@ -39,10 +39,15 @@ function levelOf(limit: PlanLimit): Level {
   return limitLevel(limit) === 'bad' ? 'near' : 'ok'
 }
 
-/** The account the agent is signed in to, the same text on every host. */
+/**
+ * The account the agent is signed in to, the same text on every host when email is known.
+ * Agents without a confirmed email stay keyed by their own agent id so distinct unidentified
+ * agents never collide or suppress each other's plan-limit notices.
+ */
 function accountKey(status: AgentStatus): string {
   const account = status.account
-  return `${harnessOf(status.id)}:${account?.email ?? account?.label ?? status.id}`
+  const email = account?.kind === 'account' ? account.email?.trim().toLowerCase() : null
+  return `${harnessOf(status.id)}:${email || status.id}`
 }
 
 export class LimitNotices {

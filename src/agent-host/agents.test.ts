@@ -6531,3 +6531,475 @@ describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', (
     }
   })
 })
+
+describe('Claude Code CLAUDE_CODE_OAUTH_TOKEN profile isolation (#8060)', () => {
+  it('does not borrow stale .claude.json oauthAccount when CLAUDE_CODE_OAUTH_TOKEN is set in settings.json env, while preserving fallback for normal OAuth login (#8060)', async () => {
+    const root = await tempFolder('kettu-claude-oauth-token-settings-')
+    const home = path.join(root, 'home')
+    const tokenDir = path.join(root, 'token-dir')
+    const cliPath = path.join(root, 'claude')
+    const sdkPath = path.join(root, 'claude-sdk.mjs')
+    await mkdir(path.join(home, '.claude'), { recursive: true })
+    await mkdir(tokenDir, { recursive: true })
+    await writeFile(cliPath, '#!/bin/sh\nexit 0\n', 'utf8')
+    await chmod(cliPath, 0o755)
+    await writeFile(sdkPath, 'export {}\n', 'utf8')
+
+    const staleProfile = JSON.stringify({
+      oauthAccount: {
+        emailAddress: 'alice@example.com',
+        planDisplayName: 'Claude Max',
+        organizationRateLimitTier: 'default_claude_max_5x',
+      },
+    })
+    await writeFile(path.join(home, '.claude.json'), staleProfile, 'utf8')
+    await writeFile(path.join(tokenDir, '.claude.json'), staleProfile, 'utf8')
+    await writeFile(
+      path.join(tokenDir, 'settings.json'),
+      JSON.stringify({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-account-b' } }),
+      'utf8',
+    )
+
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const now = Date.now()
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '/usr/bin', HOME: home, USERPROFILE: home },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({
+        nodeVersion: process.version,
+        npmPath: null,
+        nodePath: process.execPath,
+      }),
+    })
+    env.setConfigFolders({
+      'claude-code~token': { variable: 'CLAUDE_CONFIG_DIR', path: tokenDir },
+    })
+
+    const claudeDriver: AgentDriver = {
+      kind: 'hosted',
+      reads: { limits: true },
+      connect: (ctx) => {
+        const isToken = ctx.env.CLAUDE_CONFIG_DIR === tokenDir
+        return {
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async (): Promise<AgentInit> => ({
+            name: 'Claude Code',
+            version: '2.1.353',
+            capabilities: {
+              loadSession: false,
+              listSessions: false,
+              resumeSession: false,
+              closeSession: false,
+              deleteSession: false,
+              forkSession: false,
+              forkAtMessage: false,
+              ownTitles: null,
+              logout: false,
+              steering: false,
+              mcpHttp: false,
+              mcpSse: false,
+              mcpStdio: false,
+              prompt: { image: false, audio: false, embeddedContext: false },
+            },
+            authMethods: [],
+            raw: null,
+          }),
+          readLimits: async (): Promise<PlanLimit[]> => {
+            ctx.hooks.account({ kind: 'account', label: 'Claude', email: null })
+            return [
+              {
+                window: 'seven_day',
+                label: 'Weekly',
+                usedPercent: isToken ? 87 : 19,
+                resetsAt: now + 86_400_000,
+                state: 'ok',
+                observedAt: now,
+              },
+            ]
+          },
+          close: () => {},
+        } as unknown as AgentConnection
+      },
+    }
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.87',
+      env,
+      homeDir: home,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('hosted harness should not spawn process launcher')
+        },
+      },
+      drivers: { 'claude-sdk': claudeDriver },
+      settings: () =>
+        makeSettings({
+          agents: { 'claude-code': { enabled: true } },
+          addedAgents: [
+            {
+              id: 'claude-code~token',
+              name: 'Claude Token B',
+              configDir: tokenDir,
+              created: true,
+            },
+          ],
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: sdkPath,
+          args: [],
+          env: { CLAUDE_CODE_EXECUTABLE: cliPath },
+          shell: false,
+          display: { command: sdkPath, args: [], env: {} },
+          cli: cliPath,
+        },
+        adapter: null,
+        cli: { path: cliPath, version: '2.1.353', variable: null, problem: null },
+      }),
+      runProgram: async (run) => {
+        const isToken = run.env.CLAUDE_CONFIG_DIR === tokenDir
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: JSON.stringify({
+            loggedIn: true,
+            authMethod: isToken ? 'oauth_token' : 'claude.ai',
+            apiProvider: 'firstParty',
+          }),
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      await agents.list()
+      await agents.refreshAccount('claude-code', { force: true })
+      await agents.refreshAccount('claude-code~token', { force: true })
+
+      // Normal non-token OAuth login still enriches email, plan, and tier from `.claude.json`.
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code').account).toEqual({
+          kind: 'account',
+          label: 'Claude Max',
+          email: 'alice@example.com',
+          tier: '5x',
+        })
+      })
+      // Allow any async `readTier` task for the token agent to settle before asserting.
+      await new Promise((resolve) => setTimeout(resolve, 30))
+
+      expect(agents.status('claude-code~token').account).toEqual({
+        kind: 'account',
+        label: 'Claude',
+        email: null,
+      })
+      expect(agents.status('claude-code').limits[0]?.usedPercent).toBe(19)
+      expect(agents.status('claude-code~token').limits[0]?.usedPercent).toBe(87)
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('handles CLAUDE_CODE_OAUTH_TOKEN in agent env, authoritative auth status identity, empty-string clears, restored stale state, and mismatched profiles (#8060)', async () => {
+    const root = await tempFolder('kettu-claude-oauth-token-env-')
+    const home = path.join(root, 'home')
+    const envDir = path.join(root, 'env-dir')
+    const clearedDir = path.join(root, 'cleared-dir')
+    const mismatchDir = path.join(root, 'mismatch-dir')
+    const cliPath = path.join(root, 'claude')
+    const sdkPath = path.join(root, 'claude-sdk.mjs')
+    await mkdir(path.join(home, '.claude'), { recursive: true })
+    await mkdir(envDir, { recursive: true })
+    await mkdir(clearedDir, { recursive: true })
+    await mkdir(mismatchDir, { recursive: true })
+    await writeFile(cliPath, '#!/bin/sh\nexit 0\n', 'utf8')
+    await chmod(cliPath, 0o755)
+    await writeFile(sdkPath, 'export {}\n', 'utf8')
+
+    const staleProfile = JSON.stringify({
+      oauthAccount: {
+        emailAddress: 'alice@example.com',
+        planDisplayName: 'Claude Max',
+        organizationRateLimitTier: 'default_claude_max_5x',
+      },
+    })
+    await writeFile(path.join(envDir, '.claude.json'), staleProfile, 'utf8')
+    await writeFile(path.join(clearedDir, '.claude.json'), staleProfile, 'utf8')
+    await writeFile(
+      path.join(clearedDir, 'settings.json'),
+      JSON.stringify({ env: { CLAUDE_CODE_OAUTH_TOKEN: '' } }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(mismatchDir, '.claude.json'),
+      JSON.stringify({
+        oauthAccount: {
+          emailAddress: 'alice@example.com',
+          planDisplayName: 'Claude Ultra',
+          organizationRateLimitTier: 'default_claude_max_20x',
+        },
+      }),
+      'utf8',
+    )
+
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const now = Date.now()
+    let envAuthStatus: Record<string, unknown> = {
+      loggedIn: true,
+      authMethod: 'oauth_token',
+      apiProvider: 'firstParty',
+    }
+
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: { PATH: '/usr/bin', HOME: home, USERPROFILE: home },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({
+        nodeVersion: process.version,
+        npmPath: null,
+        nodePath: process.execPath,
+      }),
+    })
+    env.setConfigFolders({
+      'claude-code~env': { variable: 'CLAUDE_CONFIG_DIR', path: envDir },
+      'claude-code~cleared': { variable: 'CLAUDE_CONFIG_DIR', path: clearedDir },
+      'claude-code~mismatch': { variable: 'CLAUDE_CONFIG_DIR', path: mismatchDir },
+    })
+
+    const claudeDriver: AgentDriver = {
+      kind: 'hosted',
+      reads: { limits: true },
+      connect: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async (): Promise<AgentInit> => ({
+            name: 'Claude Code',
+            version: '2.1.353',
+            capabilities: {
+              loadSession: false,
+              listSessions: false,
+              resumeSession: false,
+              closeSession: false,
+              deleteSession: false,
+              forkSession: false,
+              forkAtMessage: false,
+              ownTitles: null,
+              logout: false,
+              steering: false,
+              mcpHttp: false,
+              mcpSse: false,
+              mcpStdio: false,
+              prompt: { image: false, audio: false, embeddedContext: false },
+            },
+            authMethods: [],
+            raw: null,
+          }),
+          readLimits: async (): Promise<PlanLimit[]> => [],
+          close: () => {},
+        }) as unknown as AgentConnection,
+    }
+
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '0.1.87',
+      env,
+      homeDir: home,
+      launchEnv: (agentId, base) =>
+        agentId === 'claude-code~env' || agentId === 'claude-code~cleared'
+          ? { ...base, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-from-env' }
+          : base,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('hosted harness should not spawn process launcher')
+        },
+      },
+      drivers: { 'claude-sdk': claudeDriver },
+      settings: () =>
+        makeSettings({
+          agents: { 'claude-code': { enabled: true } },
+          addedAgents: [
+            { id: 'claude-code~env', name: 'Claude Env Token', configDir: envDir, created: true },
+            {
+              id: 'claude-code~cleared',
+              name: 'Claude Cleared Token',
+              configDir: clearedDir,
+              created: true,
+            },
+            {
+              id: 'claude-code~mismatch',
+              name: 'Claude Mismatch',
+              configDir: mismatchDir,
+              created: true,
+            },
+          ],
+        }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: sdkPath,
+          args: [],
+          env: { CLAUDE_CODE_EXECUTABLE: cliPath },
+          shell: false,
+          display: { command: sdkPath, args: [], env: {} },
+          cli: cliPath,
+        },
+        adapter: null,
+        cli: { path: cliPath, version: '2.1.353', variable: null, problem: null },
+      }),
+      runProgram: async (run) => {
+        const dir = run.env.CLAUDE_CONFIG_DIR
+        let payload: Record<string, unknown>
+        if (dir === envDir) {
+          payload = envAuthStatus
+        } else if (dir === mismatchDir) {
+          payload = {
+            loggedIn: true,
+            authMethod: 'claude.ai',
+            apiProvider: 'firstParty',
+            email: 'bob@example.com',
+            subscriptionType: 'pro',
+          }
+        } else {
+          payload = {
+            loggedIn: true,
+            authMethod: 'claude.ai',
+            apiProvider: 'firstParty',
+          }
+        }
+        return {
+          code: 0,
+          signal: null,
+          output: new TextRing(4096),
+          stdout: JSON.stringify(payload),
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    try {
+      // 1. Persisted stale `.claude.json` email/tier restored from disk is cleared on list()
+      //    for a token-auth agent while keeping its own cached limits intact.
+      agents.restore({
+        version: 1,
+        agents: {
+          'claude-code~env': {
+            account: {
+              kind: 'account',
+              label: 'Claude Max',
+              email: 'alice@example.com',
+              tier: '5x',
+            },
+            limits: [
+              {
+                window: 'seven_day',
+                label: 'Weekly',
+                usedPercent: 87,
+                resetsAt: now + 86_400_000,
+                state: 'ok',
+                observedAt: now,
+              },
+            ],
+          },
+        },
+      })
+
+      await agents.list()
+      expect(agents.status('claude-code~env').account).toEqual({
+        kind: 'account',
+        label: 'Claude',
+        email: null,
+      })
+      expect(agents.status('claude-code~env').limits[0]?.usedPercent).toBe(87)
+
+      // 2. Refreshing a token-auth agent whose auth status omits email stays unset (no stale fallback).
+      await agents.refreshAccount('claude-code~env', { force: true })
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(agents.status('claude-code~env').account).toEqual({
+        kind: 'account',
+        label: 'Claude',
+        email: null,
+      })
+
+      // 3. If auth status returns authoritative identity for the active token, use that identity
+      //    without borrowing stale `.claude.json` tier metadata.
+      envAuthStatus = {
+        loggedIn: true,
+        authMethod: 'oauth_token',
+        apiProvider: 'firstParty',
+        email: 'bob@example.com',
+        subscriptionType: 'pro',
+      }
+      await agents.refreshAccount('claude-code~env', { force: true })
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(agents.status('claude-code~env').account).toEqual({
+        kind: 'account',
+        label: 'Claude Pro',
+        email: 'bob@example.com',
+      })
+
+      // 4. Clearing inherited CLAUDE_CODE_OAUTH_TOKEN via empty string in settings.json restores
+      //    normal `.claude.json` profile fallback.
+      await agents.refreshAccount('claude-code~cleared', { force: true })
+      await vi.waitFor(() => {
+        expect(agents.status('claude-code~cleared').account).toEqual({
+          kind: 'account',
+          label: 'Claude Max',
+          email: 'alice@example.com',
+          tier: '5x',
+        })
+      })
+
+      // 5. Even without CLAUDE_CODE_OAUTH_TOKEN, a stale `.claude.json` for a different email
+      //    never overwrites tier/plan onto the active account.
+      await agents.refreshAccount('claude-code~mismatch', { force: true })
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(agents.status('claude-code~mismatch').account).toEqual({
+        kind: 'account',
+        label: 'Claude Pro',
+        email: 'bob@example.com',
+      })
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})

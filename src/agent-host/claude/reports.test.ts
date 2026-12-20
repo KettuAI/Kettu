@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   configuredClaudeAccount,
   hasClaudeAuthToken,
+  hasClaudeOAuthToken,
   hasCustomClaudeBaseUrl,
+  isOAuthTokenAuthStatus,
+  mapAccount,
   mapAuthStatus,
   mapContextUsage,
   mergeClaudeSettings,
@@ -126,6 +129,116 @@ describe('mapAuthStatus', () => {
       label: 'Claude Max',
       email: 'me@example.com',
     })
+  })
+
+  it('preserves authoritative email on oauth_token status and rejects signed-out stale fields (#8060)', () => {
+    expect(
+      mapAuthStatus(
+        status({
+          loggedIn: true,
+          authMethod: 'oauth_token',
+          apiProvider: 'firstParty',
+          email: ' bob@example.com ',
+        }),
+      ),
+    ).toEqual({
+      kind: 'account',
+      label: 'Claude',
+      email: 'bob@example.com',
+    })
+    expect(
+      mapAuthStatus(
+        status({
+          loggedIn: false,
+          authMethod: 'none',
+          subscriptionType: 'max',
+          tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN',
+        }),
+      ),
+    ).toEqual({
+      kind: 'none',
+      label: 'Not signed in',
+      email: null,
+    })
+  })
+})
+
+describe('mapAccount, hasClaudeOAuthToken, and isOAuthTokenAuthStatus (#8060)', () => {
+  it('maps CLAUDE_CODE_OAUTH_TOKEN account info without losing authoritative email or plan', () => {
+    expect(
+      mapAccount({ tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN', apiProvider: 'firstParty' }),
+    ).toEqual({
+      kind: 'account',
+      label: 'Claude',
+      email: null,
+    })
+    expect(
+      mapAccount({
+        tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN',
+        apiProvider: 'firstParty',
+        email: ' bob@example.com ',
+      }),
+    ).toEqual({
+      kind: 'account',
+      label: 'Claude',
+      email: 'bob@example.com',
+    })
+    expect(
+      mapAccount({
+        tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN',
+        subscriptionType: 'pro',
+        email: 'bob@example.com',
+      }),
+    ).toEqual({
+      kind: 'account',
+      label: 'Claude Pro',
+      email: 'bob@example.com',
+    })
+  })
+
+  it('detects CLAUDE_CODE_OAUTH_TOKEN from process env or settings.json env and honors empty clears', () => {
+    expect(hasClaudeOAuthToken({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' }, {}, 'darwin')).toBe(
+      true,
+    )
+    expect(
+      hasClaudeOAuthToken({}, { env: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' } }, 'linux'),
+    ).toBe(true)
+    expect(
+      hasClaudeOAuthToken(
+        { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-x' },
+        { env: { CLAUDE_CODE_OAUTH_TOKEN: '' } },
+        'darwin',
+      ),
+    ).toBe(false)
+    expect(
+      hasClaudeOAuthToken({}, { env: { claude_code_oauth_token: 'sk-ant-oat01-x' } }, 'win32'),
+    ).toBe(true)
+    expect(hasClaudeOAuthToken({ CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3' }, {}, 'linux')).toBe(
+      true,
+    )
+    expect(hasClaudeOAuthToken({ CLAUDE_CODE_OAUTH_TOKEN: '   ' }, {}, 'darwin')).toBe(false)
+  })
+
+  it('identifies direct oauth_token auth status payloads', () => {
+    expect(
+      isOAuthTokenAuthStatus(
+        status({ loggedIn: true, authMethod: 'oauth_token', apiProvider: 'firstParty' }),
+      ),
+    ).toBe(true)
+    expect(
+      isOAuthTokenAuthStatus(
+        status({
+          loggedIn: true,
+          tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN',
+          apiProvider: 'firstParty',
+        }),
+      ),
+    ).toBe(true)
+    expect(isOAuthTokenAuthStatus(status(signedIn))).toBe(false)
+    expect(isOAuthTokenAuthStatus(status({ loggedIn: false, authMethod: 'oauth_token' }))).toBe(
+      false,
+    )
+    expect(isOAuthTokenAuthStatus('not-json')).toBe(false)
   })
 })
 
