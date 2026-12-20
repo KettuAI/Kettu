@@ -7,6 +7,7 @@ import {
   type ReportOrigin,
   type ReportRange,
 } from '@shared/report'
+import { createReportDialogSlot } from '@shared/report-dialog'
 
 /** A report an agent drafted, which the dialog answers once it is sent or saved. */
 export interface ReportEntryRef {
@@ -38,17 +39,22 @@ interface ReportState {
 
 export const useReportStore = create<ReportState>()(() => ({ dialog: null, recording: null }))
 
+const dialogSlot = createReportDialogSlot<ReportDialog>({
+  get: () => useReportStore.getState().dialog,
+  set: (dialog) => useReportStore.setState({ dialog }),
+})
+
 /**
  * Opens the report dialog. The window is captured first, as it looks before the dialog covers it,
  * for the screenshot the user may add.
  */
 export async function openReport(options: Partial<Omit<ReportDialog, 'key'>> = {}): Promise<void> {
   const hostId = options.hostId ?? null
-  if (hostId === null) {
-    await window.kettu.report.capture().catch((e: unknown) => console.warn('No screenshot', e))
-  }
-  useReportStore.setState({
-    dialog: {
+  await dialogSlot.open(
+    hostId === null
+      ? () => window.kettu.report.capture().catch((e: unknown) => console.warn('No screenshot', e))
+      : null,
+    (key) => ({
       hostId,
       context: options.context
         ? { ...options.context, error: options.context.error?.slice(0, REPORT_ERROR_MAX) ?? null }
@@ -58,13 +64,17 @@ export async function openReport(options: Partial<Omit<ReportDialog, 'key'>> = {
       extras: options.extras ?? [],
       ...(options.description !== undefined ? { description: options.description } : {}),
       ...(options.entry ? { entry: options.entry } : {}),
-      key: Date.now(),
-    },
-  })
+      key,
+    }),
+  )
 }
 
-export function closeReport(): void {
-  useReportStore.setState({ dialog: null })
+export function closeReport(expectedKey?: number): boolean {
+  return dialogSlot.close(expectedKey)
+}
+
+export function isReportDialogActive(key: number): boolean {
+  return dialogSlot.isActive(key)
 }
 
 /**
