@@ -17663,6 +17663,303 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')).toHaveLength(2)
       expect(scopeMod.getInstalledThemesForHost('remote-a')[0]?.theme.name).toBe('Remote 2')
     })
+
+    it('keeps active third-party theme styles, CSS, and bundled fonts steady across Marketplace refreshes and updates (#6958)', async () => {
+      vi.setSystemTime(10_000)
+
+      interface FakeStyleEl {
+        tagName: string
+        attrs: Map<string, string>
+        _text: string
+        textWrites: string[]
+        parentNode: FakeHead | null
+        nextElementSibling: FakeStyleEl | null
+        setAttribute: (name: string, value: string) => void
+        getAttribute: (name: string) => string | null
+        textContent: string
+      }
+
+      interface FakeHead {
+        children: FakeStyleEl[]
+        readonly lastElementChild: FakeStyleEl | null
+        append: (...els: FakeStyleEl[]) => void
+        appendChild: (el: FakeStyleEl) => FakeStyleEl
+        querySelector: (selector: string) => FakeStyleEl | null
+      }
+
+      const relink = (head: FakeHead): void => {
+        for (let i = 0; i < head.children.length; i++) {
+          head.children[i]!.nextElementSibling = head.children[i + 1] ?? null
+        }
+      }
+
+      const fakeHead: FakeHead = {
+        children: [],
+        get lastElementChild() {
+          return this.children[this.children.length - 1] ?? null
+        },
+        append(...els: FakeStyleEl[]) {
+          for (const el of els) {
+            const idx = this.children.indexOf(el)
+            if (idx >= 0) this.children.splice(idx, 1)
+            el.parentNode = this
+            this.children.push(el)
+          }
+          relink(this)
+        },
+        appendChild(el: FakeStyleEl) {
+          this.append(el)
+          return el
+        },
+        querySelector(selector: string) {
+          const match = /style\[data-kettu-sheet="([^"]+)"\]/.exec(selector)
+          if (!match) return null
+          return this.children.find((el) => el.attrs.get('data-kettu-sheet') === match[1]) ?? null
+        },
+      }
+
+      const rootAttrs = new Map<string, string>()
+      const installedAttrHistory: boolean[] = []
+      const fakeDoc = {
+        head: fakeHead,
+        documentElement: {
+          setAttribute: (name: string, value: string) => {
+            rootAttrs.set(name, value)
+          },
+          removeAttribute: (name: string) => {
+            rootAttrs.delete(name)
+          },
+          getAttribute: (name: string) => rootAttrs.get(name) ?? null,
+          toggleAttribute: (name: string, force?: boolean) => {
+            const next = force === undefined ? !rootAttrs.has(name) : force
+            if (next) rootAttrs.set(name, '')
+            else rootAttrs.delete(name)
+            if (name === 'data-installed-theme') installedAttrHistory.push(next)
+            return next
+          },
+        },
+        createElement: (tag: string): FakeStyleEl => {
+          const el: FakeStyleEl = {
+            tagName: tag.toUpperCase(),
+            attrs: new Map(),
+            _text: '',
+            textWrites: [],
+            parentNode: null,
+            nextElementSibling: null,
+            setAttribute: (name: string, value: string) => {
+              el.attrs.set(name, value)
+            },
+            getAttribute: (name: string) => el.attrs.get(name) ?? null,
+            get textContent() {
+              return el._text
+            },
+            set textContent(value: string) {
+              el._text = value
+              el.textWrites.push(value)
+            },
+          }
+          return el
+        },
+        fonts: {
+          faces: new Set<unknown>(),
+          added: [] as unknown[],
+          deleted: [] as unknown[],
+          add(face: unknown) {
+            this.faces.add(face)
+            this.added.push(face)
+          },
+          delete(face: unknown) {
+            this.faces.delete(face)
+            this.deleted.push(face)
+            return true
+          },
+        },
+      }
+
+      const fontLoads: { face: FakeFontFace; gate: ReturnType<typeof deferred<FakeFontFace>> }[] =
+        []
+      class FakeFontFace {
+        constructor(
+          public readonly family: string,
+          public readonly source: string,
+          public readonly descriptors?: FontFaceDescriptors,
+        ) {}
+        load(): Promise<FakeFontFace> {
+          const gate = deferred<FakeFontFace>()
+          fontLoads.push({ face: this, gate })
+          return gate.promise
+        }
+      }
+
+      const prevDoc = globalThis.document
+      const prevFontFace = globalThis.FontFace
+      Object.defineProperty(globalThis, 'document', {
+        value: fakeDoc,
+        configurable: true,
+        writable: true,
+      })
+      Object.defineProperty(globalThis, 'FontFace', {
+        value: FakeFontFace,
+        configurable: true,
+        writable: true,
+      })
+
+      try {
+        const thirdPartyState = (
+          marketVersion = '1.0.0',
+          manifestVersion = '1.0.0',
+        ): import('@shared/themes').ThemesState => ({
+          installed: [
+            {
+              id: 'aurora-pack',
+              theme: {
+                format: 2,
+                name: 'Aurora Pack',
+                version: manifestVersion,
+                fonts: {
+                  ui: 'Aurora Sans',
+                  faces: [{ family: 'Aurora Sans', src: 'assets/aurora.woff2' }],
+                },
+                dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+              },
+              ignored: [],
+              hasCss: true,
+              assets: ['assets/aurora.woff2'],
+              marketplace: {
+                listingId: 'aurora2345',
+                version: marketVersion,
+                handle: 'community-maker',
+              },
+            },
+          ],
+          chosen: 'aurora-pack',
+          failed: null,
+        })
+
+        const listenerRef: {
+          current: ((state: import('@shared/themes').ThemesState) => void) | null
+        } = { current: null }
+        let activeCss = '.surface { opacity: 0.96; }'
+        const readCss = vi.fn(async () => activeCss)
+        let nextGetState = thirdPartyState('1.0.0', '1.0.0')
+        const themesGet = vi.fn(async () => nextGetState)
+        const installMarketplace = vi.fn(async () => {
+          activeCss = '.surface { opacity: 0.99; }'
+          nextGetState = thirdPartyState('1.1.0', '1.0.0')
+          listenerRef.current?.(nextGetState)
+          return { status: 'installed' as const, id: 'aurora-pack', ignored: [] }
+        })
+
+        Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+          themes: {
+            get: themesGet,
+            onChanged: vi.fn((cb: (state: import('@shared/themes').ThemesState) => void) => {
+              listenerRef.current = cb
+              return () => {
+                listenerRef.current = null
+              }
+            }),
+            readCss,
+            installMarketplace,
+          },
+        })
+
+        const themesMod = await import('./themes')
+        const scopeMod = await import('./host-scope')
+
+        // 1. Initial load applies the active third-party theme at revision 1.
+        await themesMod.initThemes()
+        await flushMicrotasks()
+        expect(themesMod.useThemesStore.getState().revision).toBe(1)
+        expect(readCss).toHaveBeenCalledTimes(1)
+        expect(fontLoads).toHaveLength(1)
+        fontLoads[0]!.gate.resolve(fontLoads[0]!.face)
+        await flushMicrotasks()
+
+        const customEl = fakeHead.children.find(
+          (el) => el.attrs.get('data-kettu-theme-style') === 'custom',
+        )!
+        const fontEl = fakeHead.children.find(
+          (el) => el.attrs.get('data-kettu-theme-style') === 'fonts',
+        )!
+        expect(customEl.textContent).toContain('opacity: 0.96')
+        expect(fontEl.textContent).toContain('kettu-tf-aurora-pack-aurora-sans')
+        expect(fakeDoc.fonts.faces.size).toBe(1)
+        expect(fakeDoc.fonts.deleted).toHaveLength(0)
+
+        // 2. Navigating to Marketplace after freshness expires (and even an explicit force refresh)
+        // must NOT re-run CSS/font sync or clear active styles while the theme is unchanged.
+        vi.advanceTimersByTime(themesMod.LOCAL_THEMES_FRESH_MS + 1_000)
+        await scopeMod.loadHostThemes(null)
+        await scopeMod.loadHostThemes(null, true)
+        await flushMicrotasks()
+
+        expect(themesGet).toHaveBeenCalledTimes(3)
+        expect(readCss).toHaveBeenCalledTimes(1)
+        expect(fontLoads).toHaveLength(1)
+        expect(fakeDoc.fonts.deleted).toHaveLength(0)
+        expect(installedAttrHistory).toEqual([true])
+        expect(customEl.textWrites).toEqual(['.surface { opacity: 0.96; }'])
+        expect(fontEl.textWrites).toHaveLength(1)
+
+        // 3. Updating the active third-party theme (even when only marketplace.version & CSS changed)
+        // keeps the old bundled FontFace and font CSS active while the replacement font loads,
+        // and skips redundant themes.get() because themes:changed already delivered the update.
+        const getCallsBeforeUpdate = themesGet.mock.calls.length
+        const updatePromise = scopeMod.installMarketplaceThemeOnHost(null, 'aurora2345', {
+          update: true,
+        })
+        await flushMicrotasks()
+        await updatePromise
+
+        expect(themesGet).toHaveBeenCalledTimes(getCallsBeforeUpdate)
+        expect(themesMod.useThemesStore.getState().revision).toBe(2)
+        expect(readCss).toHaveBeenCalledTimes(2)
+        expect(fontLoads).toHaveLength(2)
+        // While font #2 is still loading, font #1 must remain active (zero flash to default fonts).
+        expect(fakeDoc.fonts.deleted).toHaveLength(0)
+        expect(fakeDoc.fonts.faces.has(fontLoads[0]!.face)).toBe(true)
+        expect(fontEl.textContent).toContain('kettu-tf-aurora-pack-aurora-sans')
+
+        fontLoads[1]!.gate.resolve(fontLoads[1]!.face)
+        await flushMicrotasks()
+        expect(fakeDoc.fonts.faces.has(fontLoads[1]!.face)).toBe(true)
+        expect(fakeDoc.fonts.deleted).toEqual([fontLoads[0]!.face])
+        expect(customEl.textContent).toContain('opacity: 0.99')
+        expect(installedAttrHistory).toEqual([true])
+
+        // 4. An out-of-order themes.get() reply arriving AFTER a newer themes:changed push must not
+        // revert the active theme to an older or failed snapshot.
+        const staleRead = deferred<import('@shared/themes').ThemesState>()
+        themesGet.mockImplementationOnce(() => staleRead.promise)
+        const refreshInFlight = themesMod.loadLocalThemes({ force: true })
+        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0'))
+        staleRead.resolve({
+          installed: [],
+          chosen: 'aurora-pack',
+          failed: { id: 'aurora-pack', failure: { code: 'missing' } },
+        })
+        await refreshInFlight
+
+        expect(themesMod.useThemesStore.getState().state.failed).toBeNull()
+        expect(
+          themesMod.useThemesStore.getState().state.installed.find((t) => t.id === 'aurora-pack')
+            ?.marketplace?.version,
+        ).toBe('1.2.0')
+        expect(installedAttrHistory).toEqual([true])
+      } finally {
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        })
+        Object.defineProperty(globalThis, 'FontFace', {
+          value: prevFontFace,
+          configurable: true,
+          writable: true,
+        })
+      }
+    })
   })
 
   describe('Settings waiting harness update Now confirmation (#8067)', () => {

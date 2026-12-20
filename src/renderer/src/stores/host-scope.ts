@@ -70,7 +70,12 @@ import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
-import { loadLocalThemes, receiveThemes, useThemesStore } from './themes'
+import {
+  loadLocalThemes,
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from './themes'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -395,9 +400,10 @@ export async function installMarketplaceThemeOnHost(
   options?: { update?: boolean; use?: boolean },
 ): Promise<ThemeMarketplaceInstallResult> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     const result = await window.kettu.themes.installMarketplace(listingId, options)
     if (result.status === 'installed') {
-      receiveThemes(await window.kettu.themes.get())
+      await syncLocalThemesAfterMutation(pushVersion)
     }
     return result
   }
@@ -424,9 +430,10 @@ export async function replaceThemeOnHost(
   token: string,
 ): Promise<ThemeInstallResult> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     const result = await window.kettu.themes.replace(token)
     if (result.status === 'installed') {
-      receiveThemes(await window.kettu.themes.get())
+      await syncLocalThemesAfterMutation(pushVersion)
     }
     return result
   }
@@ -446,8 +453,9 @@ export async function replaceThemeOnHost(
 /** Removes an installed theme by id from `hostId`. */
 export async function removeThemeOnHost(hostId: string | null, id: string): Promise<void> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     await window.kettu.themes.remove(id)
-    receiveThemes(await window.kettu.themes.get())
+    await syncLocalThemesAfterMutation(pushVersion)
     return
   }
   const other = ensureScope(hostId)
