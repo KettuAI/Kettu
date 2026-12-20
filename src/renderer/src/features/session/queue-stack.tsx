@@ -693,7 +693,9 @@ export function QueueReportRow({ from, ended }: { from: FromSession; ended: From
   const display = sessionReportDisplay(ended, displayTitle, today)
   return (
     <span className="ks-report">
-      <span className="ks-report__sentence">{display.sentence}</span>
+      <span className="ks-report__sentence" title={display.retryTime?.title ?? display.sentence}>
+        {display.sentence}
+      </span>
       {sender ? (
         <button
           type="button"

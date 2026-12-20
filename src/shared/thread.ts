@@ -37,7 +37,21 @@ import type {
   SshLeaseDurationMinutes,
   SshServerTier,
 } from './ssh-vault'
+import {
+  isSessionFailureReason,
+  sanitizeRetryAt,
+  SESSION_FAILURE_REASONS,
+  type SessionEndedFailure,
+  type SessionFailureReason,
+} from './session-failure'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
+
+export {
+  isSessionFailureReason,
+  SESSION_FAILURE_REASONS,
+  type SessionEndedFailure,
+  type SessionFailureReason,
+}
 import type { BrowserOriginAnswer } from './browser'
 import {
   isControlOutcome,
@@ -631,6 +645,16 @@ export interface FromSessionEnded {
   entryId?: string
   /** Stored position of `entryId` in the child session, for paged loading on jump. */
   pos?: number
+  /**
+   * Allowlisted structured failure category when `stopReason === null` and the failure was reliably
+   * classified. Omitted for non-failed turns and unclassifiable errors.
+   */
+  failureReason?: SessionFailureReason
+  /**
+   * Explicit-source epoch ms when retrying is expected to succeed. Only set when
+   * `stopReason === null` and `failureReason` is present.
+   */
+  retryAt?: number
 }
 
 /** The session that started or messaged another one through the session tools. */
@@ -970,6 +994,12 @@ export function parseFromSessionEnded(value: unknown): FromSessionEnded | undefi
     typeof raw.pos === 'number' && Number.isSafeInteger(raw.pos) && raw.pos >= 0
       ? raw.pos
       : undefined
+  const failureReason =
+    raw.stopReason === null && isSessionFailureReason(raw.failureReason)
+      ? raw.failureReason
+      : undefined
+  const retryAt =
+    failureReason !== undefined ? sanitizeRetryAt(raw.retryAt, completedAt) : undefined
   return {
     agent: raw.agent,
     stopReason: raw.stopReason,
@@ -977,6 +1007,8 @@ export function parseFromSessionEnded(value: unknown): FromSessionEnded | undefi
     ...(completedAt !== undefined ? { completedAt } : {}),
     ...(entryId !== undefined ? { entryId } : {}),
     ...(pos !== undefined ? { pos } : {}),
+    ...(failureReason !== undefined ? { failureReason } : {}),
+    ...(retryAt !== undefined ? { retryAt } : {}),
   }
 }
 

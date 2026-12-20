@@ -575,6 +575,49 @@ describe('the host files', () => {
     })
   })
 
+  it('keeps allowlisted lastTurn failureReason and retryAt and drops invalid or non-failed values (#7641)', () => {
+    const failed = {
+      ...session,
+      lastTurn: {
+        reason: 'limit' as const,
+        endedAt: 10_000,
+        failureReason: 'usage_limit' as const,
+        retryAt: 60_000,
+      },
+    }
+    expect(parseSessionsFile({ sessions: [failed] })).toEqual({ version: 1, sessions: [failed] })
+
+    // Invalid failureReason drops both failureReason and retryAt.
+    const invalidReason = {
+      ...session,
+      lastTurn: {
+        reason: 'failed' as const,
+        endedAt: 10_000,
+        failureReason: 'raw prompt injection',
+        retryAt: 60_000,
+      },
+    }
+    expect(parseSessionsFile({ sessions: [invalidReason] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'failed', endedAt: 10_000 } }],
+    })
+
+    // Non-failed turns strip failureReason and retryAt.
+    const completed = {
+      ...session,
+      lastTurn: {
+        reason: 'end_turn' as const,
+        endedAt: 10_000,
+        failureReason: 'usage_limit',
+        retryAt: 60_000,
+      },
+    }
+    expect(parseSessionsFile({ sessions: [completed] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, lastTurn: { reason: 'end_turn', endedAt: 10_000 } }],
+    })
+  })
+
   it('保留合法的已取消限额窗口签名，并兼容缺省或畸形数据', () => {
     const cancelledLimit = { window: 'five_hour', resetsAt: 1_800_000_000_000 }
     const withCancelled = { ...session, cancelledLimit }

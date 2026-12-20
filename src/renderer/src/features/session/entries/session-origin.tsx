@@ -521,7 +521,7 @@ export function ReportLine({
   const stopped = ended.stopReason === 'cancelled'
   return (
     <div className={cn('flex flex-col', className)} data-selectable="">
-      <div className="flex min-h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui text-muted-foreground">
         <HugeiconsIcon
           icon={done ? CheckmarkCircle02Icon : stopped ? StopCircleIcon : AlertCircleIcon}
           strokeWidth={1.9}
@@ -532,7 +532,9 @@ export function ReportLine({
             !done && !stopped && 'text-danger',
           )}
         />
-        <span className="shrink-0">{display.sentence}</span>
+        <span className="min-w-0" title={display.retryTime?.title}>
+          {display.sentence}
+        </span>
         {sender ? (
           <button
             type="button"
