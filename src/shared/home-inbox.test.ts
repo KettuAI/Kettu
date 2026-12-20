@@ -35,6 +35,7 @@ import {
   resolveHomeMessageSentFeedback,
   resolveOverviewRefreshHosts,
   resolveTaskPanelStatus,
+  rollbackAgentInboxArchiveReports,
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
   selectOverviewSignInAgents,
@@ -1719,5 +1720,136 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     }
     expect(enAnswered.undoPartialToast_one.trim().length).toBeGreaterThan(0)
     expect(enAnswered.undoFailedSessions_one.trim().length).toBeGreaterThan(0)
+  })
+
+  it('rolls back only unchanged optimistic report archives on failed hosts while preserving succeeded and newer updates (#7150)', () => {
+    const localReport = makeInboxItem({
+      id: 'rep-local',
+      kind: 'report',
+      renderKind: 'report',
+      unread: true,
+      updatedAt: 1_000,
+    })
+    const remoteReportUnchanged = makeInboxItem({
+      id: 'rep-b-1',
+      kind: 'report',
+      renderKind: 'report',
+      unread: true,
+      updatedAt: 2_000,
+    })
+    const remoteReportLiveUpdated = makeInboxItem({
+      id: 'rep-b-2',
+      kind: 'report',
+      renderKind: 'report',
+      unread: true,
+      updatedAt: 2_100,
+    })
+    const remoteReportRemoved = makeInboxItem({
+      id: 'rep-b-3',
+      kind: 'report',
+      renderKind: 'report',
+      unread: true,
+      updatedAt: 2_200,
+    })
+    const remoteReportHostC = makeInboxItem({
+      id: 'rep-c-1',
+      kind: 'report',
+      renderKind: 'report',
+      unread: true,
+      updatedAt: 2_300,
+    })
+
+    let state = createEmptyAgentInboxState()
+    state = applyAgentInboxList(state, null, [localReport])
+    state = applyAgentInboxList(state, 'host-b', [
+      remoteReportUnchanged,
+      remoteReportLiveUpdated,
+      remoteReportRemoved,
+    ])
+    state = applyAgentInboxList(state, 'host-c', [remoteReportHostC])
+
+    const optimistic = applyAgentInboxArchiveReports(state, { at: 50_000 })
+    expect(optimistic.count).toBe(5)
+    expect(optimistic.changes).toHaveLength(5)
+
+    // Simulate concurrent live events arriving before rollback runs:
+    // - rep-b-2 receives a newer server update
+    // - rep-b-3 is removed
+    // - host-c disconnects (hostClosed)
+    // - a brand-new rep-b-4 arrives on host-b
+    const liveUpdatedItem: AgentInboxItem = {
+      ...remoteReportLiveUpdated,
+      title: 'Live refreshed title',
+      updatedAt: 51_000,
+    }
+    const brandNewRemoteItem = makeInboxItem({
+      id: 'rep-b-4',
+      kind: 'report',
+      renderKind: 'report',
+      unread: true,
+      updatedAt: 52_000,
+    })
+    let mutated = applyAgentInboxEvent(optimistic.state, 'host-b', { item: liveUpdatedItem })
+    mutated = applyAgentInboxEvent(mutated, 'host-b', { removedId: 'rep-b-3' })
+    mutated = applyAgentInboxEvent(mutated, 'host-b', { item: brandNewRemoteItem })
+    mutated = removeAgentInboxHost(mutated, 'host-c')
+
+    // Local succeeded; host-b and host-c failed both archive and reload.
+    const rolled = rollbackAgentInboxArchiveReports(
+      mutated,
+      optimistic.changes,
+      new Set<string | null>(['host-b', 'host-c']),
+    )
+
+    // Local host succeeded -> stays archived (done).
+    expect(rolled.state.byId['rep-local']?.status).toBe('done')
+    // Unchanged optimistic item on failed host-b -> rolled back to original open record.
+    expect(rolled.state.byId['rep-b-1']).toBe(remoteReportUnchanged)
+    expect(rolled.state.byId['rep-b-1']?.status).toBe('open')
+    expect(rolled.state.byId['rep-b-1']?.unread).toBe(true)
+    expect(rolled.state.byId['rep-b-1']?.done).toBeUndefined()
+    // Newer live update on host-b -> preserved, not clobbered.
+    expect(rolled.state.byId['rep-b-2']).toBe(liveUpdatedItem)
+    // Deleted item on host-b -> stays removed, not resurrected.
+    expect(rolled.state.byId['rep-b-3']).toBeUndefined()
+    // Brand-new item on host-b -> preserved.
+    expect(rolled.state.byId['rep-b-4']).toBe(brandNewRemoteItem)
+    // Disconnected host-c -> stays removed, not resurrected.
+    expect(rolled.state.byId['rep-c-1']).toBeUndefined()
+    expect(rolled.rolledBackByHost.get('host-b')).toBe(1)
+    expect(rolled.rolledBackByHost.get('host-c')).toBeUndefined()
+
+    // Scoped retry via `hostIds` only touches listed hosts.
+    const retryScope = applyAgentInboxArchiveReports(rolled.state, {
+      hostIds: ['host-b'],
+      at: 60_000,
+    })
+    expect(retryScope.affectedHosts).toEqual(['host-b'])
+    expect(retryScope.count).toBe(3)
+    expect(retryScope.state.byId['rep-local']).toBe(rolled.state.byId['rep-local'])
+
+    // Empty `hostIds` matches nothing.
+    const emptyScope = applyAgentInboxArchiveReports(rolled.state, { hostIds: [], at: 61_000 })
+    expect(emptyScope.count).toBe(0)
+    expect(emptyScope.affectedHosts).toEqual([])
+    expect(emptyScope.state).toBe(rolled.state)
+  })
+
+  it('defines Overview bulk report archive failure and partial copy in en and zh-CN locales (#7150)', () => {
+    const enTopbar = enOverview.workbench.topbar
+    const zhTopbar = zhOverview.workbench.topbar
+    for (const key of [
+      'archiveReportsPartialHostToast_other',
+      'archiveReportsPartialHostsToast_other',
+      'archiveReportsFailedToast',
+      'archiveReportsFailedHostToast',
+      'archiveReportsFailedHostsToast_other',
+    ] as const) {
+      expect(enTopbar[key].trim().length).toBeGreaterThan(0)
+      expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
+    }
+    expect(enTopbar.archiveReportsPartialHostToast_one.trim().length).toBeGreaterThan(0)
+    expect(enTopbar.archiveReportsPartialHostsToast_one.trim().length).toBeGreaterThan(0)
+    expect(enTopbar.archiveReportsFailedHostsToast_one.trim().length).toBeGreaterThan(0)
   })
 })

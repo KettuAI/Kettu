@@ -5722,6 +5722,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
               inst.pendingEffects.push(idx)
             }
           },
+          useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useLayoutEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
           useSyncExternalStore: <T>(
             subscribe: (onStoreChange: () => void) => () => void,
             getSnapshot: () => T,
@@ -16185,6 +16198,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
               inst.pendingEffects.push(idx)
             }
           },
+          useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useLayoutEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
           useSyncExternalStore: <T>(
             subscribe: (onStoreChange: () => void) => () => void,
             getSnapshot: () => T,
@@ -18917,6 +18943,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
               inst.pendingEffects.push(idx)
             }
           },
+          useLayoutEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useLayoutEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
           useSyncExternalStore: <T>(
             subscribe: (onStoreChange: () => void) => () => void,
             getSnapshot: () => T,
@@ -19239,6 +19278,800 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         view.unmount()
         jobsHook.unmount()
       }
+    })
+
+    it('tracks live job and upcoming routine actions independently per row in PanoramaView (#7151)', async () => {
+      installReactHarnessMocks()
+      Object.assign(window, {
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      })
+
+      const routinesMod = await import('./routines')
+      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
+
+      const now = Date.now()
+      const makeIdleRoutine = (id: string, name: string, nextRunAt: number): RoutineView => ({
+        id,
+        name,
+        enabled: true,
+        prompt: 'Run check',
+        projectPath: '/work/repo',
+        agentId: 'claude-code',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 30,
+        keptRunSessions: 10,
+        createdAt: 1000,
+        updatedAt: 2000,
+        checkedThrough: 1500,
+        state: 'on',
+        nextRunAt,
+        pause: null,
+        activeRun: null,
+        lastRun: null,
+        unseen: { failed: 0, ended: 0 },
+        runs: 0,
+        sessions: 0,
+      })
+
+      routinesMod.useRoutinesStore
+        .getState()
+        .receive(makeIdleRoutine('rt-idle-1', 'Nightly Lint', now + 10 * 60_000), null)
+      routinesMod.useRoutinesStore
+        .getState()
+        .receive(makeIdleRoutine('rt-idle-2', 'Weekly Audit', now + 20 * 60_000), null)
+
+      const cancelJob1 = deferred<void>()
+      const cancelJob2 = deferred<void>()
+      const resumeJob3 = deferred<void>()
+      const runNow1 = deferred<RoutineView['activeRun']>()
+      const runNow2 = deferred<RoutineView['activeRun']>()
+
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.cancel') {
+          const sid = (params as { sessionId?: string })?.sessionId
+          if (sid === 'sess-live-1') return cancelJob1.promise
+          if (sid === 'sess-live-2') return cancelJob2.promise
+        }
+        if (method === 'sessions.resumeInterrupted') {
+          const sid = (params as { sessionId?: string })?.sessionId
+          if (sid === 'sess-paused-3') return resumeJob3.promise
+        }
+        if (method === 'routines.runNow') {
+          const rid = (params as { routineId?: string })?.routineId
+          if (rid === 'rt-idle-1') return runNow1.promise
+          if (rid === 'rt-idle-2') return runNow2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'host.load.watch') {
+          return {
+            load: {
+              at: Date.now(),
+              cpu: { percent: 15 },
+              memory: { used: 100, total: 1000 },
+            },
+          }
+        }
+        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
+        return undefined
+      })
+
+      const liveJobs: import('@renderer/features/overview/use-overview').PanoramaLiveJob[] = [
+        {
+          id: 'session:sess-live-1',
+          kind: 'session',
+          targetId: 'sess-live-1',
+          sessionId: 'sess-live-1',
+          runId: null,
+          botId: null,
+          agentId: 'claude-code',
+          agentHostId: null,
+          taskId: null,
+          projectPath: '/work/repo',
+          projectLabel: 'repo',
+          hostId: null,
+          title: 'First live job',
+          stepBadge: 'Session',
+          shimmer: 'Working',
+          startedAt: now - 5_000,
+          state: 'running',
+          canStop: true,
+          canPause: false,
+          canResume: false,
+        },
+        {
+          id: 'session:sess-live-2',
+          kind: 'session',
+          targetId: 'sess-live-2',
+          sessionId: 'sess-live-2',
+          runId: null,
+          botId: null,
+          agentId: 'claude-code',
+          agentHostId: null,
+          taskId: null,
+          projectPath: '/work/repo',
+          projectLabel: 'repo',
+          hostId: null,
+          title: 'Second live job',
+          stepBadge: 'Session',
+          shimmer: 'Working',
+          startedAt: now - 4_000,
+          state: 'running',
+          canStop: true,
+          canPause: false,
+          canResume: false,
+        },
+        {
+          id: 'session:sess-paused-3',
+          kind: 'session',
+          targetId: 'sess-paused-3',
+          sessionId: 'sess-paused-3',
+          runId: null,
+          botId: null,
+          agentId: 'claude-code',
+          agentHostId: null,
+          taskId: null,
+          projectPath: '/work/repo',
+          projectLabel: 'repo',
+          hostId: null,
+          title: 'Paused live job',
+          stepBadge: 'Session',
+          shimmer: 'Paused',
+          startedAt: now - 3_000,
+          state: 'paused',
+          canStop: false,
+          canPause: false,
+          canResume: true,
+        },
+      ]
+
+      const view = mountComponent(() =>
+        PanoramaView({
+          hostFilter: null,
+          loading: false,
+          reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
+          liveJobs,
+          onGoToReview: () => {},
+        }),
+      )
+
+      const findLiveActionButton = (jobId: string, label: string): ReactEl => {
+        const rows = collectElements(
+          view.current,
+          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+        )
+        expect(rows).toHaveLength(1)
+        const buttons = collectElements(rows[0]!, (el) => el.props.children === label)
+        expect(buttons).toHaveLength(1)
+        return buttons[0]!
+      }
+
+      const findRunNowButton = (routineId: string): ReactEl => {
+        const rows = collectElements(
+          view.current,
+          (el) =>
+            el.type === 'div' && el.props.className === 'k-ov-routine-row' && el.key === routineId,
+        )
+        expect(rows).toHaveLength(1)
+        const buttons = collectElements(
+          rows[0]!,
+          (el) => el.props.children === 'workbench.panorama.routines.runNow',
+        )
+        expect(buttons).toHaveLength(1)
+        return buttons[0]!
+      }
+
+      try {
+        hostMock.mockClear()
+        toastMock.mockClear()
+
+        // 1. Clicking Stop on live job 1 disables only job 1; job 2 and job 3 remain enabled.
+        const stop1 = findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop')
+        ;(stop1.props.onClick as () => void)()
+
+        expect(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(true)
+        expect(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(false)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(false)
+
+        // Duplicate click on in-flight job 1 is ignored.
+        ;(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .onClick as () => void
+        )()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'sessions.cancel')).toHaveLength(1)
+
+        // 2. While job 1 is still pending, clicking Stop on job 2 and Resume on job 3 both dispatch immediately.
+        ;(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .onClick as () => void
+        )()
+        ;(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .onClick as () => void
+        )()
+
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'sessions.cancel')).toEqual([
+          ['sessions.cancel', { sessionId: 'sess-live-1' }],
+          ['sessions.cancel', { sessionId: 'sess-live-2' }],
+        ])
+        expect(
+          hostMock.mock.calls.filter((call) => call[0] === 'sessions.resumeInterrupted'),
+        ).toEqual([['sessions.resumeInterrupted', { sessionId: 'sess-paused-3' }]])
+        expect(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(true)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(true)
+
+        // 3. Out-of-order completion: resolving job 2 only clears job 2's busy state.
+        cancelJob2.resolve(undefined)
+        await flushMicrotasks()
+        expect(
+          findLiveActionButton('session:sess-live-2', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(false)
+        expect(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(true)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(true)
+
+        // 4. Rejecting job 1 surfaces toast and clears only job 1; job 3 stays busy until settled.
+        cancelJob1.reject(new Error('Cancel timed out'))
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith('Cancel timed out')
+        expect(
+          findLiveActionButton('session:sess-live-1', 'workbench.panorama.live.stop').props
+            .disabled,
+        ).toBe(false)
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(true)
+
+        resumeJob3.resolve(undefined)
+        await flushMicrotasks()
+        expect(
+          findLiveActionButton('session:sess-paused-3', 'workbench.panorama.live.resume').props
+            .disabled,
+        ).toBe(false)
+
+        // 5. Upcoming routines: clicking "Run now" on routine 1 leaves routine 2 clickable and dispatches both.
+        hostMock.mockClear()
+        toastMock.mockClear()
+
+        ;(findRunNowButton('rt-idle-1').props.onClick as () => void)()
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
+
+        // Duplicate click on pending routine 1 does not send a second request.
+        ;(findRunNowButton('rt-idle-1').props.onClick as () => void)()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.runNow')).toEqual([
+          ['routines.runNow', { routineId: 'rt-idle-1' }],
+        ])
+
+        // While routine 1 is still pending, clicking "Run now" on routine 2 dispatches immediately.
+        ;(findRunNowButton('rt-idle-2').props.onClick as () => void)()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.runNow')).toEqual([
+          ['routines.runNow', { routineId: 'rt-idle-1' }],
+          ['routines.runNow', { routineId: 'rt-idle-2' }],
+        ])
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(true)
+
+        // Out-of-order rejection on routine 2 releases only routine 2; routine 1 stays disabled.
+        runNow2.reject(new Error('Routine host offline'))
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith('Routine host offline')
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+
+        // Resolving routine 1 updates its activeRun (so it remains disabled as running) and toasts.
+        runNow1.resolve({
+          id: 'run-started-1',
+          routineId: 'rt-idle-1',
+          trigger: 'manual',
+          scheduledFor: null,
+          count: 1,
+          status: 'starting',
+          reason: null,
+          sessionId: null,
+          startedAt: now,
+          endedAt: null,
+          workingMs: 0,
+          stopReason: null,
+          error: null,
+          output: null,
+          usage: null,
+          changedFiles: [],
+          seen: false,
+        })
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith(
+          'workbench.panorama.routines.startedToast:{"name":"Nightly Lint"}',
+        )
+        expect(findRunNowButton('rt-idle-1').props.disabled).toBe(true)
+        expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
+      } finally {
+        view.unmount()
+      }
+    })
+
+    it('rolls back failed remote archiveReports in OverviewPage, keeps the archive button, and retries failed hosts (#7150)', async () => {
+      installReactHarnessMocks()
+      const origResizeObserver = globalThis.ResizeObserver
+      class FakeResizeObserver {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+      Object.assign(window, {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+
+      const hostsMod = await import('./hosts')
+      const agentInboxMod = await import('./agent-inbox')
+      const overviewUiMod = await import('@renderer/features/overview/use-overview')
+      const { default: OverviewPage } = await import('@renderer/features/overview/overview-page')
+
+      const remoteHostId = 'c'.repeat(32)
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            id: 'self',
+            deviceId: 'dev-self',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.88',
+          },
+          hosts: [
+            {
+              id: remoteHostId,
+              name: 'Linux Worker',
+              platform: 'linux',
+              version: '0.1.88',
+              features: [],
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+        } as never,
+      })
+
+      const remoteReport: import('@shared/agent-inbox').AgentInboxItem = {
+        id: 'ibx-remote-report-1',
+        sessionId: 'sess-remote-1',
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Build completed on Linux Worker',
+        taskTitle: 'CI pipeline',
+        projectPath: '/work/remote-repo',
+        status: 'open',
+        unread: true,
+        createdAt: 1000,
+        updatedAt: 2000,
+      }
+
+      agentInboxMod.useAgentInboxStore.setState({
+        byId: { [remoteReport.id]: remoteReport },
+        hosts: { [remoteReport.id]: remoteHostId },
+        loadedHosts: { local: true, [remoteHostId]: true },
+        loaded: true,
+        error: null,
+        remoteErrors: {},
+      })
+      overviewUiMod.useOverviewUiStore.setState({
+        tab: 'review',
+        tabLocked: true,
+        hostFilter: remoteHostId,
+      })
+
+      let failArchive = true
+      let failList = true
+      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === remoteHostId) {
+          if (failArchive) throw new Error('Remote daemon unreachable')
+          return { count: 1 }
+        }
+        if (method === 'agentInbox.list' && hostId === remoteHostId) {
+          if (failList) throw new Error('Remote list failed')
+          return { items: [remoteReport] }
+        }
+        return undefined
+      })
+
+      const page = mountComponent(() => OverviewPage())
+
+      const findArchiveButton = (): ReactEl | undefined => {
+        const buttons = collectElements(
+          page.current,
+          (el) => el.props.title === 'workbench.topbar.archiveReportsHint',
+        )
+        return buttons[0]
+      }
+
+      const flushAllMicrotasks = async (): Promise<void> => {
+        for (let i = 0; i < 12; i++) await Promise.resolve()
+      }
+
+      try {
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        // 1. Archive button is visible for the open remote report.
+        const initialBtn = findArchiveButton()
+        expect(initialBtn).toBeDefined()
+
+        // 2. Click Archive while BOTH archiveReports and follow-up list fail.
+        ;(initialBtn!.props.onClick as () => void)()
+        await flushAllMicrotasks()
+
+        // Record is rolled back to open (NOT stuck as done), and the Archive button stays visible.
+        const storedAfterFail = agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]
+        expect(storedAfterFail).toBe(remoteReport)
+        expect(storedAfterFail?.status).toBe('open')
+        expect(storedAfterFail?.done).toBeUndefined()
+        expect(findArchiveButton()).toBeDefined()
+        expect(findArchiveButton()!.props.disabled).toBe(false)
+
+        // Warning toast names the failed host, includes the error detail, and exposes a Retry action.
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [title, action, options] = toastMock.mock.calls[0] as [
+          string,
+          { label: string; onClick: () => void } | undefined,
+          { tone?: string; description?: string } | undefined,
+        ]
+        expect(title).toBe('workbench.topbar.archiveReportsFailedHostToast:{"host":"Linux Worker"}')
+        expect(options).toEqual({
+          tone: 'warning',
+          description: 'Remote daemon unreachable',
+        })
+        expect(action?.label).toBe('inbox.retry')
+        expect(typeof action?.onClick).toBe('function')
+
+        // 3. Clicking Retry once the remote host recovers archives the report cleanly.
+        failArchive = false
+        failList = false
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        action!.onClick()
+        await flushAllMicrotasks()
+
+        expect(
+          hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
+        ).toEqual([[remoteHostId, 'agentInbox.archiveReports', {}]])
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]?.status).toBe(
+          'done',
+        )
+        expect(findArchiveButton()).toBeUndefined()
+        expect(toastMock).toHaveBeenCalledWith('workbench.topbar.archivedReportsToast:{"count":1}')
+
+        // 4. Multi-host partial failure: local succeeds while remote fails -> partial warning toast
+        //    reports the failed host, keeps remote open, and Retry targets only the failed host.
+        const localReport2: import('@shared/agent-inbox').AgentInboxItem = {
+          ...remoteReport,
+          id: 'ibx-local-report-2',
+          sessionId: 'sess-local-2',
+          projectPath: '/work/local-repo',
+          title: 'Local report',
+        }
+        const remoteReport2: import('@shared/agent-inbox').AgentInboxItem = {
+          ...remoteReport,
+          id: 'ibx-remote-report-2',
+          sessionId: 'sess-remote-2',
+          title: 'Remote report 2',
+        }
+        agentInboxMod.useAgentInboxStore.setState({
+          byId: {
+            [localReport2.id]: localReport2,
+            [remoteReport2.id]: remoteReport2,
+          },
+          hosts: {
+            [localReport2.id]: null,
+            [remoteReport2.id]: remoteHostId,
+          },
+          loadedHosts: { local: true, [remoteHostId]: true },
+          loaded: true,
+          error: null,
+          remoteErrors: {},
+        })
+        overviewUiMod.useOverviewUiStore.setState({
+          tab: 'review',
+          tabLocked: true,
+          hostFilter: null,
+        })
+
+        let failPartialRemote = true
+        hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+          if (method === 'agentInbox.archiveReports') {
+            if (hostId === null) return { count: 1 }
+            if (hostId === remoteHostId) {
+              if (failPartialRemote) throw new Error('Timed out')
+              return { count: 1 }
+            }
+          }
+          if (method === 'agentInbox.list' && hostId === remoteHostId) {
+            throw new Error('Offline')
+          }
+          return undefined
+        })
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        const partialBtn = findArchiveButton()
+        expect(partialBtn).toBeDefined()
+        ;(partialBtn!.props.onClick as () => void)()
+        await flushAllMicrotasks()
+
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[localReport2.id]?.status).toBe(
+          'done',
+        )
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport2.id]).toBe(
+          remoteReport2,
+        )
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [partialTitle, partialAction, partialOpts] = toastMock.mock.calls[0] as [
+          string,
+          { label: string; onClick: () => void } | undefined,
+          { tone?: string; description?: string } | undefined,
+        ]
+        expect(partialTitle).toBe(
+          'workbench.topbar.archiveReportsPartialHostToast:{"count":1,"host":"Linux Worker"}',
+        )
+        expect(partialOpts).toEqual({ tone: 'warning', description: 'Timed out' })
+        expect(partialAction?.label).toBe('inbox.retry')
+
+        failPartialRemote = false
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+
+        partialAction!.onClick()
+        await flushAllMicrotasks()
+
+        expect(
+          hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
+        ).toEqual([[remoteHostId, 'agentInbox.archiveReports', {}]])
+        expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport2.id]?.status).toBe(
+          'done',
+        )
+        expect(toastMock).toHaveBeenCalledWith('workbench.topbar.archivedReportsToast:{"count":1}')
+      } finally {
+        page.unmount()
+        globalThis.ResizeObserver = origResizeObserver
+      }
+    })
+  })
+
+  describe('agentInbox bulk archiveReports rollback and failure reporting (#7150)', () => {
+    const REMOTE_HOST = 'd'.repeat(32)
+
+    const makeReport = (
+      id: string,
+      overrides: Partial<import('@shared/agent-inbox').AgentInboxItem> = {},
+    ): import('@shared/agent-inbox').AgentInboxItem => ({
+      id,
+      sessionId: `sess-${id}`,
+      kind: 'report',
+      renderKind: 'report',
+      title: `Report ${id}`,
+      taskTitle: 'Task',
+      projectPath: '/work/repo',
+      status: 'open',
+      unread: true,
+      createdAt: 1000,
+      updatedAt: 2000,
+      ...overrides,
+    })
+
+    it('rolls back remote reports when archiveReports and follow-up list both fail, while preserving live updates and succeeded hosts', async () => {
+      const agentInboxMod = await import('./agent-inbox')
+
+      const localReport = makeReport('rep-local')
+      const remoteA = makeReport('rep-remote-a')
+      const remoteB = makeReport('rep-remote-b')
+      const remoteC = makeReport('rep-remote-c')
+
+      agentInboxMod.useAgentInboxStore.setState({
+        byId: {
+          [localReport.id]: localReport,
+          [remoteA.id]: remoteA,
+          [remoteB.id]: remoteB,
+          [remoteC.id]: remoteC,
+        },
+        hosts: {
+          [localReport.id]: null,
+          [remoteA.id]: REMOTE_HOST,
+          [remoteB.id]: REMOTE_HOST,
+          [remoteC.id]: REMOTE_HOST,
+        },
+        loadedHosts: { local: true, [REMOTE_HOST]: true },
+        loaded: true,
+        error: null,
+        remoteErrors: {},
+      })
+
+      const remoteArchiveDeferred = deferred<{ count: number }>()
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports') {
+          if (hostId === null) return Promise.resolve({ count: 1 })
+          if (hostId === REMOTE_HOST) return remoteArchiveDeferred.promise
+        }
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.reject(new Error('Refresh also failed'))
+        }
+        return Promise.resolve({ items: [] })
+      })
+
+      const archivePromise = agentInboxMod.useAgentInboxStore.getState().archiveReports()
+
+      // While remote archive is in flight, remoteB gets a newer live update and remoteC is deleted.
+      const newerRemoteB: import('@shared/agent-inbox').AgentInboxItem = {
+        ...remoteB,
+        title: 'Updated mid-flight',
+        updatedAt: 9_000,
+      }
+      agentInboxMod.useAgentInboxStore.getState().receive({ item: newerRemoteB }, REMOTE_HOST)
+      agentInboxMod.useAgentInboxStore.getState().receive({ removedId: remoteC.id }, REMOTE_HOST)
+
+      remoteArchiveDeferred.reject(new Error('Host disconnected'))
+      const result = await archivePromise
+
+      expect(result).toEqual({
+        status: 'partial',
+        archived: 1,
+        succeededHosts: [null],
+        failedHosts: [
+          {
+            hostId: REMOTE_HOST,
+            error: 'Host disconnected',
+            reloadFailed: true,
+            rolledBackCount: 1,
+          },
+        ],
+      })
+
+      const stateAfter = agentInboxMod.useAgentInboxStore.getState()
+      // Succeeded local host stays done.
+      expect(stateAfter.byId[localReport.id]?.status).toBe('done')
+      // Untouched failed remote report rolls back to original open record.
+      expect(stateAfter.byId[remoteA.id]).toBe(remoteA)
+      expect(stateAfter.byId[remoteA.id]?.status).toBe('open')
+      // Newer live update is preserved; deleted report stays deleted.
+      expect(stateAfter.byId[remoteB.id]).toBe(newerRemoteB)
+      expect(stateAfter.byId[remoteC.id]).toBeUndefined()
+      expect(stateAfter.remoteErrors[REMOTE_HOST]).toBe('Refresh also failed')
+
+      // Retrying strictly for the failed host succeeds without re-archiving local host.
+      hostAtMock.mockClear()
+      hostAtMock.mockImplementation(async (hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === REMOTE_HOST) {
+          return { count: 2 }
+        }
+        return { items: [] }
+      })
+
+      const retryResult = await agentInboxMod.useAgentInboxStore
+        .getState()
+        .archiveReports({ hostIds: [REMOTE_HOST] })
+
+      expect(retryResult).toEqual({
+        status: 'ok',
+        archived: 2,
+        succeededHosts: [REMOTE_HOST],
+        failedHosts: [],
+      })
+      expect(
+        hostAtMock.mock.calls.filter((call) => call[1] === 'agentInbox.archiveReports'),
+      ).toEqual([[REMOTE_HOST, 'agentInbox.archiveReports', {}]])
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteA.id]?.status).toBe('done')
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteB.id]?.status).toBe('done')
+    })
+
+    it('preserves server truth when archiveReports fails but follow-up list succeeds, and rolls back when list returns unknown_method', async () => {
+      const agentInboxMod = await import('./agent-inbox')
+
+      const remoteReport = makeReport('rep-remote-reload')
+      agentInboxMod.useAgentInboxStore.setState({
+        byId: { [remoteReport.id]: remoteReport },
+        hosts: { [remoteReport.id]: REMOTE_HOST },
+        loadedHosts: { [REMOTE_HOST]: true },
+        loaded: true,
+        error: null,
+        remoteErrors: {},
+      })
+
+      // Case 1: archiveReports fails, follow-up list succeeds returning fresh server open record.
+      const freshServerCopy: import('@shared/agent-inbox').AgentInboxItem = {
+        ...remoteReport,
+        title: 'Fresh from server',
+      }
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === REMOTE_HOST) {
+          return Promise.reject(new Error('Permission denied'))
+        }
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.resolve({ items: [freshServerCopy] })
+        }
+        return Promise.resolve({ items: [] })
+      })
+
+      const reloadOkResult = await agentInboxMod.useAgentInboxStore
+        .getState()
+        .archiveReports({ hostId: REMOTE_HOST })
+
+      expect(reloadOkResult).toEqual({
+        status: 'failed',
+        archived: 0,
+        succeededHosts: [],
+        failedHosts: [
+          {
+            hostId: REMOTE_HOST,
+            error: 'Permission denied',
+            reloadFailed: false,
+            rolledBackCount: 0,
+          },
+        ],
+      })
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]).toBe(
+        freshServerCopy,
+      )
+
+      // Case 2: archiveReports fails and older remote host returns unknown_method on list
+      // (load returns ok without rewriting items) -> still rolls back optimistic done item.
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'agentInbox.archiveReports' && hostId === REMOTE_HOST) {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "agentInbox.archiveReports"'), {
+              code: 'unknown_method',
+            }),
+          )
+        }
+        if (method === 'agentInbox.list' && hostId === REMOTE_HOST) {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "agentInbox.list"'), {
+              code: 'unknown_method',
+            }),
+          )
+        }
+        return Promise.resolve({ items: [] })
+      })
+
+      const unsupportedResult = await agentInboxMod.useAgentInboxStore
+        .getState()
+        .archiveReports({ hostId: REMOTE_HOST })
+
+      expect(unsupportedResult.status).toBe('failed')
+      expect(unsupportedResult.failedHosts).toHaveLength(1)
+      expect(unsupportedResult.failedHosts[0]?.rolledBackCount).toBe(1)
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]).toBe(
+        freshServerCopy,
+      )
+      expect(agentInboxMod.useAgentInboxStore.getState().byId[remoteReport.id]?.status).toBe('open')
     })
   })
 
