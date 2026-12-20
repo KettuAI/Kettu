@@ -1,11 +1,12 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { PuzzleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentId } from '@shared/thread'
+import { harnessOf, type AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandFox } from '@renderer/components/brand'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
+import { hostHarnessCounts, useSessionsStore } from '@renderer/stores/sessions'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,7 +19,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
-import { runningSessions, updateFleetHarnessNow } from './harness-updates'
+import { updateFleetHarnessNow } from './harness-updates'
 import { CARD_BUTTON, runAppAction } from './update-actions'
 
 /** A harness's mark, or Kettu's fox for `null`, drawn bare at `size`, without a tile. */
@@ -111,8 +112,16 @@ export function UpdateNowDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation(['updates', 'common'])
-  const count = open ? runningSessions(agentId, hostId).length : 0
-  const remoteHost = hostId !== null && hostName ? hostName : null
+  const liveCount = useSessionsStore((s) =>
+    open
+      ? (hostHarnessCounts(s.byId, hostId).find((c) => c.harnessId === harnessOf(agentId))
+          ?.running ?? 0)
+      : 0,
+  )
+  const [lastCount, setLastCount] = useState(0)
+  if (open && liveCount !== lastCount) setLastCount(liveCount)
+  const count = open ? liveCount : lastCount
+  const remoteHost = hostId !== null ? hostName?.trim() || hostId : null
   return (
     <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
