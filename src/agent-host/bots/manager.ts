@@ -18,6 +18,7 @@ import {
 } from '@shared/agent-host'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
+import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import { AvatarPackStore } from './avatar-packs'
 import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
 import {
@@ -721,6 +722,8 @@ export interface BotSessionBridge {
   deleteBotWorkSession?(sessionId: string): Promise<void>
   /** Whether a local work session or its child work is still running. */
   isWorkSessionActive?(sessionId: string): boolean
+  /** Whether a local work session or any descendant currently has running background/scheduled work or waiting cards. */
+  hasRunningWork?(sessionId: string): boolean
   /**
    * Lets go of a deleted Bot's local sessions: removes its chats and its work in `spaceDir`, and
    * turns its work sessions in projects into the user's own; returns the removed ids.
@@ -1690,6 +1693,14 @@ export class BotManager {
   private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
+  /** Requests currently running `finishRequest`, preventing premature auto-archive before report scheduling. */
+  private readonly finishingRequests = new Set<string>()
+  /** Ref-counted requests whose completion reports are currently being flushed to Bot chats. */
+  private readonly reportingRequests = new Map<string, number>()
+  /** Requests currently executing host-initiated auto-archive to prevent duplicate archive calls. */
+  private readonly autoArchivingWork = new Set<string>()
+  /** Undelivered worktree requests whose unchanged worktree has already been cleanly removed. */
+  private readonly cleanedUndeliveredWorktrees = new Set<string>()
   /** Per-request exponential backoff / permanent-stop state for failed delivery worktree cleanups. */
   private readonly deliveryCleanupFailures = new Map<
     string,
@@ -2176,6 +2187,10 @@ export class BotManager {
     this.deliverySweepTimer = null
     this.remoteTargetsInFlight = null
     this.deliveryCleanupFailures.clear()
+    this.finishingRequests.clear()
+    this.reportingRequests.clear()
+    this.autoArchivingWork.clear()
+    this.cleanedUndeliveredWorktrees.clear()
     this.heldAnswers.clear()
     this.pendingRework.clear()
     this.wakeBoundaries.clear()
@@ -11690,6 +11705,7 @@ export class BotManager {
     this.heldAnswers.delete(request.id)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
+    this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
     delete request.cutAt
@@ -12573,6 +12589,7 @@ export class BotManager {
     this.heldAnswers.delete(request.id)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
+    this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
 
     const wasRunningUnarchived = request.status === 'running' && request.archivedAt === null
@@ -13202,6 +13219,10 @@ export class BotManager {
     this.folderReported.delete(req.id)
     this.readingWorkReply.delete(req.id)
     this.deliveryCleaning.delete(req.id)
+    this.finishingRequests.delete(req.id)
+    this.reportingRequests.delete(req.id)
+    this.autoArchivingWork.delete(req.id)
+    this.cleanedUndeliveredWorktrees.delete(req.id)
     this.lastWorkTurnEndedAt.delete(req.id)
     this.requests.delete(req.id)
     return releasedStartupSlot
@@ -17040,12 +17061,17 @@ export class BotManager {
             request.delivery.choice !== 'discard'
           ) {
             void this.cleanUpDelivery(request)
-          } else if (request.projectPath) {
-            void this.recheckProjectDeliveries(
-              request.projectPath,
-              request.targetHostId,
-              request.id,
-            )
+          } else {
+            if (request.worktree && !request.delivery) {
+              void this.cleanUpUndelivered(request, 'undelivered')
+            }
+            if (request.projectPath) {
+              void this.recheckProjectDeliveries(
+                request.projectPath,
+                request.targetHostId,
+                request.id,
+              )
+            }
           }
         }
       } else if (
@@ -17405,52 +17431,64 @@ export class BotManager {
     request: BotRequest,
     prevStatus: BotRequest['status'],
   ): Promise<void> {
-    this.pendingRework.delete(request.id)
-    this.wakeBoundaries.delete(request.id)
-    const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
-    this.releaseStartupAutoResumeSlot(request.id)
-    this.recordBotWork(bot.id, request.endedAt ?? this.now())
-    await this.persistRequests()
-    this.syncMainDispatchCard(bot, request)
-    this.emitRequest(request)
-    if (request.delivery) void this.cleanUpDelivery(request)
-    else if (request.worktree) {
-      void this.cleanUpUndelivered(
-        request,
-        request.status === 'failed' ? 'request-failed' : 'undelivered',
-      )
-    }
-    if (request.status === 'delivered' && request.projectPath) {
-      void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
-    }
-    const latestBot = this.bots.get(request.botId)
-    if (
-      latestBot &&
-      request.status === 'delivered' &&
-      prevStatus !== 'delivered' &&
-      !this.isBotInFront(latestBot)
-    ) {
-      await this.setBotUnread(latestBot.id, true, { emit: false })
-    }
-    await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
-    void this.deliverExternalOutcome(bot, request)
-    const scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
-    await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
-    if (hadChildOutcomes) await this.persistHandoffs()
-    if (scheduled) {
-      if (request.sessionId && request.targetHostId === null) {
-        this.deps.sessions.refreshRelease?.(request.sessionId)
+    let scheduled: boolean
+    this.finishingRequests.add(request.id)
+    try {
+      this.pendingRework.delete(request.id)
+      this.wakeBoundaries.delete(request.id)
+      const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
+      this.releaseStartupAutoResumeSlot(request.id)
+      this.recordBotWork(bot.id, request.endedAt ?? this.now())
+      await this.persistRequests()
+      this.syncMainDispatchCard(bot, request)
+      this.emitRequest(request)
+      if (request.delivery) void this.cleanUpDelivery(request)
+      else if (request.worktree) {
+        void this.cleanUpUndelivered(
+          request,
+          request.status === 'failed' ? 'request-failed' : 'undelivered',
+        )
       }
-    } else {
-      // When no debounced main report is scheduled (e.g. paused bot, child folder work, or handoff),
-      // release the owning chat and work session holds immediately.
-      this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
+      if (request.status === 'delivered' && request.projectPath) {
+        void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
+      }
+      const latestBot = this.bots.get(request.botId)
+      if (
+        latestBot &&
+        request.status === 'delivered' &&
+        prevStatus !== 'delivered' &&
+        !this.isBotInFront(latestBot)
+      ) {
+        await this.setBotUnread(latestBot.id, true, { emit: false })
+      }
+      await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
+      void this.deliverExternalOutcome(bot, request)
+      scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
+      await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
+      if (hadChildOutcomes) await this.persistHandoffs()
+      if (scheduled) {
+        if (request.sessionId && request.targetHostId === null) {
+          this.deps.sessions.refreshRelease?.(request.sessionId)
+        }
+      } else {
+        // When no debounced main report is scheduled (e.g. paused bot, child folder work, or handoff),
+        // release the owning chat and work session holds immediately.
+        this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
+      }
+      this.drainAfter(request)
+      if (this.isTriggered(request)) {
+        void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {
+          this.deps.log('warn', `Could not trim the sessions of bot ${bot.id}: ${String(error)}`)
+        })
+      }
+    } finally {
+      this.finishingRequests.delete(request.id)
     }
-    this.drainAfter(request)
-    if (this.isTriggered(request)) {
-      void this.trimTriggered(this.bots.get(bot.id) ?? bot).catch((error: unknown) => {
-        this.deps.log('warn', `Could not trim the sessions of bot ${bot.id}: ${String(error)}`)
-      })
+    if (!scheduled) {
+      const latest = this.requests.get(request.id)
+      if (latest && this.canAutoArchiveFinishedWork(latest)) {
+        await this.maybeAutoArchiveFinishedWork(latest)
+      }
     }
   }
 
@@ -17859,6 +17897,12 @@ export class BotManager {
               request.id,
             )
           }
+          if (precheck === 'removed' || precheck === 'gone') {
+            const latest = this.requests.get(request.id)
+            if (latest && this.canAutoArchiveFinishedWork(latest)) {
+              await this.maybeAutoArchiveFinishedWork(latest)
+            }
+          }
           return this.requests.get(request.id) ?? request
         }
       }
@@ -17884,7 +17928,13 @@ export class BotManager {
     this.syncDeliveryCard(bot, request)
     this.emitRequest(request)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
-    return request
+    if (action === 'discard' && request.delivery?.cleanedAt !== undefined) {
+      const latest = this.requests.get(request.id)
+      if (latest && this.canAutoArchiveFinishedWork(latest)) {
+        await this.maybeAutoArchiveFinishedWork(latest)
+      }
+    }
+    return this.requests.get(request.id) ?? request
   }
 
   /** 检查本地工作会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理工作树。 */
@@ -17987,6 +18037,7 @@ export class BotManager {
       return
     }
     this.deliveryCleaning.add(request.id)
+    let shouldAutoArchive = false
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
       this.deliveryCleanupFailures.delete(request.id)
@@ -17998,6 +18049,7 @@ export class BotManager {
       }
       if (result !== 'removed' && result !== 'gone' && result !== 'merged_kept') return
       const changed = await this.convergeDeliveryMerged(request.id, result)
+      shouldAutoArchive = result === 'removed' || result === 'gone'
       if (changed && options?.recheckSiblings !== false && request.projectPath) {
         void this.recheckProjectDeliveries(request.projectPath, request.targetHostId, request.id)
       }
@@ -18005,6 +18057,12 @@ export class BotManager {
       this.recordDeliveryCleanupFailure(request.id, error)
     } finally {
       this.deliveryCleaning.delete(request.id)
+    }
+    if (shouldAutoArchive) {
+      const latest = this.requests.get(request.id)
+      if (latest && this.canAutoArchiveFinishedWork(latest)) {
+        await this.maybeAutoArchiveFinishedWork(latest)
+      }
     }
   }
 
@@ -18029,6 +18087,7 @@ export class BotManager {
       return
     }
     this.deliveryCleaning.add(request.id)
+    let cleaned = false
     try {
       const result = await this.removeWorkWorktree(request, 'merged')
       if (result === 'removed') {
@@ -18036,6 +18095,10 @@ export class BotManager {
           'info',
           `Cleaned up undelivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason})`,
         )
+      }
+      if (result === 'removed' || result === 'gone') {
+        cleaned = true
+        this.cleanedUndeliveredWorktrees.add(request.id)
       }
     } catch (error) {
       this.deps.log(
@@ -18045,6 +18108,144 @@ export class BotManager {
     } finally {
       this.deliveryCleaning.delete(request.id)
     }
+    if (cleaned) {
+      const latest = this.requests.get(request.id)
+      if (latest && this.canAutoArchiveFinishedWork(latest)) {
+        await this.maybeAutoArchiveFinishedWork(latest)
+      }
+    }
+  }
+
+  private hasPendingMainReport(request: BotRequest): boolean {
+    if ((this.reportingRequests.get(request.id) ?? 0) > 0) return true
+    const pending = this.pendingReports.get(request.botId)
+    return pending?.some((item) => item.id === request.id) === true
+  }
+
+  private isWorkSessionBlockedForAutoArchive(request: BotRequest): boolean {
+    const sessionId = request.sessionId
+    if (!sessionId) return true
+    if (this.findLatestRequestForSession(request.targetHostId, sessionId)?.id !== request.id) {
+      return true
+    }
+    if (request.targetHostId !== null) return false
+    if (this.deps.sessions.botRefOf) {
+      const ref = this.deps.sessions.botRefOf(sessionId)
+      if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return true
+    }
+    if (this.deps.sessions.isSessionRunning(sessionId)) return true
+    if (this.deps.sessions.isSessionWaiting?.(sessionId) === true) return true
+    if (this.deps.sessions.isWorkSessionActive?.(sessionId) === true) return true
+    if (this.deps.sessions.hasRunningWork?.(sessionId) === true) return true
+    const held = this.deps.sessions.sessionHoldReason?.(sessionId) ?? null
+    if (held !== null && held !== 'context') return true
+    if (this.deps.sessions.workState) {
+      const state = this.deps.sessions.workState(sessionId)
+      if (
+        !state ||
+        state.archivedAt != null ||
+        state.pinnedAt != null ||
+        state.permissionCount > 0 ||
+        state.workPending === true ||
+        state.interrupted != null ||
+        state.status === 'starting' ||
+        state.status === 'running' ||
+        state.status === 'awaiting_permission'
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private canAutoArchiveFinishedWork(request: BotRequest): boolean {
+    if (this.disposed || this.requests.get(request.id) !== request) return false
+    const hasWorktree = this.requestHasWorktree(request)
+    const worktreeCleaned =
+      !hasWorktree ||
+      this.cleanedUndeliveredWorktrees.has(request.id) ||
+      (request.targetHostId === null &&
+        request.sessionId !== null &&
+        this.deps.sessions.worktreeState?.(request.sessionId) === 'removed')
+    const lifecycleBusy =
+      this.finishingRequests.has(request.id) ||
+      this.deliveryCleaning.has(request.id) ||
+      this.autoArchivingWork.has(request.id) ||
+      this.pendingRework.has(request.id) ||
+      this.wakeBoundaries.has(request.id) ||
+      (request.sessionId !== null &&
+        this.isStoppingSession(request.targetHostId, request.sessionId))
+    return shouldAutoArchiveFinishedBotWork({
+      enabled: this.deps.settings().autoArchiveFinishedBotWork === true,
+      status: request.status,
+      sourceKind: request.source.kind,
+      archivedAt: request.archivedAt,
+      supersededBy: request.supersededBy,
+      sessionId: request.sessionId,
+      hasWorktree,
+      delivery: request.delivery,
+      worktreeCleaned,
+      reportPending: this.hasPendingMainReport(request),
+      lifecycleBusy,
+      hasOpenChildWork: this.hasOpenChildWork(request),
+      sessionBlocked: this.isWorkSessionBlockedForAutoArchive(request),
+    })
+  }
+
+  /**
+   * Auto-archives a normally finished Bot work session once reporting and any worktree cleanup
+   * are complete when `general.autoArchiveFinishedBotWork` is turned on.
+   */
+  private async maybeAutoArchiveFinishedWork(request: BotRequest): Promise<boolean> {
+    if (!this.canAutoArchiveFinishedWork(request)) return false
+    const sessionId = request.sessionId!
+    const targetHostId = request.targetHostId
+    this.autoArchivingWork.add(request.id)
+    try {
+      if (targetHostId === null) {
+        await this.deps.sessions.archiveSession(sessionId)
+      } else {
+        const res = await this.callRemote({
+          kind: 'archive_session',
+          hostId: targetHostId,
+          sessionId,
+        })
+        if (!res.ok) {
+          this.deps.log(
+            'warn',
+            `Could not auto-archive remote Bot work session ${sessionId} for request ${request.id}: ${res.message}`,
+          )
+          return false
+        }
+      }
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not auto-archive Bot work session ${sessionId} for request ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return false
+    } finally {
+      this.autoArchivingWork.delete(request.id)
+    }
+    if (this.disposed) return true
+    const latest = this.requests.get(request.id)
+    if (
+      latest &&
+      latest.archivedAt === null &&
+      latest.status === 'delivered' &&
+      latest.sessionId === sessionId &&
+      latest.targetHostId === targetHostId
+    ) {
+      const now = this.now()
+      latest.archivedAt = now
+      latest.updatedAt = now
+      await this.persistRequests()
+      this.emitRequest(latest)
+      const bot = this.bots.get(latest.botId)
+      if (bot) await this.emitBotChanged(bot)
+      this.refreshReleaseForRequest(this.bots.get(latest.botId) ?? bot, latest)
+    }
+    return true
   }
 
   /**
@@ -18174,6 +18375,36 @@ export class BotManager {
       this.pendingReports.set(botId, [...deferred, ...current])
     }
 
+    const reportedCandidates = [...items]
+    for (const item of reportedCandidates) {
+      this.reportingRequests.set(item.id, (this.reportingRequests.get(item.id) ?? 0) + 1)
+    }
+    try {
+      await this.dispatchFlushedMainReports(botId, rawItems, items, deferred, touched)
+    } finally {
+      for (const item of reportedCandidates) {
+        const left = (this.reportingRequests.get(item.id) ?? 1) - 1
+        if (left <= 0) this.reportingRequests.delete(item.id)
+        else this.reportingRequests.set(item.id, left)
+      }
+    }
+    if (this.disposed) return
+    for (const item of reportedCandidates) {
+      if (this.disposed) return
+      const latest = this.requests.get(item.id)
+      if (latest && this.canAutoArchiveFinishedWork(latest)) {
+        await this.maybeAutoArchiveFinishedWork(latest)
+      }
+    }
+  }
+
+  private async dispatchFlushedMainReports(
+    botId: string,
+    rawItems: readonly BotRequest[],
+    items: BotRequest[],
+    deferred: readonly BotRequest[],
+    touched: Set<string>,
+  ): Promise<void> {
     const deferredIds = new Set(deferred.map((r) => r.id))
     const settledIds = new Set(rawItems.filter((r) => !deferredIds.has(r.id)).map((r) => r.id))
     const readyHandoffs = [...this.handoffs.values()]
