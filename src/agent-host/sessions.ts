@@ -34100,7 +34100,7 @@ export class SessionManager {
       // underlying session, so never pass their messageId to native session/fork.
       const beforeBoundary = cut !== null && atIndex >= 0 && atIndex < boundary
       if (cut && (writer !== source.record.agentId || (beforeBoundary && !isAgy))) {
-        return await this.forkToEarlier(source, cut.entries, writer, assertSourceStable)
+        return await this.forkToEarlier(source, cut.entries, writer, worktree, assertSourceStable)
       }
       if (cut && beforeBoundary && isAgy) {
         const runtime = await this.deps.agents.ensureReady(source.record.agentId)
@@ -34676,114 +34676,136 @@ export class SessionManager {
     source: Live,
     entries: ThreadEntry[],
     agentId: AgentId,
+    worktree: 'new' | 'same',
     assertSourceStable?: () => void,
   ): Promise<SessionSummary> {
     this.deps.agents.assertEnabled(agentId)
-    const kept = entries.filter((entry) => entry.kind !== 'subagent')
-    const blobs = (
-      await Promise.all(
-        [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
-      )
-    ).filter((blob) => blob !== null)
-    assertSourceStable?.()
-    const now = this.now()
-    const sourceTitle = source.record.customTitle ?? source.thread.session.title
-    const title =
-      sourceTitle === null
-        ? null
-        : forkTitle(forkBase(sourceTitle), this.titlesIn(source.record.projectPath))
-    const ids = new Set(kept.map((entry) => entry.id))
-    const record: SessionRecord = {
+    const sourceRecordSnapshot: SessionRecord = {
       ...source.record,
-      origin: 'user',
-      parentId: null,
-      id: randomUUID(),
-      agentId,
-      acpSessionId: '',
-      title,
-      createdAt: now,
-      updatedAt: now,
-      lastViewedAt: now,
-      branch: null,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+      ...(source.record.worktree ? { worktree: cloneWorktreeRecord(source.record.worktree) } : {}),
     }
-    for (const key of [
-      'bot',
-      'botDelivery',
-      'startedBy',
-      'remoteStartedBy',
-      'queue',
-      'rewound',
-      'noRewind',
-      'noForkRewind',
-      'carried',
-      'pinnedAt',
-      'pinScope',
-      'archivedAt',
-      'leftSubSessions',
-      'routine',
-      'task',
-      'stepAllowedPaths',
-      'configDir',
-      'cache',
-      'model',
-      'config',
-      'suggestRoute',
-      'interrupted',
-      'sessionAlwaysAllow',
-      'waitingDecisions',
-      'memorySentAt',
-      'memorySentTo',
-      'systemPromptSentTo',
-      'promptPrefixRef',
-      'promptPrefixSnapshot',
-    ] as const) {
-      delete record[key]
-    }
-    if (title === null) delete record.customTitle
-    else record.customTitle = title
-    // The takeovers it keeps, none of whose sessions it resumes: they belong to the source.
-    const earlier = (source.record.earlier ?? [])
-      .filter((item) => ids.has(item.endedAt))
-      .map((item) => ({ ...item, acpSessionId: '' }))
-    if (earlier.length > 0) record.earlier = earlier
-    else delete record.earlier
-    const live = this.makeLive(record, false, 'starting')
-    live.unread = false
-    live.used = true
-    live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
-    for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
-    const isolated = isolateCopiedEntries(kept, () => this.nextId(live))
-    const entryId = this.nextId(live)
-    record.carry = { entryId, fromTurn: 1 }
-    this.emit(
-      live,
-      isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
+    const sourceTitleSnapshot = source.record.customTitle ?? source.thread.session.title
+    const kept = entries.filter((entry) => entry.kind !== 'subagent')
+    const reading = Promise.all(
+      [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
     )
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'takeover',
-          id: entryId,
-          agentId,
-          turns: 0,
-          omitted: 0,
-          carried: '',
-          after: agentEntryBefore(live.thread),
+    const forkId = randomUUID()
+    const own = await this.forkWorktree(sourceRecordSnapshot, worktree)
+    try {
+      const blobs = (await reading).filter((blob) => blob !== null)
+      assertSourceStable?.()
+      const now = this.now()
+      const title =
+        sourceTitleSnapshot === null
+          ? null
+          : forkTitle(
+              forkBase(sourceTitleSnapshot),
+              this.titlesIn(sourceRecordSnapshot.projectPath),
+            )
+      const ids = new Set(kept.map((entry) => entry.id))
+      const record: SessionRecord = {
+        ...sourceRecordSnapshot,
+        ...(sourceRecordSnapshot.folders ? { folders: [...sourceRecordSnapshot.folders] } : {}),
+        origin: 'user',
+        parentId: null,
+        id: forkId,
+        agentId,
+        acpSessionId: '',
+        title,
+        createdAt: now,
+        updatedAt: now,
+        lastViewedAt: now,
+        branch: null,
+        ...(own ? { worktree: own } : {}),
+      }
+      if (own) delete record.folders
+      for (const key of [
+        'bot',
+        'botDelivery',
+        'startedBy',
+        'remoteStartedBy',
+        'queue',
+        'rewound',
+        'noRewind',
+        'noForkRewind',
+        'carried',
+        'branchLeafId',
+        'pinnedAt',
+        'pinScope',
+        'archivedAt',
+        'leftSubSessions',
+        'routine',
+        'task',
+        'stepAllowedPaths',
+        'configDir',
+        'cache',
+        'model',
+        'config',
+        'suggestRoute',
+        'interrupted',
+        'sessionAlwaysAllow',
+        'waitingDecisions',
+        'memorySentAt',
+        'memorySentTo',
+        'systemPromptSentTo',
+        'promptPrefixRef',
+        'promptPrefixSnapshot',
+      ] as const) {
+        delete record[key]
+      }
+      if (title === null) delete record.customTitle
+      else record.customTitle = title
+      // The takeovers it keeps, none of whose sessions it resumes: they belong to the source.
+      const earlier = (sourceRecordSnapshot.earlier ?? [])
+        .filter((item) => ids.has(item.endedAt))
+        .map((item) => ({ ...item, acpSessionId: '' }))
+      if (earlier.length > 0) record.earlier = earlier
+      else delete record.earlier
+      const live = this.makeLive(record, false, 'starting')
+      live.unread = false
+      live.used = true
+      live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
+      for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
+      const isolated = isolateCopiedEntries(kept, () => this.nextId(live))
+      const entryId = this.nextId(live)
+      record.carry = { entryId, fromTurn: 1 }
+      this.emit(
+        live,
+        isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
+      )
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'takeover',
+            id: entryId,
+            agentId,
+            turns: 0,
+            omitted: 0,
+            carried: '',
+            after: agentEntryBefore(live.thread),
+          },
         },
-      },
-    ])
-    this.update(live, {
-      agentId,
-      acpSessionId: '',
-      config: this.deps.options?.get(agentId)?.config ?? [],
-      usage: null,
-      status: 'closed',
-    })
-    this.save(live)
-    this.persist(live)
-    this.touch(live.id)
-    return this.summary(live.id)
+      ])
+      this.update(live, {
+        agentId,
+        acpSessionId: '',
+        config: this.deps.options?.get(agentId)?.config ?? [],
+        usage: null,
+        status: 'closed',
+      })
+      this.save(live)
+      this.persist(live)
+      this.touch(live.id)
+      if (own) this.prepareWorktree(record.projectPath, own)
+      return this.summary(live.id)
+    } catch (error) {
+      if (own && !this.records.has(forkId)) {
+        void this.discardWorktree(sourceRecordSnapshot.projectPath, own)
+      }
+      throw error
+    }
   }
 
   /**
