@@ -93,6 +93,7 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
   antigravityTierMultiple,
+  pruneFabricatedAntigravityLimits,
 } from './vendor-usage/antigravity'
 import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
 import { cursorModelsConfigOption, parseCursorModelList } from './acp/cursor-config'
@@ -5953,6 +5954,18 @@ export class AgentManager {
               this.resetLimitsBackoff(slot)
               this.limitsReadEnded(slot, null)
             },
+            limitsAdminManaged: (now: number) => {
+              if (throughGateway(slot) || this.isOfficialDisabled(agentId)) return
+              slot.limitsFailures = 0
+              slot.limitsNextReadAt = 0
+              slot.limitsFailedAt = 0
+              slot.agyAdminManagedLimits = true
+              slot.limitsUnsupported = true
+              this.applyVendorUsage(slot, { limits: [], balances: [] }, now, {
+                skipOptionsRefresh: true,
+                dropLimits: true,
+              })
+            },
           }
         : {}),
     }
@@ -7612,7 +7625,7 @@ export class AgentManager {
             this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
             return
           }
-          if (!force) {
+          if (!force || slot.agyAdminManagedLimits) {
             this.noteAntigravityEmptyLiveLimits(slot)
             return
           }
@@ -7717,6 +7730,9 @@ export class AgentManager {
     const beforeLimits = [...slot.limits.values()]
     const adminManaged = usage.adminManaged === true
     if (adminManaged) {
+      slot.limitsFailures = 0
+      slot.limitsNextReadAt = 0
+      slot.limitsFailedAt = 0
       slot.agyAdminManagedLimits = true
       slot.limitsUnsupported = true
     } else if (usage.limits.length > 0 || usage.balances.length > 0) {
@@ -10755,7 +10771,12 @@ export class AgentManager {
         !officialDisabled && this.hasLimits(agentId)
           ? entry.limits.filter((limit) => planWindow(limit.window) === limit.window)
           : []
-      const kept = slot.def.id === 'codex' ? pruneStaleCodexSpendLimits(keptRaw) : keptRaw
+      const kept =
+        slot.def.id === 'codex'
+          ? pruneStaleCodexSpendLimits(keptRaw)
+          : slot.def.id === 'antigravity'
+            ? pruneFabricatedAntigravityLimits(keptRaw)
+            : keptRaw
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
       if (slot.def.id === 'antigravity' && kept.length > 0) {

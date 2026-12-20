@@ -170,6 +170,8 @@ export interface ConnectionHooks {
   isBusy?(): boolean
   /** Plan limits observed passively from an in-session report (e.g. `agy acp` `/usage`). */
   limitsObserved?(limits: PlanLimit[], now: number): void
+  /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
+  limitsAdminManaged?(now: number): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
