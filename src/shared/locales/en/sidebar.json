@@ -379,6 +379,8 @@
     "dissolveConfirm": "Ungroup",
     "renameAria": "Rename project group",
     "emptyHint": "Drag projects here",
+    "emptyHintNoDrag": "Move projects via their menu, or switch to Manual order to drag",
+    "empty": "No projects",
     "dropToUngroup": "Drop here to ungroup",
     "menu": {
       "rename": "Rename",

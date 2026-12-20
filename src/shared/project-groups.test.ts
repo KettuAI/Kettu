@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import enSidebar from './locales/en/sidebar.json'
+import zhSidebar from './locales/zh-CN/sidebar.json'
 import { PortRequestError } from './port-rpc'
 import {
   aggregateProjectGroupStatus,
@@ -15,6 +17,7 @@ import {
   projectGroupCollapseKey,
   reorderProjectGroupIds,
   resolveProjectDropPlan,
+  resolveProjectGroupEmptyState,
   sanitizeProjectGroupId,
   validateProjectGroupName,
   type ProjectGroup,
@@ -697,5 +700,114 @@ describe('createProjectGroupFlow rollback & idempotent retry', () => {
     expect(h.assignProject).not.toHaveBeenCalled()
     expect(h.deleteGroup).not.toHaveBeenCalled()
     expect(flow.pendingGroup()).toBeNull()
+  })
+})
+
+describe('resolveProjectGroupEmptyState (#8075)', () => {
+  it('keeps drop target attributes and drag hint when project dragging is enabled', () => {
+    expect(
+      resolveProjectGroupEmptyState({
+        groupId: 'grp-1',
+        canDragProjects: true,
+        isDropInto: false,
+      }),
+    ).toEqual({
+      dropTargetId: 'grp-1',
+      dropState: undefined,
+      hintKey: 'projectGroup.emptyHint',
+    })
+
+    expect(
+      resolveProjectGroupEmptyState({
+        groupId: 'grp-1',
+        canDragProjects: true,
+        isDropInto: true,
+        away: false,
+      }),
+    ).toEqual({
+      dropTargetId: 'grp-1',
+      dropState: 'into',
+      hintKey: 'projectGroup.emptyHint',
+    })
+  })
+
+  it('omits drop target attributes and switches to non-drag hint when dragging is disabled', () => {
+    expect(
+      resolveProjectGroupEmptyState({
+        groupId: 'grp-1',
+        canDragProjects: false,
+        isDropInto: false,
+      }),
+    ).toEqual({
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.emptyHintNoDrag',
+    })
+
+    // Defensive: stale isDropInto must never expose data-drop or data-pg-empty-id without drag.
+    expect(
+      resolveProjectGroupEmptyState({
+        groupId: 'grp-1',
+        canDragProjects: false,
+        isDropInto: true,
+        away: false,
+      }),
+    ).toEqual({
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.emptyHintNoDrag',
+    })
+  })
+
+  it('omits drop target attributes and uses plain empty copy when the host is away', () => {
+    expect(
+      resolveProjectGroupEmptyState({
+        groupId: 'grp-1',
+        canDragProjects: false,
+        isDropInto: false,
+        away: true,
+      }),
+    ).toEqual({
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.empty',
+    })
+
+    // Defensive: away always disables dropping even if a caller passes canDragProjects=true.
+    expect(
+      resolveProjectGroupEmptyState({
+        groupId: 'grp-1',
+        canDragProjects: true,
+        isDropInto: true,
+        away: true,
+      }),
+    ).toEqual({
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.empty',
+    })
+  })
+
+  it('keeps en and zh-CN sidebar projectGroup empty-state locales complete and consistent', () => {
+    for (const locale of [enSidebar, zhSidebar]) {
+      const pg = locale.projectGroup
+      expect(pg.emptyHint.trim().length).toBeGreaterThan(0)
+      expect(pg.emptyHintNoDrag.trim().length).toBeGreaterThan(0)
+      expect(pg.empty.trim().length).toBeGreaterThan(0)
+      expect(pg.emptyHintNoDrag).not.toBe(pg.emptyHint)
+      expect(pg.empty).not.toBe(pg.emptyHint)
+      expect(pg.empty).not.toBe(pg.emptyHintNoDrag)
+      expect(pg.emptyHintNoDrag).toContain(locale.projectSort.manual)
+    }
+
+    // Key parity across en and zh-CN projectGroup namespaces (zh-CN omits CLDR `_one` plural).
+    const enKeys = Object.keys(enSidebar.projectGroup)
+      .filter((key) => !key.endsWith('_one'))
+      .sort()
+    const zhKeys = Object.keys(zhSidebar.projectGroup).sort()
+    expect(zhKeys).toEqual(enKeys)
+    expect(Object.keys(zhSidebar.projectGroup.menu).sort()).toEqual(
+      Object.keys(enSidebar.projectGroup.menu).sort(),
+    )
   })
 })

@@ -124,6 +124,51 @@ export function projectGroupCollapseKey(hostId: string | null, groupId: string):
   return hostId === null ? `project-group:${groupId}` : `project-group:${hostId}:${groupId}`
 }
 
+export type ProjectGroupEmptyHintKey =
+  'projectGroup.emptyHint' | 'projectGroup.emptyHintNoDrag' | 'projectGroup.empty'
+
+export interface ProjectGroupEmptyState {
+  /** Value for `data-pg-empty-id`, omitted when project dragging is disabled or the host is away. */
+  dropTargetId: string | undefined
+  /** Value for `data-drop`, omitted when project dragging is disabled, away, or not targeted. */
+  dropState: 'into' | undefined
+  /** Sidebar locale key describing the empty project group state. */
+  hintKey: ProjectGroupEmptyHintKey
+}
+
+/**
+ * Resolves drop-target attributes and localized empty-state copy for an expanded project group
+ * with no projects. Only exposes `data-pg-empty-id` / `data-drop` and the drag-and-drop prompt
+ * when project dragging is enabled on an online host; otherwise omits drop attributes and points
+ * users to non-drag actions (or a plain empty label while the host is away).
+ */
+export function resolveProjectGroupEmptyState(params: {
+  groupId: string
+  canDragProjects: boolean
+  isDropInto: boolean
+  away?: boolean
+}): ProjectGroupEmptyState {
+  if (params.away) {
+    return {
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.empty',
+    }
+  }
+  if (!params.canDragProjects) {
+    return {
+      dropTargetId: undefined,
+      dropState: undefined,
+      hintKey: 'projectGroup.emptyHintNoDrag',
+    }
+  }
+  return {
+    dropTargetId: params.groupId,
+    dropState: params.isDropInto ? 'into' : undefined,
+    hintKey: 'projectGroup.emptyHint',
+  }
+}
+
 export interface ProjectGroupSectionData<T> {
   group: ProjectGroup
   projects: T[]
