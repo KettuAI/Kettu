@@ -1,5 +1,7 @@
 // 可覆写应用快捷键注册表：跨进程（主进程菜单/转发、设置校验、渲染进程分发与 UI 提示）的唯一真理源。
 
+import type { RunningSend } from './settings'
+
 /** 快捷键在设置页与快捷键清单中的分组名称。 */
 export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
@@ -881,9 +883,11 @@ function findShortcutConflictInternal(
     }
   }
 
-  const stopCanonical = stopShortcutToCanonical(options.stopShortcut, platform)
-  if (stopCanonical && shortcutsEquivalentOnPlatform(normalized, stopCanonical, platform)) {
-    return { kind: 'stop-shortcut', binding: stopCanonical }
+  if (desktop && options.stopShortcut) {
+    const stopCanonical = stopShortcutToCanonical(options.stopShortcut, platform)
+    if (stopCanonical && shortcutsEquivalentOnPlatform(normalized, stopCanonical, platform)) {
+      return { kind: 'stop-shortcut', binding: stopCanonical }
+    }
   }
 
   if (desktop && options.toggleWindowShortcut) {
@@ -905,6 +909,25 @@ export function findShortcutConflict(
   options: ShortcutConflictOptions = {},
 ): ShortcutConflict | null {
   return findShortcutConflictInternal(targetId, candidate, overrides, platform, options)
+}
+
+export type ResetShortcutResult =
+  { ok: true; overrides: CustomShortcutOverrides } | { ok: false; conflict: ShortcutConflict }
+
+/**
+ * Checks whether restoring a single customizable shortcut to its default binding conflicts with
+ * any active shortcut (respecting platform and desktop context) before clearing its override.
+ */
+export function tryResetShortcutOverride(
+  overrides: CustomShortcutOverrides | null | undefined,
+  id: CustomizableShortcutId,
+  platform: string,
+  options: ShortcutConflictOptions = {},
+): ResetShortcutResult {
+  const defaultKeys = CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
+  const conflict = findShortcutConflict(id, defaultKeys, overrides, platform, options)
+  if (conflict) return { ok: false, conflict }
+  return { ok: true, overrides: resetShortcutOverride(overrides, id) }
 }
 
 /**
@@ -1154,4 +1177,140 @@ export function canTriggerFindInSession(ctx: FindInSessionContext): boolean {
     return false
   }
   return bot.chatSessionId !== null && bot.hasChatSummary
+}
+
+export type ShortcutAction =
+  | 'newSession'
+  | 'newSessionNoProject'
+  | 'searchSessions'
+  | 'openProject'
+  | 'settings'
+  | 'toggleSidebar'
+  | 'toggleAlwaysOnTop'
+  | 'toggleWindow'
+  | 'back'
+  | 'forward'
+  | 'history'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'resetZoom'
+  | 'showShortcuts'
+  | 'close'
+  | 'quit'
+  | 'previousSession'
+  | 'nextSession'
+  | 'focusPane'
+  | 'answerPermission'
+  | 'cancelTurn'
+  | 'findInSession'
+  | 'jumpToMessage'
+  | 'toggleSwarm'
+  | 'send'
+  | 'sendNow'
+  | 'queue'
+  | 'newLine'
+  | 'focusComposer'
+  | 'sideChat'
+  | 'addFiles'
+  | 'addMenu'
+  | 'stashPrompt'
+  | 'toggleTerminal'
+  | 'newTerminal'
+  | 'askSelection'
+
+export interface Shortcut {
+  group: ShortcutGroupName
+  action: ShortcutAction
+  /** Keys joined by "+"; the last may be a range of keys such as "1-9". */
+  keys: string
+}
+
+export interface HistoryShortcutKeys {
+  readonly back: string
+  readonly forward: string
+  readonly all: string
+}
+
+export function historyShortcutsForPlatform(platform: string): HistoryShortcutKeys {
+  return platform === 'darwin'
+    ? { back: 'Mod+[', forward: 'Mod+]', all: 'Mod+Y' }
+    : { back: 'Alt+\u2190', forward: 'Alt+\u2192', all: 'Mod+H' }
+}
+
+const DEFAULT_STASH_PROMPT_SHORTCUT = 'Alt+Shift+S'
+
+export interface BuildShortcutListOptions {
+  sendKey: 'enter' | 'mod-enter'
+  runningSend?: RunningSend
+  desktop?: boolean
+  overrides?: CustomShortcutOverrides | null
+  toggleWindow?: string
+  historyShortcuts?: HistoryShortcutKeys
+  stashPromptShortcut?: string
+}
+
+/**
+ * Builds the ordered list of shortcuts shown in the quick-reference dialog and command palette.
+ * Customizable items are filtered from `CUSTOMIZABLE_SHORTCUT_MAP` metadata so desktop-only
+ * actions (such as `openProject` and `toggleAlwaysOnTop`) stay hidden on Web.
+ */
+export function buildShortcutList({
+  sendKey,
+  runningSend = 'queue',
+  desktop = true,
+  overrides,
+  toggleWindow,
+  historyShortcuts = historyShortcutsForPlatform('darwin'),
+  stashPromptShortcut = DEFAULT_STASH_PROMPT_SHORTCUT,
+}: BuildShortcutListOptions): Shortcut[] {
+  const customItem = (id: CustomizableShortcutId): Shortcut[] => {
+    const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+    if (!desktop && def.desktopOnly) return []
+    return [{ group: def.group, action: id, keys: resolveShortcut(id, overrides) }]
+  }
+
+  return [
+    ...customItem('newSession'),
+    ...customItem('newSessionNoProject'),
+    ...customItem('searchSessions'),
+    ...customItem('openProject'),
+    ...customItem('settings'),
+    ...customItem('toggleSidebar'),
+    ...customItem('toggleAlwaysOnTop'),
+    ...(desktop && toggleWindow
+      ? [{ group: 'general' as const, action: 'toggleWindow' as const, keys: toggleWindow }]
+      : []),
+    { group: 'general', action: 'back', keys: historyShortcuts.back },
+    { group: 'general', action: 'forward', keys: historyShortcuts.forward },
+    { group: 'general', action: 'history', keys: historyShortcuts.all },
+    { group: 'general', action: 'zoomIn', keys: 'Mod+=' },
+    { group: 'general', action: 'zoomOut', keys: 'Mod+-' },
+    { group: 'general', action: 'resetZoom', keys: 'Mod+0' },
+    ...customItem('showShortcuts'),
+    { group: 'general', action: 'close', keys: 'Mod+W' },
+    ...(desktop ? [{ group: 'general' as const, action: 'quit' as const, keys: 'Mod+Q' }] : []),
+    ...customItem('previousSession'),
+    ...customItem('nextSession'),
+    { group: 'sessions', action: 'focusPane', keys: 'Mod+1-9' },
+    { group: 'sessions', action: 'answerPermission', keys: '1-9' },
+    { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },
+    { group: 'sessions', action: 'findInSession', keys: 'Mod+F' },
+    ...customItem('jumpToMessage'),
+    ...customItem('toggleSwarm'),
+    { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
+    {
+      group: 'composer',
+      action: runningSend === 'steer' ? 'queue' : 'sendNow',
+      keys: sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter',
+    },
+    { group: 'composer', action: 'newLine', keys: sendKey === 'enter' ? 'Shift+Enter' : 'Enter' },
+    ...customItem('focusComposer'),
+    ...customItem('sideChat'),
+    { group: 'composer', action: 'addFiles', keys: 'Mod+U' },
+    { group: 'composer', action: 'addMenu', keys: 'Mod+Shift+A' },
+    { group: 'composer', action: 'stashPrompt', keys: stashPromptShortcut },
+    ...customItem('toggleTerminal'),
+    { group: 'terminal', action: 'newTerminal', keys: 'Ctrl+Shift+`' },
+    { group: 'terminal', action: 'askSelection', keys: 'Mod+L' },
+  ]
 }
