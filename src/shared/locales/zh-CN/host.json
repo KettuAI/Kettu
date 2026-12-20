@@ -1577,7 +1577,8 @@
     },
     "start": {
       "failed": "Pi 还没应答就退出了",
-      "failedWith": "Pi 还没应答就退出了：{{reason}}"
+      "failedWith": "Pi 还没应答就退出了：{{reason}}",
+      "commandTooLong": "Pi 启动命令行超出 Windows 长度上限（{{length}} 字符，上限 {{limit}}）。请减少启用的 Skill 数量，或将 Pi 升级至 1.0.0 及以上以通过扩展加载 Skill。"
     },
     "fork": {
       "noReply": "Pi 的会话里没有这条回复",

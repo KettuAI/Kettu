@@ -10,7 +10,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { watch as watchFs, type FSWatcher } from 'node:fs'
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { readFile, realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { SessionBranchesResult } from '@shared/agent-host'
@@ -57,6 +57,7 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { compareVersions } from '../versions'
+import { ChildOutputDecoder } from '../stderr-decode'
 import {
   autoCompactWord,
   commandList,
@@ -90,7 +91,14 @@ import {
   SCOPE_STATUS,
   SCOPE_VARIABLE,
   SERVERS_VARIABLE,
+  SKILL_ROOTS_FILE_VARIABLE,
+  writePiSkillRootsFile,
 } from './extension'
+import {
+  checkWindowsCommandLineBudget,
+  resolvePiWindowsCommand,
+  type WindowsShimDeps,
+} from './windows-launch'
 import {
   buildPiPermission,
   parsePermissionGatePayload,
@@ -240,6 +248,10 @@ interface Proc {
   used: boolean
   /** The end of what it wrote to stderr, which says why a start failed. */
   stderr: string
+  /** Stateful stderr decoder handling Windows ANSI/OEM code-page messages cleanly. */
+  stderrDecoder: ChildOutputDecoder
+  /** Per-launch skill-roots manifest file to remove on process exit if not already unlinked. */
+  skillRootsFile: string | null
   /** Last non-JSON line written to stdout before startup completed, as fallback start context. */
   stdoutGarbage: string | null
   /** Last error notification emitted by an extension before the process exited. */
@@ -544,6 +556,25 @@ export function turnError(message: string): Error {
   })
 }
 
+export interface PiLaunchDeps {
+  /** Override Windows non-UTF-8 stderr fallback encoding (e.g. `'gb18030'`) in tests. */
+  windowsStderrEncoding?: string
+  /** Override Windows `.cmd`/`.bat` shim inspection helpers in tests. */
+  shimDeps?: WindowsShimDeps
+}
+
+function dedupeSkillRoots(roots: readonly string[] | undefined): string[] {
+  if (!roots || roots.length === 0) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const root of roots) {
+    if (!root || seen.has(root)) continue
+    seen.add(root)
+    out.push(root)
+  }
+  return out
+}
+
 export class PiConnection implements AgentConnection {
   readonly closed: Promise<void>
   private resolveClosed!: () => void
@@ -577,12 +608,15 @@ export class PiConnection implements AgentConnection {
     { size: number; mtimeMs: number; ids: Set<string> }
   >()
 
-  constructor(private readonly context: HostedContext) {
+  constructor(
+    private readonly context: HostedContext,
+    private readonly deps: PiLaunchDeps = {},
+  ) {
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve))
     const { spec } = context
     this.cli = spec.cli ?? spec.command
     this.version = context.cliVersion ?? null
-    this.platform = process.platform as Platform
+    this.platform = context.platform ?? (process.platform as Platform)
   }
 
   get isClosed(): boolean {
@@ -1683,6 +1717,13 @@ export class PiConnection implements AgentConnection {
 
   // The process.
 
+  private cleanupSkillRootsFile(proc: Proc): void {
+    const file = proc.skillRootsFile
+    if (!file) return
+    proc.skillRootsFile = null
+    void rm(file, { force: true }).catch(() => {})
+  }
+
   private async launch(session: Session, start: Start): Promise<Proc> {
     const { spec, env } = this.context
     const command = (await this.context.currentCli?.(this.cli)) ?? this.cli
@@ -1690,166 +1731,248 @@ export class PiConnection implements AgentConnection {
     const args = [...spec.args, '--no-themes']
     const extra: Record<string, string> = {}
     let permissionNonce: string | null = null
-    const piProvider = session.options.providerLaunch?.piProvider
-    if (piProvider) {
-      if (!this.since(EXTENSION_SINCE)) {
-        this.hooks.log(
-          'warn',
-          `Pi custom provider requires extension support >= ${EXTENSION_SINCE} (${piProvider.providerKey}/${piProvider.model || piProvider.models[0]?.id || 'unset'})`,
-        )
-        throw new AgentRequestError(
-          'agent_error',
-          t('pi.provider.requiresExtension', { version: EXTENSION_SINCE }),
-        )
-      }
-      if (!this.extension) {
-        this.hooks.log(
-          'warn',
-          `Pi custom provider extension unavailable (${piProvider.providerKey}/${piProvider.model || piProvider.models[0]?.id || 'unset'})`,
-        )
-        throw new AgentRequestError('agent_error', t('pi.provider.extensionUnavailable'))
-      }
+    const skillRoots = dedupeSkillRoots(session.options.skillRoots)
+    let skillRootsFile: string | null = null
+    const cleanupPendingSkillRootsFile = (): void => {
+      if (!skillRootsFile) return
+      const pending = skillRootsFile
+      skillRootsFile = null
+      void rm(pending, { force: true }).catch(() => {})
     }
-    if (session.options.enforcePermissions) {
-      if (!this.extension || !this.since(EXTENSION_SINCE)) {
-        throw new AgentRequestError(
-          'agent_error',
-          t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE }),
-        )
-      }
-      if (this.since(PROJECT_TRUST_SINCE)) {
-        // Pi >= 1.8.0 supports `--no-approve` and `project_trust`, which blocks untrusted
-        // project-local `.pi/extensions` while keeping user-global extensions (such as custom
-        // model providers) working under Kettu's permission gate.
-        args.push('--no-approve', '-e', this.extension)
-        extra[PROJECT_TRUST_VARIABLE] = 'no'
-      } else {
-        // Older Pi versions lack project-trust isolation; disable all external extensions and
-        // omit `builtin:codemode`, keeping only Kettu's gate extension and safe built-ins.
-        args.push(
-          '--no-extensions',
-          '-e',
-          this.extension,
-          '-e',
-          'builtin:mcp',
-          '-e',
-          'builtin:tool-search',
-          '-e',
-          'builtin:llama.cpp',
-        )
-      }
-      const nonce = randomBytes(32).toString('hex')
-      permissionNonce = nonce
-      extra[PERMISSION_GATE_VARIABLE] = '1'
-      extra[PERMISSION_ENFORCED_VARIABLE] = '1'
-      if (session.mode !== null) extra[PERMISSION_MODES_VARIABLE] = '1'
-      extra[PERMISSION_NONCE_VARIABLE] = nonce
-      extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
-        piAutoAllowTools(session.options.mcpServers ?? []),
-      )
-      extra[SCOPE_VARIABLE] = '1'
-      extra[NAVIGATE_VARIABLE] = '1'
-      const servers = piServers(session.options.mcpServers ?? [])
-      if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+    try {
+      const piProvider = session.options.providerLaunch?.piProvider
       if (piProvider) {
-        extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
-      }
-    } else if (session.options.hidden === 'suggest' || session.options.hidden === 'titles') {
-      // Ephemeral suggestion forks and lightweight title/summary sessions do not invoke tools or
-      // user/project extensions; when bound to a custom provider, load only Kettu's extension for
-      // provider registration so requests never fall back to Pi's native default provider.
-      args.push('--no-extensions')
-      if (piProvider && this.extension) {
-        args.push('-e', this.extension)
-        extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
-      }
-    } else {
-      if (this.extension && session.options.hidden !== 'side') {
-        args.push('-e', this.extension)
-        extra[SCOPE_VARIABLE] = '1'
-        extra[NAVIGATE_VARIABLE] = '1'
-        if (!session.hidden && session.mode !== null && this.since(EXTENSION_SINCE)) {
-          const nonce = randomBytes(32).toString('hex')
-          permissionNonce = nonce
-          extra[PERMISSION_GATE_VARIABLE] = '1'
-          extra[PERMISSION_MODES_VARIABLE] = '1'
-          extra[PERMISSION_NONCE_VARIABLE] = nonce
-          extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
-            piAutoAllowTools(session.options.mcpServers ?? []),
+        if (!this.since(EXTENSION_SINCE)) {
+          this.hooks.log(
+            'warn',
+            `Pi custom provider requires extension support >= ${EXTENSION_SINCE} (${piProvider.providerKey}/${piProvider.model || piProvider.models[0]?.id || 'unset'})`,
+          )
+          throw new AgentRequestError(
+            'agent_error',
+            t('pi.provider.requiresExtension', { version: EXTENSION_SINCE }),
           )
         }
-        if (session.options.projectTrusted === true) {
-          extra[PROJECT_TRUST_VARIABLE] = 'yes'
+        if (!this.extension) {
+          this.hooks.log(
+            'warn',
+            `Pi custom provider extension unavailable (${piProvider.providerKey}/${piProvider.model || piProvider.models[0]?.id || 'unset'})`,
+          )
+          throw new AgentRequestError('agent_error', t('pi.provider.extensionUnavailable'))
         }
+      }
+      if (skillRoots.length > 0 && this.extension) {
+        try {
+          skillRootsFile = await writePiSkillRootsFile(path.dirname(this.extension), skillRoots)
+        } catch (error) {
+          this.hooks.log(
+            'warn',
+            `Could not write Pi skill roots manifest; falling back to --skill args: ${(error as Error).message}`,
+          )
+        }
+      }
+      if (session.options.enforcePermissions) {
+        if (!this.extension || !this.since(EXTENSION_SINCE)) {
+          throw new AgentRequestError(
+            'agent_error',
+            t('pi.permissions.requiresExtension', { version: EXTENSION_SINCE }),
+          )
+        }
+        if (this.since(PROJECT_TRUST_SINCE)) {
+          // Pi >= 1.8.0 supports `--no-approve` and `project_trust`, which blocks untrusted
+          // project-local `.pi/extensions` while keeping user-global extensions (such as custom
+          // model providers) working under Kettu's permission gate.
+          args.push('--no-approve', '-e', this.extension)
+          extra[PROJECT_TRUST_VARIABLE] = 'no'
+        } else {
+          // Older Pi versions lack project-trust isolation; disable all external extensions and
+          // omit `builtin:codemode`, keeping only Kettu's gate extension and safe built-ins.
+          args.push(
+            '--no-extensions',
+            '-e',
+            this.extension,
+            '-e',
+            'builtin:mcp',
+            '-e',
+            'builtin:tool-search',
+            '-e',
+            'builtin:llama.cpp',
+          )
+        }
+        const nonce = randomBytes(32).toString('hex')
+        permissionNonce = nonce
+        extra[PERMISSION_GATE_VARIABLE] = '1'
+        extra[PERMISSION_ENFORCED_VARIABLE] = '1'
+        if (session.mode !== null) extra[PERMISSION_MODES_VARIABLE] = '1'
+        extra[PERMISSION_NONCE_VARIABLE] = nonce
+        extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
+          piAutoAllowTools(session.options.mcpServers ?? []),
+        )
+        extra[SCOPE_VARIABLE] = '1'
+        extra[NAVIGATE_VARIABLE] = '1'
         const servers = piServers(session.options.mcpServers ?? [])
         if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
         if (piProvider) {
           extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
         }
-      } else if (this.extension && session.options.hidden === 'side' && piProvider) {
-        args.push('-e', this.extension)
-        extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
-      }
-    }
-    for (const root of session.options.skillRoots ?? []) args.push('--skill', root)
-    if (session.hidden && start.kind !== 'fork') args.push('--no-session')
-    else {
-      // Where the user's own settings keep them, never where the folder's `.pi` says.
-      const own = { ...env, ...spec.env }
-      args.push('--session-dir', await piSessionDir(own, this.platform, session.cwd))
-      if (start.kind === 'fork') args.push('--fork', start.file)
-      else if (start.kind === 'resume') {
-        // Without a file pi was never prompted in it, and takes the id for a session it starts.
-        args.push(...(start.file ? ['--session', start.file] : ['--session-id', session.id]))
-      }
-    }
-    session.options.signal?.throwIfAborted()
-    const launchedAt = performance.now()
-    const stop = new AbortController()
-    const child = this.context.spawn({
-      command,
-      args,
-      cwd: session.cwd,
-      env: { ...env, ...spec.env, ...extra },
-      signal: stop.signal,
-    })
-    const proc: Proc = {
-      child,
-      rpc: null as unknown as PiRpc,
-      stop,
-      ready: Promise.resolve(),
-      stopping: false,
-      cancelling: false,
-      treeNavReady: false,
-      permissionNonce,
-      befores: new Map(),
-      coldStartMs: null,
-      used: false,
-      stderr: '',
-      stdoutGarbage: null,
-      lastNotifyError: null,
-    }
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      proc.stderr = `${proc.stderr}${String(chunk)}`.slice(-STDERR_TAIL)
-    })
-    proc.rpc = new PiRpc(child.stdin!, child.stdout!, {
-      event: (event) => this.enqueue(session, proc, event),
-      traffic: (direction, message) => this.hooks.traffic(direction, message),
-      garbage: (line) => {
-        const trimmed = line.trim()
-        if (trimmed !== '' && proc.coldStartMs === null) {
-          proc.stdoutGarbage = trimmed.slice(0, 300)
+        if (skillRootsFile) {
+          extra[SKILL_ROOTS_FILE_VARIABLE] = skillRootsFile
         }
-        this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`)
-      },
-    })
-    void proc.rpc.closed.then(() => this.exited(session, proc))
-    proc.ready = this.handshake(session, proc, start).then(() => {
-      proc.coldStartMs = Math.max(0, Math.round(performance.now() - launchedAt))
-    })
-    // A start that failed is reported by the caller that awaits it.
-    proc.ready.catch(() => {})
-    return proc
+      } else if (session.options.hidden === 'suggest' || session.options.hidden === 'titles') {
+        // Ephemeral suggestion forks and lightweight title/summary sessions do not invoke tools or
+        // user/project extensions; when bound to a custom provider or skill manifest, load only
+        // Kettu's extension so requests keep custom providers and avoid `--skill` argv bloat.
+        args.push('--no-extensions')
+        if ((piProvider || skillRootsFile) && this.extension) {
+          args.push('-e', this.extension)
+          if (piProvider) extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
+          if (skillRootsFile) extra[SKILL_ROOTS_FILE_VARIABLE] = skillRootsFile
+        }
+      } else {
+        if (this.extension && session.options.hidden !== 'side') {
+          args.push('-e', this.extension)
+          extra[SCOPE_VARIABLE] = '1'
+          extra[NAVIGATE_VARIABLE] = '1'
+          if (!session.hidden && session.mode !== null && this.since(EXTENSION_SINCE)) {
+            const nonce = randomBytes(32).toString('hex')
+            permissionNonce = nonce
+            extra[PERMISSION_GATE_VARIABLE] = '1'
+            extra[PERMISSION_MODES_VARIABLE] = '1'
+            extra[PERMISSION_NONCE_VARIABLE] = nonce
+            extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
+              piAutoAllowTools(session.options.mcpServers ?? []),
+            )
+          }
+          if (session.options.projectTrusted === true) {
+            extra[PROJECT_TRUST_VARIABLE] = 'yes'
+          }
+          const servers = piServers(session.options.mcpServers ?? [])
+          if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+          if (piProvider) {
+            extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
+          }
+          if (skillRootsFile) {
+            extra[SKILL_ROOTS_FILE_VARIABLE] = skillRootsFile
+          }
+        } else if (
+          this.extension &&
+          session.options.hidden === 'side' &&
+          (piProvider || skillRootsFile)
+        ) {
+          args.push('-e', this.extension)
+          if (piProvider) extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
+          if (skillRootsFile) extra[SKILL_ROOTS_FILE_VARIABLE] = skillRootsFile
+        }
+      }
+      if (!skillRootsFile) {
+        for (const root of skillRoots) args.push('--skill', root)
+      }
+      if (session.hidden && start.kind !== 'fork') args.push('--no-session')
+      else {
+        // Where the user's own settings keep them, never where the folder's `.pi` says.
+        const own = { ...env, ...spec.env }
+        args.push('--session-dir', await piSessionDir(own, this.platform, session.cwd))
+        if (start.kind === 'fork') args.push('--fork', start.file)
+        else if (start.kind === 'resume') {
+          // Without a file pi was never prompted in it, and takes the id for a session it starts.
+          args.push(...(start.file ? ['--session', start.file] : ['--session-id', session.id]))
+        }
+      }
+      session.options.signal?.throwIfAborted()
+      const launchEnv = { ...env, ...spec.env, ...extra }
+      const resolvedLaunch = await resolvePiWindowsCommand(
+        command,
+        args,
+        launchEnv,
+        this.platform,
+        this.deps.shimDeps,
+      )
+      const budget = checkWindowsCommandLineBudget(
+        resolvedLaunch.command,
+        resolvedLaunch.args,
+        this.platform,
+      )
+      if (!budget.ok) {
+        this.hooks.log(
+          'warn',
+          `Pi launch command line (${budget.length} chars) exceeds Windows ${budget.shell ? 'cmd.exe' : 'CreateProcess'} safe limit (${budget.limit} chars)`,
+        )
+        throw new AgentRequestError(
+          'agent_error',
+          t('pi.start.commandTooLong', {
+            length: String(budget.length),
+            limit: String(budget.limit),
+          }),
+        )
+      }
+      session.options.signal?.throwIfAborted()
+      const launchedAt = performance.now()
+      const stop = new AbortController()
+      const child = this.context.spawn({
+        command: resolvedLaunch.command,
+        args: resolvedLaunch.args,
+        cwd: session.cwd,
+        env: launchEnv,
+        signal: stop.signal,
+      })
+      const stderrDecoder = new ChildOutputDecoder({
+        platform: this.platform,
+        env: launchEnv,
+        ...(this.deps.windowsStderrEncoding
+          ? { fallbackEncoding: this.deps.windowsStderrEncoding }
+          : {}),
+      })
+      const proc: Proc = {
+        child,
+        rpc: null as unknown as PiRpc,
+        stop,
+        ready: Promise.resolve(),
+        stopping: false,
+        cancelling: false,
+        treeNavReady: false,
+        permissionNonce,
+        befores: new Map(),
+        coldStartMs: null,
+        used: false,
+        stderr: '',
+        stderrDecoder,
+        skillRootsFile,
+        stdoutGarbage: null,
+        lastNotifyError: null,
+      }
+      skillRootsFile = null
+      const appendStderr = (text: string): void => {
+        if (text !== '') proc.stderr = `${proc.stderr}${text}`.slice(-STDERR_TAIL)
+      }
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        appendStderr(proc.stderrDecoder.push(chunk))
+      })
+      const flushStderr = (): void => {
+        appendStderr(proc.stderrDecoder.flush())
+      }
+      child.stderr?.once('end', flushStderr)
+      child.stderr?.once('close', flushStderr)
+      proc.rpc = new PiRpc(child.stdin!, child.stdout!, {
+        event: (event) => this.enqueue(session, proc, event),
+        traffic: (direction, message) => this.hooks.traffic(direction, message),
+        garbage: (line) => {
+          const trimmed = line.trim()
+          if (trimmed !== '' && proc.coldStartMs === null) {
+            proc.stdoutGarbage = trimmed.slice(0, 300)
+          }
+          this.hooks.log('warn', `Pi wrote a line that is no record: ${line.slice(0, 200)}`)
+        },
+      })
+      void proc.rpc.closed.then(() => this.exited(session, proc))
+      proc.ready = this.handshake(session, proc, start).then(() => {
+        proc.coldStartMs = Math.max(0, Math.round(performance.now() - launchedAt))
+      })
+      // A start that failed is reported by the caller that awaits it.
+      proc.ready.catch(() => {})
+      return proc
+    } catch (error) {
+      cleanupPendingSkillRootsFile()
+      throw error
+    }
   }
 
   private async handshake(session: Session, proc: Proc, start: Start): Promise<void> {
@@ -2150,6 +2273,8 @@ export class PiConnection implements AgentConnection {
   private startError(error: unknown, proc: Proc, start?: Start): Error {
     if (error instanceof AgentRequestError) return error
     if (error instanceof PiClosed) {
+      const tail = proc.stderrDecoder.flush()
+      if (tail !== '') proc.stderr = `${proc.stderr}${tail}`.slice(-STDERR_TAIL)
       const said =
         proc.stderr.trim().split('\n').pop()?.trim() ||
         proc.lastNotifyError ||
@@ -2182,6 +2307,7 @@ export class PiConnection implements AgentConnection {
   }
 
   private exited(session: Session, proc: Proc): void {
+    this.cleanupSkillRootsFile(proc)
     const isOwner = session.proc === proc || (session.proc === null && session.ownerProc === proc)
     if (session.proc === proc) {
       session.proc = null
