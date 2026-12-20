@@ -1740,7 +1740,16 @@
     "plannedWithLimit": "将在 {{time}} 限额重置后自动继续 · {{limit}}限额",
     "off": "不会自动继续",
     "cancel": "取消自动继续",
-    "cancelFailed": "没能取消自动继续"
+    "cancelFailed": "没能取消自动继续",
+    "coldCacheTitle": "预计 {{time}} 限额重置，但不会自动继续",
+    "coldCacheTitleWithLimit": "预计 {{time}} 限额重置 · {{limit}}限额，但不会自动继续",
+    "coldCacheTitleReset": "限额已过重置时间，未自动继续",
+    "coldCacheTitleResetWithLimit": "{{limit}}限额已过重置时间，未自动继续",
+    "coldCacheTitleNoTime": "已暂停自动继续（提示词缓存将过期）",
+    "coldCacheDetail": "当前上下文约 {{tokens}} tokens，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
+    "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
   },
   "protocolConversion": {
     "useAnotherProvider": "换一个 API"

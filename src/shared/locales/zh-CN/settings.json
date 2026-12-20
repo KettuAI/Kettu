@@ -105,7 +105,7 @@
     },
     "continueAfterLimit": {
       "name": "套餐限额重置后自动继续",
-      "description": "被套餐限额停下的会话，在窗口重置后自己接着做。",
+      "description": "被套餐限额停下的会话，在窗口重置后自己接着做。为避免冷缓存全量重写消耗大量额度，当上下文达到 150k tokens 且重置时提示词缓存已过期，会自动暂停续跑。",
       "keywords": "套餐 限额 重置 自动继续 session"
     },
     "promptSuggestions": {

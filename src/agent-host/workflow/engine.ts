@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { ContinuePausedInfo } from '@shared/agent-host'
 import {
   DEFAULT_EXTEND_DURATION_MINUTES,
   DEFAULT_EXTEND_ROUNDS,
@@ -455,6 +456,8 @@ export interface PickResult {
 /** A used-up plan limit stopped the session's last turn; it carries on at `continuesAt`, if ever. */
 export interface StepLimit {
   continuesAt: number | null
+  continuePaused?: ContinuePausedInfo
+  limitResetsAt?: number | null
 }
 
 /** How a step session's hooks reach the engine; set once it exists. */
@@ -4079,7 +4082,15 @@ export class TaskEngine implements TaskSessionHooks {
     this.resumedFromStuck.delete(round.id)
     delete round.awaitingUser
     round.reminded = false
-    round.limited = { kind: 'limit', agentId: round.by.agentId, resetsAt: limit.continuesAt }
+    round.limited = {
+      kind: 'limit',
+      agentId: round.by.agentId,
+      resetsAt: limit.continuesAt,
+      ...(limit.continuePaused ? { continuePaused: { ...limit.continuePaused } } : {}),
+      ...(limit.continuePaused && typeof limit.limitResetsAt === 'number'
+        ? { limitResetsAt: limit.limitResetsAt }
+        : {}),
+    }
     return true
   }
 
@@ -8247,6 +8258,13 @@ function formatAskingRejection(items: readonly PendingSessionRequest[]): string 
 function formatBlockedWaitReason(blocked: BlockedReason): string {
   switch (blocked.kind) {
     case 'limit':
+      if (blocked.continuePaused?.reason === 'cold_cache') {
+        const suffix =
+          typeof blocked.limitResetsAt === 'number'
+            ? ` (resets at ${new Date(blocked.limitResetsAt).toISOString()}; automatic continue paused because prompt cache will expire)`
+            : ' (automatic continue paused because prompt cache will expire)'
+        return `agent ${blocked.agentId} hit its plan limit${suffix}`
+      }
       return blocked.resetsAt !== null
         ? `agent ${blocked.agentId} hit its plan limit (resets at ${new Date(blocked.resetsAt).toISOString()})`
         : `agent ${blocked.agentId} hit its plan limit`

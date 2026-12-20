@@ -106,7 +106,7 @@
     },
     "continueAfterLimit": {
       "name": "Continue after a plan limit resets",
-      "description": "A session stopped by a used-up plan window carries on by itself when the window resets.",
+      "description": "A session stopped by a used-up plan window carries on by itself when the window resets. To avoid a costly cold-cache rewrite, automatic continue pauses when context is at least 150k tokens and the prompt cache will have expired by reset time.",
       "keywords": "plan limit quota reset continue session"
     },
     "promptSuggestions": {

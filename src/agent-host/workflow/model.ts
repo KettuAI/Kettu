@@ -1,6 +1,7 @@
 // A task as the agent host keeps it in the thread database, and the database calls on it. Only the
 // host writes these records; the check on reading guards what the engine relies on.
 
+import { isContinuePausedInfo } from '@shared/agent-host'
 import { isAgentId } from '@shared/agents'
 import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import {
@@ -303,7 +304,12 @@ function isBlocked(value: unknown): value is BlockedReason {
   if (!isRecord(value)) return false
   switch (value.kind) {
     case 'limit':
-      return isAgentId(value.agentId) && isNullableTime(value.resetsAt)
+      return (
+        isAgentId(value.agentId) &&
+        isNullableTime(value.resetsAt) &&
+        (value.continuePaused === undefined || isContinuePausedInfo(value.continuePaused)) &&
+        (value.limitResetsAt === undefined || isNullableTime(value.limitResetsAt))
+      )
     case 'unusable':
       return isAgentId(value.agentId) && isString(value.why)
     case 'tools':

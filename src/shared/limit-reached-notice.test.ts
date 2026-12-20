@@ -3,11 +3,18 @@ import type { LastTurn, PlanLimit } from './agent-host'
 import {
   evaluateSwitchAgentAvailability,
   formatLimitResetTime,
+  resolveLimitContinueDisplay,
   resolveLimitReachedNotice,
   type SessionLimitNoticeInput,
   type SwitchAgentAvailabilityInput,
   type SwitchAgentCandidate,
 } from './limit-reached-notice'
+import enSession from './locales/en/session.json'
+import enSettings from './locales/en/settings.json'
+import enTasks from './locales/en/tasks.json'
+import zhSession from './locales/zh-CN/session.json'
+import zhSettings from './locales/zh-CN/settings.json'
+import zhTasks from './locales/zh-CN/tasks.json'
 import type { ConfigOption } from './thread'
 
 const NOW = Date.UTC(2026, 11, 9, 10, 0, 0)
@@ -640,5 +647,98 @@ describe('evaluateSwitchAgentAvailability', () => {
         alternativeCount: 0,
       })
     }
+  })
+})
+
+describe('resolveLimitContinueDisplay (#6774)', () => {
+  const resetsAt = NOW + 2 * HOUR
+
+  it('returns null for non-limit turns or limit turns without auto-continue state', () => {
+    expect(resolveLimitContinueDisplay(null, NOW)).toBeNull()
+    expect(resolveLimitContinueDisplay({ reason: 'failed' }, NOW)).toBeNull()
+    expect(resolveLimitContinueDisplay({ reason: 'limit' }, NOW)).toBeNull()
+  })
+
+  it('resolves planned auto-continue and manual cancellation states', () => {
+    expect(resolveLimitContinueDisplay({ reason: 'limit', continuesAt: resetsAt }, NOW)).toEqual({
+      kind: 'planned',
+      continuesAt: resetsAt,
+    })
+    expect(resolveLimitContinueDisplay({ reason: 'limit', continuesAt: null }, NOW)).toEqual({
+      kind: 'off',
+    })
+  })
+
+  it('resolves upfront cold-cache pause before reset and transitions to reset state once resetsAt passes', () => {
+    const turn: LastTurn = {
+      reason: 'limit',
+      endedAt: NOW - 60_000,
+      limit: {
+        window: 'five_hour',
+        label: '5-hour',
+        account: 'Claude Max',
+        resetsAt,
+      },
+      continuesAt: null,
+      continuePaused: { reason: 'cold_cache', contextTokens: 341_975 },
+    }
+
+    expect(resolveLimitContinueDisplay(turn, NOW)).toEqual({
+      kind: 'cold_cache',
+      phase: 'waiting',
+      resetsAt,
+      contextTokens: 341_975,
+    })
+    expect(resolveLimitContinueDisplay(turn, resetsAt)).toEqual({
+      kind: 'cold_cache',
+      phase: 'reset',
+      resetsAt,
+      contextTokens: 341_975,
+    })
+    expect(resolveLimitContinueDisplay(turn, resetsAt + 5 * 60_000)).toEqual({
+      kind: 'cold_cache',
+      phase: 'reset',
+      resetsAt,
+      contextTokens: 341_975,
+    })
+
+    // Also verifies resolveLimitReachedNotice stops advertising continuesAt when cold-cache paused.
+    expect(resolveLimitReachedNotice(baseNoticeInput({ lastTurn: turn }))?.continuesAt).toBeNull()
+  })
+
+  it('falls back to session usage tokens and unknown reset phase when metadata is partial', () => {
+    const turn: LastTurn = {
+      reason: 'limit',
+      endedAt: NOW - 60_000,
+      limit: {
+        window: 'five_hour',
+        label: '5-hour',
+        account: 'Claude Max',
+        resetsAt: null,
+      },
+      continuesAt: null,
+      continuePaused: { reason: 'cold_cache' },
+    }
+    expect(resolveLimitContinueDisplay(turn, NOW, 210_400)).toEqual({
+      kind: 'cold_cache',
+      phase: 'unknown',
+      resetsAt: null,
+      contextTokens: 210_400,
+    })
+    expect(resolveLimitContinueDisplay(turn, NOW, null)).toEqual({
+      kind: 'cold_cache',
+      phase: 'unknown',
+      resetsAt: null,
+      contextTokens: null,
+    })
+  })
+
+  it('keeps en and zh-CN cold-cache continueLimit, workflow blocked, and settings copy keys in sync', () => {
+    expect(Object.keys(enSession.continueLimit).sort()).toEqual(
+      Object.keys(zhSession.continueLimit).sort(),
+    )
+    expect(Object.keys(enTasks.blocked).sort()).toEqual(Object.keys(zhTasks.blocked).sort())
+    expect(enSettings.general.continueAfterLimit.description).toContain('150k')
+    expect(zhSettings.general.continueAfterLimit.description).toContain('150k')
   })
 })

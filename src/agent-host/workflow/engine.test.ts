@@ -956,6 +956,43 @@ describe('the task engine', () => {
     expect(h.engine.get(task.id).needs).toEqual([
       { kind: 'blocked', stepId: 'split', reason: { ...held, resetsAt: 9_000 } },
     ])
+    h.engine.turnLimit(session, {
+      continuesAt: null,
+      continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+      limitResetsAt: 12_000,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: {
+          ...held,
+          resetsAt: null,
+          continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+          limitResetsAt: 12_000,
+        },
+      },
+    ])
+
+    // Persisted cold-cache blocked metadata survives a host restart through `isBlocked`.
+    const restartedCold = await harness({
+      workflows: { parallel: PARALLEL },
+      stored: [...h.store.values()],
+    })
+    expect(restartedCold.engine.get(task.id).needs).toEqual([
+      {
+        kind: 'blocked',
+        stepId: 'split',
+        reason: {
+          ...held,
+          resetsAt: null,
+          continuePaused: { reason: 'cold_cache', contextTokens: 342_000 },
+          limitResetsAt: 12_000,
+        },
+      },
+    ])
+
     h.engine.turnLimit(session, { continuesAt: null })
     await h.settle()
     expect(h.engine.get(task.id).needs).toEqual([

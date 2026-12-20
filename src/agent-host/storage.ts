@@ -8,6 +8,7 @@ import {
   isSessionSortMode,
   MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
+  sanitizeContinuePaused,
   type AgentAccount,
   type AgentUpdate,
   type LastTurn,
@@ -1462,6 +1463,11 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
     isFailure && isSessionFailureReason(value.failureReason) ? value.failureReason : undefined
   const retryAt =
     failureReason !== undefined ? sanitizeRetryAt(value.retryAt, value.endedAt) : undefined
+  const continuesAt = isNullable(isTime)(value.continuesAt) ? value.continuesAt : undefined
+  const continuePaused =
+    value.reason === 'limit' && typeof continuesAt !== 'number'
+      ? sanitizeContinuePaused(value.continuePaused)
+      : undefined
   return {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
@@ -1483,7 +1489,8 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
       ...(isString(value.error) ? { error: value.error } : {}),
       ...(failureReason !== undefined ? { failureReason } : {}),
       ...(retryAt !== undefined ? { retryAt } : {}),
-      ...(isNullable(isTime)(value.continuesAt) ? { continuesAt: value.continuesAt } : {}),
+      ...(continuesAt !== undefined ? { continuesAt } : {}),
+      ...(continuePaused !== undefined ? { continuePaused } : {}),
       ...(isRecord(limit) &&
       isString(limit.window) &&
       isString(limit.label) &&

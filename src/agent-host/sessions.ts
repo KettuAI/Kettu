@@ -60,6 +60,7 @@ import {
   type ArchivedSessionsStats,
   type AttachmentBytes,
   type ContextBreakdown,
+  type ContinuePausedInfo,
   type DelegateAgentsResult,
   type DelegateTargetAgent,
   type DelegateUnavailableReason,
@@ -33169,7 +33170,8 @@ export class SessionManager {
       byAgent &&
       !live.record.cancelledLimit &&
       previousTurn?.reason === 'limit' &&
-      previousTurn.continuesAt === null
+      previousTurn.continuesAt === null &&
+      !previousTurn.continuePaused
     ) {
       // 兼容旧版持久化数据：升级前点过「不自动继续」仅保留了 continuesAt: null，后台唤醒清空 lastTurn 前补记窗口签名。
       const legacyCancelled = limitWindowOf(previousTurn)
@@ -37857,7 +37859,8 @@ export class SessionManager {
 
   /**
    * Plans to carry the session on when the window that stopped its last turn resets, unless the
-   * user turned that off, the window gives no reset, or the session is a subagent's.
+   * user turned that off, the window gives no reset, the session is a subagent's, or the planned
+   * wake-up is already guaranteed to trigger a cold-cache pause.
    */
   private planContinue(record: SessionRecord): void {
     const turn = record.lastTurn
@@ -37871,6 +37874,7 @@ export class SessionManager {
         // 同一限额窗口已被用户主动取消自动继续：保持 continuesAt: null，不重新排期。
         if (record.origin !== 'subagent' && !this.isArchived(record)) {
           turn.continuesAt = null
+          delete turn.continuePaused
         }
         this.clearContinueTimer(record.id)
         this.continueRetries.delete(record.id)
@@ -37886,12 +37890,30 @@ export class SessionManager {
     ) {
       if (record.origin === 'bot_work') {
         turn.continuesAt = null
+        delete turn.continuePaused
         this.clearContinueTimer(record.id)
         this.continueRetries.delete(record.id)
       }
       return
     }
     if (!this.deps.settings().continueAfterLimit) return
+    const live = this.live.get(record.id)
+    const plannedWakeAt = Math.max(turn.limit.resetsAt + CONTINUE_AFTER_RESET_MS, this.now())
+    const coldCacheTokens = this.coldCachePauseTokens(
+      record,
+      turn.endedAt,
+      live?.thread.session.usage,
+      plannedWakeAt,
+      live?.thread.session.context?.breakdown?.used,
+    )
+    if (coldCacheTokens !== null) {
+      turn.continuesAt = null
+      turn.continuePaused = { reason: 'cold_cache', contextTokens: coldCacheTokens }
+      this.clearContinueTimer(record.id)
+      this.continueRetries.delete(record.id)
+      return
+    }
+    delete turn.continuePaused
     turn.continuesAt = turn.limit.resetsAt
     this.continueRetries.delete(record.id)
     this.scheduleContinue(record.id, turn.limit.resetsAt + CONTINUE_AFTER_RESET_MS)
@@ -37938,26 +37960,38 @@ export class SessionManager {
   }
 
   /**
-   * Returns true when a waiting session has both an expired prompt cache (idle at least
-   * `CONTINUE_COLD_CACHE_IDLE_MS` and past any known cache TTL) and a heavy context
-   * (`>= CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS`), so automatic resume pauses instead of
-   * burning fresh quota on a cold-cache rewrite.
+   * Returns the session's context token count when automatic continuation at `at` would hit an
+   * expired prompt cache (idle at least `CONTINUE_COLD_CACHE_IDLE_MS` and past any known cache TTL)
+   * on a heavy context (`>= CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS`), or `null` when automatic
+   * continuation can proceed without a cold-cache rewrite.
    */
-  private shouldPauseContinueForColdCache(
-    live: Live,
+  private coldCachePauseTokens(
+    record: Pick<SessionRecord, 'cache'>,
     lastTurnEndedAt: number,
-    usage: SessionView['usage'] | undefined,
-    now: number,
-  ): boolean {
-    const contextUsed = usage?.used ?? 0
-    if (contextUsed < CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS) return false
-    const idleMs = now - lastTurnEndedAt
-    if (idleMs < CONTINUE_COLD_CACHE_IDLE_MS) return false
-    const cache = usage?.cache ?? live.record.cache ?? null
-    if (cache && typeof cache.ttl === 'number' && cache.ttl > 0) {
-      return now >= cache.lastRequestAt + cache.ttl
+    usage: SessionView['usage'] | null | undefined,
+    at: number,
+    breakdownUsed?: number | null,
+  ): number | null {
+    const usedFromUsage = knownUsed(usage)
+    const contextUsed =
+      usedFromUsage !== null && usedFromUsage > 0
+        ? usedFromUsage
+        : usage?.pending !== true && typeof breakdownUsed === 'number' && breakdownUsed > 0
+          ? breakdownUsed
+          : 0
+    if (contextUsed < CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS) return null
+    const idleMs = at - lastTurnEndedAt
+    if (idleMs < CONTINUE_COLD_CACHE_IDLE_MS) return null
+    const cache = usage?.cache ?? record.cache ?? null
+    if (
+      cache &&
+      typeof cache.ttl === 'number' &&
+      cache.ttl > 0 &&
+      at < cache.lastRequestAt + cache.ttl
+    ) {
+      return null
     }
-    return true
+    return Math.round(contextUsed)
   }
 
   private clearContinueTimer(sessionId: string): void {
@@ -37995,10 +38029,14 @@ export class SessionManager {
     if (!this.deps.agents.has(agentId)) return
     const page = await this.readPage(record, (store) => store.page(sessionId, null, null, 'refs'))
     const model = this.modelOptionOf(page?.session.config ?? [], record.model)
-    const held = reachedLimit(this.deps.agents.status(agentId), model, this.now())
+    const agentStatus = this.deps.agents.status(agentId)
+    const held = reachedLimit(agentStatus, model, this.now())
     if (held) {
       if (held.resetsAt !== null && held.resetsAt > this.now()) {
-        this.setContinue(sessionId, held.resetsAt)
+        this.setContinue(sessionId, held.resetsAt, {
+          usage: page?.session.usage ?? null,
+          limit: lastTurnLimit(agentStatus, held),
+        })
         return
       }
       // The reset has passed but the reading has not caught up with it; look again shortly.
@@ -38030,9 +38068,15 @@ export class SessionManager {
       return
     }
     const usage = live.thread.session.usage ?? page?.session.usage ?? null
-    if (this.shouldPauseContinueForColdCache(live, current.endedAt, usage, this.now())) {
-      const contextUsed = usage?.used ?? 0
-      const contextK = `${Math.round(contextUsed / 1_000)}k`
+    const coldCacheTokens = this.coldCachePauseTokens(
+      live.record,
+      current.endedAt,
+      usage,
+      this.now(),
+      live.thread.session.context?.breakdown?.used,
+    )
+    if (coldCacheTokens !== null) {
+      const contextK = `${Math.round(coldCacheTokens / 1_000)}k`
       if (queue.length > 0 && !queuePaused) {
         this.update(live, { queuePaused: true })
       }
@@ -38049,7 +38093,7 @@ export class SessionManager {
           },
         },
       ])
-      this.dropContinue(sessionId)
+      this.dropContinue(sessionId, { reason: 'cold_cache', contextTokens: coldCacheTokens })
       if (!this.inFrontForUnread(live.id, live.sender)) {
         this.markUnread(live.id, true)
       }
@@ -38072,12 +38116,51 @@ export class SessionManager {
     }
   }
 
-  /** Moves a session's continuation to a window that resets later, said to clients. */
-  private setContinue(sessionId: string, resetsAt: number): void {
+  /**
+   * Moves a session's continuation to a window that resets later, or pauses it immediately when
+   * the new reset time is already guaranteed to trigger a cold-cache rewrite.
+   */
+  private setContinue(
+    sessionId: string,
+    resetsAt: number,
+    options: { usage?: SessionView['usage'] | null; limit?: LastTurnLimit } = {},
+  ): void {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
     if (!record?.lastTurn || record.lastTurn.reason !== 'limit') return
-    record.lastTurn = { ...record.lastTurn, continuesAt: resetsAt }
+    const nextLimit =
+      options.limit ?? (record.lastTurn.limit ? { ...record.lastTurn.limit, resetsAt } : undefined)
+    const usage = live?.thread.session.usage ?? options.usage ?? null
+    const plannedWakeAt = Math.max(resetsAt + CONTINUE_AFTER_RESET_MS, this.now())
+    const coldCacheTokens = this.coldCachePauseTokens(
+      record,
+      record.lastTurn.endedAt,
+      usage,
+      plannedWakeAt,
+      live?.thread.session.context?.breakdown?.used,
+    )
+    if (coldCacheTokens !== null) {
+      this.clearContinueTimer(sessionId)
+      this.continueRetries.delete(sessionId)
+      record.lastTurn = {
+        ...record.lastTurn,
+        ...(nextLimit ? { limit: nextLimit } : {}),
+        continuesAt: null,
+        continuePaused: { reason: 'cold_cache', contextTokens: coldCacheTokens },
+      }
+      if (live) this.persist(live)
+      else this.saveIndex(sessionId)
+      this.touch(sessionId)
+      this.tellStepLimit(record)
+      return
+    }
+    const nextLastTurn: LastTurn = {
+      ...record.lastTurn,
+      ...(nextLimit ? { limit: nextLimit } : {}),
+      continuesAt: resetsAt,
+    }
+    delete nextLastTurn.continuePaused
+    record.lastTurn = nextLastTurn
     if (live) this.persist(live)
     else this.saveIndex(sessionId)
     this.touch(sessionId)
@@ -38090,13 +38173,19 @@ export class SessionManager {
    * Stops a session's continuation, leaving the last turn's ending as it was: clients show that
    * it will not carry on by itself.
    */
-  private dropContinue(sessionId: string): void {
+  private dropContinue(sessionId: string, continuePaused?: ContinuePausedInfo): void {
     this.clearContinueTimer(sessionId)
     this.continueRetries.delete(sessionId)
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record?.lastTurn || record.lastTurn.continuesAt == null) return
-    record.lastTurn = { ...record.lastTurn, continuesAt: null }
+    if (!record?.lastTurn || (record.lastTurn.continuesAt == null && !continuePaused)) return
+    const nextLastTurn: LastTurn = {
+      ...record.lastTurn,
+      continuesAt: null,
+    }
+    if (continuePaused) nextLastTurn.continuePaused = continuePaused
+    else delete nextLastTurn.continuePaused
+    record.lastTurn = nextLastTurn
     if (live) this.persist(live)
     else this.saveIndex(sessionId)
     this.touch(sessionId)
@@ -39771,7 +39860,10 @@ export class SessionManager {
       // Put back restores the ending, not a continuation planned before the edit.
       const lastTurn = prior ? prior.lastTurn : live.record.lastTurn
       const stowed = lastTurn ? { ...lastTurn } : undefined
-      if (stowed) delete stowed.continuesAt
+      if (stowed) {
+        delete stowed.continuesAt
+        delete stowed.continuePaused
+      }
       const currentUsage = live.thread.session.usage
       live.record.rewound = {
         entryId: afterPrior ? prior.entryId : entryId,
@@ -53485,7 +53577,14 @@ export function forkCut(
 /** The plan limit that stopped a session's last turn, and when it carries on; null for none. */
 function stepLimit(record: SessionRecord): StepLimit | null {
   const turn = record.lastTurn
-  return turn?.reason === 'limit' ? { continuesAt: turn.continuesAt ?? null } : null
+  if (turn?.reason !== 'limit') return null
+  return {
+    continuesAt: turn.continuesAt ?? null,
+    ...(turn.continuePaused ? { continuePaused: { ...turn.continuePaused } } : {}),
+    ...(turn.continuePaused && typeof turn.limit?.resetsAt === 'number'
+      ? { limitResetsAt: turn.limit.resetsAt }
+      : {}),
+  }
 }
 
 function turnEndText(stopReason: StopReason): string {

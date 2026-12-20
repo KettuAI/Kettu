@@ -1808,7 +1808,16 @@
     "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
     "off": "Won't continue automatically",
     "cancel": "Cancel auto-continue",
-    "cancelFailed": "Couldn't cancel auto-continue"
+    "cancelFailed": "Couldn't cancel auto-continue",
+    "coldCacheTitle": "Resets at {{time}}, but won’t continue automatically",
+    "coldCacheTitleWithLimit": "Resets at {{time}} · {{limit}} limit, but won’t continue automatically",
+    "coldCacheTitleReset": "Limit reset time has passed — auto-continue was paused",
+    "coldCacheTitleResetWithLimit": "{{limit}} limit reset time has passed — auto-continue was paused",
+    "coldCacheTitleNoTime": "Auto-continue paused (prompt cache will expire)",
+    "coldCacheDetail": "Context is ~{{tokens}} tokens and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
+    "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
   "protocolConversion": {
     "useAnotherProvider": "Use another provider"
