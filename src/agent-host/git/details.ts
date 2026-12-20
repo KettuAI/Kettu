@@ -126,9 +126,10 @@ function textSide(text: string, size: number): Side {
   return { text, binary: false, tooLarge: false }
 }
 
-// A blob that does not exist at `rev`, such as a new file's parent side, is a missing side.
-// `checkout` gives the blob as a checkout writes it, with its line endings converted, so it
-// compares with the working tree; LFS objects stay pointers rather than being downloaded.
+// A blob that does not exist at `rev`, or a non-blob object such as a directory's `tree` or a
+// submodule's `commit` gitlink, is a missing side. `checkout` gives the blob as a checkout writes
+// it, with its line endings converted, so it compares with the working tree; LFS objects stay
+// pointers rather than being downloaded.
 async function blobSide(
   exec: Exec,
   cwd: string,
@@ -137,10 +138,15 @@ async function blobSide(
   checkout = false,
 ): Promise<Side> {
   const spec = `${rev}:${path}`
+  const type = await git(exec, cwd, ['cat-file', '-t', spec])
+  if (type.failure !== null) expectOk('git cat-file', type)
+  if (type.code !== 0 || type.stdout.trim() !== 'blob') return MISSING
   const size = await git(exec, cwd, ['cat-file', '-s', spec])
   if (size.failure !== null) expectOk('git cat-file', size)
   if (size.code !== 0) return MISSING
-  const bytes = Number(size.stdout.trim())
+  const rawSize = size.stdout.trim()
+  const bytes = rawSize === '' ? Number.NaN : Number(rawSize)
+  if (!Number.isFinite(bytes) || bytes < 0) return MISSING
   if (bytes > DIFF_SIDE_LIMIT) return { text: null, binary: false, tooLarge: true }
   const blob = expectOk(
     'git cat-file',
