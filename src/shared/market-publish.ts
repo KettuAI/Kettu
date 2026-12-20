@@ -216,6 +216,8 @@ export interface MineListing {
   current: string | null
   /** The current version's icon, or the latest held one's without a current version. */
   icon?: MarketIcon | null
+  /** Summary for theme listings so private cards render their preview image and colors. */
+  theme?: MarketThemeSummary
   versions: MineVersion[]
   /** `days`: the last 30, oldest first. */
   installs: { total: number; week: number; days: number[] }

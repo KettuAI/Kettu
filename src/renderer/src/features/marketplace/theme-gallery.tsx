@@ -1,6 +1,6 @@
-// Appearance > Themes gallery: three-wide cards with 150px mini-window previews (light and dark
-// halves split on a diagonal when both modes exist), publisher-zero meta, mode filter chips, and
-// the dashed "Make your own" card at the end.
+// Appearance > Themes gallery: three-wide cards with 150px preview images when supplied (falling
+// back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
+// chips, and the dashed "Make your own" card at the end.
 
 import { useMemo, useState, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -22,6 +22,7 @@ import {
   previewColors,
   themeColors,
 } from '@renderer/features/settings/theme-colors'
+import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
@@ -111,19 +112,23 @@ function MiniWindowHalf({ palette }: { palette: MiniPalette }) {
   )
 }
 
-/** 150px mini-window preview drawn in the theme's colors, split diagonally when it has both modes. */
+/** 150px preview: renders the theme's promo image when available, falling back to a mini-window preview. */
 export function ThemeGalleryPreview({
+  image,
   modes,
   lightColors,
   darkColors,
   fullTheme,
 }: {
+  /** Promo / preview image URL (data URL from Marketplace or local theme asset URL). */
+  image?: string | null
   modes: readonly ('light' | 'dark')[]
   lightColors?: ThemeColors
   darkColors?: ThemeColors
   /** Pass `null` for built-in Kettu or a full `Theme` when installed. */
   fullTheme?: Theme | null
 }) {
+  const [failedImage, setFailedImage] = useState<string | null>(null)
   const hasLight = modes.includes('light')
   const hasDark = modes.includes('dark')
   const hasBoth = hasLight && hasDark
@@ -145,6 +150,21 @@ export function ThemeGalleryPreview({
         : null,
     [hasBoth, darkColors, fullTheme],
   )
+
+  if (image && failedImage !== image) {
+    return (
+      <div className="mk4-tc__pv mk4-tc__pv--img" aria-hidden="true">
+        <img
+          src={image}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="mk4-tc__img"
+          onError={() => setFailedImage(image)}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="mk4-tc__pv" aria-hidden="true">
@@ -239,7 +259,14 @@ function MarketplaceThemeGalleryCard({
     openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab: 'themes' })
 
   const summary = item.theme
+  const revision = useThemesStore((s) => s.revision)
   const installedTheme = action.installed?.theme
+  const localPreviewImage = useThemeAssetUrl(
+    action.installed?.id ?? null,
+    installedTheme?.preview,
+    revision,
+  )
+  const previewImage = item.themeImage ?? localPreviewImage
   const lightColors =
     summary?.preview.light ??
     (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
@@ -269,6 +296,7 @@ function MarketplaceThemeGalleryCard({
         onKeyDown={cardKeyDown(open)}
       >
         <ThemeGalleryPreview
+          image={previewImage}
           modes={modes}
           lightColors={lightColors}
           darkColors={darkColors}

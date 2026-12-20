@@ -273,6 +273,7 @@ function mineItem(listing: MineListing): CommunityItem {
     version: listing.current,
     installs: null,
     updatedAt: listing.updatedAt,
+    ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
   }
 }
 
@@ -454,7 +455,7 @@ export class MarketCommunityService {
                   listing.current !== null &&
                   listing.takenDown === null,
               )
-              .map((listing) => [mineItem(listing), listing.icon, null] as const)
+              .map((listing) => [mineItem(listing), listing.icon, listing.theme?.image] as const)
               .filter(([item]) => (query.kind ? item.kind === query.kind : true))
               .filter(([item]) => matchesQuery(item, query.q ?? '')),
           )

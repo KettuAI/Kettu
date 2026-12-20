@@ -260,6 +260,48 @@ describe('MarketApi listings', () => {
       { check: 'package', target: 'npm x@1.0.0', result: 'skipped', note: 'npm did not answer' },
     ])
   })
+
+  it('parses theme summary and preview image on mine listings', async () => {
+    const sha = 'c'.repeat(64)
+    const { fetch } = fake(() =>
+      json(200, {
+        publisher: { handle: 'amigoer', since: 'x' },
+        listings: [
+          {
+            ...LISTING,
+            kind: 'theme',
+            visibility: 'private',
+            theme: {
+              modes: ['light', 'dark'],
+              preview: { light: { 'bg-app': '#ffffff' }, dark: { 'bg-app': '#101218' } },
+              image: {
+                url: '/api/v1/marketplace/listings/abc1234567/versions/1.0.0/preview',
+                sha256: sha,
+                type: 'image/png',
+              },
+              parts: ['colors', 'background'],
+              contrast: { light: 0, dark: 0 },
+              css: false,
+            },
+          },
+        ],
+        storage: { bytes: 1, limit: 2 },
+      }),
+    )
+    const mine = await api(fetch).mine()
+    expect(mine.listings[0]!.theme).toEqual({
+      modes: ['light', 'dark'],
+      preview: { light: { 'bg-app': '#ffffff' }, dark: { 'bg-app': '#101218' } },
+      image: {
+        url: '/api/v1/marketplace/listings/abc1234567/versions/1.0.0/preview',
+        sha256: sha,
+        type: 'image/png',
+      },
+      parts: ['colors', 'background'],
+      contrast: { light: 0, dark: 0 },
+      css: false,
+    })
+  })
 })
 
 describe('MarketApi versions', () => {

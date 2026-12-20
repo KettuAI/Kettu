@@ -48,6 +48,7 @@ import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cl
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
@@ -438,6 +439,7 @@ export function InstalledThemesSection({
             return (
               <ThemeCard
                 key={item.id}
+                themeId={item.id}
                 name={item.theme.name}
                 theme={effectiveTheme}
                 publisherName={publisherName}
@@ -466,8 +468,10 @@ export function InstalledThemesSection({
   )
 }
 
-/** Single 3-up Theme gallery card: 150px diagonal light/dark preview, blue ring when active. */
+/** Single 3-up Theme gallery card: promo image when supplied or 150px diagonal light/dark preview, blue ring when active. */
 export function ThemeCard({
+  themeId = null,
+  image = null,
   name,
   theme,
   publisherName,
@@ -480,6 +484,9 @@ export function ThemeCard({
   onUse,
   onUpdate,
 }: {
+  /** Local installed theme id so `theme.preview` resolves via the theme asset protocol. */
+  themeId?: string | null
+  image?: string | null
   name: string
   theme: Theme | null
   publisherName: string
@@ -493,6 +500,9 @@ export function ThemeCard({
   onUpdate?: () => void
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
+  const revision = useThemesStore((s) => s.revision)
+  const assetPreviewImage = useThemeAssetUrl(themeId, theme?.preview, revision)
+  const previewImage = image ?? assetPreviewImage
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {
@@ -518,7 +528,7 @@ export function ThemeCard({
       onClick={onOpen}
       onKeyDown={onKeyDown}
     >
-      <ThemeGalleryPreview modes={modes} fullTheme={theme} />
+      <ThemeGalleryPreview image={previewImage} modes={modes} fullTheme={theme} />
       <div className="mk4-tc__b">
         <div className="mk4-tc__id">
           <div className="mk4-tc__n">{name}</div>
