@@ -59,7 +59,7 @@
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
-    "agent-device": "0.21.36",
+    "agent-device": "0.22.7",
     "decompress": "4.2.1",
     "electron-updater": "6.8.9",
     "node-datachannel": "0.33.6",
@@ -193,16 +193,16 @@
       "app-builder-lib@26.18.0": "patches/app-builder-lib@26.18.0.patch",
       "@pierre/theming@1.0.1": "patches/@pierre__theming@1.0.1.patch",
       "@electron/notarize@2.5.0": "patches/@electron__notarize@2.5.0.patch",
-      "@expo/serve-sim@0.13.3": "patches/@expo__serve-sim@0.13.3.patch",
+      "@expo/serve-sim@0.15.2": "patches/@expo__serve-sim@0.15.2.patch",
       "@shadcn/react@0.3.1": "patches/@shadcn__react@0.3.1.patch",
       "streamdown@2.7.1": "patches/streamdown@2.7.1.patch",
-      "agent-device@0.21.36": "patches/agent-device@0.21.36.patch",
+      "agent-device@0.22.7": "patches/agent-device@0.22.7.patch",
       "pdfjs-dist@6.5.438": "patches/pdfjs-dist@6.5.438.patch",
       "@xterm/addon-webgl@0.19.0": "patches/@xterm__addon-webgl@0.19.0.patch",
       "react-resizable-panels@4.14.7": "patches/react-resizable-panels@4.14.7.patch"
     }
   },
   "optionalDependencies": {
-    "@expo/serve-sim": "0.13.3"
+    "@expo/serve-sim": "0.15.2"
   }
 }
