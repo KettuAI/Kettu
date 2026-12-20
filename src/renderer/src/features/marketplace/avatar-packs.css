@@ -273,11 +273,17 @@
 
 .mx-ap-note {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  margin-top: 10px;
+  margin: 14px 4px 0;
   font-size: 12px;
+  line-height: 17px;
   color: var(--text-tertiary);
+}
+
+.mx-ap-note > svg {
+  flex: none;
+  margin-top: 1.5px;
 }
 
 /* Interactive 5-state stage inside Detail dialog */

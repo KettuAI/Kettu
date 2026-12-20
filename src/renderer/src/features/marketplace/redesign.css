@@ -2453,7 +2453,16 @@
 .mx-themes-installed {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
+  margin-top: 18px;
+}
+.mx-themes-installed > .mx-hint,
+.mx-themes-installed > .mx-igroup,
+.mx-themes-installed > .mx-group {
+  margin-top: 0;
+}
+.mx-themes-installed > .mx-igroup + .mx-group {
+  margin-top: 8px;
 }
 .mx-themes-head {
   display: flex;

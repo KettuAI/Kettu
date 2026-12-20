@@ -203,6 +203,16 @@
   gap: 24px;
 }
 
+/* Signed-in empty state uses .mk4-* sections that define their own vertical margins */
+.pf-yl:has(> .mk4-prof) {
+  display: block;
+}
+
+.pf-yl:has(> .mk4-prof) > .k-mkt-notes {
+  margin-top: 0;
+  margin-bottom: 20px;
+}
+
 .pf-yl__head {
   display: flex;
   flex-wrap: wrap;

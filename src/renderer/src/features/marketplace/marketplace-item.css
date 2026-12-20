@@ -284,8 +284,13 @@
   }
 }
 
-.k-mkt-listing .mx-main > section + section {
+.k-mkt-listing .mx-main > * + * {
   margin-top: 28px;
+}
+
+.k-mkt-listing .mx-main > * + .mx-theme-alert,
+.k-mkt-listing .mx-main > .mx-theme-alert + * {
+  margin-top: 18px;
 }
 
 .k-mkt-listing .mx-sec-head,
@@ -486,7 +491,7 @@
 }
 
 .mx-side-caption {
-  margin: 8px 0 0;
+  margin: 10px 2px 0;
   font-size: 12px;
   line-height: 17px;
   color: var(--thread-muted);
