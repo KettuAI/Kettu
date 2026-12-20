@@ -8,10 +8,16 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
-import { botChatOfSession, botChats, botRequestChatSession, type BotRequest } from '@shared/bots'
+import {
+  botChatOfSession,
+  botChats,
+  botRequestChatSession,
+  type BotRemoteAnswer,
+  type BotRequest,
+} from '@shared/bots'
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { FromChannel, FromSession, UserContent } from '@shared/thread'
+import type { FromChannel, FromSession, ToolEntry, UserContent } from '@shared/thread'
 import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
 import type { InstalledBotChannel } from '../plugins/service'
 import { SessionManager, type BotWorkPermissionSnapshot } from '../sessions'
@@ -3494,5 +3500,824 @@ describe('BotManager ZCode usability checks (#8132)', () => {
     ).rejects.toMatchObject({
       data: { reason: 'agent_unusable' },
     })
+  })
+})
+
+describe('BotManager remote work permission answer race (#8140)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  function makeAgentStatus(id: AgentId, name: string): AgentStatus {
+    return {
+      id,
+      name,
+      harnessId: id,
+      state: 'ready',
+      installed: true,
+      registered: true,
+      disabled: false,
+      kettuServer: { runs: true },
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-remote-perm-8140-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('guards in-flight remote answerEscalatedWorkRequest against out-of-order session_update and read_work_requests (#8140)', async () => {
+    let clock = 5_000_000
+    const settledCards: {
+      mainSessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }[] = []
+    let readWorkRequestsCount = 0
+    let remotePendingEntries: ToolEntry[] = [
+      {
+        kind: 'tool',
+        id: 'tool-remote-1',
+        title: 'Run shell command',
+        toolKind: 'execute',
+        status: 'pending',
+        content: [],
+        locations: [],
+        permission: {
+          requestId: 'perm-remote-8140',
+          options: [
+            { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+      },
+    ]
+    let resolveRespondPermission: ((answer: BotRemoteAnswer) => void) | null = null
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      agents: () => [makeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(async () => 'card-entry-8140'),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
+          settledCards.push({ mainSessionId, requestId, result })
+          return true
+        }),
+      },
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: 'work-remote-8140', branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          readWorkRequestsCount++
+          return { ok: true, data: remotePendingEntries }
+        }
+        if (call.kind === 'respond_permission') {
+          return new Promise<BotRemoteAnswer>((resolve) => {
+            resolveRespondPermission = resolve
+          })
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Remote Ops',
+      handle: 'remote-ops-8140',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+    const req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Run remote command',
+      prompt: 'Run remote command',
+    })
+
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'work-remote-8140',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(1))
+    await vi.waitFor(() => expect(h.workReports.length).toBe(1))
+
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'work-remote-8140',
+      requestId: 'perm-remote-8140',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-entry-8140',
+      escalatedSessionId: mainId,
+    })
+
+    // User clicks Allow once -> respond_permission RPC is now in flight.
+    const answerPromise = manager.answerEscalatedWorkRequest(mainId, 'perm-remote-8140', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(resolveRespondPermission).not.toBeNull())
+
+    // 1. Out-of-order session_update (running, permissionCount: 0) arrives before RPC response.
+    clock += 100
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'work-remote-8140',
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect(settledCards).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-entry-8140',
+      escalatedSessionId: mainId,
+    })
+
+    // 2. Concurrent read_work_requests([]) poll while respond_permission is still pending.
+    remotePendingEntries = []
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: 'work-remote-8140',
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readWorkRequestsCount).toBe(2))
+    expect(settledCards).toEqual([])
+
+    // 3. Real RPC response resolves -> card settles with allow_once, never 'withdrawn'.
+    resolveRespondPermission!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(answerPromise).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-remote-8140',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'running',
+      waitingTitle: null,
+      escalatedEntryId: null,
+      escalatedSessionId: null,
+    })
+  })
+
+  it('settles positively when remote turn finishes before respond_permission resolves and polls follow-up permissions (#8140)', async () => {
+    let clock = 5_100_000
+    const settledCards: {
+      mainSessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }[] = []
+    let readCount = 0
+    const pendingBySession = new Map<string, ToolEntry[]>()
+    const respondResolvers = new Map<string, (answer: BotRemoteAnswer) => void>()
+
+    const makeToolEntry = (requestId: string, title: string): ToolEntry => ({
+      kind: 'tool',
+      id: `tool-${requestId}`,
+      title,
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permission: {
+        requestId,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    })
+
+    let dispatchSeq = 0
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      agents: () => [makeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(
+          async (_chatId, card) => `card-${card.permission?.requestId}`,
+        ),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
+          settledCards.push({ mainSessionId, requestId, result })
+          return true
+        }),
+      },
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `work-remote-seq-${++dispatchSeq}`, branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          readCount++
+          return { ok: true, data: pendingBySession.get(call.sessionId) ?? [] }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'All checks passed.' }
+        }
+        if (call.kind === 'respond_permission') {
+          return new Promise<BotRemoteAnswer>((resolve) => {
+            respondResolvers.set(call.requestId, resolve)
+          })
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Fast Turn Bot',
+      handle: 'fast-turn-8140',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+
+    // Case A: Remote finishes the entire turn (ready, permissionCount: 0) before RPC resolves.
+    const reqA = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Quick command',
+      prompt: 'Quick command',
+    })
+    const wsA = reqA.sessionId!
+    pendingBySession.set(wsA, [makeToolEntry('perm-fast-1', 'Run echo')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsA,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(1))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: wsA,
+      requestId: 'perm-fast-1',
+    })
+
+    const ansA = manager.answerEscalatedWorkRequest(mainId, 'perm-fast-1', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-fast-1')).toBe(true))
+
+    clock += 1000
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsA,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(settledCards).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqA.id)?.status).toBe('delivered')
+
+    respondResolvers.get('perm-fast-1')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(ansA).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-fast-1',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqA.id)?.status).toBe('delivered')
+
+    // Case B: A second remote permission arrives while perm-1's respond_permission is still in flight.
+    const reqB = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Two-step command',
+      prompt: 'Two-step command',
+    })
+    const wsB = reqB.sessionId!
+    pendingBySession.set(wsB, [makeToolEntry('perm-step-1', 'Step 1')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsB,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(2))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: wsB,
+      requestId: 'perm-step-1',
+    })
+
+    const ansB1 = manager.answerEscalatedWorkRequest(mainId, 'perm-step-1', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-step-1')).toBe(true))
+
+    // Remote emits running(0), then immediately hits a second permission perm-step-2.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsB,
+      status: 'running',
+      permissionCount: 0,
+    })
+    pendingBySession.set(wsB, [makeToolEntry('perm-step-2', 'Step 2')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: wsB,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(3))
+
+    // Escalate perm-step-2 and confirm perm-step-1 was never prematurely withdrawn.
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: wsB,
+      requestId: 'perm-step-2',
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-step-1')).toEqual([])
+
+    // Resolve perm-step-1 -> perm-step-1 settles as allow_once while request stays waiting on perm-step-2.
+    respondResolvers.get('perm-step-1')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(ansB1).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-step-1')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-step-1',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqB.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-perm-step-2',
+    })
+  })
+
+  it('reconciles failed/rejected remote answer RPCs and preserves genuine remote withdrawals (#8140)', async () => {
+    let clock = 5_200_000
+    const settledCards: {
+      mainSessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }[] = []
+    let readCount = 0
+    const pendingBySession = new Map<string, ToolEntry[]>()
+    const respondResolvers = new Map<string, (answer: BotRemoteAnswer) => void>()
+
+    const makeToolEntry = (requestId: string): ToolEntry => ({
+      kind: 'tool',
+      id: `tool-${requestId}`,
+      title: `Run ${requestId}`,
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permission: {
+        requestId,
+        options: [
+          { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    })
+
+    let dispatchSeq = 0
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      agents: () => [makeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(
+          async (_chatId, card) => `card-${card.permission?.requestId}`,
+        ),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId, result) => {
+          settledCards.push({ mainSessionId, requestId, result })
+          return true
+        }),
+      },
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'host-remote',
+                name: 'Remote Mac',
+                platform: 'darwin',
+                online: true,
+                self: false,
+                projects: [{ path: '/Users/dev/app', name: 'app' }],
+                agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `work-fail-${++dispatchSeq}`, branch: null } }
+        }
+        if (call.kind === 'read_work_requests') {
+          readCount++
+          return { ok: true, data: pendingBySession.get(call.sessionId) ?? [] }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'Done.' }
+        }
+        if (call.kind === 'respond_permission') {
+          return new Promise<BotRemoteAnswer>((resolve) => {
+            respondResolvers.set(call.requestId, resolve)
+          })
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+
+    const bot = await manager.create({
+      name: 'Reconcile Bot',
+      handle: 'reconcile-8140',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
+    })
+    const mainId = await manager.ensureMainSession(bot.id)
+
+    const spawnAndEscalate = async (requestId: string) => {
+      const req = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-remote',
+        projectPath: '/Users/dev/app',
+        title: `Task ${requestId}`,
+        prompt: `Task ${requestId}`,
+      })
+      const ws = req.sessionId!
+      const beforeReads = readCount
+      pendingBySession.set(ws, [makeToolEntry(requestId)])
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-remote',
+        sessionId: ws,
+        status: 'awaiting_permission',
+        permissionCount: 1,
+      })
+      await vi.waitFor(() => expect(readCount).toBe(beforeReads + 1))
+      await manager.escalateWorkRequestFromBot({
+        botId: bot.id,
+        workSessionId: ws,
+        requestId,
+      })
+      return { req, ws }
+    }
+
+    const finishWork = async (ws: string) => {
+      clock += 1000
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-remote',
+        sessionId: ws,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+    }
+
+    // 1. Deferred withdrawal + remote not_found -> settles cleanly as 'withdrawn' (never stuck).
+    const c1 = await spawnAndEscalate('perm-gone-deferred')
+    const p1 = manager.answerEscalatedWorkRequest(mainId, 'perm-gone-deferred', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-gone-deferred')).toBe(true))
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: c1.ws,
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect(settledCards).toEqual([])
+    respondResolvers.get('perm-gone-deferred')!({
+      ok: false,
+      code: 'not_found',
+      message: 'That request is no longer waiting.',
+    })
+    await expect(p1).rejects.toMatchObject({ code: 'not_found' })
+    expect(settledCards).toContainEqual({
+      mainSessionId: mainId,
+      requestId: 'perm-gone-deferred',
+      result: 'withdrawn',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c1.req.id)).toMatchObject({
+      status: 'running',
+      escalatedEntryId: null,
+      waitingTitle: null,
+    })
+    await finishWork(c1.ws)
+
+    // 2. Remote not_found WITHOUT any prior session_update -> settles immediately as 'withdrawn'.
+    const c2 = await spawnAndEscalate('perm-gone-direct')
+    const p2 = manager.answerEscalatedWorkRequest(mainId, 'perm-gone-direct', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-gone-direct')).toBe(true))
+    respondResolvers.get('perm-gone-direct')!({
+      ok: false,
+      code: 'not_found',
+      message: 'That request is no longer waiting.',
+    })
+    await expect(p2).rejects.toMatchObject({ code: 'not_found' })
+    expect(settledCards).toContainEqual({
+      mainSessionId: mainId,
+      requestId: 'perm-gone-direct',
+      result: 'withdrawn',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c2.req.id)).toMatchObject({
+      status: 'running',
+      escalatedEntryId: null,
+    })
+    await finishWork(c2.ws)
+
+    // 3. Session failed while RPC in flight + RPC fails offline -> reconciles to deferred 'cancelled'.
+    const c3 = await spawnAndEscalate('perm-failed-offline')
+    const p3 = manager.answerEscalatedWorkRequest(mainId, 'perm-failed-offline', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-failed-offline')).toBe(true))
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: c3.ws,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Remote process crashed',
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-failed-offline')).toEqual([])
+    respondResolvers.get('perm-failed-offline')!({
+      ok: false,
+      code: 'offline',
+      message: 'Host host-remote is offline.',
+    })
+    await expect(p3).rejects.toMatchObject({ code: 'unavailable' })
+    expect(settledCards).toContainEqual({
+      mainSessionId: mainId,
+      requestId: 'perm-failed-offline',
+      result: 'cancelled',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c3.req.id)?.status).toBe('failed')
+
+    // 4. Transient offline error WITHOUT session_update -> stays pending so user can retry cleanly.
+    const c4 = await spawnAndEscalate('perm-transient-retry')
+    const p4First = manager.answerEscalatedWorkRequest(mainId, 'perm-transient-retry', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-transient-retry')).toBe(true))
+    respondResolvers.get('perm-transient-retry')!({
+      ok: false,
+      code: 'offline',
+      message: 'Temporary disconnect',
+    })
+    respondResolvers.delete('perm-transient-retry')
+    await expect(p4First).rejects.toMatchObject({ code: 'unavailable' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-transient-retry')).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c4.req.id)).toMatchObject({
+      status: 'waiting_user',
+      escalatedEntryId: 'card-perm-transient-retry',
+    })
+
+    // Retrying succeeds and settles positively.
+    const p4Retry = manager.answerEscalatedWorkRequest(mainId, 'perm-transient-retry', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-transient-retry')).toBe(true))
+    respondResolvers.get('perm-transient-retry')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(p4Retry).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-transient-retry')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-transient-retry',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    await finishWork(c4.ws)
+
+    // 5. Genuine remote withdrawal when NOT answering -> settles immediately as 'withdrawn'.
+    const c5 = await spawnAndEscalate('perm-genuine-withdraw')
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: c5.ws,
+      status: 'running',
+      permissionCount: 0,
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-genuine-withdraw')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-genuine-withdraw',
+        result: 'withdrawn',
+      },
+    ])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === c5.req.id)).toMatchObject({
+      status: 'running',
+      escalatedEntryId: null,
+      waitingTitle: null,
+    })
+    await finishWork(c5.ws)
+
+    // 6. Selective syncRemoteWorkPermissions withdrawal: when perm-a is in flight and perm-b is
+    // not, read_work_requests([]) withdraws perm-b immediately while protecting perm-a until its
+    // RPC resolves positively.
+    const c6Req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Two concurrent permissions',
+      prompt: 'Two concurrent permissions',
+    })
+    const ws6 = c6Req.sessionId!
+    const readsBeforeC6 = readCount
+    pendingBySession.set(ws6, [
+      makeToolEntry('perm-in-flight-a'),
+      makeToolEntry('perm-unanswered-b'),
+    ])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws6,
+      status: 'awaiting_permission',
+      permissionCount: 2,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(readsBeforeC6 + 1))
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: ws6,
+      requestId: 'perm-in-flight-a',
+    })
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: ws6,
+      requestId: 'perm-unanswered-b',
+    })
+
+    const p6 = manager.answerEscalatedWorkRequest(mainId, 'perm-in-flight-a', {
+      optionId: 'allow-once',
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-in-flight-a')).toBe(true))
+
+    pendingBySession.set(ws6, [])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws6,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(readsBeforeC6 + 2))
+    await vi.waitFor(() =>
+      expect(settledCards.filter((c) => c.requestId === 'perm-unanswered-b')).toEqual([
+        {
+          mainSessionId: mainId,
+          requestId: 'perm-unanswered-b',
+          result: 'withdrawn',
+        },
+      ]),
+    )
+    expect(settledCards.filter((c) => c.requestId === 'perm-in-flight-a')).toEqual([])
+
+    respondResolvers.get('perm-in-flight-a')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'allow-once', kind: 'allow_once' } },
+    })
+    await expect(p6).resolves.toEqual({ optionId: 'allow-once', kind: 'allow_once' })
+    expect(settledCards.filter((c) => c.requestId === 'perm-in-flight-a')).toEqual([
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-in-flight-a',
+        result: { optionId: 'allow-once', kind: 'allow_once' },
+      },
+    ])
+    await finishWork(ws6)
+
+    // 7. answerWorkRequestFromBot is also guarded against out-of-order session_update(running, 0)
+    // and main-turn-end auto-escalation while respond_permission is in flight.
+    const c7Req = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-remote',
+      projectPath: '/Users/dev/app',
+      title: 'Bot-answered task',
+      prompt: 'Bot-answered task',
+    })
+    const ws7 = c7Req.sessionId!
+    const readsBefore7 = readCount
+    pendingBySession.set(ws7, [makeToolEntry('perm-bot-answer-1')])
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws7,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(readCount).toBe(readsBefore7 + 1))
+
+    const botAnswerPromise = manager.answerWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: ws7,
+      requestId: 'perm-bot-answer-1',
+      answer: { optionId: 'reject-once' },
+    })
+    await vi.waitFor(() => expect(respondResolvers.has('perm-bot-answer-1')).toBe(true))
+
+    // Out-of-order running(0) + main turn end while respond_permission is in flight:
+    // must NOT auto-escalate a phantom card and must settle cleanly on RPC response.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-remote',
+      sessionId: ws7,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: mainId,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 500),
+      lastTurnReason: 'end_turn',
+    })
+    respondResolvers.get('perm-bot-answer-1')!({
+      ok: true,
+      data: { permissionResult: { optionId: 'reject-once', kind: 'reject_once' } },
+    })
+    await expect(botAnswerPromise).resolves.toMatchObject({
+      data: { sessionId: ws7, requestId: 'perm-bot-answer-1' },
+    })
+    expect(settledCards.filter((c) => c.requestId === 'perm-bot-answer-1')).toEqual([])
   })
 })

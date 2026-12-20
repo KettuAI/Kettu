@@ -1900,6 +1900,15 @@ export class BotManager {
   private readonly escalatedByRequestId = new Map<string, TrackedWorkPermission>()
   /** 正在处理中的工作会话审批请求（按 requestId 索引），防止跨端/主对话与工作会话并发重复提交。 */
   private readonly answeringWorkPermissions = new Map<string, FromDevice | null>()
+  /**
+   * Withdrawals/cancellations observed while an answer RPC is in flight (keyed by
+   * `workPermissionKey`), deferred so out-of-order `session_update` or `read_work_requests`
+   * signals never overwrite a real decision with `'withdrawn'` yet still settle on RPC failure.
+   */
+  private readonly deferredWorkPermissionSettlements = new Map<
+    string,
+    { workSessionId: string; requestId: string; result: 'cancelled' | 'withdrawn' }
+  >()
   /** 正在收口落盘中的工作会话权限结算任务（按 workPermissionKey 索引），确保重复调用共享同一次等待。 */
   private readonly settlingWorkPermissions = new Map<string, Promise<void>>()
   /** Prevents overlapping remote `sessions.requests` polls for the same work session. */
@@ -2368,6 +2377,7 @@ export class BotManager {
     this.settlingHandoffs.clear()
     this.reconcilingRequestIds.clear()
     this.answeringWorkPermissions.clear()
+    this.deferredWorkPermissionSettlements.clear()
     this.settlingWorkPermissions.clear()
     this.inFlightWorkPermissions.clear()
     this.settledWorkPermissions.clear()
@@ -4678,15 +4688,22 @@ export class BotManager {
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+      const guardInserted = !this.answeringWorkPermissions.has(held.requestId)
+      if (guardInserted) {
+        this.answeringWorkPermissions.set(held.requestId, held.device ?? null)
+      }
       try {
-        const result = await this.forwardWorkPermissionAnswer(tracked, held.answer, held.device)
-        await this.onWorkPermissionSettled(tracked.workSessionId, held.requestId, result)
+        await this.forwardAndSettleWorkPermissionAnswer(tracked, held.answer, held.device)
       } catch (error) {
         this.deps.log(
           'warn',
           `Could not hand a held answer to Bot work ${request.id}: ${String(error)}`,
         )
         await this.failResumed(bot, request, error)
+      } finally {
+        if (guardInserted) {
+          await this.finishAnsweringWorkPermission(held.requestId)
+        }
       }
       return
     }
@@ -7322,8 +7339,7 @@ export class BotManager {
         }
       }
 
-      const result = await this.forwardWorkPermissionAnswer(tracked, forwardedAnswer)
-      await this.onWorkPermissionSettled(params.workSessionId, params.requestId, result)
+      await this.forwardAndSettleWorkPermissionAnswer(tracked, forwardedAnswer)
       return {
         message: droppedRejectionNote
           ? `Rejected request ${params.requestId} in work session ${params.workSessionId} (note omitted because option ${'optionId' in forwardedAnswer ? forwardedAnswer.optionId : ''} takes no note; use send_message if you need to give extra guidance).`
@@ -7331,7 +7347,7 @@ export class BotManager {
         data: { sessionId: params.workSessionId, requestId: params.requestId },
       }
     } finally {
-      this.answeringWorkPermissions.delete(params.requestId)
+      await this.finishAnsweringWorkPermission(params.requestId)
     }
   }
 
@@ -7432,9 +7448,7 @@ export class BotManager {
     ) {
       await this.persistBotMcpGrantFromWorkSnapshot(tracked)
     }
-    const result = await this.forwardWorkPermissionAnswer(tracked, answer, device)
-    await this.onWorkPermissionSettled(tracked.workSessionId, requestId, result)
-    return result
+    return this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
   }
 
   /** Forwards a user's answer from an escalated `bot_work_request` card in main chat back to its work session. */
@@ -7459,7 +7473,7 @@ export class BotManager {
       }
       return await this.answerTrackedPermission(tracked, answer, device)
     } finally {
-      this.answeringWorkPermissions.delete(requestId)
+      await this.finishAnsweringWorkPermission(requestId)
     }
   }
 
@@ -7487,7 +7501,7 @@ export class BotManager {
       }
       return await this.answerTrackedPermission(tracked, answer, device)
     } finally {
-      this.answeringWorkPermissions.delete(requestId)
+      await this.finishAnsweringWorkPermission(requestId)
     }
   }
 
@@ -7498,6 +7512,7 @@ export class BotManager {
     result: NonNullable<ToolEntry['permissionResult']>,
   ): Promise<void> {
     const key = workPermissionKey(workSessionId, requestId)
+    this.deferredWorkPermissionSettlements.delete(key)
     this.rememberSettledWorkPermission(key)
     const inFlight = this.settlingWorkPermissions.get(key)
     if (inFlight) return inFlight
@@ -7573,6 +7588,89 @@ export class BotManager {
     return run
   }
 
+  private recordDeferredWorkPermissionSettlement(
+    workSessionId: string,
+    requestId: string,
+    result: 'cancelled' | 'withdrawn',
+  ): void {
+    const key = workPermissionKey(workSessionId, requestId)
+    const existing = this.deferredWorkPermissionSettlements.get(key)
+    if (existing?.result === 'cancelled') return
+    this.deferredWorkPermissionSettlements.set(key, { workSessionId, requestId, result })
+  }
+
+  private async reconcileDeferredWorkPermission(requestId: string): Promise<void> {
+    for (const [key, deferred] of [...this.deferredWorkPermissionSettlements.entries()]) {
+      if (deferred.requestId !== requestId) continue
+      this.deferredWorkPermissionSettlements.delete(key)
+      if (!this.workPermissions.has(key)) continue
+      await this.onWorkPermissionSettled(
+        deferred.workSessionId,
+        deferred.requestId,
+        deferred.result,
+      )
+    }
+  }
+
+  private async finishAnsweringWorkPermission(requestId: string): Promise<void> {
+    try {
+      await this.reconcileDeferredWorkPermission(requestId)
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not reconcile deferred work permission ${requestId}: ${String(error)}`,
+      )
+    } finally {
+      this.answeringWorkPermissions.delete(requestId)
+    }
+  }
+
+  private async forwardAndSettleWorkPermissionAnswer(
+    tracked: TrackedWorkPermission,
+    answer: BotWorkPermissionAnswer,
+    device?: FromDevice,
+  ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    const requestId = tracked.snapshot.requestId
+    let result: NonNullable<ToolEntry['permissionResult']>
+    try {
+      result = await this.forwardWorkPermissionAnswer(tracked, answer, device)
+    } catch (error) {
+      if (isWorkPermissionAlreadySettledError(error)) {
+        const key = workPermissionKey(tracked.workSessionId, requestId)
+        const deferred = this.deferredWorkPermissionSettlements.get(key)
+        this.deferredWorkPermissionSettlements.delete(key)
+        await this.onWorkPermissionSettled(
+          tracked.workSessionId,
+          requestId,
+          deferred?.result ?? 'withdrawn',
+        )
+      }
+      throw error
+    }
+    await this.onWorkPermissionSettled(tracked.workSessionId, requestId, result)
+    return result
+  }
+
+  private firstEscalatedWorkPermission(workSessionId: string): TrackedWorkPermission | undefined {
+    for (const item of this.workPermissions.values()) {
+      if (item.workSessionId === workSessionId && item.state === 'escalated') return item
+    }
+    return undefined
+  }
+
+  private hasAnsweringWorkPermission(workSessionId: string | null): boolean {
+    if (!workSessionId) return false
+    for (const item of this.workPermissions.values()) {
+      if (
+        item.workSessionId === workSessionId &&
+        this.answeringWorkPermissions.has(item.snapshot.requestId)
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   private clearTrackedWorkPermissionsSync(
     workSessionId: string,
     result: 'cancelled' | 'withdrawn',
@@ -7581,22 +7679,30 @@ export class BotManager {
       (item) => item.workSessionId === workSessionId,
     )
     if (matching.length === 0) return false
+    let cleared = false
     for (const tracked of matching) {
-      const key = workPermissionKey(workSessionId, tracked.snapshot.requestId)
+      const requestId = tracked.snapshot.requestId
+      if (this.answeringWorkPermissions.has(requestId)) {
+        this.recordDeferredWorkPermissionSettlement(workSessionId, requestId, result)
+        continue
+      }
+      cleared = true
+      const key = workPermissionKey(workSessionId, requestId)
+      this.deferredWorkPermissionSettlements.delete(key)
       this.rememberSettledWorkPermission(key)
       this.workPermissions.delete(key)
-      if (this.escalatedByRequestId.get(tracked.snapshot.requestId) === tracked) {
-        this.escalatedByRequestId.delete(tracked.snapshot.requestId)
+      if (this.escalatedByRequestId.get(requestId) === tracked) {
+        this.escalatedByRequestId.delete(requestId)
       }
       if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
         this.deps.sessions.settleBotWorkRequestEntry?.(
           tracked.escalatedSessionId,
-          tracked.snapshot.requestId,
+          requestId,
           result,
         )
       }
     }
-    return true
+    return cleared
   }
 
   private async settleAllWorkPermissions(
@@ -7983,9 +8089,14 @@ export class BotManager {
         await this.onWorkPermissionRequested(snapshot)
       }
       for (const tracked of [...this.workPermissions.values()]) {
-        if (tracked.workSessionId === workSessionId && !activeIds.has(tracked.snapshot.requestId)) {
-          await this.onWorkPermissionSettled(workSessionId, tracked.snapshot.requestId, 'withdrawn')
+        if (tracked.workSessionId !== workSessionId) continue
+        const requestId = tracked.snapshot.requestId
+        if (activeIds.has(requestId)) continue
+        if (this.answeringWorkPermissions.has(requestId)) {
+          this.recordDeferredWorkPermissionSettlement(workSessionId, requestId, 'withdrawn')
+          continue
         }
+        await this.onWorkPermissionSettled(workSessionId, requestId, 'withdrawn')
       }
     } finally {
       this.remoteRequestSyncs.delete(workSessionId)
@@ -11533,6 +11644,7 @@ export class BotManager {
   private async moveChatCardsToMain(botId: string, chatSessionId: string): Promise<void> {
     for (const tracked of [...this.workPermissions.values()]) {
       if (tracked.botId !== botId) continue
+      if (this.answeringWorkPermissions.has(tracked.snapshot.requestId)) continue
       if (tracked.state === 'escalated' && tracked.escalatedSessionId === chatSessionId) {
         this.deps.sessions.settleBotWorkRequestEntry?.(
           chatSessionId,
@@ -17698,6 +17810,7 @@ export class BotManager {
               item.botId === mainBotId &&
               item.state === 'handling' &&
               item.wakeDispatched &&
+              !this.answeringWorkPermissions.has(item.snapshot.requestId) &&
               (item.chatSessionId === null || item.chatSessionId === update.sessionId),
           )
           for (const item of unhandled) {
@@ -17782,6 +17895,7 @@ export class BotManager {
           item.botId === botId &&
           item.state === 'handling' &&
           item.wakeDispatched &&
+          !this.answeringWorkPermissions.has(item.snapshot.requestId) &&
           item.chatSessionId === update.sessionId,
       )
       for (const item of unhandled) {
@@ -20006,8 +20120,24 @@ export class BotManager {
             this.hasEscalatedWorkPermission(request.sessionId)
           ) {
             request.status = 'waiting_user'
+            if (
+              request.targetHostId !== null &&
+              request.sessionId &&
+              this.deps.remote &&
+              this.hasAnsweringWorkPermission(request.sessionId)
+            ) {
+              void this.syncRemoteWorkPermissions(request)
+            }
           } else if (this.hasHandlingWorkPermission(request.sessionId)) {
             request.status = 'running'
+            if (
+              request.targetHostId !== null &&
+              request.sessionId &&
+              this.deps.remote &&
+              this.hasAnsweringWorkPermission(request.sessionId)
+            ) {
+              void this.syncRemoteWorkPermissions(request)
+            }
           } else if (request.targetHostId === null) {
             const pendingSnapshots =
               request.sessionId && this.deps.sessions.pendingWorkPermissions
@@ -20049,13 +20179,25 @@ export class BotManager {
             request.status = 'waiting_user'
           }
         } else if (update.status === 'running' || update.status === 'starting') {
+          let keepWaitingForInFlightAnswer = false
           if (request.sessionId && update.permissionCount === 0) {
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'withdrawn')
-            request.waitingTitle = null
-            request.escalatedEntryId = null
-            request.escalatedSessionId = null
+            const remainingEscalated = this.firstEscalatedWorkPermission(request.sessionId)
+            if (remainingEscalated) {
+              request.waitingTitle = remainingEscalated.waitingTitle
+              request.escalatedEntryId = remainingEscalated.escalatedEntryId
+              request.escalatedSessionId = remainingEscalated.escalatedSessionId
+              keepWaitingForInFlightAnswer =
+                prevStatus === 'waiting_user' || prevStatus === 'approval_timeout'
+            } else {
+              request.waitingTitle = null
+              request.escalatedEntryId = null
+              request.escalatedSessionId = null
+            }
           }
-          request.status = 'running'
+          if (!keepWaitingForInFlightAnswer) {
+            request.status = 'running'
+          }
         } else if (update.status === 'failed') {
           if (request.sessionId) {
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
