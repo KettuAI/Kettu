@@ -69,10 +69,12 @@ import { AgentPicker } from './install'
 import {
   mcpInstallHostKey as hostKey,
   resolveMcpInstallAgents,
+  resolveMcpInstallBatchReady,
   resolveMcpInstallEffectiveStage,
   resolveMcpInstallOAuthView,
-  resolveMcpInstallReadyHostId,
+  resolveMcpInstallSignInReady,
   resolveMcpInstallTargetHostId,
+  type McpInstallReadySummary,
   type McpInstallSignInState,
   type McpInstallStage,
   type SignInOutcome,
@@ -411,7 +413,6 @@ function McpInstallBody({
   const targets: (string | null)[] = isMultiHost
     ? computers.map((computer) => computer.id).filter((id) => picked.has(id))
     : [ownHostId]
-  const several = targets.length > 1
 
   const [chosenAgents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
@@ -420,34 +421,45 @@ function McpInstallBody({
   const [formError, setFormError] = useState<string | null>(null)
   const [stage, setStage] = useState<McpInstallStage>('form')
   const [reopening, setReopening] = useState(false)
-  const [installingMany, setInstallingMany] = useState(false)
+  // Pins the picked hosts while a multi-host batch install runs so hosts that finish first do
+  // not shrink `targets` and flip the form back to single-host layout mid-flight.
+  const [batchTargets, setBatchTargets] = useState<(string | null)[] | null>(null)
   // Pins the target host of a single-computer submit so marking it installed in multi-host mode
-  // does not drop it from `targets` and flip `targetScope` back to LOCAL_SCOPE mid-OAuth or on Ready.
+  // does not drop it from `targets` and flip `targetScope` back to LOCAL_SCOPE mid-install,
+  // mid-OAuth, or on Ready.
   const [submittedHostId, setSubmittedHostId] = useState<string | null | undefined>(undefined)
   // Several computers: the order they sign in, and what became of each.
   const [signIn, setSignIn] = useState<McpInstallSignInState | null>(null)
   const started = useRef(new Set<string>())
   // What several computers installed at once came to, when no sign-in is involved.
-  const [batchReady, setBatchReady] = useState<{
-    ready: string[]
-    failed: string[]
-    targetHostId: string | null
-  } | null>(null)
+  const [batchReady, setBatchReady] = useState<McpInstallReadySummary | null>(null)
+
+  const installingMany = batchTargets !== null
+  const activeTargets = batchTargets ?? targets
+  const several = activeTargets.length > 1
   // Agent ids belong to one computer, so a choice only counts while one computer is picked.
   const agents: AgentChoice = resolveMcpInstallAgents({
     several,
     signIn,
     batchReady: batchReady !== null,
+    installingMany,
     chosenAgents,
   })
 
-  // The computer the sheet works with now: the next one to sign in, or the only one.
+  // Every computer settled: the ready sheet for those that signed in, or nothing left to show.
   const nowId = signIn?.order.find((id) => !signIn.outcome[hostKey(id)])
+  const { ready: signInReady, nothingReady } = resolveMcpInstallSignInReady(signIn, hostName)
+  const readyOn = signInReady ?? batchReady
+
+  // The computer the sheet works with now: the next one to sign in, the succeeded ready host,
+  // the pinned submit/batch target, or the first currently picked target.
   const targetHostId = resolveMcpInstallTargetHostId({
     signIn,
     nowId,
     submittedHostId,
     targets,
+    batchTargets,
+    readyHostId: readyOn ? readyOn.targetHostId : undefined,
   })
   const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
 
@@ -457,24 +469,6 @@ function McpInstallBody({
   const connection = targetScope.useMarketplaceStore((s) => s.connections?.[server.id] ?? null)
   const installingHere = targetScope.useMarketplaceStore((s) => s.busy.includes(`mcp:${server.id}`))
   const installing = installingHere || installingMany
-
-  // Every computer settled: the ready sheet for those that signed in, or nothing left to show.
-  const settledIds =
-    signIn && nowId === undefined
-      ? signIn.order.filter((id) => signIn.outcome[hostKey(id)] === 'done')
-      : null
-  const nothingReady = settledIds !== null && settledIds.length === 0
-  const signInReady =
-    signIn && settledIds && settledIds.length > 0
-      ? {
-          ready: settledIds.map((id) => hostName(id)),
-          failed: signIn.order
-            .filter((id) => signIn.outcome[hostKey(id)] === 'skipped')
-            .map((id) => hostName(id)),
-          targetHostId: resolveMcpInstallReadyHostId(settledIds),
-        }
-      : null
-  const readyOn = signInReady ?? batchReady
 
   const effectiveStage = resolveMcpInstallEffectiveStage({
     stage,
@@ -514,6 +508,7 @@ function McpInstallBody({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (installing) return
     const nextErrors: Record<string, string> = {}
     let firstMissing: string | null = null
     for (const input of inputs) {
@@ -552,32 +547,40 @@ function McpInstallBody({
     )
     if (!several) {
       const submitted = targetHostId
-      const ok = await installServer(targetScope, server, agents, trimmed, {
-        silentToast: true,
-      })
-      if (ok) {
-        setSubmittedHostId(submitted)
-        setStage('ready')
+      setSubmittedHostId(submitted)
+      let ok = false
+      try {
+        ok = await installServer(targetScope, server, agents, trimmed, {
+          silentToast: true,
+        })
+      } finally {
+        if (!ok) setSubmittedHostId(undefined)
       }
+      if (ok) setStage('ready')
       return
     }
-    setInstallingMany(true)
-    const results = await runBatchHostInstall(
-      server.title,
-      targetHosts,
-      targets,
-      (scope, _host, fail) =>
-        installServer(scope, server, 'all', trimmed, {
-          silentToast: true,
-          silentError: true,
-          onError: fail,
-        }),
-      { key: thingKey('mcp', server.id), kind: 'mcp' },
-      { silentToast: true },
-    )
-    setInstallingMany(false)
-    const ready = results.filter((result) => result.ok)
-    if (ready.length === 0) {
+    const batch = [...targets]
+    setBatchTargets(batch)
+    let results: Awaited<ReturnType<typeof runBatchHostInstall>>
+    try {
+      results = await runBatchHostInstall(
+        server.title,
+        targetHosts,
+        batch,
+        (scope, _host, fail) =>
+          installServer(scope, server, 'all', trimmed, {
+            silentToast: true,
+            silentError: true,
+            onError: fail,
+          }),
+        { key: thingKey('mcp', server.id), kind: 'mcp' },
+        { silentToast: true },
+      )
+    } finally {
+      setBatchTargets(null)
+    }
+    const nextBatchReady = resolveMcpInstallBatchReady(results)
+    if (!nextBatchReady) {
       setFormError(
         t('computers.sheet.noneInstalled', {
           hosts: formatHostList(results.map((result) => result.hostName)),
@@ -586,12 +589,7 @@ function McpInstallBody({
       )
       return
     }
-    const readyHostIds = ready.map((result) => result.hostId)
-    setBatchReady({
-      ready: ready.map((result) => result.hostName),
-      failed: results.filter((result) => !result.ok).map((result) => result.hostName),
-      targetHostId: resolveMcpInstallReadyHostId(readyHostIds),
-    })
+    setBatchReady(nextBatchReady)
     setStage('ready')
   }
 
@@ -1068,10 +1066,10 @@ function McpInstallBody({
           >
             {oauth
               ? several
-                ? t('computers.sheet.continueMany', { count: targets.length })
+                ? t('computers.sheet.continueMany', { count: activeTargets.length })
                 : t('redesign.install.continueTo', { name: server.title })
               : several
-                ? t('computers.picker.installOn', { count: targets.length })
+                ? t('computers.picker.installOn', { count: activeTargets.length })
                 : t('row.install')}
           </Button>
         </div>
