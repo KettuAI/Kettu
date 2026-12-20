@@ -2059,6 +2059,7 @@
   "commands": {
     "missingArguments": "/{{command}} 没有发出：命令后面还要写 {{names}} 的值。",
     "notSent": "/{{command}} 没有发出：它需要 {{items}}。",
+    "ambiguous": "/{{command}} 没有发出：有多个插件都提供了这个命令，请改用 {{options}}。",
     "missing": {
       "skill": "技能 {{name}}（没有安装）",
       "mcp": "MCP 服务器 {{name}}（没有安装）"

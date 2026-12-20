@@ -1,4 +1,10 @@
-import { isSkillCommand, type SlashCommand } from './thread'
+import type { KettuCommand } from './agent-host'
+import {
+  isSkillCommand,
+  qualifiedCommandName,
+  type CommandSource,
+  type SlashCommand,
+} from './thread'
 
 /**
  * Shared slash-token helpers used by both the composer and the agent host.
@@ -223,4 +229,152 @@ export class SlashPopoverTracker {
     this.draft = draft
     this.state = { text, caret, activeStart: null }
   }
+}
+
+/**
+ * The slash list as the composer shows it: the app's own commands, the commands of Kettu's that
+ * plugins and the user's folder hold, then the agent's, each of its names once, since an older host
+ * may send one twice. A name two of them share is listed for each: the agent's own as it is, a
+ * file command with its source before it, as `plugin:command`, or `plugin:command#pluginId` when
+ * two commands also share that qualified name; a command of the app's own takes the agent's of its
+ * name.
+ */
+export function mergeCommands({
+  builtin,
+  kettu,
+  agent,
+}: {
+  builtin: readonly SlashCommand[]
+  kettu: readonly KettuCommand[]
+  agent: readonly SlashCommand[]
+}): SlashCommand[] {
+  const builtinNames = new Set(builtin.map((command) => command.name))
+  const agentOwn = new Map<string, SlashCommand>()
+  for (const command of agent) {
+    if (!builtinNames.has(command.name) && !agentOwn.has(command.name)) {
+      agentOwn.set(command.name, command)
+    }
+  }
+  const agentNames = new Set(agent.map((command) => command.name))
+  const counts = new Map<string, number>()
+  const qualifiedCounts = new Map<string, number>()
+  for (const command of kettu) {
+    counts.set(command.name, (counts.get(command.name) ?? 0) + 1)
+    const qualified = qualifiedCommandName(command.name, command.origin)
+    qualifiedCounts.set(qualified, (qualifiedCounts.get(qualified) ?? 0) + 1)
+  }
+  const files = kettu.map((command): SlashCommand => {
+    const clash =
+      builtinNames.has(command.name) ||
+      agentNames.has(command.name) ||
+      counts.get(command.name)! > 1
+    const qualified = qualifiedCommandName(command.name, command.origin)
+    const qualifiedClash =
+      command.origin.kind === 'plugin' &&
+      (builtinNames.has(qualified) ||
+        agentNames.has(qualified) ||
+        qualifiedCounts.get(qualified)! > 1)
+    return {
+      name: clash
+        ? qualifiedCommandName(command.name, command.origin, qualifiedClash)
+        : command.name,
+      description: command.description,
+      ...(command.inputHint === undefined ? {} : { inputHint: command.inputHint }),
+      source: command.origin,
+    }
+  })
+  return [...builtin, ...files, ...agentOwn.values()]
+}
+
+function sourceKey(source: CommandSource | undefined): string {
+  if (!source) return 'agent'
+  return source.kind === 'plugin' ? `plugin:${source.id}` : source.kind
+}
+
+/**
+ * A key for each command of the list that no other shares: its source, its name and how many
+ * before it had both. Commands that share a name keep their order through every query, so each
+ * keeps its key as the matches reorder.
+ */
+export function slashKeys(commands: readonly SlashCommand[]): Map<SlashCommand, string> {
+  const keys = new Map<SlashCommand, string>()
+  const counts = new Map<string, number>()
+  for (const command of commands) {
+    const base = JSON.stringify([sourceKey(command.source), command.name])
+    const count = counts.get(base) ?? 0
+    counts.set(base, count + 1)
+    keys.set(command, `${base}${count}`)
+  }
+  return keys
+}
+
+/**
+ * The length of the command the text starts with: `/` and one of the names exactly, case included,
+ * since the agent receives the text as typed, then a space, a line break or nothing. 0 for none.
+ */
+export function leadingCommand(text: string, names: readonly string[]): number {
+  const match = /^\/(\S+)(?=[ \n]|$)/.exec(text)
+  return match && names.includes(match[1]) ? match[0].length : 0
+}
+
+/**
+ * The text with an exclusive command at its start in place of the word `slash` was typing, and
+ * where the caret goes: after the command when the word led the text, else where the word was.
+ * Only a leading command whose name is in `names` is replaced, so stacked skills stay intact.
+ */
+export function placeCommand(
+  text: string,
+  slash: Slash,
+  name: string,
+  names: readonly string[],
+): { text: string; caret: number } {
+  const end = slash.start + 1 + slash.query.length
+  const head = `/${name} `
+  if (slash.start === 0) {
+    const after = text.slice(end)
+    return { text: `${head}${after.startsWith(' ') ? after.slice(1) : after}`, caret: head.length }
+  }
+  const before = text.slice(0, slash.start)
+  const after = text.slice(end)
+  let rest = before + (before.endsWith(' ') && after.startsWith(' ') ? after.slice(1) : after)
+  let caret = before.length
+  const led = leadingCommand(rest, names)
+  if (led) {
+    const drop = rest[led] === ' ' ? led + 1 : led
+    rest = rest.slice(drop)
+    caret -= drop
+  }
+  const blank = rest.length - rest.trimStart().length
+  return { text: `${head}${rest.slice(blank)}`, caret: head.length + Math.max(0, caret - blank) }
+}
+
+/**
+ * The text with a stackable skill inserted inline at the word `slash` was typing, leaving any
+ * earlier skills or leading command untouched, and the caret after the trailing space.
+ */
+export function insertSkill(
+  text: string,
+  slash: Slash,
+  name: string,
+): { text: string; caret: number } {
+  const end = slash.start + 1 + slash.query.length
+  const before = `${text.slice(0, slash.start)}/${name}`
+  const after = text.slice(end)
+  const next = after.startsWith(' ') ? `${before}${after}` : `${before} ${after}`
+  return { text: next, caret: before.length + 1 }
+}
+
+/**
+ * Applies a chosen slash entry: stackable skills insert inline at `slash`, while exclusive
+ * commands move to position 0 and replace only another leading exclusive command.
+ */
+export function applySlashChoice(
+  text: string,
+  slash: Slash,
+  chosen: SlashCommand,
+  commands: readonly SlashCommand[],
+): { text: string; caret: number } {
+  if (isSkillCommand(chosen)) return insertSkill(text, slash, chosen.name)
+  const exclusive = commands.filter((c) => !isSkillCommand(c)).map((c) => c.name)
+  return placeCommand(text, slash, chosen.name, exclusive)
 }
