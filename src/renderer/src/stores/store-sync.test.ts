@@ -9995,4 +9995,308 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useKettuCommandsStore.getState().byHost[REMOTE_HOST]).toEqual(remoteCommands)
     })
   })
+
+  describe('QueueStack editQueuedMessage artifact and browser annotation restore (#7717)', () => {
+    const ART_DOC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const ART_SHEET = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    const ART_WEB = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D5'
+
+    const makeAnnotation = (
+      id: string,
+      selector: string,
+      text: string,
+    ): import('@shared/browser').BrowserElementAnnotation => ({
+      id,
+      url: 'http://localhost:3000/dashboard',
+      pageTitle: 'Dashboard',
+      selector,
+      tag: 'button',
+      domId: 'save-btn',
+      role: 'button',
+      accessibleName: text,
+      text,
+      attributes: { type: 'button', title: 'Save draft' },
+      rect: { x: 10, y: 20, width: 120, height: 36 },
+      viewport: { width: 1280, height: 800 },
+    })
+
+    const makeQueueAttachment = (id: string, name: string): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      uri: null,
+      mimeType: 'image/png',
+      size: 256,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+
+    it('restores artifact chips (including sheet), browser annotations, attachments, and clean user text without dumping internal prompt blocks', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-queue-edit-7717'
+      const docArtifact: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_DOC,
+        title: 'Design Spec [v2]',
+        kind: 'document',
+      }
+      const sheetArtifact: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_SHEET,
+        title: 'Q4 Budget',
+        kind: 'sheet',
+      }
+      const annotation = makeAnnotation('ba-1', 'button#save-btn', 'Save changes')
+      const fileAtt = makeQueueAttachment('att-q-1', 'shot.png')
+
+      const withBrowser = browserMod.formatBrowserAnnotationsPrompt('Check button spacing', [
+        annotation,
+      ])
+      const wireText = artifactsMod.formatAttachedArtifactsPrompt(withBrowser, [
+        docArtifact,
+        sheetArtifact,
+      ])
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.unqueue') return Promise.resolve(undefined)
+        return Promise.resolve(undefined)
+      })
+
+      try {
+        const overflow = await actionsMod.editQueuedMessage(
+          sessionId,
+          {
+            id: 'q-1',
+            content: [
+              { type: 'text', text: wireText },
+              { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
+            ],
+          },
+          null,
+        )
+
+        expect(overflow).toBe(0)
+        expect(hostMock).toHaveBeenCalledWith('sessions.unqueue', { sessionId, itemId: 'q-1' })
+
+        const draftText = draftsMod.readDraft(sessionId)
+        expect(draftText).toBe('Check button spacing')
+        expect(draftText).not.toContain('Attached artifact')
+        expect(draftText).not.toContain('Referenced browser element')
+
+        expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([
+          docArtifact,
+          sheetArtifact,
+        ])
+        expect(draftsMod.readDraftArtifacts(sessionId)).toEqual([docArtifact, sheetArtifact])
+
+        const restoredAnnotations = browserMod.draftBrowserAnnotations(sessionId)
+        expect(restoredAnnotations).toHaveLength(1)
+        expect(restoredAnnotations[0]).toMatchObject({
+          url: annotation.url,
+          pageTitle: annotation.pageTitle,
+          selector: annotation.selector,
+          tag: annotation.tag,
+          domId: annotation.domId,
+          role: annotation.role,
+          accessibleName: annotation.accessibleName,
+          text: annotation.text,
+          attributes: annotation.attributes,
+          rect: annotation.rect,
+          viewport: annotation.viewport,
+        })
+        expect(draftsMod.readDraftBrowserAnnotations(sessionId)).toHaveLength(1)
+
+        expect(attachmentsStore.draftAttachments(sessionId)).toEqual([
+          expect.objectContaining({
+            status: 'ready',
+            attachment: expect.objectContaining({ id: fileAtt.id }),
+          }),
+        ])
+        expect(events).toEqual([{ kind: 'draft-written', draft: sessionId, focus: true }])
+      } finally {
+        stopEvents()
+      }
+    })
+
+    it('restores chip-only queued messages without writing raw prompt text or overwriting existing draft text', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+      hostMock.mockResolvedValue(undefined)
+
+      try {
+        // 1. Artifact-only queued item into an empty composer leaves text empty and focuses composer.
+        const emptySession = 'sess-queue-chip-only-empty'
+        const artifact: import('@shared/prompt-stash').AttachedArtifact = {
+          id: ART_DOC,
+          title: 'Architecture Doc',
+          kind: 'document',
+        }
+        const artifactOnlyText = artifactsMod.formatAttachedArtifactsPrompt('', [artifact])
+
+        await actionsMod.editQueuedMessage(
+          emptySession,
+          { id: 'q-art-only', content: [{ type: 'text', text: artifactOnlyText }] },
+          null,
+        )
+
+        expect(draftsMod.readDraft(emptySession)).toBe('')
+        expect(artifactsMod.draftArtifactAttachments(emptySession)).toEqual([artifact])
+        expect(events).toEqual([{ kind: 'focus-composer', sessionId: emptySession }])
+
+        // 2. Browser-annotation-only queued item preserves existing draft text and existing chips.
+        events.length = 0
+        const draftedSession = 'sess-queue-chip-only-drafted'
+        const existingAnn = makeAnnotation('ba-existing', 'header > nav', 'Navigation')
+        const queuedAnn = makeAnnotation('ba-queued', 'main > button.submit', 'Submit')
+        draftsMod.writeDraft(draftedSession, 'Keep my existing draft')
+        browserMod.setDraftBrowserAnnotations(draftedSession, [existingAnn])
+
+        const browserOnlyText = browserMod.formatBrowserAnnotationsPrompt('', [queuedAnn])
+        await actionsMod.editQueuedMessage(
+          draftedSession,
+          { id: 'q-browser-only', content: [{ type: 'text', text: browserOnlyText }] },
+          null,
+        )
+
+        expect(draftsMod.readDraft(draftedSession)).toBe('Keep my existing draft')
+        expect(
+          browserMod.draftBrowserAnnotations(draftedSession).map((item) => item.selector),
+        ).toEqual([queuedAnn.selector, existingAnn.selector])
+        expect(events).toEqual([{ kind: 'focus-composer', sessionId: draftedSession }])
+      } finally {
+        stopEvents()
+      }
+    })
+
+    it('merges into non-empty drafts, deduplicates chips, keeps link refs separate from trailing blocks, strips legacy bot context, and preserves remote hostId', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+
+      const REMOTE_HOST = 'b'.repeat(32)
+      const sessionId = 'sess-queue-merge-remote'
+      sessionHosts.set(sessionId, REMOTE_HOST)
+
+      const existingArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_DOC,
+        title: 'Existing Spec',
+        kind: 'document',
+        hostId: REMOTE_HOST,
+      }
+      const newArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_WEB,
+        title: 'Live Preview',
+        kind: 'web',
+      }
+      const existingAnn = makeAnnotation('ba-a', 'button#primary', 'Primary')
+      const newAnn = makeAnnotation('ba-b', 'button#secondary', 'Secondary')
+
+      draftsMod.writeDraft(sessionId, 'Existing note')
+      artifactsMod.setDraftArtifactAttachments(sessionId, [existingArt])
+      browserMod.setDraftBrowserAnnotations(sessionId, [existingAnn])
+
+      const withBrowser = browserMod.formatBrowserAnnotationsPrompt('Queued follow-up', [
+        existingAnn,
+        newAnn,
+      ])
+      const withArtifacts = artifactsMod.formatAttachedArtifactsPrompt(withBrowser, [
+        existingArt,
+        newArt,
+      ])
+      const withLegacy = `<kettu-bot-context>internal</kettu-bot-context>\n\n${withArtifacts}`
+
+      hostMock.mockResolvedValue(undefined)
+
+      await actionsMod.editQueuedMessage(
+        sessionId,
+        {
+          id: 'q-remote-1',
+          content: [
+            { type: 'text', text: withLegacy },
+            {
+              type: 'ref',
+              ref: { kind: 'link', uri: 'https://example.com/pr/42', name: 'PR 42' },
+            },
+          ],
+        },
+        REMOTE_HOST,
+      )
+
+      expect(draftsMod.readDraft(sessionId)).toBe(
+        'Existing note\n\nQueued follow-up https://example.com/pr/42',
+      )
+      expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([
+        { ...newArt, hostId: REMOTE_HOST },
+        existingArt,
+      ])
+      expect(browserMod.draftBrowserAnnotations(sessionId).map((item) => item.selector)).toEqual([
+        newAnn.selector,
+        existingAnn.selector,
+      ])
+    })
+
+    it('leaves composer text, chips, attachments, and events untouched when sessions.unqueue rejects', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-queue-unqueue-fail'
+      const artifact: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_DOC,
+        title: 'Spec',
+        kind: 'document',
+      }
+      const annotation = makeAnnotation('ba-fail', 'button#run', 'Run')
+      const fileAtt = makeQueueAttachment('att-fail-1', 'fail.png')
+      const wireText = artifactsMod.formatAttachedArtifactsPrompt(
+        browserMod.formatBrowserAnnotationsPrompt('Should not restore', [annotation]),
+        [artifact],
+      )
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+      hostMock.mockRejectedValueOnce(new Error('already sending'))
+
+      try {
+        await expect(
+          actionsMod.editQueuedMessage(
+            sessionId,
+            {
+              id: 'q-fail',
+              content: [
+                { type: 'text', text: wireText },
+                { type: 'ref', ref: { kind: 'attachment', attachment: fileAtt } },
+              ],
+            },
+            null,
+          ),
+        ).rejects.toThrow('already sending')
+
+        expect(draftsMod.readDraft(sessionId)).toBe('')
+        expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([])
+        expect(browserMod.draftBrowserAnnotations(sessionId)).toEqual([])
+        expect(attachmentsStore.draftAttachments(sessionId)).toEqual([])
+        expect(events).toEqual([])
+      } finally {
+        stopEvents()
+      }
+    })
+  })
 })
