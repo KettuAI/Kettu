@@ -13,8 +13,12 @@
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
-.mx p {
-  margin: 0;
+@layer base {
+  /* Keep paragraph reset below component classes (.mk4-note, .mx-side-caption, etc.)
+     and Tailwind utilities so explicit margins inside .mx are not zeroed out. */
+  :where(.mx) p {
+    margin: 0;
+  }
 }
 .mx a {
   color: inherit;
@@ -4165,7 +4169,7 @@
   min-width: 0;
 }
 .mx-inline-hint {
-  margin: 5px 0 0 !important;
+  margin: 5px 0 0;
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--muted);
