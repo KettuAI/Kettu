@@ -27,6 +27,7 @@ import {
   type BlockedReason,
   type CheckLine,
   type CheckNext,
+  type CheckNextWait,
   type CircuitBreakerKind,
   type PickCheck,
   type PickedBy,
@@ -5984,40 +5985,79 @@ export class TaskEngine implements TaskSessionHooks {
     return next
   }
 
-  /** Says whether the steps an arrow reached start, wait for a join/blocker, or wait for the user. */
+  /**
+   * Classifies reached targets into started, waiting (join/blocker/breaker), or person steps,
+   * preserving uniform kinds and emitting `mixed` when parallel targets diverge.
+   */
   private nextOf(task: TaskRecord, next: CheckNext): CheckNext {
     if (next.kind !== 'start' || next.steps.length === 0) return next
-    const waitingRecords = next.steps
-      .map((id) => task.waiting.find((w) => w.stepId === id))
-      .filter((w): w is WaitingRecord => w !== undefined)
-    if (waitingRecords.length === next.steps.length) {
-      return this.waitNextOf(task, next.steps, waitingRecords)
+    const targets = [...new Set(next.steps)]
+    const breakerTripped = task.circuitBreaker?.tripped != null
+    const started: string[] = []
+    const waitingSteps: string[] = []
+    const waitingRecords: WaitingRecord[] = []
+    const person: string[] = []
+
+    for (const id of targets) {
+      const waiting = task.waiting.find((w) => w.stepId === id)
+      if (waiting) {
+        waitingSteps.push(id)
+        waitingRecords.push(waiting)
+        continue
+      }
+      const latest = task.rounds.findLast((r) => r.stepId === id)
+      if (latest?.state === 'person') {
+        person.push(id)
+        continue
+      }
+      // If a sibling target tripped the round breaker mid-advance, pump() skips the whole task,
+      // so an already-queued agent round will not start until the user extends the breaker.
+      if (breakerTripped && latest?.state === 'queued') {
+        waitingSteps.push(id)
+        continue
+      }
+      started.push(id)
     }
-    const person = next.steps.filter((id) =>
-      task.rounds.some((r) => r.stepId === id && r.state === 'person'),
-    )
-    if (person.length === next.steps.length) return { kind: 'person', steps: next.steps }
-    return next
+
+    const categories =
+      (started.length > 0 ? 1 : 0) + (waitingSteps.length > 0 ? 1 : 0) + (person.length > 0 ? 1 : 0)
+
+    if (categories <= 1) {
+      if (waitingSteps.length > 0) {
+        return { kind: 'wait', ...this.waitDetailsOf(task, waitingSteps, waitingRecords) }
+      }
+      if (person.length > 0) return { kind: 'person', steps: person }
+      return { kind: 'start', steps: started }
+    }
+
+    return {
+      kind: 'mixed',
+      ...(started.length > 0 ? { started } : {}),
+      ...(waitingSteps.length > 0
+        ? { waiting: this.waitDetailsOf(task, waitingSteps, waitingRecords) }
+        : {}),
+      ...(person.length > 0 ? { person } : {}),
+    }
   }
 
-  private waitNextOf(
+  private waitDetailsOf(
     task: TaskRecord,
     steps: string[],
     waitingRecords: readonly WaitingRecord[],
-  ): Extract<CheckNext, { kind: 'wait' }> {
+  ): CheckNextWait {
     const tripped = task.circuitBreaker?.tripped ?? null
     if (tripped) {
       const reason =
         tripped.kind === 'max_rounds'
           ? `task reached its round limit (${tripped.limit}) and is paused for the user to extend or stop it`
           : `task reached its duration limit (${tripped.limit}m) and is paused for the user to extend or stop it`
-      return { kind: 'wait', steps, reason, needsUser: true }
+      return { steps, reason, needsUser: true }
     }
     const blockedEntries = waitingRecords.filter(
       (w): w is WaitingRecord & { blocked: BlockedReason } => w.blocked !== null,
     )
     if (blockedEntries.length === 0) {
-      return { kind: 'wait', steps }
+      return { steps }
     }
     const needsUser = blockedEntries.some((w) => w.blocked.kind !== 'picking')
     const reasons =
@@ -6029,7 +6069,6 @@ export class TaskEngine implements TaskSessionHooks {
               : `${w.stepId}: waiting for other parallel branches to finish`,
           )
     return {
-      kind: 'wait',
       steps,
       reason: reasons.join('; '),
       needsUser,

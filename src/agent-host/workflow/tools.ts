@@ -24,6 +24,7 @@ import {
   workflowShortName,
   workflowText,
   type CheckNext,
+  type CheckNextWait,
   type StepDeliverable,
   type StepPick,
   type TaskStatus,
@@ -707,28 +708,40 @@ function stepSubject(steps: readonly string[]): { subject: string; plural: boole
   return { subject: `Next steps ${steps.join(', ')}`, plural: true }
 }
 
-function formatWaitDetails(next: Extract<CheckNext, { kind: 'wait' }>): string {
-  const { subject, plural } = stepSubject(next.steps)
+function formatStartClause(steps: readonly string[]): string {
+  if (steps.length === 0) return 'Kettu started the next step.'
+  const label = steps.length === 1 ? 'next step' : 'next steps'
+  return `Kettu started the ${label}: ${steps.join(', ')}.`
+}
+
+function formatWaitClause(wait: CheckNextWait): string {
+  const { subject, plural } = stepSubject(wait.steps)
   const verb = plural
     ? 'have not started yet and are waiting'
     : 'has not started yet and is waiting'
-  const reason = next.reason?.trim()
+  const reason = wait.reason?.trim()
   if (reason) {
     const cleanReason = reason.replace(/\.+$/, '')
     const userHint =
-      next.needsUser === true
+      wait.needsUser === true
         ? plural
           ? ' User intervention is required before they can start.'
           : ' User intervention is required before it can start.'
-        : next.needsUser === false
+        : wait.needsUser === false
           ? ' No user action is needed.'
           : ''
-    return `${subject} ${verb}: ${cleanReason}.${userHint} Your step is done.`
+    return `${subject} ${verb}: ${cleanReason}.${userHint}`
   }
-  if (next.needsUser === true) {
-    return `${subject} ${verb} for user intervention before starting. Your step is done.`
+  if (wait.needsUser === true) {
+    return `${subject} ${verb} for user intervention before starting.`
   }
-  return `${subject} ${verb} for other parallel branches to finish before starting (no user action needed). Your step is done.`
+  return `${subject} ${verb} for other parallel branches to finish before starting (no user action needed).`
+}
+
+function formatPersonClause(steps: readonly string[]): string {
+  const { subject, plural } = stepSubject(steps)
+  const verb = plural ? 'are waiting' : 'is waiting'
+  return `${subject} ${verb} for user input before the task can continue.`
 }
 
 function formatAcceptedNext(
@@ -742,17 +755,25 @@ function formatAcceptedNext(
         ? `Picked. Still to pick: ${next.steps.join(', ')}.`
         : `Report accepted. Now pick who does ${next.steps.join(', ')} with ${PICK_TOOL}, ` +
             `from these facts:\n${JSON.stringify(facts)}`
-    case 'start': {
-      if (next.steps.length === 0) return `${prefix} Kettu started the next step. You are done.`
-      const label = next.steps.length === 1 ? 'next step' : 'next steps'
-      return `${prefix} Kettu started the ${label}: ${next.steps.join(', ')}. You are done.`
-    }
+    case 'start':
+      return `${prefix} ${formatStartClause(next.steps)} You are done.`
     case 'wait':
-      return `${prefix} ${formatWaitDetails(next)}`
-    case 'person': {
-      const { subject, plural } = stepSubject(next.steps)
-      const verb = plural ? 'are waiting' : 'is waiting'
-      return `${prefix} ${subject} ${verb} for user input before the task can continue. Your step is done.`
+      return `${prefix} ${formatWaitClause(next)} Your step is done.`
+    case 'person':
+      return `${prefix} ${formatPersonClause(next.steps)} Your step is done.`
+    case 'mixed': {
+      const clauses: string[] = []
+      if (next.started && next.started.length > 0) {
+        clauses.push(formatStartClause(next.started))
+      }
+      if (next.waiting && next.waiting.steps.length > 0) {
+        clauses.push(formatWaitClause(next.waiting))
+      }
+      if (next.person && next.person.length > 0) {
+        clauses.push(formatPersonClause(next.person))
+      }
+      if (clauses.length === 0) return `${prefix} Your step is done.`
+      return `${prefix} ${clauses.join(' ')} Your step is done.`
     }
     case 'review':
       return `${prefix} The user reviews what you handed in; your step is done for now.`
