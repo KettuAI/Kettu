@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  collectThemeCssAssetRefs,
+  collectThemeCssSvgFilterRefs,
   normalizePackageAssetPath,
+  parsePackageAssetRef,
+  rewriteThemeCssUrls,
   safeThemePackagePath,
   THEME_CSS_MAX_BYTES,
   validateThemeCss,
@@ -233,5 +237,161 @@ describe('theme CSS security validator', () => {
     expect(safeThemePackagePath('assets/CON.png')).toBe(false)
     expect(safeThemePackagePath('assets/a\\b.png')).toBe(false)
     expect(safeThemePackagePath('assets/icon.png')).toBe(true)
+  })
+
+  it('parses package-local .svg#<id> filter refs strictly and rejects non-SVG or invalid fragments', () => {
+    expect(parsePackageAssetRef('assets/lens.svg#refract', { allowSvgFragment: true })).toEqual({
+      asset: 'assets/lens.svg',
+      fragment: 'refract',
+    })
+    expect(
+      parsePackageAssetRef('./assets/filters/glass.svg#lens_v2.1-a', { allowSvgFragment: true }),
+    ).toEqual({
+      asset: 'assets/filters/glass.svg',
+      fragment: 'lens_v2.1-a',
+    })
+    expect(parsePackageAssetRef('assets/lens.svg#refract')).toBeNull()
+    expect(parsePackageAssetRef('assets/bg.png#refract', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg#', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg#1bad', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg#a#b', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg#a:b', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg#a/b', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg#a?v=1', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('assets/lens.svg #refract', { allowSvgFragment: true })).toBeNull()
+    expect(parsePackageAssetRef('#refract', { allowSvgFragment: true })).toBeNull()
+    expect(
+      parsePackageAssetRef('assets/../lens.svg#refract', { allowSvgFragment: true }),
+    ).toBeNull()
+    expect(parsePackageAssetRef('/assets/lens.svg#refract', { allowSvgFragment: true })).toBeNull()
+    expect(
+      parsePackageAssetRef('https://evil.test/lens.svg#refract', { allowSvgFragment: true }),
+    ).toBeNull()
+  })
+
+  it('accepts package-local .svg#<id> filter refs in filter, backdrop-filter, and custom properties', () => {
+    const css = `
+:root {
+  --glass-refract: url("assets/dot.svg#refract");
+}
+.panel {
+  filter: url("./assets/dot.svg#refract");
+  -webkit-filter: url(assets/dot.svg#refract);
+  backdrop-filter: url("assets/dot.svg#refract") blur(12px) url("assets/dot.svg#specular");
+  -webkit-backdrop-filter: var(--glass-refract);
+}
+@supports (backdrop-filter: url("assets/dot.svg#refract")) {
+  .supported {
+    backdrop-filter: var(--glass-refract, url("assets/dot.svg#refract"));
+  }
+}
+`
+    const svgFilterIds = new Map<string, ReadonlySet<string>>([
+      ['assets/dot.svg', new Set(['refract', 'specular'])],
+    ])
+    expect(validateThemeCss(css, ASSETS, { svgFilterIds })).toEqual({
+      ok: true,
+      assets: ['assets/dot.svg'],
+    })
+    expect(collectThemeCssAssetRefs(css)).toEqual([{ asset: 'assets/dot.svg', kind: 'image' }])
+    expect(collectThemeCssSvgFilterRefs(css)).toEqual([
+      { asset: 'assets/dot.svg', fragment: 'refract' },
+      { asset: 'assets/dot.svg', fragment: 'specular' },
+    ])
+  })
+
+  it('enforces declared SVG filter ids when svgFilterIds is provided', () => {
+    const svgFilterIds = new Map<string, ReadonlySet<string>>([
+      ['assets/dot.svg', new Set(['refract'])],
+    ])
+    expect(
+      validateThemeCss('.panel { backdrop-filter: url("assets/dot.svg#missing"); }', ASSETS, {
+        svgFilterIds,
+      }),
+    ).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 1 },
+    })
+    expect(
+      validateThemeCss('.panel { filter: url("assets/dot.svg#refract"); }', ASSETS, {
+        svgFilterIds: new Map(),
+      }),
+    ).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 1 },
+    })
+  })
+
+  it.each([
+    ['non-svg fragment in filter', '.a { filter: url("assets/bg.png#refract"); }'],
+    [
+      'non-svg fragment in backdrop-filter',
+      '.a { backdrop-filter: url("assets/bg.png#refract"); }',
+    ],
+    ['svg fragment in background', '.a { background: url("assets/dot.svg#refract"); }'],
+    ['svg fragment in background-image', '.a { background-image: url("assets/dot.svg#refract"); }'],
+    ['svg fragment in content', '.a::before { content: url("assets/dot.svg#refract"); }'],
+    [
+      'svg fragment in @font-face',
+      '@font-face { font-family: "X"; src: url("assets/dot.svg#refract"); }',
+    ],
+    [
+      'svg fragment in image-set inside custom property',
+      ':root { --x: image-set(url("assets/dot.svg#refract") 1x); }',
+    ],
+    ['svg fragment in src()', '.a { filter: src("assets/dot.svg#refract"); }'],
+    ['fragment-only url in filter', '.a { filter: url("#refract"); }'],
+    ['empty fragment in filter', '.a { filter: url("assets/dot.svg#"); }'],
+    ['invalid fragment syntax in filter', '.a { filter: url("assets/dot.svg#1bad"); }'],
+    ['double fragment in filter', '.a { filter: url("assets/dot.svg#a#b"); }'],
+    ['traversal with fragment', '.a { backdrop-filter: url("assets/../dot.svg#refract"); }'],
+    [
+      'external url with fragment',
+      '.a { backdrop-filter: url("https://evil.test/lens.svg#refract"); }',
+    ],
+    ['data uri with fragment', '.a { backdrop-filter: url("data:image/svg+xml,<svg/>#refract"); }'],
+  ])('rejects disallowed fragment url usage: %s', (_, css) => {
+    const result = validateThemeCss(css, ASSETS)
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 1 },
+    })
+  })
+
+  it('preserves #<id> fragments when rewriting theme.css URLs for desktop and web', () => {
+    const css = [
+      ':root { --lens: url("assets/dot.svg#refract"); }',
+      '.panel { backdrop-filter: url("./assets/dot.svg#refract") blur(8px) url(assets/dot.svg#glow); }',
+      '.bg { background-image: url("assets/bg.png"); }',
+      '.bad-ctx { background-image: url("assets/dot.svg#refract"); }',
+    ].join('\n')
+
+    const desktopRewritten = rewriteThemeCssUrls(
+      css,
+      (asset) => `kettu-theme://liquid/${asset}?v=4`,
+    )
+    expect(desktopRewritten).toContain(
+      '--lens: url("kettu-theme://liquid/assets/dot.svg?v=4#refract")',
+    )
+    expect(desktopRewritten).toContain(
+      'backdrop-filter: url("kettu-theme://liquid/assets/dot.svg?v=4#refract") blur(8px) url("kettu-theme://liquid/assets/dot.svg?v=4#glow")',
+    )
+    expect(desktopRewritten).toContain(
+      'background-image: url("kettu-theme://liquid/assets/bg.png?v=4")',
+    )
+    expect(desktopRewritten).toContain('.bad-ctx { background-image: url("data:,"); }')
+
+    const webRewritten = rewriteThemeCssUrls(css, (asset) =>
+      asset === 'assets/dot.svg' ? 'blob:https://kettu.local/abc-123' : null,
+    )
+    expect(webRewritten).toContain('url("blob:https://kettu.local/abc-123#refract")')
+    expect(webRewritten).toContain('url("blob:https://kettu.local/abc-123#glow")')
+    expect(webRewritten).toContain('.bg { background-image: url("data:,"); }')
+
+    const unresolved = rewriteThemeCssUrls(
+      '.panel { filter: url("assets/dot.svg#refract"); }',
+      () => null,
+    )
+    expect(unresolved).toBe('.panel { filter: url("data:,"); }')
   })
 })

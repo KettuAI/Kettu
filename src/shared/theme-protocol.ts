@@ -1,6 +1,6 @@
 // Read-only URL scheme contract for active theme package assets and strict MIME allowlist.
 
-import { normalizePackageAssetPath } from './theme-css'
+import { normalizePackageAssetPath, SVG_FILTER_FRAGMENT_ID } from './theme-paths'
 import { BUILTIN_THEME_ID, THEME_ID } from './themes'
 
 export const THEME_SCHEME = 'kettu-theme'
@@ -75,12 +75,17 @@ export function themeAssetUrl(
   themeId: string,
   assetPath: string,
   revision?: number,
+  fragment?: string,
 ): string | null {
   if (!THEME_ID.test(themeId)) return null
   const normalized = normalizePackageAssetPath(assetPath)
   if (!normalized) return null
   if (themeId === BUILTIN_THEME_ID && !isThemeTweakAssetPath(normalized)) return null
-  if (!themeAssetMimeType(normalized, { allowCode: false })) return null
+  const mimeType = themeAssetMimeType(normalized, { allowCode: false })
+  if (!mimeType) return null
+  if (fragment !== undefined) {
+    if (mimeType !== 'image/svg+xml' || !SVG_FILTER_FRAGMENT_ID.test(fragment)) return null
+  }
   const encodedPath = normalized
     .split('/')
     .map((segment) => encodeURIComponent(segment))
@@ -89,13 +94,15 @@ export function themeAssetUrl(
     typeof revision === 'number' && Number.isInteger(revision) && revision > 0
       ? `?v=${revision}`
       : ''
-  return `${THEME_SCHEME}://${themeId}/${encodedPath}${rev}`
+  const hash = fragment !== undefined ? `#${fragment}` : ''
+  return `${THEME_SCHEME}://${themeId}/${encodedPath}${rev}${hash}`
 }
 
 export interface ParsedThemeAssetUrl {
   themeId: string
   assetPath: string
   mimeType: string
+  fragment?: string
 }
 
 /** Parses and validates a `kettu-theme://` URL, rejecting traversal, wrong schemes, and non-assets. */
@@ -104,10 +111,12 @@ export function parseThemeAssetUrl(rawUrl: string): ParsedThemeAssetUrl | null {
   const prefix = `${THEME_SCHEME}://`
   if (!rawUrl.toLowerCase().startsWith(prefix)) return null
   const withoutScheme = rawUrl.slice(prefix.length)
-  const queryStart = withoutScheme.indexOf('?')
   const hashStart = withoutScheme.indexOf('#')
-  if (hashStart >= 0) return null
-  const rawAuthorityAndPath = queryStart >= 0 ? withoutScheme.slice(0, queryStart) : withoutScheme
+  const beforeHash = hashStart >= 0 ? withoutScheme.slice(0, hashStart) : withoutScheme
+  const rawFragment = hashStart >= 0 ? withoutScheme.slice(hashStart + 1) : null
+  if (rawFragment !== null && !SVG_FILTER_FRAGMENT_ID.test(rawFragment)) return null
+  const queryStart = beforeHash.indexOf('?')
+  const rawAuthorityAndPath = queryStart >= 0 ? beforeHash.slice(0, queryStart) : beforeHash
   const slashIndex = rawAuthorityAndPath.indexOf('/')
   if (slashIndex <= 0) return null
   const rawPath = rawAuthorityAndPath.slice(slashIndex + 1)
@@ -119,7 +128,7 @@ export function parseThemeAssetUrl(rawUrl: string): ParsedThemeAssetUrl | null {
     parsed.username !== '' ||
     parsed.password !== '' ||
     parsed.port !== '' ||
-    parsed.hash !== ''
+    (rawFragment === null ? parsed.hash !== '' : parsed.hash !== `#${rawFragment}`)
   ) {
     return null
   }
@@ -148,6 +157,12 @@ export function parseThemeAssetUrl(rawUrl: string): ParsedThemeAssetUrl | null {
 
   const mimeType = themeAssetMimeType(normalized, { allowCode: false })
   if (!mimeType) return null
+  if (rawFragment !== null && mimeType !== 'image/svg+xml') return null
 
-  return { themeId, assetPath: normalized, mimeType }
+  return {
+    themeId,
+    assetPath: normalized,
+    mimeType,
+    ...(rawFragment !== null ? { fragment: rawFragment } : {}),
+  }
 }

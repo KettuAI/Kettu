@@ -1261,6 +1261,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         daemonThemeFolder.installed.find((item) => item.id === id) ??
         daemonPluginThemes.installed.find((item) => item.id === id) ??
         null,
+      (id) =>
+        daemonThemeFolder.packageRoots?.get(id) ?? daemonPluginThemes.packageRoots?.get(id) ?? null,
     )
     const themes = new ThemeStore(
       daemonThemeFolder,

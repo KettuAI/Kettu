@@ -21,6 +21,8 @@ export interface ThemeAssetSource {
   resolveAssetPath(themeId: string, assetPath: string): Promise<string | null>
 }
 
+const SVG_CSP = "default-src 'none'; img-src data:; sandbox"
+
 const HEADERS = {
   'Accept-Ranges': 'bytes',
   // Request filter restricts access to the app's main frame; fonts require CORS header.
@@ -66,6 +68,7 @@ export async function respondThemeAsset(
       const status = range ? 206 : 200
       const headers: Record<string, string> = {
         ...HEADERS,
+        ...(parsed.mimeType === 'image/svg+xml' ? { 'Content-Security-Policy': SVG_CSP } : {}),
         'Content-Type': parsed.mimeType,
         'Content-Length': String(info.size === 0 ? 0 : end - start + 1),
         ...(range ? { 'Content-Range': `bytes ${start}-${end}/${info.size}` } : {}),
