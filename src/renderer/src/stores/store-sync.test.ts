@@ -18131,6 +18131,785 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         page.unmount()
       }
     })
+
+    it('preserves newer text (including retyped identical text) typed while sessions.queue or tasks.retriggerStep is in flight (#7077)', async () => {
+      vi.resetModules()
+      const narrow = false
+      installTaskPageHarnessMocks(() => narrow)
+
+      const tasksStoreMod = await import('./tasks')
+      const taskPageMod = await import('@renderer/features/tasks/task-page')
+      const TaskPage = taskPageMod.default
+
+      localStorage.setItem('kettu:task-inspector-open', '0')
+      const runningView = makeTaskView('task-7077', { step1RunningSessionId: 'sess-7077' })
+      const completedView = makeTaskView('task-7077')
+      tasksStoreMod.useTasksStore.getState().receive(runningView, null)
+      tasksStoreMod.useTasksStore.setState({ loaded: true })
+
+      let queueDeferred = deferred<void>()
+      let retriggerDeferred = deferred<TaskView>()
+      const sentQueueTexts: string[] = []
+      const sentRetriggerPayloads: Array<Record<string, unknown>> = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.queue') {
+          const content = (params?.content ?? []) as Array<{ text?: string }>
+          sentQueueTexts.push(content[0]?.text ?? '')
+          return queueDeferred.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(
+        (_hostId: string | null, method: string, params?: Record<string, unknown>) => {
+          if (method === 'tasks.get') return Promise.resolve(runningView)
+          if (method === 'tasks.retriggerStep') {
+            sentRetriggerPayloads.push(params ?? {})
+            return retriggerDeferred.promise
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      const isStepComposer = (el: ReactEl) =>
+        typeof el.type === 'function' && el.type.name === 'StepActionComposer'
+
+      const page = mountComponent(() => TaskPage({ taskId: 'task-7077', flow: false }))
+      const hit0 = findElementPath(page.current, isStepComposer)!
+      let composerProps = hit0.el.props as Record<string, unknown>
+      const ComposerFn = hit0.el.type as (props: Record<string, unknown>) => ReactEl
+      const composer = mountComponent(() => ComposerFn(composerProps))
+
+      const syncComposer = () => {
+        const hit = findElementPath(page.current, isStepComposer)!
+        composerProps = hit.el.props as Record<string, unknown>
+        composer.rerender()
+      }
+
+      const readTextarea = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'field' in el.props && isReactEl(el.props.field),
+        )[0]!
+        return chatComposer.props.field as ReactEl
+      }
+
+      const readSendButton = () => {
+        const chatComposer = collectElements(
+          composer.current,
+          (el) => 'send' in el.props && isReactEl(el.props.send),
+        )[0]!
+        return chatComposer.props.send as ReactEl
+      }
+
+      const typeText = (value: string) => {
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        composer.rerender()
+      }
+
+      try {
+        // 1. Running local step (`sessions.queue`): send 'first', replace with 'second' mid-flight.
+        typeText('first')
+        const queueSend1 = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        expect(sentQueueTexts).toEqual(['first'])
+
+        typeText('second')
+        expect(readTextarea().props.value).toBe('second')
+
+        queueDeferred.resolve()
+        await queueSend1
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(readTextarea().props.value).toBe('second')
+
+        // 2. Running local step (`sessions.queue`): edit -> clear -> retype identical text mid-flight.
+        queueDeferred = deferred<void>()
+        typeText('first')
+        const queueSend2 = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        expect(sentQueueTexts).toEqual(['first', 'first'])
+
+        typeText('')
+        typeText('first')
+        queueDeferred.resolve()
+        await queueSend2
+        await flushMicrotasks()
+        composer.rerender()
+
+        expect(readTextarea().props.value).toBe('first')
+
+        // 3. Running local step (`sessions.queue`): untouched text clears cleanly on resolve.
+        queueDeferred = deferred<void>()
+        const queueSend3 = (readSendButton().props.onClick as () => Promise<void>)()
+        composer.rerender()
+        queueDeferred.resolve()
+        await queueSend3
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('')
+
+        // 4. Completed step (`tasks.retriggerStep`): send 'first' + attachment, replace with 'second' mid-flight.
+        tasksStoreMod.useTasksStore.getState().receive(completedView, null)
+        page.rerender()
+        syncComposer()
+        // Default step for completedView is step-2 (latest done step).
+        typeText('first')
+        tasksStoreMod.useTasksStore.getState().appendStepDraftAttachments(
+          'task-7077',
+          'step-2',
+          [
+            {
+              id: 'retrigger-att-1',
+              attachment: {
+                kind: 'file',
+                name: 'spec.md',
+                mimeType: 'text/markdown',
+                attachmentId: 'host-spec-1',
+              },
+              uploadedHostId: null,
+            },
+          ],
+          5,
+        )
+        composer.rerender()
+
+        const retriggerSend1 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+        expect(sentRetriggerPayloads).toHaveLength(1)
+        expect(sentRetriggerPayloads[0]).toMatchObject({
+          taskId: 'task-7077',
+          stepId: 'step-2',
+          text: 'first',
+        })
+
+        // Replace text with 'second' while tasks.retriggerStep is still waiting.
+        typeText('second')
+        expect(readTextarea().props.value).toBe('second')
+
+        retriggerDeferred.resolve(completedView)
+        await retriggerSend1
+        await flushMicrotasks()
+        composer.rerender()
+
+        // 'second' is preserved while the submitted attachment is cleared.
+        expect(readTextarea().props.value).toBe('second')
+        expect(
+          collectElements(composer.current, (el) => el.props.children === 'spec.md'),
+        ).toHaveLength(0)
+
+        // 5. Completed step (`tasks.retriggerStep`): clear -> retype identical text mid-flight preserves draft.
+        retriggerDeferred = deferred<TaskView>()
+        typeText('first')
+        const retriggerSend2 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        typeText('')
+        typeText('first')
+        retriggerDeferred.resolve(completedView)
+        await retriggerSend2
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('first')
+
+        // 6. Completed step (`tasks.retriggerStep`): untouched draft clears cleanly on resolve.
+        retriggerDeferred = deferred<TaskView>()
+        const retriggerSend3 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+        retriggerDeferred.resolve(completedView)
+        await retriggerSend3
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('')
+
+        // 7. Failed `tasks.retriggerStep` keeps mid-flight edits intact and surfaces error.
+        retriggerDeferred = deferred<TaskView>()
+        typeText('first')
+        const retriggerSend4 = (readSendButton().props.onClick as () => Promise<void>)()
+        await flushMicrotasks()
+        composer.rerender()
+
+        typeText('keep after failure')
+        retriggerDeferred.reject(new Error('retrigger rejected'))
+        await retriggerSend4
+        await flushMicrotasks()
+        composer.rerender()
+        expect(readTextarea().props.value).toBe('keep after failure')
+        expect(
+          collectElements(composer.current, (el) => el.props.role === 'alert')[0]?.props.children,
+        ).toBe('retrigger rejected')
+      } finally {
+        composer.unmount()
+        page.unmount()
+      }
+    })
+  })
+
+  describe('SideChat in-flight draft preservation (#7078)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function makeReadySideImage(
+      key: string,
+      name: string,
+      thumb: string | null = null,
+    ): import('./side-chat').SideDraftImage {
+      return {
+        key,
+        name,
+        status: 'ready',
+        mimeType: 'image/png',
+        size: 16,
+        thumb,
+        pixels: { width: 1, height: 1 },
+        scaled: null,
+        data: 'AAAA',
+        blob: null,
+        error: null,
+      }
+    }
+
+    function installSideChatHarnessMocks(): void {
+      const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
+        const inst = activeHook
+        if (!inst) return
+        const idx = inst.cursor++
+        const prev = inst.effects[idx]
+        if (!prev || depsChanged(prev.deps, deps)) {
+          inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+          inst.pendingEffects.push(idx)
+        }
+      }
+
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          memo: <T>(component: T) => component,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) inst.needsRerender = true
+              else runHookRender(inst)
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: mockEffect,
+          useLayoutEffect: mockEffect,
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+
+      vi.doMock('@renderer/features/session/markdown', () => ({
+        Markdown: () => null,
+      }))
+
+      vi.doMock('@renderer/features/side-chat/side-chat-controls', () => ({
+        SideChatControls: () => null,
+      }))
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+      vi.doUnmock('@renderer/features/session/markdown')
+      vi.doUnmock('@renderer/features/side-chat/side-chat-controls')
+    })
+
+    it('clears only submitted text, quote, and image keys in side-chat store while preserving concurrent edits', async () => {
+      const sideChatMod = await import('./side-chat')
+      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      try {
+        const sid = 'sess-side-store-7078'
+        const otherSid = 'sess-side-other-7078'
+        sideChatMod.clearSideChatSession(sid)
+        sideChatMod.clearSideChatSession(otherSid)
+
+        // 1. Mixed text + quote + image: replace text & add a second image while first send is in flight.
+        const img1 = makeReadySideImage('si-old', 'old.png', 'blob:old-thumb')
+        const img2 = makeReadySideImage('si-new', 'new.png', 'blob:new-thumb')
+        sideChatMod.setSideDraft(sid, { text: 'first', quote: 'old quote', images: [img1] })
+        sideChatMod.setSideDraft(otherSid, { text: 'other session draft' })
+
+        const snap1 = sideChatMod.captureSideDraft(sid)
+        expect(snap1.images).toHaveLength(1)
+        expect(snap1.submitted.imageKeys).toEqual(['si-old'])
+
+        sideChatMod.setSideDraft(sid, { text: 'second' })
+        sideChatMod.setSideDraft(sid, { images: [img1, img2] })
+        sideChatMod.clearSubmittedSideDraft(sid, snap1.submitted)
+
+        expect(sideChatMod.sideDraft(sid)).toEqual({
+          text: 'second',
+          quote: null,
+          images: [img2],
+        })
+        expect(revokeSpy).toHaveBeenCalledWith('blob:old-thumb')
+        expect(revokeSpy).not.toHaveBeenCalledWith('blob:new-thumb')
+        expect(sideChatMod.sideDraft(otherSid).text).toBe('other session draft')
+
+        // 2. Re-quoting the same passage via openSideChat while a send is in flight preserves the new quote.
+        sideChatMod.setSideDraft(sid, { text: 'q-msg', quote: 'same passage', images: [] })
+        const snap2 = sideChatMod.captureSideDraft(sid)
+        sideChatMod.openSideChat(sid, 'same passage')
+        sideChatMod.clearSubmittedSideDraft(sid, snap2.submitted)
+        expect(sideChatMod.sideDraft(sid)).toEqual({
+          text: '',
+          quote: 'same passage',
+          images: [],
+        })
+
+        // 3. Clearing -> retyping identical text while a send is in flight preserves the new draft.
+        sideChatMod.setSideDraft(sid, { text: 'repeat', quote: null, images: [] })
+        const snap3 = sideChatMod.captureSideDraft(sid)
+        sideChatMod.setSideDraft(sid, { text: '' })
+        sideChatMod.setSideDraft(sid, { text: 'repeat' })
+        sideChatMod.clearSubmittedSideDraft(sid, snap3.submitted)
+        expect(sideChatMod.sideDraft(sid).text).toBe('repeat')
+
+        // 4. Clearing a session also removes its draftVersions entry.
+        sideChatMod.clearSideChatSession(sid)
+        expect(sideChatMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
+        expect(sideChatMod.useSideChatStore.getState().draftVersions[sid]).toBeUndefined()
+      } finally {
+        revokeSpy.mockRestore()
+      }
+    })
+
+    it('preserves newer text typed in SideChatPane while sessions.sideAsk is delayed, and still clears untouched drafts (#7078)', async () => {
+      vi.resetModules()
+      installSideChatHarnessMocks()
+
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+      const sideChatStoreMod = await import('./side-chat')
+      const sideChatRailMod = await import('@renderer/features/side-chat/side-chat-rail')
+      const SideChatPane = sideChatRailMod.default
+
+      const sid = 'sess-side-rail-7078'
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          [sid]: {
+            id: sid,
+            agentId: 'claude-code',
+            projectPath: '/project',
+            scratch: false,
+            title: 'Side Chat Session',
+            status: 'ready',
+            attention: 'none',
+            permissionCount: 0,
+            createdAt: 1,
+            updatedAt: 10,
+            parentId: null,
+            provider: null,
+          } as SessionSummary,
+        },
+      })
+      threadsMod.useThreadsStore.setState({
+        replicas: {
+          [sid]: {
+            state: {
+              session: {
+                id: sid,
+                agentId: 'claude-code',
+                config: [],
+                provider: null,
+                sideChat: {
+                  route: 'claude',
+                  answerAgent: 'claude-code',
+                  canSteer: false,
+                  entries: [
+                    {
+                      id: 'entry-failed-1',
+                      question: 'failed question',
+                      quote: null,
+                      answer: '',
+                      status: 'failed',
+                      error: 'timeout',
+                      agentId: 'claude-code',
+                      askedAt: 1,
+                      answeredAt: 2,
+                      steps: [],
+                      saw: null,
+                    },
+                  ],
+                  queue: [],
+                },
+              },
+            },
+          },
+        } as never,
+      })
+
+      let askDeferred = deferred<{ outcome: 'started' }>()
+      const askedQuestions: string[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.sideAgents') return Promise.resolve({ agents: [] })
+        if (method === 'sessions.sideAsk') {
+          askedQuestions.push(String(params?.question ?? ''))
+          return askDeferred.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const pane = mountComponent(() => SideChatPane({ sessionId: sid }))
+      const sideChatEl = pane.current as unknown as ReactEl
+      const SideChatFn = sideChatEl.type as (props: Record<string, unknown>) => ReactEl
+      const sideChat = mountComponent(() => SideChatFn(sideChatEl.props))
+
+      const findDraftTextareaEl = () =>
+        collectElements(
+          sideChat.current,
+          (el) => typeof el.type === 'function' && el.type.name === 'SideDraftTextarea',
+        )[0]!
+      const DraftTextareaFn = findDraftTextareaEl().type as (
+        props: Record<string, unknown>,
+      ) => ReactEl
+      let textareaProps = findDraftTextareaEl().props
+      const draftField = mountComponent(() => DraftTextareaFn(textareaProps))
+
+      const syncField = () => {
+        sideChat.rerender()
+        textareaProps = findDraftTextareaEl().props
+        draftField.rerender()
+      }
+
+      const readTextarea = () => draftField.current as unknown as ReactEl
+      const typeDraft = (value: string) => {
+        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
+          target: { value },
+        })
+        syncField()
+      }
+      const clickSend = () => {
+        const sendBtn = collectElements(
+          sideChat.current,
+          (el) => typeof el.type === 'function' && el.type.name === 'SendButton',
+        )[0]!
+        ;(sendBtn.props.onClick as () => void)()
+        syncField()
+      }
+
+      try {
+        // 1. Exact #7078 repro: submit 'first', delay sessions.sideAsk, change input to 'second', resolve.
+        typeDraft('first')
+        expect(readTextarea().props.value).toBe('first')
+        clickSend()
+        expect(askedQuestions).toEqual(['first'])
+
+        typeDraft('second')
+        expect(readTextarea().props.value).toBe('second')
+
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+
+        expect(askedQuestions).toEqual(['first'])
+        expect(readTextarea().props.value).toBe('second')
+        expect(sideChatStoreMod.sideDraft(sid).text).toBe('second')
+
+        // 2. Edit -> clear -> retype identical text while in flight preserves the re-typed draft.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        typeDraft('first')
+        clickSend()
+        expect(askedQuestions).toEqual(['first', 'first'])
+
+        typeDraft('')
+        typeDraft('first')
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+
+        expect(readTextarea().props.value).toBe('first')
+        expect(sideChatStoreMod.sideDraft(sid).text).toBe('first')
+
+        // 3. Untouched draft clears cleanly once sessions.sideAsk resolves.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        clickSend()
+        expect(askedQuestions).toEqual(['first', 'first', 'first'])
+
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+
+        expect(readTextarea().props.value).toBe('')
+        expect(sideChatStoreMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
+
+        // 4. Retrying a failed historical entry never wipes the current draft.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        typeDraft('keep me during retry')
+        const sideEntry = collectElements(
+          sideChat.current,
+          (el) => typeof el.type === 'function' && el.type.name === 'SideEntry',
+        )[0]!
+        ;(sideEntry.props.onRetry as (entryId: string) => void)('entry-failed-1')
+        syncField()
+        expect(askedQuestions).toEqual(['first', 'first', 'first', 'failed question'])
+
+        askDeferred.resolve({ outcome: 'started' })
+        await flushMicrotasks()
+        syncField()
+        expect(readTextarea().props.value).toBe('keep me during retry')
+
+        // 5. Rejected sessions.sideAsk preserves draft text and surfaces the error.
+        askDeferred = deferred<{ outcome: 'started' }>()
+        clickSend()
+        askDeferred.reject(new Error('side ask failed'))
+        await flushMicrotasks()
+        syncField()
+        expect(readTextarea().props.value).toBe('keep me during retry')
+        expect(
+          collectElements(sideChat.current, (el) => el.props.role === 'alert')[0]?.props.children,
+        ).toBe('side ask failed')
+      } finally {
+        draftField.unmount()
+        sideChat.unmount()
+        pane.unmount()
+      }
+    })
   })
 
   describe('multi-root pending file review jump and formatting (#7266)', () => {
