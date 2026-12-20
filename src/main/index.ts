@@ -1780,6 +1780,10 @@ async function start(): Promise<void> {
     deviceName: hostName,
     proxyWarning: () =>
       detectUnsupportedSocksProxyAuth(settings.get().proxy) ? 'socks-proxy-auth' : null,
+    initialSignedOutReason: appState.get().lastSignedOut?.reason ?? null,
+    onSignedOutReasonChanged: (reason) => {
+      appState.update({ lastSignedOut: reason ? { reason, at: Date.now() } : null })
+    },
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -2853,6 +2857,7 @@ async function start(): Promise<void> {
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
+        account.flush(),
         remoteHost.stop().then(() => agentHost.stop()),
         terminalHost.stop(),
         deviceHost.stop(),
