@@ -526,6 +526,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'usage.sync': NONE,
   'usage.reimport': NONE,
   'usage.clearRecord': AGENT_MS,
+  'usage.externalQuotas': HOST_MS,
+  'usage.refreshExternalQuotas': AGENT_MS,
   'artifacts.list': HOST_MS,
   'artifacts.hidden': HOST_MS,
   'artifacts.read': HOST_MS,

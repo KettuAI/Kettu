@@ -14,6 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isProviderKeyQuota, resolveConvertedProtocolProbe } from '@shared/agent-providers'
+import { providerQuotaSourceKey } from '@shared/external-quotas'
 import {
   applyProviderModelDelete,
   applyProviderModelToggle,
@@ -49,13 +50,15 @@ import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { refreshExternalQuotas, useHostExternalQuotas } from '@renderer/stores/external-quotas'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   loadHostProviders,
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
-import { openProviderSettings } from '@renderer/stores/view'
+import { setUsageView } from '@renderer/stores/usage'
+import { openProviderSettings, openUsage } from '@renderer/stores/view'
 import { ControlError, IconAction, SetButton, WindowRevokedNotice } from '../controls'
 import { EmptyCard, PendingCard } from '../rows'
 import {
@@ -155,9 +158,17 @@ function ProviderDetailBody({
   windowRevoked: boolean
 }) {
   const { t } = useTranslation('settings')
+  const scope = useHostScope()
   const now = useNow()
   const testRefresh = useRefresh()
   const balanceRefresh = useRefresh()
+  const externalQuotas = useHostExternalQuotas(scope.hostId)
+  const quotaSourceKey = providerQuotaSourceKey(provider.id)
+  const quotaSource =
+    externalQuotas.snapshot?.sources.find((s) => s.sourceKey === quotaSourceKey) ?? null
+  const quotaCardCount =
+    externalQuotas.snapshot?.cards.filter((c) => c.sourceKey === quotaSourceKey).length ?? 0
+  const hasQuotaSpec = Boolean(provider.quotaSpec && provider.quotaSpec.mode !== 'off')
 
   const [actionError, setActionError] = useState<string | null>(null)
   const [keyDialogOpen, setKeyDialogOpen] = useState(false)
@@ -811,6 +822,65 @@ function ProviderDetailBody({
                 </div>
               )
             })()}
+
+          {/* Row 6: Open HTTP plan quota query (also supported for explicit local/loopback gateways) */}
+          <div className="kmp-row">
+            <span className="kmp-row__l">{t('providers.detail.quota.group')}</span>
+            <span className="kmp-row__r">
+              {hasQuotaSpec ? (
+                <>
+                  {quotaSource?.state === 'error' ? (
+                    <span className="kmp-meta kmp-warn" title={quotaSource.error ?? undefined}>
+                      {quotaSource.error || t('providers.test.failedShort')}
+                    </span>
+                  ) : quotaCardCount > 0 ? (
+                    <span className="kmp-num">
+                      {t('providers.detail.quota.cardsCount', { count: quotaCardCount })}
+                    </span>
+                  ) : (
+                    <span className="kmp-meta">
+                      {provider.quotaSpec?.mode === 'kettu-v1'
+                        ? t('providers.add.quotaModeCustom')
+                        : t('providers.add.quotaModeAuto')}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="kmp-link"
+                    onClick={() => {
+                      setUsageView('quota')
+                      openUsage()
+                    }}
+                  >
+                    {t('providers.detail.quota.openUsage')}
+                    <Icon icon={ArrowUpRight01Icon} size={12} />
+                  </button>
+                  <IconAction
+                    label={t('providers.detail.quota.refresh')}
+                    icon={RefreshIcon}
+                    busy={externalQuotas.loading}
+                    onClick={() =>
+                      void refreshExternalQuotas(scope.hostId, {
+                        sourceKey: quotaSourceKey,
+                        force: true,
+                      })
+                    }
+                  />
+                </>
+              ) : (
+                <>
+                  <span className="kmp-meta">{t('providers.detail.quota.notConfigured')}</span>
+                  <button
+                    type="button"
+                    className="kmp-link"
+                    onClick={() => setEndpointsDialogOpen(true)}
+                  >
+                    {t('providers.detail.balance.configure')}
+                  </button>
+                </>
+              )}
+            </span>
+          </div>
         </div>
       </section>
 
@@ -857,6 +927,7 @@ function ProviderDetailBody({
             .test({
               providerId: provider.id,
               ...(patch.balanceSpec !== undefined ? { balanceSpec: patch.balanceSpec } : {}),
+              ...(patch.quotaSpec !== undefined ? { quotaSpec: patch.quotaSpec } : {}),
             })
             .then(() => actions.refresh())
         }}

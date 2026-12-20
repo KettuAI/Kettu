@@ -310,7 +310,38 @@ Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for exa
 - Native capabilities such as `desktop.control` are enforced at runtime by the host before granting control mode or forwarding input events.
 - Native helpers share a 3-crashes-per-minute circuit breaker so a helper crash never destabilizes Kettu.
 
-## 10. Local Development and Verification
+## 10. External Quota Sources (`quotaSource`)
+
+A Tier 2 plugin can supply read-only plan quota cards to **Usage › Plan quota**, the sidebar plan ring, and Model Provider session composer limit notices by declaring `extensions["sh.kettu"].quotaSource` in `plugin.json`:
+
+```json
+{
+  "extensions": {
+    "sh.kettu": {
+      "api": 1,
+      "script": "sh.kettu/main.js",
+      "permissions": ["network.custom", "providers.read"],
+      "settings": [
+        { "key": "baseUrl", "type": "url", "title": { "en": "Gateway URL" } },
+        { "key": "token", "type": "secret", "title": { "en": "Read-only token" } }
+      ],
+      "quotaSource": {
+        "id": "my-gateway",
+        "title": { "en": "My Gateway" },
+        "minRefreshSeconds": 60
+      }
+    }
+  }
+}
+```
+
+- **Hook**: Register `kettu.on('quota.read', async ({ reason, locale }) => ({ version: 1, cards: [...] }))`. The host activates the script on demand (10 s deadline) and validates/clamps every card.
+- **Invalidation**: Call `kettu.call('quota.invalidate')` to ask Kettu to refresh your source immediately (throttled to once every 5 s per plugin).
+- **Provider matching**: Requesting `"providers.read"` grants `kettu.call('providers.list')`, which returns sanitized provider summaries (`id`, `name`, `kind`, `presetId`, `isLocal`, `endpoints`, `models`) without API keys or custom headers. Populate `card.route = { providerId, active }` so Kettu can surface quota notices when a session routes through that Model Provider.
+- **Zero-PII deduplication**: For single-account cards (not `pooled`), set `accountIdentityHash` to the lowercase hex SHA-256 digest of `"kettu:quota-account:v1\0" + canonicalBrand + "\0" + email.trim().toLowerCase()` (using `kettu.call('crypto.sha256', ...)`). Kettu merges matching accounts across native subscriptions and all external sources automatically, displaying the newest reading without duplicating cards.
+- **Boundary**: External quota sources are strictly read-only plan limits/balances and never write to Kettu's Usage statistics database. Model Providers that expose the same v1 JSON payload directly over HTTP `GET /v1/kettu/quotas` can also be configured in **Settings › Model APIs** without a plugin.
+
+## 11. Local Development and Verification
 
 1. Create a folder with `plugin.json` (and `sh.kettu/main.js` for Tier 2).
 2. Copy [`packages/plugin-api/index.d.ts`](../packages/plugin-api/index.d.ts) into your project or reference it via `/// <reference path="..." />` for full TypeScript checking of `kettu.call`, `kettu.on`, and manifest shapes.

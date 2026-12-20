@@ -962,6 +962,193 @@
   background: var(--plan-bad-chip);
   color: var(--plan-bad-chip-text);
 }
+.k-u-qtier[data-tone='accent'] {
+  background: color-mix(in srgb, var(--switch-on) 12%, transparent);
+  color: var(--switch-on);
+}
+.k-u-qtier--merged {
+  cursor: default;
+}
+.k-u-qtier--merged:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+
+/* Sectioned external quota groups */
+.k-u-qsec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.k-u-qsec + .k-u-qsec {
+  margin-top: 8px;
+}
+.k-u-qsec__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  padding: 0 2px;
+}
+.k-u-qsec__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-u-qsec__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 3px 6px 3px 2px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--fill-ink);
+  cursor: pointer;
+  transition: background-color var(--duration-fast);
+}
+.k-u-qsec__toggle:hover {
+  background: var(--bg-hover);
+}
+.k-u-qsec__toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.k-u-qsec__toggle > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.k-u-qsec__chev {
+  display: inline-grid;
+  place-items: center;
+  color: var(--thread-faint);
+  transition: transform var(--duration-fast);
+}
+.k-u-qsec__chev[data-collapsed] {
+  transform: rotate(-90deg);
+}
+.k-u-qsec__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+.k-u-qsec__count {
+  font-size: 11.5px;
+  color: var(--thread-faint);
+}
+.k-u-qsec__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.k-u-qsec__end {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+.k-u-qsec__ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--thread-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.k-u-qsec__auto {
+  font-size: 11.5px;
+  color: var(--thread-faint);
+  white-space: nowrap;
+}
+.k-u-qswitch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background-color var(--duration-fast);
+}
+.k-u-qswitch::after {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--switch-thumb);
+  box-shadow: var(--switch-thumb-shadow);
+  transform: translateX(0);
+  transition: transform var(--duration-fast);
+}
+.k-u-qswitch[aria-checked='true'] {
+  background: var(--switch-on);
+}
+.k-u-qswitch[aria-checked='true']::after {
+  transform: translateX(12px);
+}
+.k-u-qswitch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.k-u-qsec__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--thread-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast),
+    color var(--duration-fast);
+}
+.k-u-qsec__link:hover {
+  background: var(--bg-hover);
+  color: var(--fill-ink);
+}
+.k-u-qsec__link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.k-u-qsec__banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  font-size: 12.5px;
+  color: var(--thread-muted);
+}
+.k-u-qsec__banner[data-tone='bad'] {
+  color: var(--plan-bad-text);
+}
+.k-u-qsec__banner > svg {
+  flex: none;
+}
+.k-u-qsec__btxt {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .k-u-qreading {
   display: inline-flex;
   align-items: center;

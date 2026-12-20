@@ -4,6 +4,13 @@ import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
+import {
+  reconcileExternalQuotas,
+  selectDenoisedExternalCards,
+  type HostExternalQuotaCard,
+  type HostExternalQuotaSource,
+  type NativeDedupCardInput,
+} from '@shared/external-quotas'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
@@ -42,6 +49,14 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { isAgentOfficialDisabled, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentsOn, planReadingsOf, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import {
+  externalQuotaHostKey,
+  externalSourcePrefKey,
+  refreshExternalQuotas,
+  toggleExternalSourceInRing,
+  useExternalQuotasStore,
+  useHostsExternalQuotas,
+} from '@renderer/stores/external-quotas'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { movePlanCard, usePlanOrderStore } from '@renderer/stores/plan-order'
@@ -60,7 +75,9 @@ import {
 } from '@renderer/stores/window-host'
 import { closeAccountMenu } from './menu-close'
 import {
+  applyLimitsToPlanCard,
   balanceTotal,
+  externalPlanCard,
   fullWidthCards,
   planCards,
   popoverCards,
@@ -306,6 +323,112 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
   return a.key === b.key && a.hostId === b.hostId && a.agentId === b.agentId && a.email === b.email
 }
 
+interface ExternalPopoverSection {
+  prefKey: string
+  title: string
+  inRing: boolean
+  autoInRing: boolean
+  cards: PlanCard[]
+}
+
+/**
+ * Combines native subscription cards with external quota sources through global N-to-1
+ * deduplication and per-source de-noise / main-ring opt-in rules.
+ */
+function useReconciledPlanCards(
+  now: number,
+  focusHost?: string | null,
+): {
+  nativeCards: PlanCard[]
+  ringCards: PlanCard[]
+  externalSections: ExternalPopoverSection[]
+} {
+  const accounts = useAccountsWithLimits(focusHost)
+  const windowHosts = useWindowHosts()
+  const { byHost } = useHostsExternalQuotas(windowHosts)
+  const ringSources = useExternalQuotasStore((s) => s.ringSources)
+
+  return useMemo(() => {
+    const rawNative = planCards(accounts, now)
+    const emailByKey = new Map<string, string | null>()
+    for (const acc of accounts) {
+      emailByKey.set(acc.key, acc.agent.account?.email ?? null)
+    }
+
+    const nativeInputs: NativeDedupCardInput[] = rawNative.map((card) => ({
+      key: card.key,
+      harnessId: card.harnessId,
+      name: card.name,
+      email: card.account?.email ?? emailByKey.get(card.key) ?? null,
+      hostId: card.hostId,
+      limits: card.limits,
+      balances: card.balances,
+      readAt: card.limits.length > 0 ? Math.max(...card.limits.map((l) => l.observedAt)) : null,
+    }))
+
+    const externalSources: HostExternalQuotaSource[] = []
+    const externalCards: HostExternalQuotaCard[] = []
+    for (const id of windowHosts) {
+      const snap = byHost[externalQuotaHostKey(id)]?.snapshot
+      if (!snap) continue
+      for (const source of snap.sources) externalSources.push({ hostId: id, source })
+      for (const card of snap.cards) externalCards.push({ hostId: id, card })
+    }
+
+    const reconciled = reconcileExternalQuotas({
+      nativeCards: nativeInputs,
+      externalSources,
+      externalCards,
+    })
+
+    const nativeCards = rawNative.map((card) => {
+      const overlay = reconciled.nativeOverlays.get(card.key)
+      return overlay ? applyLimitsToPlanCard(card, overlay.limits, overlay.balances, now) : card
+    })
+
+    const hasNative = nativeCards.length > 0
+    const externalSections: ExternalPopoverSection[] = []
+    const includedExternalRingCards: PlanCard[] = []
+
+    for (const group of reconciled.groups) {
+      if (group.hiddenBecauseAllMerged || group.source.state === 'disabled') continue
+      const prefKey = externalSourcePrefKey(group.hostId, group.source.sourceKey)
+      const inRing = Boolean(ringSources[prefKey])
+      const autoInRing = !hasNative
+
+      const sectionCards = group.cards
+        .map((entry) => externalPlanCard(entry, now))
+        .filter((card): card is PlanCard => card !== null)
+      if (sectionCards.length === 0) continue
+
+      externalSections.push({
+        prefKey,
+        title: group.source.title,
+        inRing,
+        autoInRing,
+        cards: sectionCards,
+      })
+
+      if (autoInRing || inRing) {
+        const denoisedKeys = new Set(
+          selectDenoisedExternalCards(group.cards.map((c) => c.card)).map(
+            (c) => `${group.hostId ?? ''}\0${c.key}`,
+          ),
+        )
+        for (const card of sectionCards) {
+          if (denoisedKeys.has(card.key)) includedExternalRingCards.push(card)
+        }
+      }
+    }
+
+    const ringCards = hasNative
+      ? [...nativeCards, ...includedExternalRingCards]
+      : includedExternalRingCards
+
+    return { nativeCards, ringCards, externalSections }
+  }, [accounts, windowHosts, byHost, ringSources, now])
+}
+
 /** The current account's plan windows or balance, with a popover for all accounts. */
 export function PlanRing() {
   const { t } = useTranslation(['sidebar', 'composer', 'usage'])
@@ -313,7 +436,10 @@ export function PlanRing() {
   const shownTarget = useShownPlanTarget()
   const { hasAgent, key: shownKey, agent: shownAgent, model: activeModel } = shownTarget
   const activeModelValue = typeof activeModel?.value === 'string' ? activeModel.value : null
-  const cards = planCards(useAccountsWithLimits(shownAgent ? shownAgent.hostId : undefined), now)
+  const { ringCards: cards } = useReconciledPlanCards(
+    now,
+    shownAgent ? shownAgent.hostId : undefined,
+  )
   const windowHost = useWindowHost()
   const hostName = useHostName()
   const view = useLimitView()
@@ -483,13 +609,14 @@ export function PlanRing() {
 }
 
 /** The popover's buttons that arrow keys step through: the cards and Open Usage. */
-const NAVIGABLE = 'button:not([role="radio"])'
+const NAVIGABLE = 'button:not([role="radio"]):not([role="switch"])'
 const PLAN_CARD_SENSORS = [PointerSensor]
 
 /** Every account's plan cards on an inset panel, then Open Usage. */
 function PlanPopover({ currentKey, close }: { currentKey: string | null; close: () => void }) {
-  const { t } = useTranslation('sidebar')
-  const cards = planCards(useAccountsWithLimits(), useNow())
+  const { t } = useTranslation(['sidebar', 'usage'])
+  const now = useNow()
+  const { nativeCards: cards, externalSections } = useReconciledPlanCards(now)
   const current = cards.find((card) => card.key === currentKey) ?? null
   const order = usePlanOrderStore((s) => s.order)
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
@@ -503,7 +630,13 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostName = useHostName()
   const shownKey = windowHostList.map((id) => id ?? '').join('\n')
-  useEffect(() => readLimits(), [shownKey])
+  useEffect(() => {
+    readLimits()
+    for (const id of windowHostList) {
+      void refreshExternalQuotas(id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey])
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>(NAVIGABLE)?.focus({ preventScroll: true })
@@ -577,25 +710,72 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
       </span>
       <div className="relative overflow-hidden rounded-[calc(var(--radius)*5/3)] scroll-fade-y-overlay [--scroll-fade-bg:var(--menu-well)]">
         <div className="kettu-plan-pop__well [scroll-timeline:--scroll-fade-y_y]">
-          <DragDropProvider
-            sensors={PLAN_CARD_SENSORS}
-            onDragStart={() => setDraggedCards(shown)}
-            onDragEnd={finishDrag}
-          >
-            <div className="grid grid-cols-2 gap-1">
-              {shown.map((card, index) => (
-                <PlanLimitCard
-                  key={card.key}
-                  card={card}
-                  index={index}
-                  fullWidth={wide[index]}
-                  sortHint={sortable ? sortHint : undefined}
-                  dragging={draggedCards !== null}
-                  onOpen={open}
-                />
-              ))}
-            </div>
-          </DragDropProvider>
+          {shown.length > 0 && (
+            <DragDropProvider
+              sensors={PLAN_CARD_SENSORS}
+              onDragStart={() => setDraggedCards(shown)}
+              onDragEnd={finishDrag}
+            >
+              <div className="grid grid-cols-2 gap-1">
+                {shown.map((card, index) => (
+                  <PlanLimitCard
+                    key={card.key}
+                    card={card}
+                    index={index}
+                    fullWidth={wide[index]}
+                    sortHint={sortable ? sortHint : undefined}
+                    dragging={draggedCards !== null}
+                    onOpen={open}
+                  />
+                ))}
+              </div>
+            </DragDropProvider>
+          )}
+          {externalSections.map((section) => {
+            const extWide = fullWidthCards(section.cards)
+            return (
+              <div
+                key={section.prefKey}
+                className={cn(
+                  'flex flex-col gap-1',
+                  shown.length > 0 && 'mt-2 border-t border-(--border-subtle) pt-2',
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <span className="min-w-0 truncate text-badge font-medium text-tertiary">
+                    {section.title}
+                  </span>
+                  {!section.autoInRing && (
+                    <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-badge text-tertiary select-none">
+                      <span>{t('usage:quota.external.ringShort')}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={section.inRing}
+                        aria-label={t('usage:quota.external.includeInRingAria', {
+                          source: section.title,
+                        })}
+                        className="kettu-plan-pop__switch"
+                        onClick={() => toggleExternalSourceInRing(section.prefKey)}
+                      />
+                    </label>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {section.cards.map((card, index) => (
+                    <PlanLimitCard
+                      key={card.key}
+                      card={card}
+                      index={index}
+                      fullWidth={extWide[index]}
+                      dragging={false}
+                      onOpen={open}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          })}
         </div>
       </div>
       <button type="button" onClick={open} className="kettu-plan-pop__row">

@@ -3,6 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentStatus } from '@shared/agent-host'
 import {
+  reconcileExternalQuotas,
+  selectDenoisedExternalCards,
+  type ExternalQuotaSourceRef,
+  type HostExternalQuotaCard,
+  type HostExternalQuotaSource,
+  type NativeDedupCardInput,
+  type ReconciledExternalSourceGroup,
+} from '@shared/external-quotas'
+import {
   EMPTY_REQUESTED_PLAN_LIMITS,
   mergeRequestedPlanLimits,
   selectPlanLimitReads,
@@ -25,6 +34,15 @@ import { limitShortScope } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { usePlanReadings } from '@renderer/stores/agents'
+import {
+  externalQuotaHostKey,
+  externalSourcePrefKey,
+  refreshExternalQuotas,
+  toggleExternalSourceCollapsed,
+  toggleExternalSourceInRing,
+  useExternalQuotasStore,
+  useHostsExternalQuotas,
+} from '@renderer/stores/external-quotas'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { usePlanOrderStore } from '@renderer/stores/plan-order'
 import {
@@ -35,7 +53,14 @@ import {
   useUsageHostAway,
   type UsageViewMode,
 } from '@renderer/stores/usage'
-import { usageCards, type CardRing, type LimitRead, type UsageCard } from './plan-cards'
+import {
+  cardRings,
+  externalUsageCard,
+  usageCards,
+  type CardRing,
+  type LimitRead,
+  type UsageCard,
+} from './plan-cards'
 
 const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
 const EMPTY_READS: Partial<Record<string, LimitRead>> = {}
@@ -43,6 +68,53 @@ const EMPTY_READS: Partial<Record<string, LimitRead>> = {}
 function cardUsesCreditsCoverage(card: UsageCard): boolean {
   if (card.harnessId === 'codex') return true
   return (card.balances ?? []).some((b) => b.currency === 'credits' && b.amount > 0)
+}
+
+function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
+  const coveredByCredits = cardUsesCreditsCoverage(card)
+  const windows: QuotaWindowItem[] = card.rings.map((ring) => ({
+    ring,
+    analysis: analyzeQuotaWindow(
+      {
+        limit: ring.limit,
+        percent: ring.percent,
+        level: ring.level,
+        reached: ring.reached,
+        coveredByCredits,
+      },
+      now,
+    ),
+    percent: ring.percent,
+    resetsAt: ring.limit.resetsAt,
+  }))
+  const groups = groupQuotaWindows(
+    windows,
+    (item) => item.ring.limit,
+    (limit) => limitShortScope(limit),
+  )
+  return {
+    key: card.key,
+    name: card.name,
+    tier: card.tier,
+    state: card.state,
+    card,
+    windows,
+    groups,
+    showGroupHeadings: showQuotaGroupHeadings(groups),
+  }
+}
+
+export interface ExternalQuotaSectionModel {
+  prefKey: string
+  hostId: string | null
+  source: ExternalQuotaSourceRef
+  cards: QuotaCardModel[]
+  mergedCount: number
+  /** Whether the user opted this source into the main ring & summary tile. */
+  inRing: boolean
+  /** True when included automatically because no native subscription accounts exist. */
+  autoInRing: boolean
+  collapsed: boolean
 }
 
 export interface QuotaWindowItem {
@@ -65,6 +137,12 @@ export interface QuotaCardModel {
 
 export interface PlanQuotaState {
   cards: QuotaCardModel[]
+  /** External quota sections (plugins & HTTP Model Providers) after global N-to-1 deduplication. */
+  externalSections: ExternalQuotaSectionModel[]
+  /** External sources hidden because 100% of their accounts were merged into existing cards. */
+  hiddenMergedSources: ReconciledExternalSourceGroup[]
+  /** De-noised cards represented in the summary tile and mini rings. */
+  summaryCards: QuotaCardModel[]
   summary: QuotaTileSummary
   unreported: AgentStatus[]
   limitsOff: AgentStatus[]
@@ -75,6 +153,9 @@ export interface PlanQuotaState {
   now: number
   refreshAll: () => void
   retryCard: (cardKey: string) => void
+  retryExternalSource: (hostId: string | null, sourceKey: string) => void
+  toggleExternalInRing: (prefKey: string) => void
+  toggleExternalCollapsed: (prefKey: string) => void
 }
 
 /**
@@ -99,6 +180,10 @@ export function usePlanQuota(
       .map((h) => h.id)
       .join('\0'),
   )
+  const shownHostIds = useMemo(() => shownHosts.map((h) => h.hostId), [shownHosts])
+  const { byHost: externalByHost, loading: externalLoading } = useHostsExternalQuotas(shownHostIds)
+  const ringSources = useExternalQuotasStore((s) => s.ringSources)
+  const collapsedSources = useExternalQuotasStore((s) => s.collapsedSources)
 
   const [scopeState, setScopeState] = useState<{
     hostKey: string
@@ -215,7 +300,13 @@ export function usePlanQuota(
         console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
       )
     }
-  }, [activeView, away, onlineWays, readings, shownHosts, used])
+    const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
+    for (const id of shownHostIds) {
+      if (id === null || online.has(id)) {
+        void refreshExternalQuotas(id)
+      }
+    }
+  }, [activeView, away, onlineHosts, onlineWays, readings, shownHostIds, shownHosts, used])
 
   const {
     cards: rawCards,
@@ -309,6 +400,14 @@ export function usePlanQuota(
     [away, hostKey, onlineWays],
   )
 
+  const retryExternalSource = useCallback(
+    (targetHostId: string | null, sourceKey: string) => {
+      if (away) return
+      void refreshExternalQuotas(targetHostId, { sourceKey, force: true })
+    },
+    [away],
+  )
+
   const refreshAll = useCallback(() => {
     if (away) return
     const waysByKey = onlineWays()
@@ -320,10 +419,12 @@ export function usePlanQuota(
           visibleKeys.has(wayKey) ||
           [...visibleKeys].some((cardKey) => cardKey.startsWith(`${wayKey}:`))),
     )
-    if (entries.length === 0) return
+    const online = new Set(onlineHosts ? onlineHosts.split('\0') : [])
+    const externalHostsToRefresh = shownHostIds.filter((id) => id === null || online.has(id))
+    if (entries.length === 0 && externalHostsToRefresh.length === 0) return
     setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: true } : prev))
-    void Promise.allSettled(
-      entries.map(async ([wayKey, ways]) => {
+    const tasks: Promise<unknown>[] = [
+      ...entries.map(async ([wayKey, ways]) => {
         try {
           await readLimitsThrough(ways, { force: true })
           if (!mountedRef.current) return
@@ -343,55 +444,130 @@ export function usePlanQuota(
           )
         }
       }),
-    ).finally(() => {
+      ...externalHostsToRefresh.map((id) => refreshExternalQuotas(id, { force: true })),
+    ]
+    void Promise.allSettled(tasks).finally(() => {
       if (!mountedRef.current) return
       setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: false } : prev))
     })
-  }, [away, hostKey, onlineWays, rawCards])
+  }, [away, hostKey, onlineHosts, onlineWays, rawCards, shownHostIds])
+
+  const reconciled = useMemo(() => {
+    const nativeInputs: NativeDedupCardInput[] = rawCards.map((card) => ({
+      key: card.key,
+      harnessId: card.harnessId,
+      name: card.name,
+      email: card.email,
+      hostId: card.hostId,
+      limits: [...card.rings.map((r) => r.limit), ...(card.unmeasured ?? [])],
+      balances: card.balances,
+      readAt: card.readAt,
+    }))
+    const externalSources: HostExternalQuotaSource[] = []
+    const externalCards: HostExternalQuotaCard[] = []
+    for (const id of shownHostIds) {
+      const snap = externalByHost[externalQuotaHostKey(id)]?.snapshot
+      if (!snap) continue
+      for (const source of snap.sources) externalSources.push({ hostId: id, source })
+      for (const card of snap.cards) externalCards.push({ hostId: id, card })
+    }
+    return reconcileExternalQuotas({
+      nativeCards: nativeInputs,
+      externalSources,
+      externalCards,
+    })
+  }, [rawCards, shownHostIds, externalByHost])
 
   const cards = useMemo(() => {
     const analyzed: QuotaCardModel[] = rawCards.map((card) => {
-      const coveredByCredits = cardUsesCreditsCoverage(card)
-      const windows: QuotaWindowItem[] = card.rings.map((ring) => ({
-        ring,
-        analysis: analyzeQuotaWindow(
-          {
-            limit: ring.limit,
-            percent: ring.percent,
-            level: ring.level,
-            reached: ring.reached,
-            coveredByCredits,
-          },
-          now,
-        ),
-        percent: ring.percent,
-        resetsAt: ring.limit.resetsAt,
-      }))
-      const groups = groupQuotaWindows(
-        windows,
-        (item) => item.ring.limit,
-        (limit) => limitShortScope(limit),
+      const overlay = reconciled.nativeOverlays.get(card.key)
+      if (!overlay) return analyzeCardModel(card, now)
+      const rings = cardRings(overlay.limits, now)
+      const unmeasured = overlay.limits.filter(
+        (l) => l.usedPercent === null && l.amount !== undefined,
       )
-      return {
-        key: card.key,
-        name: card.name,
-        tier: card.tier,
-        state: card.state,
-        card,
-        windows,
-        groups,
-        showGroupHeadings: showQuotaGroupHeadings(groups),
+      const hasData = rings.length > 0 || unmeasured.length > 0 || overlay.balances.length > 0
+      const mergedCard: UsageCard = {
+        ...card,
+        rings,
+        ...(unmeasured.length > 0 ? { unmeasured } : { unmeasured: undefined }),
+        balances: overlay.balances,
+        readAt: overlay.readAt,
+        state: card.state === 'reading' ? card.state : hasData ? 'ready' : card.state,
+        provenance: overlay.provenance,
+        mergedExternalCount: overlay.mergedExternalCount,
       }
+      return analyzeCardModel(mergedCard, now)
     })
     return sortQuotaCards(analyzed, sort, now, customOrder)
-  }, [rawCards, now, sort, customOrder])
+  }, [rawCards, reconciled.nativeOverlays, now, sort, customOrder])
 
-  const summary = useMemo(() => summarizeQuotaCards(cards, now), [cards, now])
-  const readAt = useMemo(() => Math.max(0, ...rawCards.map((card) => card.readAt ?? 0)), [rawCards])
-  const reading = scopeState.refreshing || Object.values(reads).some((state) => state === 'reading')
+  const { externalSections, summaryCards } = useMemo(() => {
+    const hasNative = cards.length > 0
+    const sections: ExternalQuotaSectionModel[] = []
+    const includedExternalCards: QuotaCardModel[] = []
+
+    for (const group of reconciled.groups) {
+      if (group.hiddenBecauseAllMerged || group.source.state === 'disabled') continue
+      const prefKey = externalSourcePrefKey(group.hostId, group.source.sourceKey)
+      const inRing = Boolean(ringSources[prefKey])
+      const autoInRing = !hasNative
+      const collapsed = Boolean(collapsedSources[prefKey])
+
+      const analyzedCards = group.cards.map((entry) =>
+        analyzeCardModel(externalUsageCard(entry, now), now),
+      )
+      const sortedCards = sortQuotaCards(analyzedCards, sort, now, customOrder)
+
+      sections.push({
+        prefKey,
+        hostId: group.hostId,
+        source: group.source,
+        cards: sortedCards,
+        mergedCount: group.mergedCount,
+        inRing,
+        autoInRing,
+        collapsed,
+      })
+
+      if (autoInRing || inRing) {
+        const denoisedKeys = new Set(
+          selectDenoisedExternalCards(group.cards.map((c) => c.card)).map(
+            (c) => `${group.hostId ?? ''}\0${c.key}`,
+          ),
+        )
+        for (const model of sortedCards) {
+          if (denoisedKeys.has(model.key)) includedExternalCards.push(model)
+        }
+      }
+    }
+
+    return {
+      externalSections: sections,
+      summaryCards: hasNative ? [...cards, ...includedExternalCards] : includedExternalCards,
+    }
+  }, [cards, reconciled.groups, ringSources, collapsedSources, now, sort, customOrder])
+
+  const summary = useMemo(() => summarizeQuotaCards(summaryCards, now), [summaryCards, now])
+  const readAt = useMemo(() => {
+    const nativeMax = Math.max(0, ...rawCards.map((card) => card.readAt ?? 0))
+    const extMax = Math.max(
+      0,
+      ...externalSections.map((sec) => sec.source.readAt ?? 0),
+      ...externalSections.flatMap((sec) => sec.cards.map((c) => c.card.readAt ?? 0)),
+    )
+    return Math.max(nativeMax, extMax)
+  }, [rawCards, externalSections])
+  const reading =
+    scopeState.refreshing ||
+    externalLoading ||
+    Object.values(reads).some((state) => state === 'reading')
 
   return {
     cards,
+    externalSections,
+    hiddenMergedSources: reconciled.hiddenMergedSources,
+    summaryCards,
     summary,
     unreported,
     limitsOff,
@@ -402,5 +578,8 @@ export function usePlanQuota(
     now,
     refreshAll,
     retryCard,
+    retryExternalSource,
+    toggleExternalInRing: toggleExternalSourceInRing,
+    toggleExternalCollapsed: toggleExternalSourceCollapsed,
   }
 }

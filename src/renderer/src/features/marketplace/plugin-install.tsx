@@ -9,6 +9,7 @@ import {
   AtIcon,
   Cancel01Icon,
   CloudUploadIcon,
+  DashboardSpeed02Icon,
   GlobeIcon,
   InformationCircleIcon,
   LayoutLeftIcon,
@@ -360,6 +361,19 @@ function AddsLines({ contents }: { contents: PluginContents }) {
         icon={CloudUploadIcon}
         title={t('plugin.holds.syncBackend', { title })}
         note={t('plugin.holds.syncBackendNote')}
+      />,
+    )
+  }
+  if (contents.quotaSource) {
+    const locale = currentLocale()
+    const qs = contents.quotaSource
+    const title = languageText(qs.title, locale) || qs.id
+    lines.push(
+      <Line
+        key="quotaSource"
+        icon={DashboardSpeed02Icon}
+        title={t('plugin.holds.quotaSource', { title })}
+        note={t('plugin.holds.quotaSourceNote')}
       />,
     )
   }

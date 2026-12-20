@@ -38,6 +38,7 @@ import {
   parseLocales,
   parseMemoryBackend,
   parseMentions,
+  parseQuotaSource,
   parseSyncBackend,
   parseTags,
   parseViews,
@@ -293,6 +294,16 @@ function memoryBackendOf(value: unknown): PluginContents['memoryBackend'] {
   }
 }
 
+/** Deserializes a stored external quota source declaration; falls back to null on invalid data. */
+function quotaSourceOf(value: unknown): PluginContents['quotaSource'] {
+  if (value === undefined || value === null) return null
+  try {
+    return parseQuotaSource(value, 'quotaSource', [])
+  } catch {
+    return null
+  }
+}
+
 function tagsOf(value: unknown): string[] {
   try {
     return parseTags(value ?? undefined, 'tags')
@@ -396,6 +407,7 @@ function contentsOf(value: unknown): PluginContents | null {
     botChannels: botChannelsOf(value.botChannels, permissions),
     syncBackend: syncBackendOf(value.syncBackend),
     memoryBackend: memoryBackendOf(value.memoryBackend),
+    quotaSource: quotaSourceOf(value.quotaSource),
     hooks: value.hooks === true,
     warnings: Array.isArray(value.warnings)
       ? value.warnings.filter((item): item is string => text(item)).slice(0, MAX_ITEMS)

@@ -287,6 +287,29 @@
     "footer": {
       "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",
       "apiKeyOnly": "用 API key 或自定义服务商的 Agent 没有套餐额度，只在用量统计里。"
+    },
+    "sections": {
+      "native": "订阅账号"
+    },
+    "external": {
+      "kindNative": "原生订阅",
+      "kindPlugin": "插件",
+      "kindProvider": "模型 API",
+      "mergedCount_other": "已合并 {{count}} 个同账号",
+      "includeInRing": "计入主圆环",
+      "includeInRingAria": "将 {{source}} 计入侧边栏主圆环与摘要",
+      "inRingAuto": "已计入主圆环",
+      "ringShort": "主圆环",
+      "manage": "管理",
+      "needsSetup": "请在插件或服务商设置中完成配置以读取套餐额度。",
+      "configure": "去配置",
+      "noCards": "已连接，但暂未返回账号额度数据。",
+      "pooled_other": "{{count}} 账号池",
+      "activeRoute": "当前路由",
+      "mergedBadge_other": "已合并 {{count}} 源",
+      "provenanceTitle": "该账号的额度数据来源",
+      "provenanceLatest": "最新",
+      "hiddenMergedNote_other": "{{sources}} 中的账号均已与现有卡片自动合并。"
     }
   },
   "activity": {

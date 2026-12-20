@@ -28,6 +28,8 @@ import {
   type ProviderModel,
   type ProviderProbeMode,
   type ProviderProtocol,
+  type ProviderQuotaMode,
+  type ProviderQuotaSpec,
   type ProviderRefreshModelsInput,
   type ProviderSyncApplyInput,
   type ProviderTestInput,
@@ -326,6 +328,22 @@ function validateBalanceSpec(value: unknown): ProviderBalanceSpec | null {
   return out
 }
 
+function validateQuotaSpec(value: unknown): ProviderQuotaSpec | null {
+  if (value === null) return null
+  const o = fields(value, 'quotaSpec')
+  if (o.mode !== 'off' && o.mode !== 'auto' && o.mode !== 'kettu-v1') {
+    throw invalidParams('quotaSpec.mode must be off, auto, or kettu-v1')
+  }
+  const out: ProviderQuotaSpec = { mode: o.mode as ProviderQuotaMode }
+  if (o.url !== undefined && o.url !== null && o.url !== '') {
+    out.url = validateHttpUrl(o.url, 'quotaSpec.url')
+  }
+  if (out.mode === 'kettu-v1' && !out.url) {
+    throw invalidParams('quotaSpec.url is required when quotaSpec.mode is kettu-v1')
+  }
+  return out
+}
+
 export function validateApiKeyValue(value: unknown, key = 'apiKey'): string {
   if (typeof value !== 'string') throw invalidParams(`${key} must be a string`)
   const trimmed = value.trim()
@@ -380,6 +398,7 @@ export function validateProviderCreate(params: unknown): ProviderCreateInput {
     out.currency = o.currency === null ? null : validateCurrency(o.currency)
   }
   if (o.balanceSpec !== undefined) out.balanceSpec = validateBalanceSpec(o.balanceSpec)
+  if (o.quotaSpec !== undefined) out.quotaSpec = validateQuotaSpec(o.quotaSpec)
   if (o.budget !== undefined) out.budget = validateBudget(o.budget)
   if (o.models !== undefined) out.models = validateModels(o.models)
   return out
@@ -416,6 +435,7 @@ export function validateProviderUpdate(params: unknown): {
     patch.currency = p.currency === null ? null : validateCurrency(p.currency, 'patch.currency')
   }
   if (p.balanceSpec !== undefined) patch.balanceSpec = validateBalanceSpec(p.balanceSpec)
+  if (p.quotaSpec !== undefined) patch.quotaSpec = validateQuotaSpec(p.quotaSpec)
   if (p.budget !== undefined) patch.budget = validateBudget(p.budget)
   if (p.models !== undefined) patch.models = validateModels(p.models)
   return { providerId, patch }
@@ -436,6 +456,7 @@ export function validateProviderTest(params: unknown): ProviderTestInput {
   if (o.authKind !== undefined) out.authKind = validateAuthKind(o.authKind)
   if (o.headers !== undefined) out.headers = validateHeaders(o.headers)
   if (o.balanceSpec !== undefined) out.balanceSpec = validateBalanceSpec(o.balanceSpec)
+  if (o.quotaSpec !== undefined) out.quotaSpec = validateQuotaSpec(o.quotaSpec)
   if (o.apiKey !== undefined) {
     out.apiKey = o.apiKey === null || o.apiKey === '' ? null : validateApiKeyValue(o.apiKey)
   }

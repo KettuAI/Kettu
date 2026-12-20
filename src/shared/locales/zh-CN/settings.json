@@ -5275,6 +5275,13 @@
         "noBalanceApi": "{{name}} 不提供余额查询接口。",
         "openDashboard": "打开 {{name}}"
       },
+      "quota": {
+        "group": "套餐额度查询",
+        "cardsCount_other": "{{count}} 张额度卡片",
+        "openUsage": "在用量中查看",
+        "refresh": "刷新套餐额度",
+        "notConfigured": "未开启"
+      },
       "models": {
         "group": "模型",
         "description": "打开的才会出现在模型菜单里。",
@@ -5353,6 +5360,17 @@
       "balancePathLabel": "余额字段路径",
       "balancePathPlaceholder": "data.balance",
       "balanceScaleLabel": "换算除数（可选）",
+      "quotaLabel": "套餐额度查询",
+      "quotaHint": "通过只读 GET 接口读取符合 Kettu 外部额度 v1 协议的账号与窗口额度。",
+      "quotaAutoHint": "将复用此服务商的鉴权与请求头查询 {{url}}。",
+      "quotaModeOff": "关闭",
+      "quotaModeAuto": "标准协议（/v1/kettu/quotas）",
+      "quotaModeCustom": "自定义只读 GET 地址",
+      "quotaUrlLabel": "套餐额度接口地址",
+      "quotaUrlHint": "只读 HTTP(S) GET 地址，不支持在 URL 中内嵌用户名或密码。",
+      "quotaUrlPlaceholder": "http://127.0.0.1:8317/v1/kettu/quotas",
+      "quotaProbeOk_other": "额度接口探测成功，返回 {{count}} 张卡片。",
+      "quotaProbeError": "额度接口探测失败：{{error}}",
       "optionalEndpointPlaceholder": "可选 — 留空则自动探测",
       "nextFromAgent": "添加后会直接在 {{agent}} 里打开 {{provider}}。",
       "nextFromSettings": "添加后，在智能体设置页打开就能在模型菜单里选用。",

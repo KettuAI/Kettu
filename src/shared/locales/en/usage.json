@@ -308,6 +308,33 @@
       "withUnreported_one": "{{name}} doesn’t report plan quota; API-key and custom-provider agents have no plan and show only under Usage statistics.",
       "withUnreported_other": "{{name}} don’t report plan quota; API-key and custom-provider agents have no plan and show only under Usage statistics.",
       "apiKeyOnly": "API-key and custom-provider agents have no plan quota and show only under Usage statistics."
+    },
+    "sections": {
+      "native": "Subscription accounts"
+    },
+    "external": {
+      "kindNative": "Subscription",
+      "kindPlugin": "Plugin",
+      "kindProvider": "Model API",
+      "mergedCount_one": "{{count}} merged into existing card",
+      "mergedCount_other": "{{count}} merged into existing cards",
+      "includeInRing": "Include in main ring",
+      "includeInRingAria": "Include {{source}} in sidebar plan ring and summary",
+      "inRingAuto": "Shown in main ring",
+      "ringShort": "Ring",
+      "manage": "Manage",
+      "needsSetup": "Finish setup in plugin or provider settings to read plan quotas.",
+      "configure": "Configure",
+      "noCards": "Connected, but no quota accounts were returned.",
+      "pooled_one": "{{count}} account",
+      "pooled_other": "{{count}} accounts",
+      "activeRoute": "Active",
+      "mergedBadge_one": "{{count}} source",
+      "mergedBadge_other": "Merged {{count}} sources",
+      "provenanceTitle": "Quota sources for this account",
+      "provenanceLatest": "Latest",
+      "hiddenMergedNote_one": "All accounts from {{sources}} matched existing cards and were merged automatically.",
+      "hiddenMergedNote_other": "All accounts from {{sources}} matched existing cards and were merged automatically."
     }
   },
   "activity": {

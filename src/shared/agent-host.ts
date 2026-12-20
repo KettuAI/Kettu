@@ -31,6 +31,7 @@ import type {
   RemoteComputerHoldSnapshot,
 } from './computer-use'
 import type { ExternalMcpStatus } from './external-mcp'
+import type { ExternalQuotaRefreshInput, ExternalQuotaSnapshot } from './external-quotas'
 import type {
   SshAccessLease,
   SshLeaseDurationMinutes,
@@ -3983,6 +3984,11 @@ export interface HostContract {
   'usage.sync': { params: void; result: void }
   'usage.reimport': { params: { agentId: AgentId }; result: void }
   'usage.clearRecord': { params: void; result: void }
+  'usage.externalQuotas': { params: void; result: ExternalQuotaSnapshot }
+  'usage.refreshExternalQuotas': {
+    params: ExternalQuotaRefreshInput | void
+    result: ExternalQuotaSnapshot
+  }
   // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
   'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
@@ -5141,6 +5147,8 @@ export const HOST_METHODS = [
   'usage.sync',
   'usage.reimport',
   'usage.clearRecord',
+  'usage.externalQuotas',
+  'usage.refreshExternalQuotas',
   'artifacts.list',
   'artifacts.hidden',
   'artifacts.read',
@@ -5341,6 +5349,7 @@ export type HostEvent =
   | { type: 'files.changed'; projectPath: string }
   | { type: 'star.changed'; state: GitHubStarState }
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
+  | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }
   | { type: 'market.skillTerminalChanged' }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }

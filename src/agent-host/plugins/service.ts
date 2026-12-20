@@ -34,12 +34,18 @@ import {
 } from '@shared/plugins'
 import type { MemoryLayer } from '@shared/memory'
 import {
+  EXTERNAL_QUOTA_LIMITS,
+  quotaSourceTrigger,
+  type ExternalQuotaSourceState,
+} from '@shared/external-quotas'
+import {
   memoryBackendTrigger,
   pluginMemoryBackendId,
   type PluginMemoryBackendDecl,
   type PluginMemoryBackendInfo,
   type PluginMemoryBackendState,
 } from '@shared/plugin-memory'
+import type { InstalledQuotaSource } from '../plugin-runtime/quota-source'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import {
   pluginSyncBackendId,
@@ -667,6 +673,9 @@ export class PluginsService {
                 ...(record.contents.memoryBackend
                   ? [memoryBackendTrigger(record.contents.memoryBackend.id)]
                   : []),
+                ...(record.contents.quotaSource
+                  ? [quotaSourceTrigger(record.contents.quotaSource.id)]
+                  : []),
                 ...(record.contents.permissions.includes('remote.stream')
                   ? [PLUGIN_REMOTE_MESSAGE_EVENT]
                   : []),
@@ -850,6 +859,50 @@ export class PluginsService {
       decl: record.contents.memoryBackend,
       state: this.memoryBackendState(record),
       statusText: record.status,
+    }
+  }
+
+  /** Lists all installed script plugins declaring `quotaSource` with live readiness state. */
+  quotaSources(locale: string): InstalledQuotaSource[] {
+    return Object.values(this.data?.plugins ?? {})
+      .filter(
+        (record) =>
+          record.contents.script !== null &&
+          record.contents.quotaSource !== null &&
+          record.contents.quotaSource !== undefined,
+      )
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .map((record) => {
+        const decl = record.contents.quotaSource!
+        const title = pluginText(decl.title, record.contents.title, locale)
+        const desc = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+        const state: ExternalQuotaSourceState = this.memoryBackendState(record)
+        return {
+          pluginId: record.id,
+          decl,
+          title,
+          description: desc || null,
+          state,
+          minRefreshSeconds: decl.minRefreshSeconds ?? EXTERNAL_QUOTA_LIMITS.defaultRefreshSeconds,
+        }
+      })
+  }
+
+  /** Returns the declared quota source and live readiness state for an installed plugin; null if absent. */
+  quotaSourceOf(id: string, locale = 'en'): InstalledQuotaSource | null {
+    const record = this.data?.plugins[id]
+    if (!record?.contents.script || !record.contents.quotaSource) return null
+    const decl = record.contents.quotaSource
+    const title = pluginText(decl.title, record.contents.title, locale)
+    const desc = decl.description ? pluginText(decl.description, '', locale).trim() : ''
+    const state: ExternalQuotaSourceState = this.memoryBackendState(record)
+    return {
+      pluginId: record.id,
+      decl,
+      title,
+      description: desc || null,
+      state,
+      minRefreshSeconds: decl.minRefreshSeconds ?? EXTERNAL_QUOTA_LIMITS.defaultRefreshSeconds,
     }
   }
 

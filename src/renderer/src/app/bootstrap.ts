@@ -173,6 +173,7 @@ import {
   loadHostModelProviders,
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
+import { receiveExternalQuotasChanged } from '@renderer/stores/external-quotas'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
@@ -447,6 +448,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveArtifactEvent(event, hostId)
   if (receivePluginProjectAddEvent(event, hostId)) return
   receiveAgentProviderHostEvent(hostId, event)
+  if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)

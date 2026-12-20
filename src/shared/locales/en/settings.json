@@ -5360,6 +5360,14 @@
         "noBalanceApi": "{{name}} does not provide a balance API.",
         "openDashboard": "Open {{name}}"
       },
+      "quota": {
+        "group": "Plan quota",
+        "cardsCount_one": "{{count}} quota card",
+        "cardsCount_other": "{{count}} quota cards",
+        "openUsage": "Open in Usage",
+        "refresh": "Refresh plan quota",
+        "notConfigured": "Off"
+      },
       "models": {
         "group": "Models",
         "description": "Only enabled models appear in the model menu.",
@@ -5438,6 +5446,18 @@
       "balancePathLabel": "Balance field path",
       "balancePathPlaceholder": "data.balance",
       "balanceScaleLabel": "Divisor (optional)",
+      "quotaLabel": "Plan quota query",
+      "quotaHint": "Read-only GET endpoint returning the Kettu external quota v1 JSON format.",
+      "quotaAutoHint": "Queries {{url}} using this provider’s auth and headers.",
+      "quotaModeOff": "Off",
+      "quotaModeAuto": "Standard (/v1/kettu/quotas)",
+      "quotaModeCustom": "Custom read-only GET URL",
+      "quotaUrlLabel": "Plan quota URL",
+      "quotaUrlHint": "Read-only HTTP(S) GET endpoint; embedded URL credentials are not allowed.",
+      "quotaUrlPlaceholder": "http://127.0.0.1:8317/v1/kettu/quotas",
+      "quotaProbeOk_one": "Quota endpoint responded with {{count}} card.",
+      "quotaProbeOk_other": "Quota endpoint responded with {{count}} cards.",
+      "quotaProbeError": "Quota endpoint check failed: {{error}}",
       "optionalEndpointPlaceholder": "Optional — leave blank to auto-detect",
       "nextFromAgent": "Adding enables {{provider}} in {{agent}} right away.",
       "nextFromSettings": "After adding, turn it on inside any agent’s settings page to show its models in the menu.",

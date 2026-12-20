@@ -10,6 +10,7 @@ import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
 import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
+import type { PluginQuotaSourceDecl } from './external-quotas'
 import type { PluginSyncBackendDecl } from './plugin-sync'
 import type { PluginActionDecl, PluginViewDecl } from './plugin-views'
 export {
@@ -141,6 +142,7 @@ export const PLUGIN_PERMISSIONS = [
   'remote.forward',
   'desktop.control',
   'usage.read',
+  'providers.read',
   'projects.add',
 ] as const
 type FixedPermission = (typeof PLUGIN_PERMISSIONS)[number]
@@ -210,6 +212,7 @@ const PERMISSION_RISK: Readonly<Record<FixedPermission, PermissionRisk>> = {
   'remote.forward': 'high',
   'desktop.control': 'high',
   'usage.read': 'normal',
+  'providers.read': 'normal',
   'projects.add': 'caution',
 }
 
@@ -236,6 +239,7 @@ const PERMISSION_TEXT = {
   'remote.forward': 'remoteForward',
   'desktop.control': 'desktopControl',
   'usage.read': 'usageRead',
+  'providers.read': 'providersRead',
   'projects.add': 'projectsAdd',
 } as const satisfies Record<FixedPermission, string>
 
@@ -568,6 +572,8 @@ export interface PluginContents {
   syncBackend?: PluginSyncBackendDecl | null
   /** Pluggable memory storage backend declaration; omitted or null when undeclared. */
   memoryBackend?: PluginMemoryBackendDecl | null
+  /** Pluggable external quota source declaration; omitted or null when undeclared. */
+  quotaSource?: PluginQuotaSourceDecl | null
   /** Portable hooks in the package, which never run in Kettu. */
   hooks: boolean
   /** What was reported and left out: unknown manifest fields, items that do not read. */
@@ -611,6 +617,7 @@ function consentSignature(contents: PluginContents): string {
     botChannels: contents.botChannels ?? [],
     syncBackend: contents.syncBackend ?? null,
     memoryBackend: contents.memoryBackend ?? null,
+    quotaSource: contents.quotaSource ?? null,
     hooks: contents.hooks,
   })
 }
