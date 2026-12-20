@@ -648,6 +648,14 @@ import {
 import { HELPER_SETTINGS } from './claude/project-hooks'
 import { REPORTS_PER_DAY, type ReportDraft } from './report-tool'
 import {
+  createAgyAutoCompactState,
+  effectiveAgyContextUsage,
+  isAgyContextAboveAutoCompactThreshold,
+  observeAgyAutoCompactUsage,
+  shouldTriggerAgyAutoCompact,
+  type AgyAutoCompactState,
+} from './acp/agy-compact'
+import {
   isCompactCommand,
   isContextOverflowError,
   isContextWindowFull,
@@ -1755,6 +1763,22 @@ interface Turn {
   }
 }
 
+/**
+ * In-flight idle-boundary proactive `/compact` fallback for an Antigravity session.
+ * Runs outside normal turn status transitions so it never wakes parent Bots or emits
+ * spurious turn notifications, and yields immediately when user input or teardown arrives.
+ */
+interface ProactiveCompactRun {
+  connection: AgentConnection
+  acpSessionId: string
+  turnCount: number
+  baselineUsed: number
+  baselineSize: number
+  aborted: boolean
+  cancelling: boolean
+  promise: Promise<void>
+}
+
 /** What `sessions.prepare` asks for: the agent and where the session will work. */
 interface PrepareParams {
   agentId: AgentId
@@ -2193,6 +2217,10 @@ interface Live {
   contextOverflowCompactTried: boolean
   /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
   contextOverflowNoticeShown: boolean
+  /** Idle-boundary proactive `/compact` eligibility and anti-loop state for Antigravity. */
+  agyAutoCompact: AgyAutoCompactState
+  /** Currently running idle-boundary proactive `/compact`, if any. */
+  proactiveCompact: ProactiveCompactRun | null
   /** When its model list was last read again, and the read running now. */
   modelsReadAt: number | null
   modelsRead: Promise<void> | null
@@ -12096,6 +12124,7 @@ export class SessionManager {
     let forkAttach: SessionOptions | undefined
     let setup
     try {
+      await this.abortProactiveCompact(source)
       const forkCwd = own ? (own.cwd ?? own.path) : workDir(source.record)
       forkAttach = await this.forkAttachOptions(copyId, source, runtime, { own })
       setup = await runtime.connection.forkSession(source.record.acpSessionId, forkCwd, forkAttach)
@@ -15412,7 +15441,9 @@ export class SessionManager {
         thread: live.thread,
         hasEntry: (id) => id in live.thread.byId || live.positions.has(id),
         replaying: live.replaying,
-        cancelling: live.turn ? live.turn.cancelRequested : live.unansweredCancel !== null,
+        cancelling:
+          live.proactiveCompact?.aborted === true ||
+          (live.turn ? live.turn.cancelRequested : live.unansweredCancel !== null),
         scope: live.scope,
         now: this.now(),
         nextId: () => this.nextId(live),
@@ -15573,6 +15604,8 @@ export class SessionManager {
       compactedSinceBaseline: false,
       contextOverflowCompactTried: false,
       contextOverflowNoticeShown: false,
+      agyAutoCompact: createAgyAutoCompactState(),
+      proactiveCompact: null,
       modelsReadAt: null,
       modelsRead: null,
       refreshedModels: new Set(),
@@ -17565,6 +17598,7 @@ export class SessionManager {
     if (live.listedTitleTimer) clearTimeout(live.listedTitleTimer)
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
+    if (live.proactiveCompact) this.cancelProactiveCompact(live)
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
     if (live.turn) {
       this.disarmSilentStall(live.turn)
@@ -18204,6 +18238,7 @@ export class SessionManager {
     if (modelChanged) {
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
       this.update(live, {
         context: { key: '', breakdown: null, loading: false, error: null },
         ...(syncedProvider ? { provider: syncedProvider } : {}),
@@ -23309,6 +23344,7 @@ export class SessionManager {
 
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
   private failStart(live: Live, error: unknown, failure: Failure): HostError {
+    live.agyAutoCompact.eligibleTurn = null
     const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
     const codexProvider =
       harnessOf(live.record.agentId) === 'codex' &&
@@ -26295,6 +26331,7 @@ export class SessionManager {
     // 未发送的 problem_report 草稿卡同样保活会话，避免用户切走后丢失草稿。
     if (this.hasOpenProblemReport(live)) return 'problem report'
     if (this.contextRuns.has(live.id)) return 'context'
+    if (live.proactiveCompact) return 'compact'
     if (this.sideRuns.has(live.id) || this.sideQueues.has(live.id)) return 'side question'
     const [first] = this.workingSubagents(live)
     if (first) return first.waiting ? 'subagent waiting' : 'subagent'
@@ -29315,6 +29352,12 @@ export class SessionManager {
       }
     }
     this.update(live, changes)
+    if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
+      observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown)
+      if (live.agyAutoCompact.eligibleTurn !== null) {
+        this.maybeStartProactiveAgyAutoCompact(live)
+      }
+    }
   }
 
   /** Sends a prompt; a session that is not attached attaches to its agent as the turn starts. */
@@ -29871,6 +29914,7 @@ export class SessionManager {
       live.contextRevision++
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
     }
     this.update(live, {
       provider: live.record.provider ? { ...live.record.provider } : null,
@@ -30155,6 +30199,7 @@ export class SessionManager {
               live.contextRevision++
               live.contextOverflowCompactTried = false
               live.contextOverflowNoticeShown = false
+              live.agyAutoCompact = createAgyAutoCompactState()
             }
             const syncedProvider =
               option.category === 'model'
@@ -30698,6 +30743,7 @@ export class SessionManager {
       live.compactedSinceBaseline = false
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
       live.lastBreakdown = null
       delete live.record.cache
       this.update(live, {
@@ -30864,6 +30910,9 @@ export class SessionManager {
     }
     if (live.attaching) {
       await live.attaching.catch(() => {})
+    }
+    if (live.proactiveCompact) {
+      await this.abortProactiveCompact(live)
     }
     const { connection } = live
     const agentId = live.connectionAgentId ?? live.record.agentId
@@ -32603,6 +32652,8 @@ export class SessionManager {
       },
     }
     live.turn = turn
+    live.agyAutoCompact.eligibleTurn = null
+    if (live.proactiveCompact) this.cancelProactiveCompact(live)
     live.planProgressDirty = true
     live.cutNoticeId = null
     this.stopSuggesting(live.id)
@@ -33655,6 +33706,10 @@ export class SessionManager {
         let setup
         let renewedEmpty = false
         try {
+          if (source.proactiveCompact) {
+            await this.abortProactiveCompact(source)
+            assertSourceStable()
+          }
           try {
             setup = await runtime.connection.forkSession(
               sourceRecordSnapshot.acpSessionId,
@@ -34598,6 +34653,9 @@ export class SessionManager {
       }
       return false
     }
+    if (live.proactiveCompact) {
+      await this.abortProactiveCompact(live)
+    }
     const cancelledEarly = cancelledBeforePrompt()
     if (live.record.rewound) {
       if (cancelledEarly) {
@@ -35287,6 +35345,231 @@ export class SessionManager {
       ? (this.deps.agents.runtime(agentId)?.init.version ?? live.harnessVersion)
       : live.harnessVersion
     return supportsCompactCommand(agentId, live.thread.session.commands, version)
+  }
+
+  /**
+   * Whether an idle Antigravity session meets all host-side gates to run a proactive `/compact`
+   * fallback without disturbing user turns, queued work, or lifecycle transitions.
+   */
+  private canStartProactiveAgyAutoCompact(live: Live): boolean {
+    if (
+      this.stopped ||
+      !this.isLiveCurrent(live.id, live) ||
+      this.isArchived(live.record) ||
+      harnessOf(live.record.agentId) !== 'antigravity' ||
+      live.record.origin === 'subagent' ||
+      live.record.rewound !== undefined ||
+      live.replaying ||
+      live.proactiveCompact !== null ||
+      live.turn !== null ||
+      live.agentTurn ||
+      live.thread.session.status !== 'ready' ||
+      live.connection === null ||
+      live.connection.isClosed ||
+      live.record.acpSessionId === '' ||
+      live.first !== null ||
+      live.heldFirst !== null ||
+      live.promptSubmitHolds > 0 ||
+      live.opening !== null ||
+      live.attaching !== null ||
+      live.detaching !== null ||
+      live.applyingPendingSwitch !== null ||
+      live.pendingModelSwitch !== null ||
+      live.pendingProviderSwitch !== null ||
+      live.releaseAfterIdle !== null ||
+      live.archiveAfterTurn !== null ||
+      live.autoSteering ||
+      live.wakingInterruptible ||
+      live.deliveringInterSession ||
+      live.interSessionTimer !== null ||
+      live.thread.session.queue.length > 0 ||
+      live.pendingInterSession.length > 0 ||
+      this.hasActiveTransition(live) ||
+      this.isTeardownPending(live.id) ||
+      this.waitsForWorktree(live) ||
+      this.hasActiveCompaction(live) ||
+      this.blockingWaitingCount(live) > 0 ||
+      this.hasActiveBackgroundWork(live) ||
+      this.workingSubagents(live).length > 0
+    ) {
+      return false
+    }
+    const { agentId } = live.record
+    if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) return false
+    return this.agentSupportsCompact(live)
+  }
+
+  /** Triggers an idle-boundary proactive `/compact` for Antigravity if all gates and guards pass. */
+  private maybeStartProactiveAgyAutoCompact(live: Live): boolean {
+    if (!this.canStartProactiveAgyAutoCompact(live)) return false
+    const usage = effectiveAgyContextUsage(
+      live.thread.session.usage,
+      live.thread.session.context?.breakdown,
+    )
+    if (!shouldTriggerAgyAutoCompact(live.agyAutoCompact, usage) || !usage) return false
+    this.startProactiveAgyAutoCompact(live, usage.used, usage.size)
+    return true
+  }
+
+  /**
+   * Sends an internal `/compact` on an idle Antigravity session without entering a user-visible
+   * `running` turn or emitting completion/error notifications.
+   */
+  private startProactiveAgyAutoCompact(
+    live: Live,
+    baselineUsed: number,
+    baselineSize: number,
+  ): void {
+    const connection = live.connection
+    const acpSessionId = live.record.acpSessionId
+    if (!connection || connection.isClosed || acpSessionId === '') return
+    const turnCount = live.agyAutoCompact.cleanTurnCount
+    live.agyAutoCompact.eligibleTurn = null
+    this.stopSuggesting(live.id)
+    const failedCompactionsBefore = new Set<string>()
+    for (const id of live.thread.order) {
+      const entry = live.thread.byId[id]
+      if (entry?.kind === 'compaction' && entry.status === 'failed') {
+        failedCompactionsBefore.add(id)
+      }
+    }
+    const run: ProactiveCompactRun = {
+      connection,
+      acpSessionId,
+      turnCount,
+      baselineUsed,
+      baselineSize,
+      aborted: false,
+      cancelling: false,
+      promise: Promise.resolve(),
+    }
+    live.proactiveCompact = run
+    this.refreshRelease(live)
+    run.promise = (async () => {
+      try {
+        if (
+          run.aborted ||
+          this.stopped ||
+          live.closing ||
+          live.removing ||
+          live.connection !== connection ||
+          connection.isClosed ||
+          live.turn !== null
+        ) {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount,
+            baselineUsed,
+            baselineSize,
+            outcome: 'aborted',
+          }
+          return
+        }
+        const result = await connection.prompt(acpSessionId, [{ type: 'text', text: '/compact' }])
+        let hasNewFailedCompaction = false
+        for (const id of live.thread.order) {
+          const entry = live.thread.byId[id]
+          if (
+            entry?.kind === 'compaction' &&
+            entry.status === 'failed' &&
+            !failedCompactionsBefore.has(id)
+          ) {
+            hasNewFailedCompaction = true
+            break
+          }
+        }
+        if (result.stopReason === 'end_turn' && !hasNewFailedCompaction) {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount,
+            baselineUsed,
+            baselineSize,
+            outcome: 'succeeded',
+          }
+          this.deps.diagnostics.log(
+            'info',
+            `Proactive Antigravity /compact completed for session ${live.id} (${baselineUsed}/${baselineSize})`,
+          )
+          if (!this.stopped && this.isLiveCurrent(live.id, live)) {
+            this.persist(live)
+            this.checkpoint(live)
+          }
+        } else if (run.aborted || result.stopReason === 'cancelled') {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount,
+            baselineUsed,
+            baselineSize,
+            outcome: 'aborted',
+          }
+        } else {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount,
+            baselineUsed,
+            baselineSize,
+            outcome: 'failed',
+          }
+          this.deps.diagnostics.log(
+            'warn',
+            `Proactive Antigravity /compact did not complete for session ${live.id} (stopReason=${result.stopReason})`,
+          )
+        }
+      } catch (error) {
+        if (run.aborted || this.stopped || live.closing || live.removing) {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount,
+            baselineUsed,
+            baselineSize,
+            outcome: 'aborted',
+          }
+          return
+        }
+        live.agyAutoCompact.lastAttempt = {
+          turnCount,
+          baselineUsed,
+          baselineSize,
+          outcome: 'failed',
+        }
+        this.deps.diagnostics.log(
+          'warn',
+          `Proactive Antigravity /compact failed for session ${live.id}: ${agentError(error).message}`,
+        )
+      } finally {
+        if (live.proactiveCompact === run) live.proactiveCompact = null
+        if (!this.stopped && this.live.get(live.id) === live && !live.closing) {
+          this.refreshRelease(live)
+        }
+      }
+    })()
+  }
+
+  /** Synchronously signals an in-flight proactive `/compact` to abort and cancel upstream. */
+  private cancelProactiveCompact(live: Live): void {
+    const run = live.proactiveCompact
+    if (!run) return
+    run.aborted = true
+    if (run.cancelling) return
+    run.cancelling = true
+    if (!run.connection.isClosed && run.acpSessionId) {
+      void run.connection.cancel(run.acpSessionId).catch(() => {})
+    }
+  }
+
+  /** Cancels an in-flight proactive `/compact` and waits (with bounded fallback) for it to settle. */
+  private async abortProactiveCompact(live: Live): Promise<void> {
+    const run = live.proactiveCompact
+    if (!run) return
+    this.cancelProactiveCompact(live)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await Promise.race([
+        run.promise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.timings.cancelFallbackMs)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (live.proactiveCompact === run) live.proactiveCompact = null
+    }
   }
 
   /** Whether the session has active background commands, timers, or running subagents. */
@@ -37306,6 +37589,7 @@ export class SessionManager {
       model: usageModel,
     })
     const turnUsage = buildTurnUsage(previewRows, { subscription })
+    const archivingAfterTurn = live.archiveAfterTurn !== null
     const turnEntryId = this.finishTurn(live, turn, stopReason, turnUsage)
     const waitingTurnEndId = !turnEntryId ? turn.waitingTurnEndId : null
     if (waitingTurnEndId && turnUsage && live.thread.byId[waitingTurnEndId]?.kind === 'turn_end') {
@@ -37587,8 +37871,38 @@ export class SessionManager {
       this.pauseQueue(live)
       this.applyPendingSwitchAfterTurn(live)
     }
-    this.suggestNext(live, turn, stopReason)
     this.followAgentTurn(live)
+    let startedProactiveCompact = false
+    if (harnessOf(live.record.agentId) === 'antigravity') {
+      const observedUsage = effectiveAgyContextUsage(
+        effectiveUsage,
+        live.thread.session.context?.breakdown,
+      )
+      observeAgyAutoCompactUsage(live.agyAutoCompact, observedUsage)
+      const isCleanNonCompactTurn =
+        !autoCompact && stopReason === 'end_turn' && !isCompactCommand(turn.content)
+      if (isCleanNonCompactTurn) {
+        live.agyAutoCompact.cleanTurnCount++
+        live.agyAutoCompact.eligibleTurn =
+          !archivingAfterTurn && live.turn === null && live.thread.session.status === 'ready'
+            ? live.agyAutoCompact.cleanTurnCount
+            : null
+      } else {
+        live.agyAutoCompact.eligibleTurn = null
+        if (
+          (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) &&
+          observedUsage &&
+          (autoCompactFailed || isAgyContextAboveAutoCompactThreshold(observedUsage))
+        ) {
+          live.agyAutoCompact.lastAttempt = {
+            turnCount: live.agyAutoCompact.cleanTurnCount,
+            baselineUsed: observedUsage.used,
+            baselineSize: observedUsage.size,
+            outcome: autoCompactFailed ? 'failed' : 'succeeded',
+          }
+        }
+      }
+    }
     // An agent that lists its titles sends none in the thread: the turn's end reads the session's.
     this.maybeReadListedTitle(live, this.userMessages(live) === 1)
     if (
@@ -37603,7 +37917,13 @@ export class SessionManager {
       this.maybeWriteTitle(live, { afterTurn: true })
     }
     this.checkpoint(live)
-    this.refreshContext(live, 0, true)
+    if (harnessOf(live.record.agentId) === 'antigravity') {
+      startedProactiveCompact = this.maybeStartProactiveAgyAutoCompact(live)
+    }
+    if (!startedProactiveCompact) {
+      this.suggestNext(live, turn, stopReason)
+      this.refreshContext(live, 0, true)
+    }
   }
 
   /**
@@ -37991,6 +38311,7 @@ export class SessionManager {
     error: unknown,
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
+    live.agyAutoCompact.eligibleTurn = null
     const mapped = normalizeAgyTransientAuthError(live.record.agentId, error, agentError(error))
     const closed = mapped.code === 'agent_unavailable'
     const processExited =
@@ -38199,6 +38520,23 @@ export class SessionManager {
       hadNoAgentOutput
     if (givenBack) turn.attachments = []
     this.finishTurn(live, turn, null, null, classifiedFailure)
+    if (
+      harnessOf(live.record.agentId) === 'antigravity' &&
+      (autoCompact || isCompactCommand(turn.content))
+    ) {
+      const failedUsage = effectiveAgyContextUsage(
+        live.thread.session.usage,
+        live.thread.session.context?.breakdown,
+      )
+      if (failedUsage) {
+        live.agyAutoCompact.lastAttempt = {
+          turnCount: live.agyAutoCompact.cleanTurnCount,
+          baselineUsed: failedUsage.used,
+          baselineSize: failedUsage.size,
+          outcome: 'failed',
+        }
+      }
+    }
     if (processExited) this.convergeSubagentsOnProcessExit(live)
     live.record.lastTurn = nextLastTurn
     if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
@@ -39222,6 +39560,9 @@ export class SessionManager {
         cut = { sessionId: from }
       }
       if (from !== '') {
+        if (live.proactiveCompact) {
+          await this.abortProactiveCompact(live)
+        }
         try {
           cut = await connection.rewindSession(
             from,
@@ -39359,6 +39700,7 @@ export class SessionManager {
     live.compactedSinceBaseline = false
     live.contextOverflowCompactTried = false
     live.contextOverflowNoticeShown = false
+    live.agyAutoCompact = createAgyAutoCompactState()
     this.update(live, { rewound: null, cacheDrop: null })
     this.save(live)
     // A session cut to nothing gets its new one as the turn attaches, which writes it whole.
@@ -39527,6 +39869,7 @@ export class SessionManager {
       live.compactedSinceBaseline = false
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
+      live.agyAutoCompact = createAgyAutoCompactState()
       live.lastBreakdown = null
       live.failure = null
       this.stopSuggesting(live.id)
@@ -39680,6 +40023,9 @@ export class SessionManager {
       })
       this.touch(live.id)
       return
+    }
+    if (live.proactiveCompact) {
+      await this.abortProactiveCompact(live)
     }
     const turn = live.turn
     if (!turn || turn.ended || turn.cancelRequested) {
@@ -40017,7 +40363,14 @@ export class SessionManager {
    */
   private suggestNext(live: Live, turn: Turn, stopReason: StopReason): void {
     // A queued message that went on is the next one already.
-    if (this.stopped || stopReason !== 'end_turn' || live.turn || live.closing) return
+    if (
+      this.stopped ||
+      stopReason !== 'end_turn' ||
+      live.turn ||
+      live.proactiveCompact ||
+      live.closing
+    )
+      return
     if (!this.wantsPromptSuggestions(live.record) || planModeOn(live.thread.session.config)) return
     const route = this.suggestionRouteOf(live.record, this.deps.agents.runtime(live.record.agentId))
     if (route === 'tool') {
@@ -40144,6 +40497,7 @@ export class SessionManager {
       this.stopped ||
       live.closing ||
       live.turn ||
+      live.proactiveCompact ||
       !live.connection ||
       this.live.get(live.id) !== live
     ) {
@@ -41257,6 +41611,9 @@ export class SessionManager {
         // it with an official model id from the main session config.
         forkModel = null
       }
+    }
+    if (live.proactiveCompact) {
+      await this.abortProactiveCompact(live)
     }
     try {
       const result = await answerForkWithUsage(runtime, {
@@ -43429,6 +43786,7 @@ export class SessionManager {
           live.contextRevision++
           live.contextOverflowCompactTried = false
           live.contextOverflowNoticeShown = false
+          live.agyAutoCompact = createAgyAutoCompactState()
         }
         const syncedProvider =
           option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
@@ -43574,6 +43932,12 @@ export class SessionManager {
           this.save(live)
           connection = await this.attachClosed(live, targetMode)
         }
+        if (live.proactiveCompact) {
+          await this.abortProactiveCompact(live)
+          if (live.closing || this.live.get(sessionId) !== live || live.connection !== connection) {
+            return
+          }
+        }
         live.used = true
         if (optionId === SYNTHETIC_MODE_ID) {
           await connection.setMode(live.record.acpSessionId, value as string)
@@ -43700,6 +44064,7 @@ export class SessionManager {
             live.contextRevision++
             live.contextOverflowCompactTried = false
             live.contextOverflowNoticeShown = false
+            live.agyAutoCompact = createAgyAutoCompactState()
           }
           const syncedProvider =
             option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
@@ -49390,6 +49755,9 @@ export class SessionManager {
     const attachAbort = live.attachAbort
     live.attachAbort = null
     if (attachAbort && !attachAbort.signal.aborted) attachAbort.abort(new Error('Session closed'))
+    if (live.proactiveCompact) {
+      await this.abortProactiveCompact(live)
+    }
     const connection = live.connection
     const stopped = live.turn && !live.turn.ended ? live.turn : null
     if (stopped) {
@@ -51638,6 +52006,7 @@ export class SessionManager {
       this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })
       this.holdFirst(live)
       this.flushPatches(live)
+      if (live.proactiveCompact) this.cancelProactiveCompact(live)
       if (live.turn?.fallback) {
         clearTimeout(live.turn.fallback)
         live.turn.fallback = null
