@@ -289,6 +289,12 @@ export interface Buffer {
   version: string
   base: Text
   state: EditorState
+  /** Serializes `state` back to disk text, preserving per-line breaks when tracked. */
+  serialize?: (state: EditorState) => string
+  /** Whether `state` differs from the saved snapshot at `base`. */
+  isDirty?: (state: EditorState, base: Text) => boolean
+  /** Records the saved line-ending baseline matching `state` after a write or reload. */
+  markSaved?: (state: EditorState) => void
   /** Where the editor was scrolled to when it last left the file. */
   scroll: ReturnType<EditorView['scrollSnapshot']> | null
   /** The last jump request the editor acted on. */
@@ -1822,8 +1828,9 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
   if (!buffer) return Promise.resolve(false)
   const targetProject = file.root ?? projectPath
   const targetPath = file.relativePath ?? path
-  const doc = buffer.state.doc
-  const text = buffer.state.sliceDoc()
+  const state = buffer.state
+  const doc = state.doc
+  const text = buffer.serialize ? buffer.serialize(state) : state.sliceDoc()
   update(projectPath, path, { saving: true, saveError: null })
   const entry: { promise: Promise<boolean> } = { promise: Promise.resolve(false) }
   entry.promise = (async (): Promise<boolean> => {
@@ -1841,12 +1848,13 @@ function saveOnce(projectPath: string, path: string): Promise<boolean> {
       bumpFileReadGen(projectPath, path)
       buffer.version = written.version
       buffer.base = doc
+      buffer.markSaved?.(state)
       // Saved while an SVG's picture shows: the picture is read again, at its new version.
       const picture = findFile(projectPath, path)?.content?.kind === 'media'
       update(projectPath, path, {
         saving: false,
         // Typing during the save left more to save.
-        dirty: !buffer.state.doc.eq(doc),
+        dirty: buffer.isDirty ? buffer.isDirty(buffer.state, doc) : !buffer.state.doc.eq(doc),
         error: null,
         missing: false,
         changedOnDisk: false,
