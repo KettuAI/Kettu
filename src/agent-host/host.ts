@@ -645,6 +645,10 @@ const FAILURE_CHECK_MS = 60_000
 const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 /** Timeout for remote bridge RPC calls forwarded to another host. */
 const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
+/** Timeout for slow remote Bot dispatch/migration calls (`sessions.create` / `bots.moveIn`). */
+const HOST_BRIDGE_DISPATCH_TIMEOUT_MS = 120_000
+/** Retention window (ms) for adopting late `dispatch_session` responses that arrive after timeout. */
+const LATE_REMOTE_DISPATCH_TTL_MS = 10 * 60_000
 /** 插件常规远程数据原语调用超时（毫秒）。 */
 const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
 /** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
@@ -954,6 +958,11 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
+  /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
+  private readonly lateRemoteDispatches = new Map<
+    number,
+    { hostId: string; botId: string; requestId: string; expiresAt: number }
+  >()
   private nextBotRemoteCall = 1
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
@@ -9376,13 +9385,27 @@ export class AgentHost {
     const timeoutMs =
       call.kind === 'list_targets' || call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : HOST_BRIDGE_CALL_TIMEOUT_MS
+        : call.kind === 'dispatch_session' || call.kind === 'move_bot'
+          ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
+          : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botRemoteCalls.delete(callId)) return
+        if (call.kind === 'dispatch_session' && call.bot.requestId) {
+          const now = Date.now()
+          for (const [id, entry] of this.lateRemoteDispatches) {
+            if (entry.expiresAt <= now) this.lateRemoteDispatches.delete(id)
+          }
+          this.lateRemoteDispatches.set(callId, {
+            hostId: call.hostId,
+            botId: call.bot.botId,
+            requestId: call.bot.requestId,
+            expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
+          })
+        }
         resolve({
           ok: false,
-          code: 'offline',
+          code: 'timeout',
           message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
         })
       }, timeoutMs)
@@ -9398,7 +9421,32 @@ export class AgentHost {
   /** `bot-remote-result`: delivers main's answer to a pending Bot bridge call. */
   botRemoteResult(callId: number, answer: BotRemoteAnswer): void {
     const resolve = this.botRemoteCalls.get(callId)
-    if (!resolve) return
+    if (!resolve) {
+      const late = this.lateRemoteDispatches.get(callId)
+      if (!late) return
+      this.lateRemoteDispatches.delete(callId)
+      if (answer.ok && answer.data && typeof answer.data === 'object') {
+        void this.bots
+          .onLateRemoteDispatchResult({
+            hostId: late.hostId,
+            botId: late.botId,
+            requestId: late.requestId,
+            data: answer.data as {
+              sessionId?: unknown
+              branch?: unknown
+              worktree?: unknown
+              baseBranch?: unknown
+            },
+          })
+          .catch((error: unknown) => {
+            this.diagnostics.log(
+              'warn',
+              `Could not adopt late remote Bot dispatch ${late.requestId}: ${String(error)}`,
+            )
+          })
+      }
+      return
+    }
     this.botRemoteCalls.delete(callId)
     resolve(answer)
   }
@@ -9570,6 +9618,7 @@ export class AgentHost {
       })
     }
     this.botRemoteCalls.clear()
+    this.lateRemoteDispatches.clear()
     for (const resolve of this.hostBridgeCalls.values()) {
       resolve({
         ok: false,

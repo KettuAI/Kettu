@@ -1,11 +1,16 @@
 // Unit tests for Bot work hold release, cut-off resume recovery, deferred undelivered worktree
 // cleanup, superseded request cleanup, and startup/on-view reconciliation (#5864).
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_BOT_LIMITS, type BotRequest, type BotWorkSessionState } from '@shared/bots'
+import {
+  DEFAULT_BOT_LIMITS,
+  type BotRemoteRequestSessionMatch,
+  type BotRequest,
+  type BotWorkSessionState,
+} from '@shared/bots'
 import type { AgentId } from '@shared/agents'
 import type { Routine, RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -1230,5 +1235,662 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
       expect(current.status).toBe('running')
       expect(current.sessionId).toBe(original.sessionId)
     }
+  })
+
+  it('adopts already-started or already-closed remote sessions when dispatch_session times out or transiently disconnects without creating duplicates (#7705)', async () => {
+    const remoteMatches = new Map<string, BotRemoteRequestSessionMatch>()
+    const remoteReplies = new Map<string, string>()
+    const dispatchCounts = new Map<string, number>()
+    let mode: 'timeout_running' | 'offline_closed' | 'timeout_archived_done' = 'timeout_running'
+
+    const manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'win11-31',
+                name: 'win11-31',
+                platform: 'win32',
+                online: true,
+                self: false,
+                projects: [
+                  {
+                    path: 'C:\\work\\mono',
+                    name: 'mono',
+                    multiRepo: true,
+                    repositories: ['api', 'web'],
+                  },
+                ],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          const reqId = call.bot.requestId!
+          dispatchCounts.set(reqId, (dispatchCounts.get(reqId) ?? 0) + 1)
+          if (mode === 'timeout_running') {
+            // Remote Windows host finished creating the multi-repo worktree and started running,
+            // but the local bridge timed out waiting for the RPC reply.
+            remoteMatches.set(reqId, {
+              sessionId: 'win-sess-running-1',
+              branch: 'kettu/fix-api',
+              worktree: true,
+              baseBranch: 'dev',
+              createdAt: clock,
+              state: {
+                status: 'running',
+                permissionCount: 0,
+                error: null,
+                lastTurnEndedAt: null,
+                workPending: false,
+              },
+            })
+            return {
+              ok: false,
+              code: 'timeout',
+              message: 'Remote Bot bridge timed out after 120000 ms (dispatch_session).',
+            }
+          }
+          if (mode === 'offline_closed') {
+            // Transient disconnect hit right after the remote host received sessions.create;
+            // the session ran and finished cleanly on the remote host before reconciliation.
+            remoteMatches.set(reqId, {
+              sessionId: 'win-sess-closed-2',
+              branch: 'kettu/fix-web',
+              worktree: true,
+              baseBranch: 'dev',
+              createdAt: clock,
+              state: {
+                status: 'closed',
+                permissionCount: 0,
+                error: null,
+                lastTurnEndedAt: clock + 50,
+                lastTurnReason: 'end_turn',
+                workPending: false,
+              },
+            })
+            remoteReplies.set('win-sess-closed-2', 'Finished all multi-repo checks on Windows.')
+            return {
+              ok: false,
+              code: 'offline',
+              message: 'The connection to the host ended.',
+            }
+          }
+          // Already completed AND archived on the remote host before local adoption.
+          remoteMatches.set(reqId, {
+            sessionId: 'win-sess-archived-3',
+            branch: 'kettu/fix-archived',
+            worktree: true,
+            baseBranch: 'dev',
+            createdAt: clock,
+            state: {
+              status: 'closed',
+              permissionCount: 0,
+              error: null,
+              lastTurnEndedAt: clock + 80,
+              lastTurnReason: 'end_turn',
+              workPending: false,
+              archivedAt: clock + 90,
+            },
+          })
+          remoteReplies.set('win-sess-archived-3', 'Completed before archive.')
+          return {
+            ok: false,
+            code: 'timeout',
+            message: 'Remote Bot bridge timed out after 120000 ms (dispatch_session).',
+          }
+        }
+        if (call.kind === 'find_request_session') {
+          const match = remoteMatches.get(call.requestId)
+          if (match && !call.excludeSessionIds?.includes(match.sessionId)) {
+            return { ok: true, data: match }
+          }
+          return { ok: true, data: null }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: remoteReplies.get(call.sessionId) ?? null }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
+      now: () => clock,
+      reportDebounceMs: 10,
+      waitingHostReconcileMs: 25,
+    })
+    managers.push(manager)
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Windows Bot',
+      handle: 'winbot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\mono', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+
+    // 1. Bridge timeout while remote session is running -> adopts directly to `running` (never `waiting_host`).
+    mode = 'timeout_running'
+    const req1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      repositories: ['api', 'web'],
+      title: 'Fix API on Windows',
+      prompt: 'Fix API',
+    })
+    expect(req1.status).toBe('running')
+    expect(req1.sessionId).toBe('win-sess-running-1')
+    expect(req1.startedAt).toBe(clock)
+    expect(req1.branch).toBe('kettu/fix-api')
+    expect(req1.summary).toBeNull()
+    expect(dispatchCounts.get(req1.id)).toBe(1)
+
+    // 2. Transient offline error while remote session already finished/closed -> adopts and settles to `delivered`.
+    clock += 1_000
+    mode = 'offline_closed'
+    const req2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      repositories: ['web'],
+      title: 'Fix Web on Windows',
+      prompt: 'Fix Web',
+    })
+    expect(req2.status).toBe('delivered')
+    expect(req2.sessionId).toBe('win-sess-closed-2')
+    expect(req2.startedAt).toBe(clock)
+    expect(req2.summary).toBe('Finished all multi-repo checks on Windows.')
+    expect(dispatchCounts.get(req2.id)).toBe(1)
+
+    // 3. Already completed AND archived remote session still settles terminal status to `delivered` before marking archived.
+    clock += 1_000
+    mode = 'timeout_archived_done'
+    const req3 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      repositories: ['api'],
+      title: 'Archived finished task',
+      prompt: 'Quick check',
+    })
+    expect(req3.status).toBe('delivered')
+    expect(req3.sessionId).toBe('win-sess-archived-3')
+    expect(req3.archivedAt).toBe(clock + 90)
+    expect(dispatchCounts.get(req3.id)).toBe(1)
+
+    // Verify bots-requests.json persisted the adopted sessionId, startedAt, and statuses cleanly.
+    const rawLedger = JSON.parse(
+      await readFile(path.join(tmpDir, 'state', 'bots-requests.json'), 'utf8'),
+    ) as { requests: BotRequest[] }
+    const saved1 = rawLedger.requests.find((r) => r.id === req1.id)!
+    const saved2 = rawLedger.requests.find((r) => r.id === req2.id)!
+    expect(saved1).toMatchObject({
+      status: 'running',
+      sessionId: 'win-sess-running-1',
+      startedAt: req1.startedAt,
+      summary: null,
+    })
+    expect(saved2).toMatchObject({
+      status: 'delivered',
+      sessionId: 'win-sess-closed-2',
+      startedAt: req2.startedAt,
+    })
+  })
+
+  it('reconciles persisted waiting_host requests on an already-online host without waiting for a future offline->online edge event (#7705)', async () => {
+    const remoteMatches = new Map<string, BotRemoteRequestSessionMatch>()
+    const remoteReplies = new Map<string, string>()
+    let dispatchCount = 0
+    let remoteOnline = true
+
+    const makeRemoteHandler = (): NonNullable<BotManagerDeps['remote']> => async (call) => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'win11-31',
+              name: 'win11-31',
+              platform: 'win32',
+              online: remoteOnline,
+              self: false,
+              projects: [
+                {
+                  path: 'C:\\work\\mono',
+                  name: 'mono',
+                  multiRepo: true,
+                  repositories: ['api', 'web'],
+                },
+              ],
+              agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              load: remoteOnline ? { cpuPct: null, memPct: null, workingSessions: 2 } : null,
+            },
+          ],
+        }
+      }
+      if (call.kind === 'dispatch_session') {
+        dispatchCount += 1
+        return {
+          ok: true,
+          data: {
+            sessionId: `fresh-remote-${dispatchCount}`,
+            branch: `kettu/fresh-${dispatchCount}`,
+            worktree: true,
+            baseBranch: 'dev',
+          },
+        }
+      }
+      if (call.kind === 'find_request_session') {
+        if (!remoteOnline) {
+          return { ok: false, code: 'offline' as const, message: 'Host win11-31 is offline.' }
+        }
+        const match = remoteMatches.get(call.requestId)
+        return { ok: true, data: match ?? null }
+      }
+      if (call.kind === 'read_session_reply') {
+        return { ok: true, data: remoteReplies.get(call.sessionId) ?? null }
+      }
+      return { ok: true, data: null }
+    }
+
+    // Seed a Bot and 3 stuck `waiting_host` requests in state/bots-requests.json (the exact #7705
+    // scenario: 2 already running + 1 already closed on an already-online remote Windows host).
+    const seeder = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: makeRemoteHandler(),
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      waitingHostReconcileMs: 0,
+    })
+    managers.push(seeder)
+    await seeder.load()
+    const bot = await seeder.create({
+      name: 'Issue Bot',
+      handle: 'issuebot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\mono', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+
+    remoteOnline = false
+    const stuck1 = await seeder.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      repositories: ['api'],
+      title: 'Concurrent remote 1',
+      prompt: 'Task 1',
+    })
+    const stuck2 = await seeder.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      repositories: ['web'],
+      title: 'Concurrent remote 2',
+      prompt: 'Task 2',
+    })
+    const stuck3 = await seeder.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      repositories: ['api', 'web'],
+      title: 'Concurrent remote 3',
+      prompt: 'Task 3',
+    })
+    expect([stuck1.status, stuck2.status, stuck3.status]).toEqual([
+      'waiting_host',
+      'waiting_host',
+      'waiting_host',
+    ])
+    expect(dispatchCount).toBe(0)
+    await seeder.dispose()
+
+    // On the remote host, all 3 sessions actually exist (2 running, 1 already closed) and the host
+    // is ALREADY online when a fresh BotManager starts -- NO `host_online` edge event ever arrives.
+    remoteOnline = true
+    clock += 500
+    remoteMatches.set(stuck1.id, {
+      sessionId: 'remote-running-1',
+      branch: 'kettu/c1',
+      worktree: true,
+      baseBranch: 'dev',
+      createdAt: stuck1.createdAt + 10,
+      state: {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+      },
+    })
+    remoteMatches.set(stuck2.id, {
+      sessionId: 'remote-running-2',
+      branch: 'kettu/c2',
+      worktree: true,
+      baseBranch: 'dev',
+      createdAt: stuck2.createdAt + 20,
+      state: {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+      },
+    })
+    remoteMatches.set(stuck3.id, {
+      sessionId: 'remote-closed-3',
+      branch: 'kettu/c3',
+      worktree: true,
+      baseBranch: 'dev',
+      createdAt: stuck3.createdAt + 30,
+      state: {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock - 50,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+      },
+    })
+    remoteReplies.set('remote-closed-3', 'Task 3 finished on Windows.')
+
+    const recovered = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: makeRemoteHandler(),
+      emit: () => {},
+      log: (level, message) => {
+        logs.push({ level, message })
+      },
+      now: () => clock,
+      reportDebounceMs: 10,
+      waitingHostReconcileMs: 25,
+    })
+    managers.push(recovered)
+    await recovered.load()
+
+    await vi.waitFor(async () => {
+      const work = await recovered.workOf(bot.id)
+      expect(work.find((r) => r.id === stuck1.id)?.status).toBe('running')
+      expect(work.find((r) => r.id === stuck2.id)?.status).toBe('running')
+      expect(work.find((r) => r.id === stuck3.id)?.status).toBe('delivered')
+    })
+
+    const finalWork = await recovered.workOf(bot.id)
+    expect(finalWork.find((r) => r.id === stuck1.id)).toMatchObject({
+      status: 'running',
+      sessionId: 'remote-running-1',
+      startedAt: stuck1.createdAt + 10,
+      summary: null,
+    })
+    expect(finalWork.find((r) => r.id === stuck2.id)).toMatchObject({
+      status: 'running',
+      sessionId: 'remote-running-2',
+      startedAt: stuck2.createdAt + 20,
+      summary: null,
+    })
+    expect(finalWork.find((r) => r.id === stuck3.id)).toMatchObject({
+      status: 'delivered',
+      sessionId: 'remote-closed-3',
+      startedAt: stuck3.createdAt + 30,
+      summary: 'Task 3 finished on Windows.',
+    })
+    // Zero duplicate remote sessions were dispatched!
+    expect(dispatchCount).toBe(0)
+
+    // Verify a genuinely unstarted waiting_host request on an already-online host (e.g. after a
+    // transient discovery blip) is ALSO flushed automatically by the waiting_host reconciler
+    // without waiting for a future offline->online edge event.
+    remoteOnline = false
+    const unstarted = await recovered.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\mono',
+      title: 'Delayed start while host already online',
+      prompt: 'Run after discovery recovers',
+    })
+    expect(unstarted.status).toBe('waiting_host')
+    expect(dispatchCount).toBe(0)
+
+    // Host stays genuinely offline -> request remains waiting_host and does NOT dispatch.
+    await new Promise((r) => setTimeout(r, 60))
+    expect((await recovered.workOf(bot.id)).find((r) => r.id === unstarted.id)?.status).toBe(
+      'waiting_host',
+    )
+    expect(dispatchCount).toBe(0)
+
+    // Host is now online (no `host_online` event pushed) -> periodic reconciler flushes & launches it.
+    remoteOnline = true
+    await vi.waitFor(async () => {
+      const current = (await recovered.workOf(bot.id)).find((r) => r.id === unstarted.id)
+      expect(current?.status).toBe('running')
+      expect(current?.sessionId).toBe('fresh-remote-1')
+    })
+    expect(dispatchCount).toBe(1)
+  })
+
+  it('adopts waiting_host requests when a live session_update with botRequestId or a late dispatch_session reply arrives after timeout, and ignores old sessions on retry (#7705)', async () => {
+    let dispatchMode: 'timeout_empty' | 'fail_then_succeed' = 'timeout_empty'
+    const remoteStates = new Map<string, BotWorkSessionState>()
+    const remoteReplies = new Map<string, string>()
+    const seenFindCalls: Array<{ requestId: string; excludeSessionIds?: string[] }> = []
+
+    const manager = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'Mac Studio',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: fake.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'win11-31',
+                name: 'win11-31',
+                platform: 'win32',
+                online: true,
+                self: false,
+                projects: [{ path: 'C:\\work\\app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                load: { cpuPct: null, memPct: null, workingSessions: 0 },
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          if (dispatchMode === 'timeout_empty') {
+            return {
+              ok: false,
+              code: 'timeout',
+              message: 'Remote Bot bridge timed out after 120000 ms (dispatch_session).',
+            }
+          }
+          return {
+            ok: true,
+            data: { sessionId: 'remote-retry-new', branch: 'kettu/retry-new', worktree: true },
+          }
+        }
+        if (call.kind === 'find_request_session') {
+          seenFindCalls.push({
+            requestId: call.requestId,
+            ...(call.excludeSessionIds ? { excludeSessionIds: call.excludeSessionIds } : {}),
+          })
+          return { ok: true, data: null }
+        }
+        if (call.kind === 'session_state') {
+          const state = remoteStates.get(call.sessionId)
+          return state
+            ? { ok: true, data: state }
+            : { ok: false, code: 'not_found', message: 'Session not found.' }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: remoteReplies.get(call.sessionId) ?? null }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+      waitingHostReconcileMs: 0,
+    })
+    managers.push(manager)
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Slow Worktree Bot',
+      handle: 'slowbot',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+
+    // 1. Dispatch times out while remote worktree creation is still in progress (session not yet in sessions.list).
+    const slow1 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\app',
+      title: 'Slow worktree via session_update',
+      prompt: 'Build app',
+    })
+    expect(slow1.status).toBe('waiting_host')
+    expect(slow1.sessionId).toBeNull()
+
+    // Remote host finishes creating the session and pushes a session_update carrying botRequestId.
+    clock += 200
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-slow-1',
+      botId: bot.id,
+      botRequestId: slow1.id,
+      createdAt: clock - 50,
+      status: 'running',
+      permissionCount: 0,
+      branch: 'kettu/slow-1',
+      worktree: true,
+      baseBranch: 'dev',
+      archivedAt: null,
+      workPending: false,
+      lastTurnEndedAt: null,
+      lastTurnReason: null,
+    })
+    const adopted1 = (await manager.workOf(bot.id)).find((r) => r.id === slow1.id)!
+    expect(adopted1).toMatchObject({
+      status: 'running',
+      sessionId: 'remote-slow-1',
+      startedAt: clock - 50,
+      branch: 'kettu/slow-1',
+      worktree: true,
+      summary: null,
+    })
+
+    // 2. Late dispatch_session response arrives after bridge timeout and session already completed.
+    const slow2 = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\app',
+      title: 'Slow worktree via late reply',
+      prompt: 'Run tests',
+    })
+    expect(slow2.status).toBe('waiting_host')
+    clock += 300
+    remoteStates.set('remote-slow-2', {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    remoteReplies.set('remote-slow-2', 'Late reply completed cleanly.')
+    await manager.onLateRemoteDispatchResult({
+      hostId: 'win11-31',
+      botId: bot.id,
+      requestId: slow2.id,
+      data: {
+        sessionId: 'remote-slow-2',
+        branch: 'kettu/slow-2',
+        worktree: true,
+        baseBranch: 'dev',
+      },
+    })
+    const adopted2 = (await manager.workOf(bot.id)).find((r) => r.id === slow2.id)!
+    expect(adopted2).toMatchObject({
+      status: 'delivered',
+      sessionId: 'remote-slow-2',
+      summary: 'Late reply completed cleanly.',
+    })
+
+    // 3. Explicit retry of a failed remote request excludes the old failed sessionId so reconciliation
+    //    never re-adopts the dead attempt.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-slow-1',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Build failed',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === slow1.id)?.status).toBe('failed')
+
+    // Retry hits timeout; find_request_session must exclude `remote-slow-1`.
+    seenFindCalls.length = 0
+    const retriedTimeout = await manager.retryPending(slow1.id)
+    expect(retriedTimeout.status).toBe('waiting_host')
+    expect(retriedTimeout.sessionId).toBeNull()
+    expect(seenFindCalls.at(-1)).toEqual({
+      requestId: slow1.id,
+      excludeSessionIds: ['remote-slow-1'],
+    })
+
+    // And an unrelated session_update for the old failed session is not re-adopted.
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-slow-1',
+      botId: bot.id,
+      botRequestId: slow1.id,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Build failed',
+    })
+    expect((await manager.workOf(bot.id)).find((r) => r.id === slow1.id)?.status).toBe(
+      'waiting_host',
+    )
+
+    // Subsequent retry succeeds with a brand-new remote session.
+    dispatchMode = 'fail_then_succeed'
+    const retriedOk = await manager.retryPending(slow1.id)
+    expect(retriedOk.status).toBe('running')
+    expect(retriedOk.sessionId).toBe('remote-retry-new')
   })
 })

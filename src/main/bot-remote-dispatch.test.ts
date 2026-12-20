@@ -1282,12 +1282,18 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       },
       copy_work_session: { kind: 'copy_work_session', hostId: HOST_ID, sessionId: 'work-1' },
       session_state: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
+      find_request_session: {
+        kind: 'find_request_session',
+        hostId: HOST_ID,
+        botId: 'bot-1',
+        requestId: 'req-1',
+      },
       move_bot: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
       work_delivery: { kind: 'work_delivery', hostId: HOST_ID, sessionId: 'work-1', op: 'read' },
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(16)
+    expect(kinds).toHaveLength(17)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1657,5 +1663,139 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     ])
     // Only /srv/mono (which omitted worktreeRepositories) triggers the fallback settings probe.
     expect(callHost.mock.calls.filter(([, m]) => m === 'projects.worktreeSettings')).toHaveLength(1)
+  })
+
+  it('finds existing remote Bot work sessions by (botId, requestId), excludes prior attempts, and preserves bot metadata on session_update (#7705)', async () => {
+    const onlineHost = makeHost([SESSION_SCOPE_FEATURE])
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      expect(method).toBe('sessions.list')
+      return [
+        {
+          id: 'remote-old-failed',
+          origin: 'bot_work',
+          status: 'failed',
+          permissionCount: 0,
+          branch: 'kettu/old-attempt',
+          createdAt: 1000,
+          updatedAt: 1100,
+          archivedAt: null,
+          error: 'Old failure',
+          bot: { botId: 'bot-1', role: 'work', requestId: 'req-7705', homeHostId: 'home-1' },
+        },
+        {
+          id: 'remote-newest-closed',
+          origin: 'bot_work',
+          status: 'closed',
+          permissionCount: 0,
+          branch: 'kettu/new-attempt',
+          createdAt: 2000,
+          updatedAt: 2500,
+          archivedAt: null,
+          lastTurn: { endedAt: 2450, reason: 'end_turn', error: null },
+          botDeliveryAt: 2400,
+          worktree: { path: 'C:\\worktrees\\new-attempt', base: 'dev', state: 'active' },
+          bot: { botId: 'bot-1', role: 'work', requestId: 'req-7705', homeHostId: 'home-1' },
+        },
+        {
+          id: 'remote-other-bot',
+          origin: 'bot_work',
+          status: 'running',
+          permissionCount: 0,
+          branch: 'kettu/other',
+          createdAt: 3000,
+          updatedAt: 3000,
+          archivedAt: null,
+          bot: { botId: 'bot-2', role: 'work', requestId: 'req-7705', homeHostId: 'home-1' },
+        },
+      ] as unknown as SessionSummary[]
+    })
+
+    const matched = await handleBotRemoteCall({
+      call: {
+        kind: 'find_request_session',
+        hostId: HOST_ID,
+        botId: 'bot-1',
+        requestId: 'req-7705',
+      },
+      hosts: [onlineHost],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(matched).toEqual({
+      ok: true,
+      data: {
+        sessionId: 'remote-newest-closed',
+        branch: 'kettu/new-attempt',
+        worktree: true,
+        baseBranch: 'dev',
+        createdAt: 2000,
+        deliveryAt: 2400,
+        state: {
+          status: 'closed',
+          permissionCount: 0,
+          error: null,
+          lastTurnEndedAt: 2450,
+          lastTurnReason: 'end_turn',
+          workPending: false,
+        },
+      },
+    })
+
+    // Excluding both prior session ids reports `{ ok: true, data: null }` while host stays online.
+    const noneLeft = await handleBotRemoteCall({
+      call: {
+        kind: 'find_request_session',
+        hostId: HOST_ID,
+        botId: 'bot-1',
+        requestId: 'req-7705',
+        excludeSessionIds: ['remote-old-failed', 'remote-newest-closed'],
+      },
+      hosts: [onlineHost],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(noneLeft).toEqual({ ok: true, data: null })
+
+    // botRemoteSessionUpdateEvent preserves botId, botRequestId, createdAt, worktree, and baseBranch.
+    const event = botRemoteSessionUpdateEvent(HOST_ID, {
+      id: 'remote-newest-closed',
+      status: 'running',
+      permissionCount: 0,
+      title: 'Fix multi-repo',
+      branch: 'kettu/new-attempt',
+      archivedAt: null,
+      createdAt: 2000,
+      worktree: { path: 'C:\\worktrees\\new-attempt', base: 'dev', state: 'active' },
+      bot: { botId: 'bot-1', role: 'work', requestId: 'req-7705', homeHostId: 'home-1' },
+    } as unknown as SessionSummary)
+    expect(event).toMatchObject({
+      kind: 'session_update',
+      hostId: HOST_ID,
+      sessionId: 'remote-newest-closed',
+      botId: 'bot-1',
+      botRequestId: 'req-7705',
+      createdAt: 2000,
+      worktree: true,
+      baseBranch: 'dev',
+    })
+
+    // Timeout PortErrors map to `timeout` (not `offline`), and explicit application errors stay `failed`.
+    expect(botRemoteErrorAnswer({ code: 'timeout', message: 'Request timed out' })).toEqual({
+      ok: false,
+      code: 'timeout',
+      message: 'Request timed out',
+    })
+    expect(
+      botRemoteErrorAnswer({
+        code: 'invalid_params',
+        message: 'Target repository unavailable or closed',
+      }),
+    ).toEqual({
+      ok: false,
+      code: 'failed',
+      message: 'Target repository unavailable or closed',
+    })
   })
 })
