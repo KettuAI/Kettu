@@ -24,7 +24,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { loadHostThemes, useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, openSettings } from '@renderer/stores/view'
 import { rollBackSkill } from './actions'
@@ -596,6 +596,7 @@ function SingleHostUpdatesView() {
   const handleCheck = () => {
     notifyMarketUpdateCheckCompleted()
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
+    void loadHostThemes(scope.hostId, true)
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
       checkNative: localDesktop ? () => useNativePluginsStore.getState().checkUpdates() : undefined,

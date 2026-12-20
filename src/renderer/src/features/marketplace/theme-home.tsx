@@ -100,7 +100,7 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import { loadLocalThemes, receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { backLabelForTab } from './item-page-model'
@@ -158,20 +158,30 @@ export function ThemeHome({
 }) {
   const { t } = useTranslation('marketplace')
   const themesState = useThemesStore((s) => s.state)
+  const themesLoaded = useThemesStore((s) => s.loaded)
   const revision = useThemesStore((s) => s.revision)
   const appDark = useDark()
-  const [loadedOnce, setLoadedOnce] = useState(() => themesState.installed.length > 0)
+  const [checkedMissingId, setCheckedMissingId] = useState<string | null>(null)
 
   useEffect(() => {
+    const current = useThemesStore.getState()
+    const present =
+      id === BUILTIN_THEME_ID || current.state.installed.some((item) => item.id === id)
+    if (current.loaded && present) {
+      void loadLocalThemes().catch(() => {})
+      return
+    }
     let active = true
-    void window.kettu.themes
-      .get()
-      .then((next) => {
-        receiveThemes(next)
-        if (active) setLoadedOnce(true)
-      })
-      .catch(() => {
-        if (active) setLoadedOnce(true)
+    const request = !current.loaded
+      ? loadLocalThemes()
+      : window.kettu.themes.get().then((next) => {
+          receiveThemes(next)
+          return next
+        })
+    void request
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setCheckedMissingId(id)
       })
     return () => {
       active = false
@@ -183,6 +193,8 @@ export function ThemeHome({
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
     [id, isBuiltIn, themesState.installed],
   )
+  const loadedOnce =
+    (themesLoaded && (isBuiltIn || baseInstalled !== null)) || checkedMissingId === id
   const backLabel = backLabelForTab(tab, t)
   const themeName = isBuiltIn ? 'Kettu' : (baseInstalled?.theme.name ?? null)
 

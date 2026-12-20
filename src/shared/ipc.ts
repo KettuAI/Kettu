@@ -440,6 +440,7 @@ export interface IpcInvokeContract {
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
+  'themes:refresh': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
   'themes:install-folder': { args: []; result: ThemeInstallResult }
   // `token`: from the `conflict` answer of the last `themes:install`.
@@ -1726,8 +1727,8 @@ export interface KettuApi {
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
-    /** Reads the folder again. */
-    get(): Promise<ThemesState>
+    /** Reads the validated themes state; pass `force: true` to bypass the metadata fingerprint cache. */
+    get(options?: { force?: boolean }): Promise<ThemesState>
     /** Asks for a theme file and installs it, or names the installed theme it would replace. */
     install(): Promise<ThemeInstallResult>
     /** Asks for a theme package folder and installs it, or names the theme it would replace. */

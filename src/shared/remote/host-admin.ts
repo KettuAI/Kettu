@@ -1160,7 +1160,7 @@ export interface HostAdminContract {
    * debug mode.
    */
   'diagnostics.restartNormally': { params: undefined; result: null }
-  'themes.get': { params: undefined; result: HostThemes }
+  'themes.get': { params: { force?: boolean } | undefined; result: HostThemes }
   /** Installs a theme file or zip package the device read, named `file`, or names what it replaces. */
   'themes.add': {
     params: { file: string; text?: string; zipBase64?: string }
@@ -1302,6 +1302,12 @@ export interface HostAdminContract {
 
 export type HostAdminMethod = keyof HostAdminContract
 export type HostAdminParams<M extends HostAdminMethod> = HostAdminContract[M]['params']
+export type HostAdminArgs<M extends HostAdminMethod> =
+  HostAdminParams<M> extends undefined
+    ? []
+    : undefined extends HostAdminParams<M>
+      ? [params?: HostAdminParams<M>]
+      : [params: HostAdminParams<M>]
 export type HostAdminResult<M extends HostAdminMethod> = HostAdminContract[M]['result']
 
 const METHODS: Record<HostAdminMethod, true> = {

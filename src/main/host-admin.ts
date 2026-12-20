@@ -150,6 +150,7 @@ import {
   checkThemeZipBytes,
   zipThemePackageFiles,
   type ThemeReadResult,
+  type ThemeRefreshOptions,
   type ThemeSelect,
 } from './themes'
 
@@ -284,8 +285,8 @@ export interface AdminSharing {
 /** The themes folder, as main's and the daemon's theme stores keep it. */
 export interface AdminThemes {
   hostThemes(): HostThemes
-  /** Reads the folder again, so a file changed by hand shows. */
-  refresh(): Promise<unknown>
+  /** Refreshes the themes index; pass `{ force: true }` to bypass cached fingerprints. */
+  refresh(options?: ThemeRefreshOptions): Promise<unknown>
   add(file: string, read: ThemeReadResult, select: ThemeSelect): Promise<ThemeInstallResult>
   replace(token: unknown): Promise<ThemeInstallResult>
   remove(id: unknown): Promise<void>
@@ -626,7 +627,7 @@ export class HostAdmin {
 
   /** Reads the themes again, as when plugins bring or take away their own. */
   refreshThemes(): void {
-    void this.deps.themes.refresh().catch((error: unknown) => {
+    void this.deps.themes.refresh({ rescan: true }).catch((error: unknown) => {
       log.error('Could not read the themes plugins bring', error)
     })
   }
@@ -1324,9 +1325,16 @@ export class HostAdmin {
         this.deps.diagnostics.restartNormally()
         return null
       }
-      case 'themes.get':
-        await this.deps.themes.refresh()
+      case 'themes.get': {
+        const force =
+          params !== undefined &&
+          params !== null &&
+          typeof params === 'object' &&
+          !Array.isArray(params) &&
+          (params as { force?: unknown }).force === true
+        await this.deps.themes.refresh(force ? { force: true } : undefined)
         return this.deps.themes.hostThemes()
+      }
       case 'themes.add': {
         const { file, text, zipBase64 } = fields(params)
         if (

@@ -555,7 +555,7 @@ const api: KettuApi = {
     onGlobalStatusChanged: onGlobalShortcutStatusChanged,
   },
   themes: {
-    get: () => invoke('themes:get'),
+    get: (options) => (options?.force ? invoke('themes:refresh') : invoke('themes:get')),
     install: () => invoke('themes:install'),
     installFolder: () => invoke('themes:install-folder'),
     replace: (token) => invoke('themes:replace', token),

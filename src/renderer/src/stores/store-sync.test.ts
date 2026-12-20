@@ -13143,4 +13143,154 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('themes store local and remote load deduplication (#7278)', () => {
+    const sampleState = (name = 'Aurora'): import('@shared/themes').ThemesState => ({
+      installed: [
+        {
+          id: 'aurora',
+          theme: {
+            format: 2,
+            name,
+            dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+          },
+          ignored: [],
+        },
+      ],
+      chosen: 'kettu',
+      failed: null,
+    })
+
+    it('skips redundant local themes.get calls while fresh, coalesces concurrent reads, and honors force: true', async () => {
+      vi.setSystemTime(10_000)
+      const firstRead = deferred<import('@shared/themes').ThemesState>()
+      const secondRead = deferred<import('@shared/themes').ThemesState>()
+      const forcedRead = deferred<import('@shared/themes').ThemesState>()
+      const themesGet = vi
+        .fn<(options?: { force?: boolean }) => Promise<import('@shared/themes').ThemesState>>()
+        .mockImplementationOnce(() => firstRead.promise)
+        .mockImplementationOnce(() => secondRead.promise)
+        .mockImplementationOnce(() => forcedRead.promise)
+
+      Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+        themes: {
+          get: themesGet,
+          onChanged: vi.fn(() => () => {}),
+          readCss: vi.fn(async () => null),
+        },
+      })
+
+      const themesMod = await import('./themes')
+      const scopeMod = await import('./host-scope')
+
+      // Concurrent initial loads (initThemes + Marketplace entry + Installed Themes) coalesce into 1 IPC call.
+      const pInit = themesMod.initThemes()
+      const pNav1 = scopeMod.loadHostThemes(null)
+      const pNav2 = themesMod.loadLocalThemes()
+      expect(themesGet).toHaveBeenCalledTimes(1)
+      expect(themesGet).toHaveBeenLastCalledWith()
+
+      firstRead.resolve(sampleState('Aurora'))
+      await Promise.all([pInit, pNav1, pNav2])
+      expect(themesMod.useThemesStore.getState().loaded).toBe(true)
+      const loadedStateRef = themesMod.useThemesStore.getState().state
+
+      // Repeated passive navigation reads within LOCAL_THEMES_FRESH_MS trigger zero IPC calls.
+      vi.advanceTimersByTime(themesMod.LOCAL_THEMES_FRESH_MS - 1_000)
+      await scopeMod.loadHostThemes(null)
+      await themesMod.loadLocalThemes()
+      await scopeMod.loadHostThemes(null)
+      expect(themesGet).toHaveBeenCalledTimes(1)
+
+      // Receiving an identical themes snapshot keeps the same state reference and refreshes syncedAt.
+      themesMod.receiveThemes(sampleState('Aurora'))
+      expect(themesMod.useThemesStore.getState().state).toBe(loadedStateRef)
+
+      // Once freshness expires, concurrent passive reads coalesce into 1 call, and an explicit
+      // force: true arriving mid-flight queues a single follow-up forced refresh without overlapping.
+      vi.advanceTimersByTime(themesMod.LOCAL_THEMES_FRESH_MS + 1)
+      const pStale1 = scopeMod.loadHostThemes(null)
+      const pStale2 = themesMod.loadLocalThemes()
+      const pForce1 = scopeMod.loadHostThemes(null, true)
+      const pForce2 = themesMod.loadLocalThemes({ force: true })
+      expect(themesGet).toHaveBeenCalledTimes(2)
+      expect(themesGet).toHaveBeenNthCalledWith(2)
+
+      secondRead.resolve(sampleState('Aurora'))
+      await Promise.all([pStale1, pStale2])
+      await flushMicrotasks()
+
+      expect(themesGet).toHaveBeenCalledTimes(3)
+      expect(themesGet).toHaveBeenNthCalledWith(3, { force: true })
+
+      forcedRead.resolve(sampleState('Aurora Reloaded'))
+      await Promise.all([pForce1, pForce2])
+      expect(themesMod.useThemesStore.getState().state.installed[0]?.theme.name).toBe(
+        'Aurora Reloaded',
+      )
+    })
+
+    it('deduplicates concurrent remote loadHostThemes and forwards force: true after active reads', async () => {
+      hostAtMock.mockImplementation((_hostId: string, method: string) => {
+        if (method === 'agents.list') return Promise.resolve([])
+        if (method === 'git.tools') {
+          return Promise.resolve({
+            gh: { state: 'missing' },
+            glab: { state: 'missing' },
+          })
+        }
+        return Promise.resolve({})
+      })
+      const firstRemote = deferred<import('@shared/remote/host-admin').HostThemes>()
+      const forcedRemote = deferred<import('@shared/remote/host-admin').HostThemes>()
+      let themeGetCalls = 0
+      const hostRequest = vi.fn<
+        (hostId: string, method: string, params?: unknown) => Promise<unknown>
+      >((_hostId, method) => {
+        if (method === 'themes.get') {
+          themeGetCalls += 1
+          return themeGetCalls === 1 ? firstRemote.promise : forcedRemote.promise
+        }
+        return Promise.resolve({})
+      })
+
+      Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+        hosts: {
+          request: hostRequest,
+          onEvent: vi.fn(() => () => {}),
+          onStatus: vi.fn(() => () => {}),
+        },
+        themes: {
+          get: vi.fn(async () => sampleState()),
+          onChanged: vi.fn(() => () => {}),
+        },
+      })
+
+      const scopeMod = await import('./host-scope')
+
+      const p1 = scopeMod.loadHostThemes('remote-a')
+      const p2 = scopeMod.loadHostThemes('remote-a')
+      const pForce = scopeMod.loadHostThemes('remote-a', true)
+
+      const getCallsBefore = hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')
+      expect(getCallsBefore).toHaveLength(1)
+      expect(getCallsBefore[0]?.[2]).toBeUndefined()
+
+      firstRemote.resolve({ installed: sampleState('Remote 1').installed, failed: [] })
+      await Promise.all([p1, p2])
+      await flushMicrotasks()
+
+      const getCallsAfter = hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')
+      expect(getCallsAfter).toHaveLength(2)
+      expect(getCallsAfter[1]?.[2]).toEqual({ force: true })
+
+      forcedRemote.resolve({ installed: sampleState('Remote 2').installed, failed: [] })
+      await pForce
+
+      // Subsequent passive read is skipped once remote themes are loaded.
+      await scopeMod.loadHostThemes('remote-a')
+      expect(hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')).toHaveLength(2)
+      expect(scopeMod.getInstalledThemesForHost('remote-a')[0]?.theme.name).toBe('Remote 2')
+    })
+  })
 })

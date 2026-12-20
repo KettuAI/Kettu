@@ -51,7 +51,7 @@ import { isMac, isWeb } from '@renderer/lib/platform'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import { loadLocalThemes, receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
@@ -190,9 +190,9 @@ export function InstalledThemesSection({
   const [reinstalling, setReinstalling] = useState(false)
 
   useEffect(() => {
-    window.kettu.themes
-      .get()
-      .then(receiveThemes, (e: unknown) => setNotice({ kind: 'error', message: errorMessage(e) }))
+    void loadLocalThemes().catch((e: unknown) =>
+      setNotice({ kind: 'error', message: errorMessage(e) }),
+    )
   }, [])
 
   const applyColorTheme = async (id: string) => {
