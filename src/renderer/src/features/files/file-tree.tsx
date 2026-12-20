@@ -39,6 +39,7 @@ import { useTranslation } from 'react-i18next'
 import { filterProjectPaths } from '@shared/file-location'
 import { collectVisibleExternalSymlinks, folderEntryCount } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { resolveSingleRootOpenFile } from '@shared/multi-root-tree'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -345,14 +346,18 @@ export function FileTree({
   // A file opened from the conversation shows in the tree, its folders opened, and chosen.
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
   const [scrollFolder, setScrollFolder] = useState<string | null>(null)
+  const openRelativePath = useMemo(
+    () => resolveSingleRootOpenFile(projectPath, openPath),
+    [projectPath, openPath],
+  )
   if (openPath !== revealed) {
     setRevealed(openPath)
     setScrollFolder(null)
-    // An agent's own file, by its absolute path, is in no folder of the tree.
-    if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
-      setExpanded(new Set([...expanded, ...foldersAbove(openPath)]))
-      setSelected(new Set([openPath]))
-      setAnchor(openPath)
+    // An agent's own file or a file from another workspace root is in no folder of this tree.
+    if (openRelativePath) {
+      setExpanded(new Set([...expanded, ...foldersAbove(openRelativePath)]))
+      setSelected(new Set([openRelativePath]))
+      setAnchor(openRelativePath)
     }
   }
   // 响应文件夹定位请求：展开祖先目录与目标目录本身，高亮选中并滚动到该行。
@@ -410,7 +415,7 @@ export function FileTree({
 
   const adding = edit?.kind === 'new' ? edit : null
   const rows = withDraft(treeRows(index, expanded), adding)
-  const openIndex = openPath ? rows.findIndex((r) => r.path === openPath) : -1
+  const openIndex = openRelativePath ? rows.findIndex((r) => r.path === openRelativePath) : -1
   const scrollFolderIndex =
     scrollFolder === null ? -1 : rows.findIndex((r) => r.path === scrollFolder)
 
@@ -952,7 +957,7 @@ export function FileTree({
                     open={expanded.has(row.path)}
                     ignored={dimmed(row.path)}
                     loading={row.folder && reads[row.path]?.status === 'loading'}
-                    current={row.path === openPath}
+                    current={row.path === openRelativePath}
                     chosen={selected.has(row.path)}
                     cut={[...cut].some((path) => isWithin(row.path, path))}
                     drop={dropping !== null && dropping !== '' && isWithin(row.path, dropping)}

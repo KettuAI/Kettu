@@ -42,6 +42,7 @@ import {
   type RootFileSearchState,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { resolveMultiRootOpenFile } from '@shared/multi-root-tree'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -114,6 +115,7 @@ import {
   mergeFileSearchResults,
   rankMultiRootPaths,
   resolveWorkspaceRoots,
+  rootFileTabId,
   type MultiRootPathMatch,
   type WorkspaceRoot,
 } from './multi-root'
@@ -1070,6 +1072,10 @@ function MultiRootFilteredList({
   const byProject = useFilesStore((s) => s.byProject)
   const typed = useDeferredValue(query)
   const hover = useAnchoredFileHover()
+  const openTarget = useMemo(
+    () => resolveMultiRootOpenFile(projectPath, openPath, roots),
+    [projectPath, openPath, roots],
+  )
   const { matches, total } = useMemo(
     () =>
       rankMultiRootPaths(
@@ -1129,15 +1135,19 @@ function MultiRootFilteredList({
         <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
           {(i, tabIndex) => {
             const match = matches[i]!
-            const isCurrentRoot = match.root.path === projectPath
-            const tabId = isCurrentRoot ? match.path : `${match.root.path}\0${match.path}`
+            const isCurrentRoot = sameRepoPath(match.root.path, projectPath)
+            const tabId = rootFileTabId(projectPath, match.root.path, match.path)
+            const isSelected =
+              openTarget !== null
+                ? openTarget.rootPath === match.root.path && openTarget.relativePath === match.path
+                : tabId === openPath
             return (
               <FileRow
                 key={`${match.root.path}\0${match.path}`}
                 projectPath={projectPath}
                 root={match.root}
                 match={match}
-                selected={tabId === openPath}
+                selected={isSelected}
                 change={isCurrentRoot ? changes.get(match.path) : undefined}
                 reviewCount={reviewCounts.get(tabId) ?? 0}
                 tabIndex={tabIndex}
@@ -1301,7 +1311,8 @@ function FileRow({
 }) {
   const { path, positions } = match
   const targetRoot = root?.path
-  const displayPath = root && root.path !== projectPath ? `${root.label}/${path}` : undefined
+  const displayPath =
+    root && !sameRepoPath(root.path, projectPath) ? `${root.label}/${path}` : undefined
   const { ref: dragRef } = useDraggable({
     id: `filtered:${targetRoot ?? ''}\0${path}`,
     data: { path, rootPath: targetRoot, displayPath },
