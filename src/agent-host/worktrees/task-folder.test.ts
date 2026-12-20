@@ -1502,4 +1502,272 @@ describe('multi-repository task-folder worktrees', () => {
       await rm(tmp, { recursive: true, force: true })
     }
   })
+
+  it('allows explicit deep sub-repositories (>= depth 3) inside ownerRoot across create and createDefault (#7852)', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-deep-repo-7852-')))
+    try {
+      const ws = path.join(tmp, 'workspace')
+      await mkdir(ws, { recursive: true })
+      await writeFile(path.join(ws, 'README.md'), '# Workspace root\n')
+
+      const shallowRepo = await initRepo(path.join(ws, 'shallow-repo'), 'main')
+      const deep3 = await initRepo(path.join(ws, 'workspaces', 'domain', 'repo-c'), 'main')
+      const deep4 = await initRepo(
+        path.join(ws, 'workspaces', 'group-a', 'repos', 'repo-a'),
+        'develop',
+      )
+      const wsReal = await realpath(ws)
+      const wtRoot = path.join(tmp, 'wt-root')
+
+      const manager = new WorktreeManager({
+        git: worktrees,
+        platform: PLATFORM,
+        settings: () => ({
+          branchTemplate: 'kettu/{slug}',
+          copy: [],
+          setup: null,
+          waitForSetup: false,
+        }),
+        root: () => wtRoot,
+        // Simulate 2-level shallow discovery returning empty for the plain workspace.
+        projectRepositories: async () => ({
+          projectRoot: wsReal,
+          repositories: [],
+        }),
+        env: async () => ({ ...process.env, ...ENV }),
+        log: () => {},
+      })
+
+      // 1. Bot start_session path (createDefault) with empty shallow discovery and relative depth-4 repo.
+      const botRecord = await manager.createDefault(wsReal, {
+        text: 'deep relative task',
+        repositories: ['workspaces/group-a/repos/repo-a', deep4],
+      })
+      expect(botRecord).not.toBeNull()
+      expect(botRecord!.repositories).toHaveLength(1)
+      expect(botRecord!.repositories![0]!.repo).toBe(deep4)
+      expect(botRecord!.repositories![0]!.base).toBe('develop')
+      expect(botRecord!.repositories![0]!.path).toBe(
+        path.join(botRecord!.path, 'workspaces', 'group-a', 'repos', 'repo-a'),
+      )
+      expect(await worktrees.isIntact!(botRecord!)).toBe(true)
+      expect(await readFile(path.join(botRecord!.path, 'README.md'), 'utf8')).toBe(
+        '# Workspace root\n',
+      )
+
+      const botState = await worktrees.inspect(wsReal, botRecord!)
+      expect(botState.exists).toBe(true)
+      expect(botState.uncommitted).toBe(0)
+      const botRemoved = await worktrees.remove(wsReal, botRecord!, {
+        branch: 'delete',
+        expected: botState,
+      })
+      expect(botRemoved).toEqual({ branchDeleted: true })
+      expect(await exists(botRecord!.path)).toBe(false)
+
+      // 2. Standard start_session path (base: 'HEAD') mixing a discovered shallow repo + depth-3 & depth-4 repos.
+      const mixed = await worktrees.create({
+        projectPath: wsReal,
+        projectRoot: wsReal,
+        projectRepositories: [shallowRepo],
+        repositories: ['shallow-repo', 'workspaces/domain/repo-c', deep4],
+        root: wtRoot,
+        base: 'HEAD',
+        template: 'kettu/{slug}',
+        text: 'mixed shallow and deep',
+      })
+      expect(mixed.repositories?.map((entry) => entry.repo)).toEqual([shallowRepo, deep3, deep4])
+      expect(await worktrees.isIntact!(mixed)).toBe(true)
+      const mixedRemoved = await worktrees.remove(wsReal, mixed, {
+        branch: 'delete',
+        expected: await worktrees.inspect(wsReal, mixed),
+      })
+      expect(mixedRemoved).toEqual({ branchDeleted: true })
+
+      // 3. Deep Git submodule (>= depth 3) inside a superproject at ownerRoot is also admitted.
+      const originSub = await initRepo(path.join(tmp, 'origin-deep-sub'), 'main')
+      const superRepo = await initRepo(path.join(tmp, 'super-deep'), 'main')
+      git(
+        superRepo,
+        '-c',
+        'protocol.file.allow=always',
+        'submodule',
+        'add',
+        originSub,
+        'workspaces/group-a/repos/sub-a',
+      )
+      git(superRepo, 'commit', '-q', '-m', 'add deep submodule')
+      const deepSub = await realpath(
+        path.join(superRepo, 'workspaces', 'group-a', 'repos', 'sub-a'),
+      )
+
+      const subRecord = await worktrees.create({
+        projectPath: superRepo,
+        projectRoot: superRepo,
+        projectRepositories: [superRepo],
+        repositories: ['workspaces/group-a/repos/sub-a'],
+        root: wtRoot,
+        base: 'HEAD',
+        template: 'kettu/{slug}',
+        text: 'deep submodule task',
+      })
+      expect(subRecord.repositories?.map((entry) => entry.repo)).toEqual([deepSub])
+      expect(await worktrees.isIntact!(subRecord)).toBe(true)
+      await worktrees.remove(superRepo, subRecord, {
+        branch: 'delete',
+        expected: await worktrees.inspect(superRepo, subRecord),
+      })
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects escaping paths, symlinks, ignored repos, fake/external gitdirs, subdirs, linked worktrees, and unborn deep repos (#7852)', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-deep-guard-7852-')))
+    try {
+      const ws = path.join(tmp, 'workspace')
+      const siblingPrefix = path.join(tmp, 'workspace-evil')
+      await mkdir(ws, { recursive: true })
+      await mkdir(siblingPrefix, { recursive: true })
+
+      const outsideRepo = await initRepo(path.join(tmp, 'outside-repo'), 'main')
+      const siblingRepo = await initRepo(
+        path.join(siblingPrefix, 'workspaces', 'group-a', 'repos', 'evil'),
+        'main',
+      )
+      const validDeep = await initRepo(
+        path.join(ws, 'workspaces', 'group-a', 'repos', 'valid-repo'),
+        'main',
+      )
+      const ignoredDeep = await initRepo(
+        path.join(ws, 'workspaces', 'group-a', 'repos', 'ignored-repo'),
+        'main',
+      )
+      const plainDir = path.join(ws, 'workspaces', 'group-a', 'repos', 'plain-dir')
+      await mkdir(plainDir, { recursive: true })
+
+      // Subdirectory inside a valid repo (plain and with a fake empty .git directory).
+      const nestedSubdir = path.join(validDeep, 'src', 'nested')
+      const fakeGitSubdir = path.join(validDeep, 'src', 'fake-git')
+      await mkdir(nestedSubdir, { recursive: true })
+      await mkdir(path.join(fakeGitSubdir, '.git'), { recursive: true })
+
+      // Unborn deep repo (no commits).
+      const unbornDeep = path.join(ws, 'workspaces', 'group-a', 'repos', 'unborn-repo')
+      await mkdir(unbornDeep, { recursive: true })
+      git(unbornDeep, 'init', '-q', '-b', 'main')
+
+      // Linked worktree placed inside ownerRoot.
+      const linkedWt = path.join(ws, 'workspaces', 'group-a', 'repos', 'linked-wt')
+      git(validDeep, 'worktree', 'add', '-q', '-b', 'side-wt', linkedWt)
+
+      // Malicious `.git` file pointing outside ownerRoot.
+      const evilGitdirFileRepo = path.join(ws, 'workspaces', 'group-a', 'repos', 'evil-gitdir-file')
+      await mkdir(evilGitdirFileRepo, { recursive: true })
+      await writeFile(
+        path.join(evilGitdirFileRepo, '.git'),
+        `gitdir: ${path.join(outsideRepo, '.git')}\n`,
+      )
+
+      // Nested repo hidden inside another repo's `.git` metadata directory.
+      const insideDotGitRepo = await initRepo(
+        path.join(validDeep, '.git', 'hidden-nested-repo'),
+        'main',
+      )
+
+      // Symlink escapes (direct repo symlink, intermediate parent symlink, and `.git` symlink).
+      const linkOutsideRepo = path.join(ws, 'workspaces', 'group-a', 'repos', 'link-outside')
+      const outsideParent = path.join(tmp, 'outside-parent')
+      await initRepo(path.join(outsideParent, 'repos', 'target'), 'main')
+      const linkOutsideParent = path.join(ws, 'workspaces', 'link-parent')
+      const evilGitSymlinkRepo = path.join(ws, 'workspaces', 'group-a', 'repos', 'evil-git-link')
+      await mkdir(evilGitSymlinkRepo, { recursive: true })
+      if (PLATFORM !== 'win32') {
+        await symlink(outsideRepo, linkOutsideRepo)
+        await symlink(outsideParent, linkOutsideParent)
+        await symlink(path.join(outsideRepo, '.git'), path.join(evilGitSymlinkRepo, '.git'))
+      }
+
+      const wsReal = await realpath(ws)
+      const wtRoot = path.join(tmp, 'wt-root')
+      const attempt = (
+        repositories: string[],
+        overrides: Partial<Parameters<WorktreeGit['create']>[0]> = {},
+      ) =>
+        worktrees.create({
+          projectPath: wsReal,
+          projectRoot: wsReal,
+          projectRepositories: [],
+          ignoreRepositories: ['workspaces/group-a/repos/ignored-repo'],
+          repositories,
+          root: wtRoot,
+          base: 'HEAD',
+          template: 'kettu/{slug}',
+          text: 'guard test',
+          ...overrides,
+        })
+
+      // Containment escapes: traversal, absolute external path, sibling-prefix path, and projectRepositories=undefined.
+      await expect(attempt(['../outside-repo'])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(attempt(['workspaces/../../../outside-repo'])).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      await expect(attempt([outsideRepo])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(attempt([siblingRepo])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(
+        attempt(['../outside-repo'], { projectRepositories: undefined }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(
+        attempt([outsideRepo], { projectRepositories: undefined }),
+      ).rejects.toMatchObject({ code: 'invalid_params' })
+
+      // Ignored deep repository (both relative and absolute forms).
+      await expect(attempt(['workspaces/group-a/repos/ignored-repo'])).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      await expect(attempt([ignoredDeep])).rejects.toMatchObject({ code: 'invalid_params' })
+
+      // Non-Git directory, repo subdirectory, fake empty `.git` subdir, linked worktree, external gitdir, `.git` path.
+      await expect(attempt(['workspaces/group-a/repos/plain-dir'])).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      await expect(attempt([nestedSubdir])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(attempt([fakeGitSubdir])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(attempt([linkedWt])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(attempt([evilGitdirFileRepo])).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(attempt([insideDotGitRepo])).rejects.toMatchObject({ code: 'invalid_params' })
+
+      if (PLATFORM !== 'win32') {
+        await expect(attempt(['workspaces/group-a/repos/link-outside'])).rejects.toMatchObject({
+          code: 'invalid_params',
+        })
+        await expect(attempt(['workspaces/link-parent/repos/target'])).rejects.toMatchObject({
+          code: 'invalid_params',
+        })
+        await expect(attempt([evilGitSymlinkRepo])).rejects.toMatchObject({
+          code: 'invalid_params',
+        })
+      }
+
+      // Unborn deep repository reports repoUnborn (has no commits yet).
+      await expect(attempt(['workspaces/group-a/repos/unborn-repo'])).rejects.toMatchObject({
+        code: 'invalid_params',
+      })
+      await expect(attempt(['workspaces/group-a/repos/unborn-repo'])).rejects.toThrow(
+        /no commits|commit|unborn|提交/i,
+      )
+
+      // Unregistered extra folder (projectRepositories: undefined) still allows valid deep repo inside ownerRoot.
+      const extraAllowed = await attempt(['workspaces/group-a/repos/valid-repo'], {
+        projectRepositories: undefined,
+      })
+      expect(extraAllowed.repositories?.map((entry) => entry.repo)).toEqual([validDeep])
+      await worktrees.remove(wsReal, extraAllowed, {
+        branch: 'delete',
+        expected: await worktrees.inspect(wsReal, extraAllowed),
+      })
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })
