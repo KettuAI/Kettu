@@ -4609,6 +4609,9 @@ export class TaskEngine implements TaskSessionHooks {
             projectPath: round.projectPath ?? null,
             options,
             ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
+            ...(step.allowedPaths && step.allowedPaths.length > 0
+              ? { allowedPaths: [...step.allowedPaths] }
+              : {}),
             prompt: [
               {
                 type: 'text' as const,

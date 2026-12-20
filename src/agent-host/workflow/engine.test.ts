@@ -10857,6 +10857,162 @@ steps:
     h.engine.close()
   })
 
+  it('#8064: forwards allowedPaths on paired-host step create_session and omits when unset', async () => {
+    const remoteCalls: HostBridgeCall[] = []
+    let createSeq = 0
+    const REMOTE_SCOPED_FLOW = `format: 2
+name: Paired Scoped Paths Flow
+steps:
+  - id: docs
+    name: Docs
+    prompt: Update docs on paired host.
+    next: verify
+    options:
+      host: mac-mini
+      permission: auto
+      allowed_paths:
+        - docs/guide.md
+        - README.md
+  - id: verify
+    name: Verify
+    prompt: Verify changes on paired host.
+    next: done
+    options:
+      host: mac-mini
+      permission: auto
+`
+
+    const h = await harness({
+      workflows: { remoteScoped: REMOTE_SCOPED_FLOW },
+      agents: [agent('claude-code', ['opus'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'opencode',
+                      name: 'OpenCode',
+                      harnessId: 'opencode',
+                      harnessName: 'OpenCode',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode',
+                    harnessId: 'opencode',
+                    harnessName: 'OpenCode',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            const id = `remote-scoped-${++createSeq}`
+            return {
+              ok: true,
+              data: { id, status: 'running', projectPath: '/remote/repo' },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: {
+                  id: call.sessionId,
+                  status: 'idle',
+                  permissionCount: 0,
+                  projectPath: '/remote/repo',
+                  lastTurn: { endedAt: 2_000 },
+                },
+                lastReply: '```kettu-step-report\n{"outcome":"Done","note":"Remote ok"}\n```',
+                mode: null,
+                choices: { model: null, effort: null },
+                held: false,
+              },
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.remoteScoped!,
+      text: 'Update paired docs',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'create_session')).toHaveLength(1)
+    })
+
+    const createCalls1 = remoteCalls.filter(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCalls1[0]!.params.permissionMode).toBe('auto')
+    expect(createCalls1[0]!.params.allowedPaths).toEqual(['docs/guide.md', 'README.md'])
+
+    // Complete step 1 on the paired host so step 2 (without allowed_paths) launches next.
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: 'remote-scoped-1',
+        status: 'idle',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { endedAt: 2_000 },
+      } as unknown as SessionSummary,
+    })
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'create_session')).toHaveLength(2)
+    })
+
+    const createCalls2 = remoteCalls.filter(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCalls2[1]!.params.permissionMode).toBe('auto')
+    expect(createCalls2[1]!.params.allowedPaths).toBeUndefined()
+    expect('allowedPaths' in createCalls2[1]!.params).toBe(false)
+
+    h.engine.close()
+  })
+
   it('#7382: reports distinct wait reasons for blocked steps and circuit breakers vs plain join waits', async () => {
     const LINEAR = `format: 2
 name: Blocked Next Flow

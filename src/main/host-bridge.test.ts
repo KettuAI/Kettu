@@ -1235,4 +1235,84 @@ describe('main host-bridge', () => {
       expect(legacy.message).toContain('too old')
     }
   })
+
+  it('forwards allowedPaths on create_session and never strips restrictions on invalid_params (#8064)', async () => {
+    const hosts: HostStatus[] = [
+      makeHost({ id: 'new-host', name: 'New Host', platform: 'linux' }),
+      makeHost({ id: 'strict-host', name: 'Strict Host', platform: 'linux' }),
+    ]
+    const openHostIds = new Set(['new-host', 'strict-host'])
+    const payloads: Array<{ hostId: string; payload: unknown }> = []
+
+    const callHost = vi.fn(async (hostId: string, method: string, payload: unknown) => {
+      if (method === 'sessions.create') {
+        payloads.push({ hostId, payload })
+        if (hostId === 'strict-host') {
+          throw new PortRequestError({
+            code: 'invalid_params',
+            message: 'allowedPaths[0] must be a relative path',
+          })
+        }
+        return { id: 'remote-allowed-1', agentId: 'opencode', projectPath: '/srv/app' }
+      }
+      throw new Error(`unexpected ${method}`)
+    })
+
+    const ok = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'create_session',
+        hostId: 'new-host',
+        params: {
+          agentId: 'opencode',
+          projectPath: '/srv/app',
+          permissionMode: 'auto',
+          allowedPaths: ['docs/guide.md', 'README.md'],
+          prompt: [{ type: 'text', text: 'Edit docs only' }],
+          remoteStartedBy: { hostId: 'local-1', hostName: 'Mac', sessionId: 'task-1' },
+        },
+      },
+    })
+    expect(ok).toEqual({
+      ok: true,
+      data: { id: 'remote-allowed-1', agentId: 'opencode', projectPath: '/srv/app' },
+    })
+    expect(payloads[0]).toEqual({
+      hostId: 'new-host',
+      payload: expect.objectContaining({
+        agentId: 'opencode',
+        projectPath: '/srv/app',
+        permissionMode: 'auto',
+        allowedPaths: ['docs/guide.md', 'README.md'],
+        remoteStartedBy: { hostId: 'local-1', hostName: 'Mac', sessionId: 'task-1' },
+      }),
+    })
+
+    // When allowedPaths is set, invalid_params must fail closed without stripping fields and retrying.
+    const rejected = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'create_session',
+        hostId: 'strict-host',
+        params: {
+          agentId: 'opencode',
+          projectPath: '/srv/app',
+          permissionMode: 'auto',
+          allowedPaths: ['../outside.ts'],
+          prompt: [{ type: 'text', text: 'Should fail closed' }],
+          remoteStartedBy: { hostId: 'local-1', hostName: 'Mac', sessionId: 'task-1' },
+        },
+      },
+    })
+    expect(rejected).toMatchObject({
+      ok: false,
+      code: 'invalid',
+      remoteCode: 'invalid_params',
+    })
+    expect(payloads.filter((item) => item.hostId === 'strict-host')).toHaveLength(1)
+  })
 })

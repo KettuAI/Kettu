@@ -5229,6 +5229,52 @@ describe('worktree requests', () => {
         permissionMode: 'invalid',
       }),
     )
+
+    // sessions.create validates and normalizes optional allowedPaths (#8064)
+    expect(
+      posix['sessions.create']({
+        agentId: 'opencode',
+        projectPath: '/repo',
+        allowedPaths: ['./docs/guide.md', 'docs\\sub\\', 'docs/guide.md', 'README.md'],
+      }),
+    ).toMatchObject({
+      allowedPaths: ['docs/guide.md', 'docs/sub/', 'README.md'],
+    })
+    const emptyAllowed = posix['sessions.create']({
+      agentId: 'opencode',
+      projectPath: '/repo',
+      allowedPaths: [],
+    })
+    expect('allowedPaths' in emptyAllowed).toBe(false)
+    for (const bad of [
+      'docs/guide.md',
+      123,
+      {},
+      [''],
+      ['   '],
+      [42],
+      ['.'],
+      ['./'],
+      ['../secret.ts'],
+      ['docs/../secret.ts'],
+      ['/etc/passwd'],
+      ['\\server\\share\\a.ts'],
+      ['C:\\repo\\a.ts'],
+      ['C:a.ts'],
+      ['~/docs/a.md'],
+      ['docs/a\0b.md'],
+      ['docs/a\nb.md'],
+      ['a'.repeat(261)],
+      Array.from({ length: 21 }, (_, i) => `docs/file-${i}.md`),
+    ]) {
+      rejects(() =>
+        posix['sessions.create']({
+          agentId: 'opencode',
+          projectPath: '/repo',
+          allowedPaths: bad,
+        }),
+      )
+    }
   })
 
   it('validates bots.checkFolder, authorizedHosts extraFolders, and sessions.create registerProject (#3472)', () => {

@@ -32,6 +32,7 @@ import {
   isLocalHostAlias,
   isStepPermissionCap,
   marketToolRef,
+  normalizeStepAllowedPath,
   stepIndex,
   type HandIn,
   type StepBy,
@@ -265,33 +266,11 @@ function readAllowedPaths(value: unknown, path: string, p: Problems): string[] {
   const out: string[] = []
   value.slice(0, MAX_STEP_ALLOWED_PATHS).forEach((item, index) => {
     const at = join(path, index)
-    if (typeof item !== 'string') {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean === null) {
       p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
       return
     }
-    const raw = item.trim()
-    if (
-      !raw ||
-      raw.length > STEP_ALLOWED_PATH_CHARS ||
-      raw.includes('\0') ||
-      /[\r\n\u2028\u2029]/u.test(raw) ||
-      raw.startsWith('/') ||
-      raw.startsWith('\\') ||
-      raw.startsWith('~') ||
-      /^[A-Za-z]:/.test(raw)
-    ) {
-      p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
-      return
-    }
-    const normalized = raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
-    const segments = normalized
-      .split('/')
-      .filter((segment) => segment.length > 0 && segment !== '.')
-    if (segments.length === 0 || segments.some((segment) => segment === '..')) {
-      p.add(at, 'workflowFile.allowedPathText', { max: STEP_ALLOWED_PATH_CHARS })
-      return
-    }
-    const clean = normalized.endsWith('/') ? `${segments.join('/')}/` : segments.join('/')
     if (!out.includes(clean)) out.push(clean)
   })
   return out
