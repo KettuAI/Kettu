@@ -3001,151 +3001,158 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
   })
 
   it('coalesces mixed batches with only tasks requiring reports and honors live policy updates before flush', async () => {
-    let clock = 1_700_000_000_000
-    const livePolicies = new Map<string, RoutineReportPolicy>()
-    const manager = h.makeManager({
-      now: () => clock,
-      reportDebounceMs: 30,
-      routineReportPolicy: (routineId) => livePolicies.get(routineId) ?? null,
-    })
-    await manager.load()
-    const bot = await manager.create({
-      name: 'Batch Bot',
-      handle: 'batch-bot-7835',
-      agentId: 'claude-code',
-      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
-    })
-    const mainSessionId = await manager.ensureMainSession(bot.id)
-    h.sentMessages.length = 0
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let clock = 1_700_000_000_000
+      const livePolicies = new Map<string, RoutineReportPolicy>()
+      const manager = h.makeManager({
+        now: () => clock,
+        reportDebounceMs: 30,
+        routineReportPolicy: (routineId) => livePolicies.get(routineId) ?? null,
+      })
+      await manager.load()
+      const bot = await manager.create({
+        name: 'Batch Bot',
+        handle: 'batch-bot-7835',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      const mainSessionId = await manager.ensureMainSession(bot.id)
+      h.sentMessages.length = 0
 
-    // Prepare 4 routine runs + 1 regular main-chat task finishing within the same debounce window.
-    const rNever = makeRoutineStub('r-000000000010', 'Quiet Never', 'never')
-    const rOnErrorOk = makeRoutineStub('r-000000000011', 'Quiet OnError OK', 'on_error')
-    const rOnErrorFail = makeRoutineStub('r-000000000012', 'Loud OnError Fail', 'on_error')
-    const rAlways = makeRoutineStub('r-000000000013', 'Loud Always', 'always')
-    livePolicies.set(rNever.id, 'never')
-    livePolicies.set(rOnErrorOk.id, 'on_error')
-    livePolicies.set(rOnErrorFail.id, 'on_error')
-    livePolicies.set(rAlways.id, 'always')
+      // Prepare 4 routine runs + 1 regular main-chat task finishing within the same debounce window.
+      const rNever = makeRoutineStub('r-000000000010', 'Quiet Never', 'never')
+      const rOnErrorOk = makeRoutineStub('r-000000000011', 'Quiet OnError OK', 'on_error')
+      const rOnErrorFail = makeRoutineStub('r-000000000012', 'Loud OnError Fail', 'on_error')
+      const rAlways = makeRoutineStub('r-000000000013', 'Loud Always', 'always')
+      livePolicies.set(rNever.id, 'never')
+      livePolicies.set(rOnErrorOk.id, 'on_error')
+      livePolicies.set(rOnErrorFail.id, 'on_error')
+      livePolicies.set(rAlways.id, 'always')
 
-    await manager.recordRoutineRun({
-      botId: bot.id,
-      routine: rNever,
-      run: makeRunStub('run-b1', rNever.id),
-      sessionId: 'sess-b1',
-      projectPath: '/Users/dev/app',
-      agentId: 'claude-code',
-      scope: { level: 'read', web: false },
-    })
-    await manager.recordRoutineRun({
-      botId: bot.id,
-      routine: rOnErrorOk,
-      run: makeRunStub('run-b2', rOnErrorOk.id),
-      sessionId: 'sess-b2',
-      projectPath: '/Users/dev/app',
-      agentId: 'claude-code',
-      scope: { level: 'read', web: false },
-    })
-    await manager.recordRoutineRun({
-      botId: bot.id,
-      routine: rOnErrorFail,
-      run: makeRunStub('run-b3', rOnErrorFail.id),
-      sessionId: 'sess-b3',
-      projectPath: '/Users/dev/app',
-      agentId: 'claude-code',
-      scope: { level: 'read', web: false },
-    })
-    await manager.recordRoutineRun({
-      botId: bot.id,
-      routine: rAlways,
-      run: makeRunStub('run-b4', rAlways.id),
-      sessionId: 'sess-b4',
-      projectPath: '/Users/dev/app',
-      agentId: 'claude-code',
-      scope: { level: 'read', web: false },
-    })
-    const regularWork = await manager.dispatch({
-      botId: bot.id,
-      targetHostId: null,
-      projectPath: '/Users/dev/app',
-      title: 'Regular Main Task',
-      prompt: 'Do regular work',
-      source: { kind: 'main', sessionId: mainSessionId },
-    })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rNever,
+        run: makeRunStub('run-b1', rNever.id),
+        sessionId: 'sess-b1',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rOnErrorOk,
+        run: makeRunStub('run-b2', rOnErrorOk.id),
+        sessionId: 'sess-b2',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rOnErrorFail,
+        run: makeRunStub('run-b3', rOnErrorFail.id),
+        sessionId: 'sess-b3',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rAlways,
+        run: makeRunStub('run-b4', rAlways.id),
+        sessionId: 'sess-b4',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      const regularWork = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Regular Main Task',
+        prompt: 'Do regular work',
+        source: { kind: 'main', sessionId: mainSessionId },
+      })
 
-    // Finish all five near-simultaneously.
-    await manager.onLocalSessionUpdate({
-      sessionId: 'sess-b1',
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: 'sess-b2',
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: 'sess-b3',
-      status: 'failed',
-      permissionCount: 0,
-      error: 'API 503',
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: null,
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: 'sess-b4',
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: regularWork.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
+      // Finish all five near-simultaneously; fake timers prevent disk I/O from splitting the batch.
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b1',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b2',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b3',
+        status: 'failed',
+        permissionCount: 0,
+        error: 'API 503',
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: null,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-b4',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: regularWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
 
-    await vi.waitFor(() => {
+      expect(h.sentMessages).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(30)
       expect(h.sentMessages).toHaveLength(1)
-    })
-    const batchText = h.sentMessages[0]!.text
-    expect(batchText).toContain('[Bot work report — 3 items finished]')
-    expect(batchText).toContain('Loud OnError Fail')
-    expect(batchText).toContain('Loud Always')
-    expect(batchText).toContain('Regular Main Task')
-    expect(batchText).not.toContain('Quiet Never')
-    expect(batchText).not.toContain('Quiet OnError OK')
-    h.sentMessages.length = 0
+      const batchText = h.sentMessages[0]!.text
+      expect(batchText).toContain('[Bot work report — 3 items finished]')
+      expect(batchText).toContain('Loud OnError Fail')
+      expect(batchText).toContain('Loud Always')
+      expect(batchText).toContain('Regular Main Task')
+      expect(batchText).not.toContain('Quiet Never')
+      expect(batchText).not.toContain('Quiet OnError OK')
+      h.sentMessages.length = 0
 
-    // Live policy switch to 'never' while already queued in debounce window suppresses flush completely.
-    const rDynamic = makeRoutineStub('r-000000000014', 'Dynamic Quiet')
-    livePolicies.set(rDynamic.id, 'always')
-    await manager.recordRoutineRun({
-      botId: bot.id,
-      routine: rDynamic,
-      run: makeRunStub('run-dyn', rDynamic.id),
-      sessionId: 'sess-dyn',
-      projectPath: '/Users/dev/app',
-      agentId: 'claude-code',
-      scope: { level: 'read', web: false },
-    })
-    await manager.onLocalSessionUpdate({
-      sessionId: 'sess-dyn',
-      status: 'ready',
-      permissionCount: 0,
-      lastTurnEndedAt: (clock += 1000),
-      lastTurnReason: 'end_turn',
-    })
-    // Policy updated to 'never' before the 30ms debounce fires.
-    livePolicies.set(rDynamic.id, 'never')
-    await waitForDebounce(80)
-    expect(h.sentMessages).toHaveLength(0)
+      // Live policy switch to 'never' while already queued in debounce window suppresses flush completely.
+      const rDynamic = makeRoutineStub('r-000000000014', 'Dynamic Quiet')
+      livePolicies.set(rDynamic.id, 'always')
+      await manager.recordRoutineRun({
+        botId: bot.id,
+        routine: rDynamic,
+        run: makeRunStub('run-dyn', rDynamic.id),
+        sessionId: 'sess-dyn',
+        projectPath: '/Users/dev/app',
+        agentId: 'claude-code',
+        scope: { level: 'read', web: false },
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: 'sess-dyn',
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: (clock += 1000),
+        lastTurnReason: 'end_turn',
+      })
+      // Policy updated to 'never' before the 30ms debounce fires.
+      livePolicies.set(rDynamic.id, 'never')
+      await vi.advanceTimersByTimeAsync(80)
+      expect(h.sentMessages).toHaveLength(0)
+    } finally {
+      await h.disposeAll()
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 
   it('preserves interactive permission prompts and escalations for silent routines without waking main chat on completion', async () => {
