@@ -3829,9 +3829,22 @@
       "notInstalled": "未安装",
       "notInstalledShort": "未安装",
       "installedShort": "已安装",
-      "openOn": "在 {{computer}} 上打开",
+      "manageOn": "在 {{computer}} 上管理",
+      "removeFrom": "从 {{computer}} 移除…",
+      "uninstallFrom": "从 {{computer}} 卸载…",
+      "deleteFrom": "从 {{computer}} 删除…",
       "more": "{{computer}} 的更多操作",
-      "retry": "在 {{computer}} 上重试安装"
+      "retry": "在 {{computer}} 上重试安装",
+      "confirm": {
+        "removeTitle": "从 {{computer}} 移除「{{name}}」？",
+        "uninstallTitle": "从 {{computer}} 卸载「{{name}}」？",
+        "deleteTitle": "从 {{computer}} 删除「{{name}}」？",
+        "skillBody": "移除后，{{computer}} 上的智能体将不再使用该技能。随时可以重新安装。",
+        "mcpBody": "{{computer}} 上的新会话将不再带上它，保存在 {{computer}} 上的密钥也会一起删除。",
+        "mcpOauthBody": "{{computer}} 上的新会话将不再带上它，Kettu 也会在 {{computer}} 上退出它的登录并清除令牌。",
+        "pluginBody": "在 {{computer}} 上，它带来的内容会一起移除：技能、MCP 服务器、命令、角色和工作流。",
+        "workflowBody": "将从 {{computer}} 的工作流库中删除它；正在运行的任务不受影响。"
+      }
     },
     "fact": {
       "signInEach": "每台电脑登录一次"
