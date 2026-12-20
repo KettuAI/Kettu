@@ -12047,4 +12047,323 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
     })
   })
+
+  describe('marketPublished store account transitions', () => {
+    type Deferred<T> = {
+      promise: Promise<T>
+      resolve: (value: T) => void
+      reject: (reason?: unknown) => void
+    }
+
+    function deferred<T>(): Deferred<T> {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const ACCOUNT_A = { name: 'Alice', email: 'alice@example.com' }
+    const ACCOUNT_B = { name: 'Bob', email: 'bob@example.com' }
+
+    function publishedFixture(
+      account: { name: string | null; email: string } | null,
+      handle: string | null,
+    ) {
+      return {
+        account,
+        mine:
+          account && handle
+            ? {
+                publisher: { handle, since: '2026-01-01T00:00:00.000Z' },
+                listings: [],
+                storage: { bytes: 0, limit: 1024 },
+              }
+            : null,
+        error: null,
+        drafts: [],
+        origins: {},
+      }
+    }
+
+    it('clears stale signed-out published cache when loadAccount resolves after sign-in', async () => {
+      const { createPublishedStore } = await import('./market-published')
+      const { isPublishedReadyForAccount, marketAccountIdentity } =
+        await import('@shared/market-publish')
+
+      const accountRes = deferred<{ account: typeof ACCOUNT_A | null }>()
+      const signedOutPub = publishedFixture(null, null)
+      const signedInPub = publishedFixture(ACCOUNT_A, 'alice')
+      const reloadRes = deferred<typeof signedInPub>()
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') return accountRes.promise
+        if (method === 'market.published') {
+          pubCalls += 1
+          return pubCalls === 1 ? Promise.resolve(signedOutPub) : reloadRes.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      // 1. Signed-out load caches `{ account: null, ... }` in `store.published`.
+      await store.getState().load()
+      expect(store.getState().account).toBeNull()
+      expect(store.getState().published).toEqual(signedOutPub)
+      expect(isPublishedReadyForAccount(store.getState().account, store.getState().published)).toBe(
+        false,
+      )
+
+      // 2. Sign back in: loadAccount resolves before the fresh load() starts/finishes.
+      const acctPromise = store.getState().loadAccount()
+      accountRes.resolve({ account: ACCOUNT_A })
+      await acctPromise
+
+      // Stale signed-out published snapshot must be cleared immediately so YourListingsPage shows
+      // loading state instead of rendering <Listings> with published.account === null.
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().error).toBeNull()
+      expect(store.getState().loading).toBe(false)
+      expect(isPublishedReadyForAccount(store.getState().account, store.getState().published)).toBe(
+        false,
+      )
+
+      // 3. Fresh load() completes cleanly with Account A's listings.
+      const loadPromise = store.getState().load()
+      expect(store.getState().loading).toBe(true)
+      expect(store.getState().published).toBeNull()
+      reloadRes.resolve(signedInPub)
+      await loadPromise
+
+      expect(store.getState().loading).toBe(false)
+      expect(store.getState().published).toEqual(signedInPub)
+      expect(isPublishedReadyForAccount(store.getState().account, store.getState().published)).toBe(
+        true,
+      )
+      expect(marketAccountIdentity(store.getState().published?.account)).toMatchObject({
+        signedIn: true,
+        name: 'Alice',
+        email: 'alice@example.com',
+        initial: 'A',
+      })
+    })
+
+    it('clears Account A listings on switch to Account B and ignores late Account A load responses', async () => {
+      const { createPublishedStore } = await import('./market-published')
+
+      const pubA = publishedFixture(ACCOUNT_A, 'alice')
+      const pubB = publishedFixture(ACCOUNT_B, 'bob')
+      const staleLoadA = deferred<typeof pubA>()
+      const loadB = deferred<typeof pubB>()
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') return Promise.resolve({ account: ACCOUNT_B })
+        if (method === 'market.published') {
+          pubCalls += 1
+          if (pubCalls === 1) return Promise.resolve(pubA)
+          if (pubCalls === 2) return staleLoadA.promise
+          return loadB.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      // Hydrate Account A.
+      await store.getState().load()
+      expect(store.getState().published).toEqual(pubA)
+
+      // Start an in-flight Account A refresh, then switch to Account B via loadAccount.
+      const staleLoadPromise = store.getState().load()
+      expect(store.getState().loading).toBe(true)
+
+      await store.getState().loadAccount()
+      expect(store.getState().account).toEqual(ACCOUNT_B)
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().error).toBeNull()
+      expect(store.getState().loading).toBe(false)
+
+      // Start Account B load, then settle the late Account A load before B finishes.
+      const loadBPromise = store.getState().load()
+      expect(store.getState().loading).toBe(true)
+
+      staleLoadA.resolve(pubA)
+      await staleLoadPromise
+
+      // Late Account A response must be ignored completely.
+      expect(store.getState().account).toEqual(ACCOUNT_B)
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().loading).toBe(true)
+
+      // Account B load resolves and populates Account B state.
+      loadB.resolve(pubB)
+      await loadBPromise
+
+      expect(store.getState().account).toEqual(ACCOUNT_B)
+      expect(store.getState().published).toEqual(pubB)
+      expect(store.getState().loading).toBe(false)
+    })
+
+    it('clears stale published on sign-out via loadAccount or unknown_method and ignores late load error', async () => {
+      const { createPublishedStore } = await import('./market-published')
+
+      const pubA = publishedFixture(ACCOUNT_A, 'alice')
+      const lateLoadA = deferred<typeof pubA>()
+      let pubCalls = 0
+      let acctCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') {
+          acctCalls += 1
+          if (acctCalls === 1) return Promise.resolve({ account: null })
+          return Promise.reject(Object.assign(new Error('unknown'), { code: 'unknown_method' }))
+        }
+        if (method === 'market.published') {
+          pubCalls += 1
+          if (pubCalls === 1) return Promise.resolve(pubA)
+          if (pubCalls === 2) return lateLoadA.promise
+          return Promise.resolve(pubA)
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      await store.getState().load()
+      expect(store.getState().published).toEqual(pubA)
+
+      const staleLoad = store.getState().load()
+      await store.getState().loadAccount()
+      expect(store.getState().account).toBeNull()
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().loading).toBe(false)
+
+      lateLoadA.reject(new Error('network blip'))
+      await staleLoad
+      expect(store.getState().error).toBeNull()
+      expect(store.getState().account).toBeNull()
+
+      // Hydrate again, then hit unknown_method on an older host.
+      await store.getState().load()
+      expect(store.getState().published).toEqual(pubA)
+      await store.getState().loadAccount()
+      expect(store.getState().account).toBeNull()
+      expect(store.getState().published).toBeNull()
+    })
+
+    it('discards a pre-sign-in load that started before account was known and reloads for the signed-in account', async () => {
+      const { createPublishedStore } = await import('./market-published')
+
+      const signedOutPub = publishedFixture(null, null)
+      const signedInPub = publishedFixture(ACCOUNT_A, 'alice')
+      const firstLoad = deferred<typeof signedOutPub>()
+      const secondLoad = deferred<typeof signedInPub>()
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') return Promise.resolve({ account: ACCOUNT_A })
+        if (method === 'market.published') {
+          pubCalls += 1
+          return pubCalls === 1 ? firstLoad.promise : secondLoad.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+      expect(store.getState().account).toBeUndefined()
+
+      // Pre-sign-in load starts while account is still undefined.
+      const firstLoadPromise = store.getState().load()
+      // Sign-in happens and loadAccount resolves first with Account A.
+      await store.getState().loadAccount()
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toBeNull()
+
+      // Stale signed-out load resolves; must not revert account to null or cache signed-out data.
+      firstLoad.resolve(signedOutPub)
+      await firstLoadPromise
+
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toBeNull()
+      expect(pubCalls).toBe(2)
+
+      secondLoad.resolve(signedInPub)
+      await vi.waitFor(() => {
+        expect(store.getState().published).toEqual(signedInPub)
+      })
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().loading).toBe(false)
+    })
+
+    it('ignores stale loadAccount that resolves after a newer load and keeps same-account published intact', async () => {
+      const { createPublishedStore, marketPublishedChanged, publishedStore } =
+        await import('./market-published')
+
+      const staleAcct = deferred<{ account: null }>()
+      const pubA = publishedFixture(ACCOUNT_A, 'alice')
+      const refreshedA = publishedFixture(ACCOUNT_A, 'alice-v2')
+      const refreshLoad = deferred<typeof refreshedA>()
+      let acctCalls = 0
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') {
+          acctCalls += 1
+          return acctCalls === 1
+            ? staleAcct.promise
+            : Promise.resolve({ account: { name: 'Alice', email: 'ALICE@example.com' } })
+        }
+        if (method === 'market.published') {
+          pubCalls += 1
+          return pubCalls === 1 ? Promise.resolve(pubA) : refreshLoad.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      // Stale loadAccount starts before load().
+      const staleAcctPromise = store.getState().loadAccount()
+      await store.getState().load()
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toEqual(pubA)
+
+      // Late stale loadAccount resolves with null; must be ignored.
+      staleAcct.resolve({ account: null })
+      await staleAcctPromise
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toEqual(pubA)
+
+      // Same-account loadAccount during an in-flight refresh keeps published & loading intact.
+      const refreshPromise = store.getState().load()
+      await store.getState().loadAccount()
+      expect(store.getState().published).toEqual(pubA)
+      expect(store.getState().loading).toBe(true)
+
+      refreshLoad.resolve(refreshedA)
+      await refreshPromise
+      expect(store.getState().published).toEqual(refreshedA)
+      expect(store.getState().loading).toBe(false)
+
+      // Verify marketPublishedChanged uses loadAccount when published was cleared on sign-out.
+      const hostReq = vi.fn((method: string) => {
+        if (method === 'market.account') return Promise.resolve({ account: null })
+        return Promise.resolve(pubA)
+      })
+      const hostStore = publishedStore('remote-market-test-7688', hostReq as never)
+      await hostStore.getState().load()
+      await hostStore.getState().loadAccount()
+      expect(hostStore.getState().published).toBeNull()
+      hostReq.mockClear()
+
+      marketPublishedChanged('remote-market-test-7688')
+      expect(hostReq).toHaveBeenCalledWith('market.account', undefined)
+    })
+  })
 })

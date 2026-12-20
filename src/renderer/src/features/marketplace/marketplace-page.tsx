@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { reviewVersions } from '@shared/market-publish'
+import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
 import { countInstalledOnComputer } from '@shared/marketplace-installed'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
@@ -231,14 +231,20 @@ function MarketplaceShell({
   useEffect(() => {
     const state = publishedStore.getState()
     if (state.account === undefined) void state.loadAccount()
-    else if (state.account && !state.published && !state.loading) void state.load()
+    else if (
+      state.account &&
+      !isPublishedReadyForAccount(state.account, state.published) &&
+      !state.loading
+    ) {
+      void state.load()
+    }
   }, [publishedStore, hostAccount])
 
   const localSignedIn = scope.hostId === null && accountStatus?.state === 'signed-in' && !cloudOff
   const signedIn = localSignedIn || Boolean(hostAccount)
 
   const listingsNeeds = useMemo(() => {
-    if (!published) return 0
+    if (!isPublishedReadyForAccount(hostAccount, published)) return 0
     let count = published.drafts.length
     for (const listing of published.mine?.listings ?? []) {
       for (const version of reviewVersions(listing)) {
@@ -246,7 +252,7 @@ function MarketplaceShell({
       }
     }
     return count
-  }, [published])
+  }, [hostAccount, published])
 
   // Rail badge counts for Installed and Updates.
   const singleSummary = useAttentionSummary()
