@@ -104,6 +104,7 @@ interface SessionState {
   mcpServers: readonly McpServer[]
   projectServers: readonly string[]
   skillRoots: readonly string[]
+  stepAllowedPaths: readonly string[]
   alwaysAllowedTools: Set<string>
   sessionConfig: ZCodeSessionConfigDir | null
   permissionBridge: ZCodePermissionBridge | null
@@ -407,7 +408,17 @@ export class ZCodeConnection implements AgentConnection {
     }
     if (wantsBridge && !session.permissionBridge && this.context.nodeRuntime) {
       const bridge = await startZCodePermissionBridge(async (hookInput, hookSignal) => {
-        if (!session.activeMapper) return {}
+        if (!session.activeMapper) {
+          return session.stepAllowedPaths.length > 0
+            ? {
+                hookSpecificOutput: {
+                  hookEventName: 'PreToolUse',
+                  permissionDecision: 'deny',
+                  permissionDecisionReason: 'No active turn mapper for workflow allowed_paths',
+                },
+              }
+            : {}
+        }
         const turnSignal = session.activeTurn?.signal
         const signal = turnSignal ? AbortSignal.any([hookSignal, turnSignal]) : hookSignal
         const autoAllowedTools = new Set(zcodeAutoAllowedMcpTools(session.mcpServers))
@@ -422,6 +433,13 @@ export class ZCodeConnection implements AgentConnection {
           autoAllowedTools,
           alwaysAllowedTools: session.alwaysAllowedTools,
           serverNames,
+          ...(session.stepAllowedPaths.length > 0
+            ? {
+                stepAllowedPaths: session.stepAllowedPaths,
+                cwd: session.cwd,
+                platform: this.platform,
+              }
+            : {}),
           signal,
         })
       })
@@ -684,6 +702,7 @@ export class ZCodeConnection implements AgentConnection {
       mcpServers: options?.mcpServers ? [...options.mcpServers] : [],
       projectServers: options?.projectServers ? [...options.projectServers] : [],
       skillRoots: options?.skillRoots ? [...options.skillRoots] : [],
+      stepAllowedPaths: options?.stepAllowedPaths ? [...options.stepAllowedPaths] : [],
       alwaysAllowedTools: new Set<string>(),
       sessionConfig: null,
       permissionBridge: null,
@@ -739,6 +758,7 @@ export class ZCodeConnection implements AgentConnection {
       mcpServers: options?.mcpServers ? [...options.mcpServers] : [],
       projectServers: options?.projectServers ? [...options.projectServers] : [],
       skillRoots: options?.skillRoots ? [...options.skillRoots] : [],
+      stepAllowedPaths: options?.stepAllowedPaths ? [...options.stepAllowedPaths] : [],
       alwaysAllowedTools: new Set<string>(),
       sessionConfig: null,
       permissionBridge: null,
@@ -748,6 +768,9 @@ export class ZCodeConnection implements AgentConnection {
     if (options?.mcpServers !== undefined) session.mcpServers = [...options.mcpServers]
     if (options?.projectServers !== undefined) session.projectServers = [...options.projectServers]
     if (options?.skillRoots !== undefined) session.skillRoots = [...options.skillRoots]
+    if (options?.stepAllowedPaths !== undefined) {
+      session.stepAllowedPaths = [...options.stepAllowedPaths]
+    }
     if (!existing) this.sessions.set(sessionId, session)
     try {
       // A session attached again keeps the model API it is on until its launch names another.
@@ -758,7 +781,8 @@ export class ZCodeConnection implements AgentConnection {
         !existing ||
         options?.mcpServers !== undefined ||
         options?.projectServers !== undefined ||
-        options?.skillRoots !== undefined
+        options?.skillRoots !== undefined ||
+        options?.stepAllowedPaths !== undefined
       ) {
         await this.syncSessionConfig(session)
       }
@@ -892,6 +916,14 @@ export class ZCodeConnection implements AgentConnection {
 
       const { command, baseArgs } = programResult
       const env = this.launchEnv(session)
+      // Without a PreToolUse permission hook (e.g. legacy CLI < 0.16.9), fail closed by clamping
+      // auto-allowing modes to `build` when workflow `allowed_paths` is active.
+      const effectiveMode: ZCodeMode =
+        session.stepAllowedPaths.length > 0 &&
+        !session.permissionHook &&
+        (session.mode === 'yolo' || session.mode === 'guarded' || session.mode === 'edit')
+          ? 'build'
+          : session.mode
       const args = [
         ...baseArgs,
         '--prompt',
@@ -899,7 +931,7 @@ export class ZCodeConnection implements AgentConnection {
         '--cwd',
         session.cwd,
         '--mode',
-        session.mode,
+        effectiveMode,
         '--output-format',
         'stream-json',
         '--no-color',

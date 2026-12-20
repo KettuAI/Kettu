@@ -14,7 +14,9 @@ import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import { optionAnswer, type PermissionRequest, type SessionTarget } from '../connection'
 import { t } from '../i18n'
+import { isFileMutationToolKind, isOutsideStepAllowedPaths } from '../routines/scope'
 import type { MapperContext, MapperOutput } from '../session-updates'
+import { extractZCodeToolLocations, zcodeToolKind } from './mapper'
 import { parseZCodeMcpToolName, type ZCodePermissionHookSpec } from './mcp-config'
 
 const PERMISSION_PATH = '/permission'
@@ -67,6 +69,12 @@ export interface ZCodePreToolUseContext {
   alwaysAllowedTools: Set<string>
   /** Maps sanitized ZCode MCP server names back to original server names. */
   serverNames: ReadonlyMap<string, string>
+  /** Active workflow step `options.allowed_paths` allowlist, when set on the session. */
+  stepAllowedPaths?: readonly string[]
+  /** Authoritative session working directory used to canonicalize `stepAllowedPaths`. */
+  cwd?: string
+  /** Host platform used to canonicalize paths for `stepAllowedPaths`. */
+  platform?: Platform
   signal: AbortSignal
 }
 
@@ -168,7 +176,25 @@ export async function evaluateZCodePreToolUse(
   ctx: ZCodePreToolUseContext,
 ): Promise<ZCodePreToolUseOutput> {
   const { target, signal } = ctx
-  if (!target || signal.aborted) return {}
+  const hasStepAllowedPaths = Boolean(ctx.stepAllowedPaths && ctx.stepAllowedPaths.length > 0)
+  const toolKind = zcodeToolKind(input.toolName)
+  const blockedByStepPaths =
+    hasStepAllowedPaths &&
+    isFileMutationToolKind(toolKind) &&
+    isOutsideStepAllowedPaths({
+      allowedPaths: ctx.stepAllowedPaths,
+      projectPath: ctx.cwd ?? input.cwd ?? '',
+      toolKind,
+      locations: extractZCodeToolLocations(input.toolName, input.toolInput),
+      platform: ctx.platform ?? (process.platform as Platform),
+    })
+
+  if (signal.aborted) {
+    return blockedByStepPaths ? denyOutput('Turn cancelled') : {}
+  }
+  if (!target) {
+    return blockedByStepPaths ? denyOutput('Permission denied outside workflow allowed_paths') : {}
+  }
 
   const mcpOrigin = parseZCodeMcpToolName(input.toolName, ctx.serverNames)
   const risk = mapRiskLevel(input.riskLevel)
@@ -227,14 +253,15 @@ export async function evaluateZCodePreToolUse(
 
   // Kettu `autoAllow` MCP tools (e.g. `read_kettu_guide`, `list_targets`, `get_session`) are
   // allowed without prompting across build, edit, and plan modes.
-  if (ctx.autoAllowedTools.has(input.toolName)) {
+  if (!blockedByStepPaths && ctx.autoAllowedTools.has(input.toolName)) {
     const pluginDenied = await runPluginPrecheck()
     if (pluginDenied) return pluginDenied
     return allowOutput('Allowed by Kettu session policy')
   }
 
-  // Respect ZCode's native yolo / guarded modes (guarded keeps its own single-use safety guard).
-  if (mode === 'yolo' || mode === 'guarded') {
+  // Respect ZCode's native yolo / guarded modes (guarded keeps its own single-use safety guard),
+  // unless the tool call mutates files outside an active workflow `allowed_paths` allowlist.
+  if (!blockedByStepPaths && (mode === 'yolo' || mode === 'guarded')) {
     const pluginDenied = await runPluginPrecheck()
     if (pluginDenied) return pluginDenied
     return {}
@@ -246,15 +273,22 @@ export async function evaluateZCodePreToolUse(
     return {}
   }
 
-  // In build / edit modes, built-in tools ZCode natively allows do not need a Kettu card.
-  if (!mcpOrigin && (mode === 'build' || mode === 'edit') && isNativeAutoAllowed(input, mode)) {
+  // In build / edit modes, built-in tools ZCode natively allows do not need a Kettu card,
+  // unless the tool call mutates files outside an active workflow `allowed_paths` allowlist.
+  if (
+    !blockedByStepPaths &&
+    !mcpOrigin &&
+    (mode === 'build' || mode === 'edit') &&
+    isNativeAutoAllowed(input, mode)
+  ) {
     const pluginDenied = await runPluginPrecheck()
     if (pluginDenied) return pluginDenied
     return {}
   }
 
   // Session-scoped "Always allow" remembered from an earlier interactive approval in this session.
-  const canAlwaysAllow = mode !== 'plan' && risk !== 'destructive'
+  // Never auto-allow or offer "Always allow" for mutations blocked by workflow `allowed_paths`.
+  const canAlwaysAllow = mode !== 'plan' && risk !== 'destructive' && !blockedByStepPaths
   if (canAlwaysAllow && ctx.alwaysAllowedTools.has(input.toolName)) {
     const pluginDenied = await runPluginPrecheck()
     if (pluginDenied) return pluginDenied
@@ -262,7 +296,9 @@ export async function evaluateZCodePreToolUse(
   }
 
   const request = buildRequest(canAlwaysAllow)
-  if (!request) return {}
+  if (!request) {
+    return blockedByStepPaths ? denyOutput('Permission denied outside workflow allowed_paths') : {}
+  }
 
   try {
     const answer = await target.requestPermission(request, signal)

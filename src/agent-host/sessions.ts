@@ -753,7 +753,7 @@ import {
 } from './plugin-runtime/hooks'
 import {
   askingModeForScope,
-  prepareScopeCheck,
+  isOutsideStepAllowedPaths as checkOutsideStepAllowedPaths,
   resolvedScopeAnswer,
   withinResolvedScope,
 } from './routines/scope'
@@ -15956,6 +15956,12 @@ export class SessionManager {
       enforcedPermissionMode !== undefined &&
       record.origin === 'user' &&
       (liveForPerms?.routineScope ?? null) === null
+    const stepAllowedPaths =
+      liveForPerms?.stepAllowedPaths && liveForPerms.stepAllowedPaths.length > 0
+        ? [...liveForPerms.stepAllowedPaths]
+        : record.stepAllowedPaths && record.stepAllowedPaths.length > 0
+          ? [...record.stepAllowedPaths]
+          : undefined
     return {
       mcpServers: [...own, ...library],
       ...skills,
@@ -15989,6 +15995,7 @@ export class SessionManager {
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
       ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),
+      ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
     }
   }
 
@@ -18763,6 +18770,9 @@ export class SessionManager {
         description: effect.description ?? null,
         branch: null,
         ...(parent.record.configDir ? { configDir: parent.record.configDir } : {}),
+        ...(this.effectiveStepAllowedPaths(parent)?.length
+          ? { stepAllowedPaths: [...this.effectiveStepAllowedPaths(parent)!] }
+          : {}),
       }
     }
     // 正在异步水合历史子代理时，所有新到达的变更按序入队，避免乱序或覆盖磁盘历史。
@@ -42590,32 +42600,41 @@ export class SessionManager {
     ])
   }
 
+  /** Effective workflow `allowed_paths` on `live`, inheriting from parent for native subagents. */
+  private effectiveStepAllowedPaths(live: Live): readonly string[] | undefined {
+    if (live.stepAllowedPaths && live.stepAllowedPaths.length > 0) return live.stepAllowedPaths
+    if (live.record.origin !== 'subagent') return undefined
+    let current: SessionRecord | undefined = live.record
+    const seen = new Set<string>()
+    while (current && current.origin === 'subagent' && current.parentId !== null) {
+      if (seen.has(current.id)) return undefined
+      seen.add(current.id)
+      const parentLive = this.live.get(current.parentId)
+      if (parentLive?.stepAllowedPaths && parentLive.stepAllowedPaths.length > 0) {
+        return parentLive.stepAllowedPaths
+      }
+      const parentRecord: SessionRecord | undefined =
+        parentLive?.record ?? this.records.get(current.parentId)
+      if (parentRecord?.stepAllowedPaths && parentRecord.stepAllowedPaths.length > 0) {
+        return parentRecord.stepAllowedPaths
+      }
+      current = parentRecord
+    }
+    return undefined
+  }
+
   /** Whether a workflow step's `allowed_paths` constraint blocks auto-approving this tool write. */
   private isOutsideStepAllowedPaths(live: Live, entry: ThreadEntry | undefined): boolean {
-    const allowed = live.stepAllowedPaths
+    const allowed = this.effectiveStepAllowedPaths(live)
     if (!allowed || allowed.length === 0) return false
     // Fail closed when the tool entry is missing or unclassifiable under an active allowlist.
     if (entry?.kind !== 'tool') return true
-    if (entry.toolKind !== 'edit' && entry.toolKind !== 'delete' && entry.toolKind !== 'move') {
-      return false
-    }
-    // File-mutating tools must prove every target path stays inside `allowed_paths`.
-    if (entry.locations.length === 0) return true
-    const rawPaths = entry.locations.map((loc) => loc.path)
-    if (rawPaths.some((target) => typeof target !== 'string' || target.trim() === '')) return true
-    const root = workDir(live.record)
-    const prepared = prepareScopeCheck(root, rawPaths, this.deps.platform)
-    if (prepared === null) return true
-    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const fold = this.deps.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
-    return prepared.locations.some((resolved) => {
-      const rel = p.relative(prepared.projectPath, resolved)
-      if (!rel || rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel)) return true
-      const target = fold(rel.replace(/\\/g, '/'))
-      return !allowed.some((pattern) => {
-        const clean = fold(pattern.replace(/\/+$/, ''))
-        return target === clean || target.startsWith(`${clean}/`)
-      })
+    return checkOutsideStepAllowedPaths({
+      allowedPaths: allowed,
+      projectPath: workDir(live.record),
+      toolKind: entry.toolKind,
+      locations: entry.locations,
+      platform: this.deps.platform,
     })
   }
 
@@ -42965,21 +42984,23 @@ export class SessionManager {
       !elicitation &&
       !request.nonBlocking &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
-    const sessionAllowAction = resolveSessionAlwaysAllowAction({
-      agentId: live.record.agentId,
-      origin: live.record.origin,
-      config: live.thread.session.config,
-      hasRoutineScope: live.routineScope !== null,
-      routineTurnEnded: live.routineTurnEnded,
-      isAutoFix: this.autoFixSessions.has(live.id),
-      isPlainToolRequest,
-      toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
-      risk: computedRisk,
-      heuristicRisky,
-      options: request.options,
-      allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
-      ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
-    })
+    const sessionAllowAction = blockedByStepPaths
+      ? null
+      : resolveSessionAlwaysAllowAction({
+          agentId: live.record.agentId,
+          origin: live.record.origin,
+          config: live.thread.session.config,
+          hasRoutineScope: live.routineScope !== null,
+          routineTurnEnded: live.routineTurnEnded,
+          isAutoFix: this.autoFixSessions.has(live.id),
+          isPlainToolRequest,
+          toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
+          risk: computedRisk,
+          heuristicRisky,
+          options: request.options,
+          allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+          ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
+        })
     const allowOnceForSession = sessionAllowAction
       ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
       : null
@@ -44618,6 +44639,7 @@ export class SessionManager {
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
+    if (this.isOutsideStepAllowedPaths(target, entry)) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
 

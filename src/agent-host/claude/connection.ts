@@ -119,6 +119,7 @@ import {
   REJECTED,
 } from './permissions'
 import { findClaudeTranscript } from '../prompt-cache'
+import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
 import { applyEntrypoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
@@ -148,7 +149,7 @@ import {
   type TranscriptRecord,
 } from './rewind'
 import { TerminalCommands } from './terminal-commands'
-import { askedQuestions } from './tools'
+import { askedQuestions, toolView } from './tools'
 import type {
   AccountInfo,
   AssistantMessage,
@@ -184,6 +185,9 @@ import type {
 
 /** Claude Code's tools that move a session into another worktree mid-session. */
 export const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'] as const
+
+/** Regex matcher scoping `PreToolUse` to file-mutating built-in tools when workflow `allowed_paths` is active. */
+const STEP_ALLOWED_PATH_TOOLS_MATCHER = '^(?:Write|Edit|MultiEdit|NotebookEdit)$'
 
 export type LoadSdk = (entry: string) => Promise<ClaudeSdk>
 
@@ -546,6 +550,8 @@ interface Session {
   kettuAutoAllow: ReadonlySet<string>
   /** Tool use IDs already cleared by permission plugins in `PreToolUse` to avoid double checks. */
   pluginCheckedTools: Set<string>
+  /** Tool use IDs already manually approved for workflow `allowed_paths` in `PreToolUse`. */
+  stepApprovedTools: Set<string>
   /** Whether this process was opened with native `promptSuggestions: true`. */
   suggestionsEnabled: boolean
   /** Last pause state sent via `set_prompt_suggestions_paused` (a new CLI process starts unpaused). */
@@ -1243,7 +1249,14 @@ export class ClaudeConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const open = this.sessions.get(sessionId)
-    if (open?.query && !open.stale) return setupOf(open)
+    const wantStepGuard = (options.stepAllowedPaths?.length ?? 0) > 0
+    const hasStepGuard = (open?.options.stepAllowedPaths?.length ?? 0) > 0
+    if (open?.query && !open.stale && wantStepGuard === hasStepGuard) {
+      if (options.stepAllowedPaths !== undefined) {
+        open.options = { ...open.options, stepAllowedPaths: [...options.stepAllowedPaths] }
+      }
+      return setupOf(open)
+    }
     const session = await this.open(sessionId, cwd, options, { resume: true })
     return setupOf(session)
   }
@@ -1645,6 +1658,7 @@ export class ClaudeConnection implements AgentConnection {
       autoAllowedTools: new Set(),
       kettuAutoAllow: new Set(),
       pluginCheckedTools: new Set(),
+      stepApprovedTools: new Set(),
       suggestionsEnabled: false,
       suggestionsPaused: false,
     }
@@ -1801,6 +1815,27 @@ export class ClaudeConnection implements AgentConnection {
       kettuServer && kettuServer.type !== 'stdio' ? (kettuServer.autoAllow ?? []) : [],
     )
     const preToolUseMatcher = bare ? null : mcpPreToolUseMatcher(servers)
+    const stepPathMatcher =
+      !bare && (options.stepAllowedPaths?.length ?? 0) > 0 ? STEP_ALLOWED_PATH_TOOLS_MATCHER : null
+    const preToolUseHooks: NonNullable<NonNullable<QueryOptions['hooks']>['PreToolUse']> = []
+    if (preToolUseMatcher) {
+      preToolUseHooks.push({
+        matcher: preToolUseMatcher,
+        hooks: [
+          (hookInput, toolUseId, { signal }) =>
+            this.preToolUse(session, hookInput, toolUseId, signal),
+        ],
+      })
+    }
+    if (stepPathMatcher) {
+      preToolUseHooks.push({
+        matcher: stepPathMatcher,
+        hooks: [
+          (hookInput, toolUseId, { signal }) =>
+            this.preToolUseStepAllowedPaths(session, hookInput, toolUseId, signal),
+        ],
+      })
+    }
     const plugins = bare
       ? []
       : (options.localPlugins ?? []).map((folder) => ({ type: 'local' as const, path: folder }))
@@ -1921,19 +1956,7 @@ export class ClaudeConnection implements AgentConnection {
       onElicitation: (request, { signal, requestId }) =>
         this.elicit(session, request, requestId, signal),
       hooks: {
-        ...(preToolUseMatcher
-          ? {
-              PreToolUse: [
-                {
-                  matcher: preToolUseMatcher,
-                  hooks: [
-                    (hookInput, toolUseId, { signal }) =>
-                      this.preToolUse(session, hookInput, toolUseId, signal),
-                  ],
-                },
-              ],
-            }
-          : {}),
+        ...(preToolUseHooks.length > 0 ? { PreToolUse: preToolUseHooks } : {}),
         PostModelSwitch: [
           {
             hooks: [
@@ -3638,6 +3661,122 @@ export class ClaudeConnection implements AgentConnection {
     session.pluginCheckedTools.add(toolUseId)
   }
 
+  private rememberStepApproved(session: Session, toolUseId: string): void {
+    if (!toolUseId) return
+    if (session.stepApprovedTools.size >= PLUGIN_CHECKED_TOOLS_LIMIT) {
+      const oldest = session.stepApprovedTools.values().next().value
+      if (oldest !== undefined) session.stepApprovedTools.delete(oldest)
+    }
+    session.stepApprovedTools.add(toolUseId)
+  }
+
+  private isOutsideStepAllowedPaths(
+    session: Session,
+    toolName: string,
+    input: Record<string, unknown>,
+  ): boolean {
+    const allowedPaths = session.options.stepAllowedPaths
+    if (!allowedPaths || allowedPaths.length === 0) return false
+    const view = toolView(toolName, input, session.cwd)
+    const platform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    return isOutsideStepAllowedPaths({
+      allowedPaths,
+      projectPath: session.cwd,
+      toolKind: view.toolKind,
+      locations: view.locations,
+      platform,
+    })
+  }
+
+  private async askWithSubagentWaiting(
+    session: Session,
+    target: SessionTarget,
+    targetId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    permission: ToolPermissionContext,
+  ): Promise<PermissionResult> {
+    if (targetId === session.id) {
+      return this.ask(session, target, targetId, toolName, input, permission)
+    }
+    // A subagent waits while any of its permissions is open, as its parent's card shows.
+    const open = (this.asking.get(targetId) ?? 0) + 1
+    this.asking.set(targetId, open)
+    if (open === 1) {
+      for (const delivery of session.mapper.waiting(targetId, true)) this.deliver(delivery)
+    }
+    try {
+      return await this.ask(session, target, targetId, toolName, input, permission)
+    } finally {
+      const left = (this.asking.get(targetId) ?? 1) - 1
+      if (left > 0) this.asking.set(targetId, left)
+      else {
+        this.asking.delete(targetId)
+        // Withdrawn, the subagent is being stopped rather than running on.
+        if (!permission.signal.aborted) {
+          for (const delivery of session.mapper.waiting(targetId, false)) this.deliver(delivery)
+        }
+      }
+    }
+  }
+
+  /**
+   * Intercepts file-mutating tool calls before Claude Code's native permission modes
+   * (`bypassPermissions`, `acceptEdits`, `auto`) and allow rules so workflow `allowed_paths`
+   * cannot be bypassed. In-scope writes defer (`{}`) to Claude Code's normal mode policy.
+   */
+  private async preToolUseStepAllowedPaths(
+    session: Session,
+    hookInput: PreToolUseHookInput,
+    toolUseId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<PreToolUseHookOutput> {
+    const toolName = hookInput.tool_name
+    const input = toolInputRecord(hookInput.tool_input)
+    if (!this.isOutsideStepAllowedPaths(session, toolName, input)) return {}
+    // In plan mode, Claude Code natively forbids workspace edits while writing its own plan file.
+    if (session.choices.mode === 'plan') return {}
+
+    const own = hookInput.agent_id && this.children.get(hookInput.agent_id) === session.id
+    const targetId = own ? hookInput.agent_id! : session.id
+    const target = this.targets.get(targetId)
+    if (!target) {
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: REJECTED,
+        },
+      }
+    }
+
+    const effectiveToolUseId = toolUseId ?? hookInput.tool_use_id
+    const result = await this.askWithSubagentWaiting(session, target, targetId, toolName, input, {
+      signal,
+      toolUseID: effectiveToolUseId,
+      suppressAlwaysAllowRule: true,
+      ...(own ? { agentID: hookInput.agent_id } : {}),
+    })
+    if (result.behavior === 'allow') {
+      this.rememberStepApproved(session, effectiveToolUseId)
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'allow',
+        },
+      }
+    }
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: result.message || REJECTED,
+      },
+    }
+  }
+
   private async preToolUse(
     session: Session,
     hookInput: PreToolUseHookInput,
@@ -3715,12 +3854,22 @@ export class ClaudeConnection implements AgentConnection {
     const targetId = own ? permission.agentID! : session.id
     const target = this.targets.get(targetId)
     if (!target) return permissionResult(null, input, permission)
+    if (session.stepApprovedTools.delete(permission.toolUseID)) {
+      if (!isClaudeRowlessCall(toolName)) {
+        target.apply(
+          session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'),
+        )
+      }
+      return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
+    }
+    const blockedByStepPaths = this.isOutsideStepAllowedPaths(session, toolName, input)
     const mcpAutoAllow = this.isAutoAllowedMcpTool(session, toolName, input)
     if (
-      mcpAutoAllow ||
-      (session.choices.mode === 'bypassPermissions' &&
-        toolName !== 'AskUserQuestion' &&
-        toolName !== 'ExitPlanMode')
+      !blockedByStepPaths &&
+      (mcpAutoAllow ||
+        (session.choices.mode === 'bypassPermissions' &&
+          toolName !== 'AskUserQuestion' &&
+          toolName !== 'ExitPlanMode'))
     ) {
       const rowless = isClaudeRowlessCall(toolName)
       const needsPluginCheck =
@@ -3770,26 +3919,14 @@ export class ClaudeConnection implements AgentConnection {
       }
       return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
     }
-    if (targetId === session.id)
-      return this.ask(session, target, targetId, toolName, input, permission)
-    // A subagent waits while any of its permissions is open, as its parent's card shows.
-    const open = (this.asking.get(targetId) ?? 0) + 1
-    this.asking.set(targetId, open)
-    if (open === 1)
-      for (const delivery of session.mapper.waiting(targetId, true)) this.deliver(delivery)
-    try {
-      return await this.ask(session, target, targetId, toolName, input, permission)
-    } finally {
-      const left = (this.asking.get(targetId) ?? 1) - 1
-      if (left > 0) this.asking.set(targetId, left)
-      else {
-        this.asking.delete(targetId)
-        // Withdrawn, the subagent is being stopped rather than running on.
-        if (!permission.signal.aborted) {
-          for (const delivery of session.mapper.waiting(targetId, false)) this.deliver(delivery)
-        }
-      }
-    }
+    return this.askWithSubagentWaiting(
+      session,
+      target,
+      targetId,
+      toolName,
+      input,
+      blockedByStepPaths ? { ...permission, suppressAlwaysAllowRule: true } : permission,
+    )
   }
 
   private async ask(
