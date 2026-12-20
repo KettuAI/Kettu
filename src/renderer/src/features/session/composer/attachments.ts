@@ -808,6 +808,22 @@ export function contentAttachments(content: readonly UserContent[]): Attachment[
   )
 }
 
+/** Hydrates persisted draft attachments into memory once when not already loaded for `draft`. */
+export function hydrateDraftAttachments(draft: string): void {
+  if (draft in useAttachmentsStore.getState().byDraft) return
+  const saved = readDraftAttachments(draft)
+  if (saved.length > 0) {
+    setDraftAttachments(draft, saved.map(readyTile))
+  }
+}
+
+/** Counts draft attachments across in-memory composer tiles and persisted draft storage. */
+export function draftAttachmentCount(draft: string): number {
+  const { byDraft } = useAttachmentsStore.getState()
+  if (draft in byDraft) return byDraft[draft]!.length
+  return readDraftAttachments(draft).length
+}
+
 /**
  * Attachments a queued or unsent message held, back in a composer as added ones. Returns how many
  * did not fit under the limit; their records go.

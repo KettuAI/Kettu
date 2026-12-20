@@ -3621,7 +3621,7 @@ export interface HostContract {
     result: { terminalId: string }
   }
   'sessions.unqueue': {
-    params: { sessionId: string; itemId: string; holdForUndo?: boolean }
+    params: { sessionId: string; itemId: string; holdForUndo?: boolean; holdForEdit?: boolean }
     result: void
   }
   'sessions.restoreUnqueued': {

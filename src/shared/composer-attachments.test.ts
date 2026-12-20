@@ -7,6 +7,7 @@ import {
   filterAddSectionsForAttachmentPolicy,
   isAttachmentAddAction,
   lastVisibleComposerAttachment,
+  queuedAttachmentOverflow,
   resolveComposerPasteAction,
   resolveEmptyBackspaceAttachment,
   resolveRemoteFileAttachmentPath,
@@ -520,5 +521,22 @@ describe('workflow text-only attachment policy (#6716)', () => {
     expect(zhComposer.attachments.addTextOnly.trim().length).toBeGreaterThan(0)
     expect(enSession.newSession.workflow.attachmentsDisabled.trim().length).toBeGreaterThan(0)
     expect(zhSession.newSession.workflow.attachmentsDisabled.trim().length).toBeGreaterThan(0)
+  })
+})
+
+describe('queuedAttachmentOverflow (#7082)', () => {
+  it('allows text-only queued messages and attachments fitting within the 20-attachment cap', () => {
+    expect(queuedAttachmentOverflow(20, 0)).toBe(0)
+    expect(queuedAttachmentOverflow(0, 1)).toBe(0)
+    expect(queuedAttachmentOverflow(19, 1)).toBe(0)
+    expect(queuedAttachmentOverflow(18, 2)).toBe(0)
+  })
+
+  it('reports exact overflow count when merging queued attachments exceeds the cap', () => {
+    expect(queuedAttachmentOverflow(20, 1)).toBe(1)
+    expect(queuedAttachmentOverflow(19, 2)).toBe(1)
+    expect(queuedAttachmentOverflow(20, 3)).toBe(3)
+    expect(queuedAttachmentOverflow(4, 2, 5)).toBe(1)
+    expect(queuedAttachmentOverflow(-2, 1, 1)).toBe(0)
   })
 })

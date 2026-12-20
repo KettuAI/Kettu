@@ -286,6 +286,12 @@ vi.mock('@renderer/stores/attachments', () => ({
   draftAttachments: () => [],
 }))
 
+vi.mock('@renderer/stores/threads', () => ({
+  useThreadsStore: {
+    getState: () => ({ replicas: {} }),
+  },
+}))
+
 vi.mock('./attachments', () => ({
   releaseUnusedSavedAttachments: (...args: unknown[]) => releaseUnusedSavedAttachmentsMock(...args),
   restoreSavedAttachments: (...args: unknown[]) => restoreSavedAttachmentsMock(...args),
@@ -845,5 +851,136 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     })
 
     hook.unmount()
+  })
+
+  it('stashes and restores paragraph comments across simulated restart and swap (#7084)', async () => {
+    const drafts = await import('./drafts')
+    const replyComments = await import('@renderer/stores/reply-comments')
+    const stashStore = await import('@renderer/stores/prompt-stash')
+    const { usePromptStash } = await import('./use-prompt-stash')
+
+    const sessionId = 'session-7084'
+    const comment1 = {
+      id: 'c-1',
+      entryId: 'agent-entry-1',
+      passage: 'quoted passage in reply',
+      start: 5,
+      end: 28,
+      comment: 'Please revise this section',
+    }
+    const comment2 = {
+      id: 'c-2',
+      entryId: 'agent-entry-2',
+      passage: 'second passage',
+      start: 0,
+      end: 14,
+      comment: 'Keep this invariant',
+    }
+
+    // 1. Add a paragraph comment and draft body text, then flush to disk before stashing.
+    replyComments.addComment(sessionId, comment1)
+    drafts.writeDraft(sessionId, 'Main body text')
+    drafts.flushDraft(sessionId)
+    expect(replyComments.commentsOf(sessionId)).toEqual([comment1])
+    expect(drafts.readDraftComments(sessionId)).toEqual([comment1])
+
+    const fake = createFakeBox(sessionId, 'Main body text', drafts)
+    const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null }))
+
+    expect(hook.current.canStash).toBe(true)
+    expect(hook.current.stashCurrent()).toBe(true)
+
+    // After stashing, both composer text AND comments are cleared from memory and persisted draft,
+    // while the stashed entry persists both text and comments.
+    expect(fake.getText()).toBe('')
+    expect(replyComments.commentsOf(sessionId)).toEqual([])
+    expect(drafts.readDraft(sessionId)).toBe('')
+    expect(drafts.readDraftComments(sessionId)).toEqual([])
+    expect(stashStore.stashedPromptsForScope(sessionId)).toHaveLength(1)
+    const stashedId = stashStore.stashedPromptsForScope(sessionId)[0]!.id
+    expect(stashStore.stashedPromptsForScope(sessionId)[0]!.comments).toEqual([comment1])
+    hook.unmount()
+
+    // 2. Simulate full app restart from localStorage snapshot and restore the stashed prompt.
+    const restartedStorage = QuotaLocalStorage.fromSnapshot(storage.snapshot(), 8_192)
+    vi.resetModules()
+    vi.stubGlobal('localStorage', restartedStorage)
+
+    const restartedDrafts = await import('./drafts')
+    const restartedComments = await import('@renderer/stores/reply-comments')
+    const restartedStash = await import('@renderer/stores/prompt-stash')
+    const { usePromptStash: useRestartedPromptStash } = await import('./use-prompt-stash')
+
+    expect(restartedDrafts.readDraft(sessionId)).toBe('')
+    expect(restartedComments.commentsOf(sessionId)).toEqual([])
+    expect(restartedStash.stashedPromptsForScope(sessionId)[0]!.comments).toEqual([comment1])
+
+    const restartedBox = createFakeBox(sessionId, '', restartedDrafts)
+    const restartedHook = mountHook(() =>
+      useRestartedPromptStash({ box: restartedBox.box, hostId: null }),
+    )
+    restartedHook.current.restoreEntry(stashedId)
+
+    expect(restartedBox.getText()).toBe('Main body text')
+    expect(restartedComments.commentsOf(sessionId)).toEqual([comment1])
+    expect(restartedDrafts.readDraft(sessionId)).toBe('Main body text')
+    expect(restartedDrafts.readDraftComments(sessionId)).toEqual([comment1])
+    expect(restartedStash.stashedPromptsForScope(sessionId)).toEqual([])
+
+    // 3. Stash again, create a comment-only draft (empty body text) with comment2, and swap-restore.
+    expect(restartedHook.current.stashCurrent()).toBe(true)
+    const firstEntryId = restartedStash.stashedPromptsForScope(sessionId)[0]!.id
+    expect(restartedComments.commentsOf(sessionId)).toEqual([])
+
+    restartedComments.addComment(sessionId, comment2)
+    restartedDrafts.flushDraft(sessionId)
+    restartedHook.rerender()
+    expect(restartedHook.current.canStash).toBe(true)
+
+    restartedHook.current.restoreEntry(firstEntryId)
+    expect(restartedBox.getText()).toBe('Main body text')
+    expect(restartedComments.commentsOf(sessionId)).toEqual([comment1])
+    expect(restartedStash.stashedPromptsForScope(sessionId)).toHaveLength(1)
+    const swappedEntry = restartedStash.stashedPromptsForScope(sessionId)[0]!
+    expect(swappedEntry.text).toBe('')
+    expect(swappedEntry.comments).toEqual([comment2])
+
+    // 4. Swap back to the comment-only entry: text clears and comment2 returns; comment1 moves to stash.
+    restartedHook.current.restoreEntry(swappedEntry.id)
+    expect(restartedBox.getText()).toBe('')
+    expect(restartedComments.commentsOf(sessionId)).toEqual([comment2])
+    expect(restartedDrafts.readDraftComments(sessionId)).toEqual([comment2])
+    expect(restartedStash.stashedPromptsForScope(sessionId)[0]!.comments).toEqual([comment1])
+
+    // 5. Restoring a legacy snapshot without `comments` replaces current comments cleanly.
+    const legacy = restartedStash.stashPrompt(
+      {
+        scopeKey: sessionId,
+        text: 'Legacy no comments',
+        attachments: [],
+        mentions: [],
+        quotes: [],
+        artifacts: [],
+        browserAnnotations: [],
+      },
+      9_999,
+    )
+    restartedHook.current.restoreEntry(legacy.entry!.id)
+    expect(restartedBox.getText()).toBe('Legacy no comments')
+    expect(restartedComments.commentsOf(sessionId)).toEqual([])
+    expect(restartedDrafts.readDraftComments(sessionId)).toEqual([])
+    expect(restartedStash.stashedPromptsForScope(sessionId)[0]!.comments).toEqual([comment2])
+
+    restartedHook.unmount()
+
+    // Final restart verifies persisted draft and stashed comments remain consistent.
+    const finalStorage = QuotaLocalStorage.fromSnapshot(restartedStorage.snapshot(), 8_192)
+    vi.resetModules()
+    vi.stubGlobal('localStorage', finalStorage)
+    const finalDrafts = await import('./drafts')
+    const finalStash = await import('@renderer/stores/prompt-stash')
+    expect(finalDrafts.readDraft(sessionId)).toBe('Legacy no comments')
+    expect(finalDrafts.readDraftComments(sessionId)).toEqual([])
+    expect(finalStash.stashedPromptsForScope(sessionId)[0]!.comments).toEqual([comment2])
   })
 })

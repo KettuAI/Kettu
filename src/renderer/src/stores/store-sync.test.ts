@@ -14762,7 +14762,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         )
 
         expect(overflow).toBe(0)
-        expect(hostMock).toHaveBeenCalledWith('sessions.unqueue', { sessionId, itemId: 'q-1' })
+        expect(hostMock).toHaveBeenCalledWith('sessions.unqueue', {
+          sessionId,
+          itemId: 'q-1',
+          holdForEdit: true,
+        })
+        expect(hostMock).toHaveBeenCalledWith('sessions.discardUnqueued', {
+          sessionId,
+          itemId: 'q-1',
+        })
 
         const draftText = draftsMod.readDraft(sessionId)
         expect(draftText).toBe('Check button spacing')
@@ -23737,6 +23745,477 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       // 4. Clearing search still preserves the opened server snapshot.
       store.getState().clearSearch()
       expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+    })
+  })
+
+  describe('New session copied quote expansion and draft recovery (#7092)', () => {
+    beforeEach(() => {
+      vi.doMock('@renderer/features/session/markdown/preload', () => ({
+        loadMarkdown: () => Promise.resolve(undefined),
+        preloadRenderers: () => {},
+      }))
+    })
+
+    afterEach(() => {
+      vi.doUnmock('@renderer/features/session/markdown/preload')
+    })
+
+    it('expands pasted inline quote chips into Markdown blockquotes in first message while preserving raw chips on failure recovery', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+      const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+      const chipsMod = await import('@renderer/features/session/composer/chips')
+      const firstPromptMod = await import('@renderer/features/session/new-session/first-prompt')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/quote-new-session'
+      const draftKey = draftsMod.newSessionDraftId({ projectPath })
+
+      // 1. Copy a quote block from an existing session and paste it structurally into a new session.
+      const sourceSession = 'sess-quote-source'
+      const copiedQuote = quotesMod.addDraftQuote(sourceSession, '', {
+        text: '原文中的里程碑',
+        entryId: 'entry-1',
+        turnNumber: 1,
+      })!
+      const rawCopied = quotesMod.quoteToken(copiedQuote.id)
+      const encoded = quotesMod.encodeClipboardQuotes(rawCopied, [copiedQuote])
+      expect(encoded).not.toBeNull()
+      const decoded = quotesMod.decodeClipboardQuotes(encoded!)
+      expect(decoded).not.toBeNull()
+
+      const pastedPureQuote = quotesMod.importDraftQuotes(
+        draftKey,
+        '',
+        decoded!.raw,
+        decoded!.quotes,
+      )
+      draftsMod.writeDraft(draftKey, pastedPureQuote)
+      draftsMod.flushDraft(draftKey)
+
+      const builtPure = firstPromptMod.buildNewSessionFirstPrompt({
+        rawText: pastedPureQuote,
+        quotes: quotesMod.draftQuotes(draftKey),
+        modelMentions: [],
+        browserAnnotations: [],
+        artifacts: [],
+        attachments: [],
+        surfaces: chipsMod.NO_SURFACES,
+        pluginMentions: [],
+      })
+      expect(builtPure.baseText).toBe('> 原文中的里程碑')
+      expect(builtPure.content).toEqual([{ type: 'text', text: '> 原文中的里程碑' }])
+      expect(builtPure.text).not.toContain('[[quote:')
+
+      // 2. Submit through createSession: first attempt fails -> raw chip and quote metadata restore;
+      //    second attempt succeeds -> sessions.create receives expanded blockquote and clears draft.
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      const createCalls: HostParams<'sessions.create'>[] = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) return Promise.reject(new Error('temporary create failure'))
+          return Promise.resolve({
+            id: 'sess-created-7092',
+            agentId: 'claude-code',
+            projectPath,
+            scratch: false,
+            acpSessionId: null,
+            status: 'ready',
+            title: 'Quote session',
+            createdAt: 100,
+            updatedAt: 200,
+            parentId: null,
+            origin: 'user',
+            attention: 'none',
+            permissionCount: 0,
+            archivedAt: null,
+            pinnedAt: null,
+            routine: null,
+            description: null,
+            missing: false,
+            branch: null,
+            pr: null,
+            cache: null,
+            model: null,
+          } satisfies SessionSummary)
+        }
+        if (method === 'sessions.snapshot') {
+          return Promise.resolve(makeSnapshot('sess-created-7092', 1))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.startNewSession(
+        'claude-code',
+        projectPath,
+        builtPure.content,
+        null,
+        null,
+        null,
+        null,
+        null,
+        paneId,
+        { draft: draftKey, text: builtPure.baseText },
+      )
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]!.prompt).toEqual([{ type: 'text', text: '> 原文中的里程碑' }])
+      // Failed create must restore the raw quote chip token and its quote entry, not raw placeholder loss.
+      expect(draftsMod.readDraft(draftKey)).toBe(pastedPureQuote)
+      expect(quotesMod.draftQuotes(draftKey)).toEqual([
+        expect.objectContaining({ text: '原文中的里程碑' }),
+      ])
+
+      // Retry after clearing draft: if retry also fails, empty-draft fallback writes expanded blockquote
+      // rather than an unresolved `[[quote:...]]` placeholder.
+      quotesMod.setDraftQuotes(draftKey, [])
+      draftsMod.clearDraft(draftKey)
+      hostMock.mockRejectedValueOnce(new Error('second failure'))
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        builtPure.content,
+        null,
+        null,
+        paneId,
+        null,
+        null,
+        null,
+        { draft: draftKey, text: builtPure.baseText },
+      )
+      expect(draftsMod.readDraft(draftKey)).toBe('> 原文中的里程碑')
+      expect(draftsMod.readDraft(draftKey)).not.toContain('[[quote:')
+
+      // 3. Mixed body text + multiple quotes + model mention expands cleanly in order.
+      const mixedKey = draftsMod.newSessionDraftId({ projectPath: '/repo/quote-mixed' })
+      const qA = quotesMod.addDraftQuote(mixedKey, '', { text: 'First milestone\nLine two' })!
+      const qB = quotesMod.addDraftQuote(mixedKey, quotesMod.quoteToken(qA.id), {
+        text: 'Second milestone',
+      })!
+      const modelToken = modelsMod.addDraftModelMention(mixedKey, '', {
+        agentId: 'codex',
+        agentName: 'Codex',
+        harnessId: 'codex',
+        modelId: 'gpt-5',
+        modelName: 'GPT-5',
+      })!
+      const mixedRaw = `Compare ${quotesMod.quoteToken(qA.id)} with ${quotesMod.quoteToken(qB.id)} using ${modelToken}`
+      draftsMod.writeDraft(mixedKey, mixedRaw)
+      draftsMod.flushDraft(mixedKey)
+
+      const builtMixed = firstPromptMod.buildNewSessionFirstPrompt({
+        rawText: mixedRaw,
+        quotes: quotesMod.draftQuotes(mixedKey),
+        modelMentions: modelsMod.draftModelMentions(mixedKey),
+        browserAnnotations: [],
+        artifacts: [],
+        attachments: [],
+        surfaces: chipsMod.NO_SURFACES,
+        pluginMentions: [],
+      })
+      expect(builtMixed.baseText).toContain(
+        'Compare\n\n> First milestone\n> Line two\n\nwith\n\n> Second milestone\n\nusing ',
+      )
+      expect(builtMixed.baseText).not.toContain('[[quote:')
+      expect(builtMixed.baseText).not.toContain('[[model:')
+
+      await actionsMod.createSession(
+        'claude-code',
+        '/repo/quote-mixed',
+        null,
+        builtMixed.content,
+        null,
+        null,
+        '',
+        null,
+        null,
+        null,
+        { draft: mixedKey, text: builtMixed.baseText },
+      )
+      // Successful create matched draftIsPrompt and cleared the mixed draft cleanly.
+      expect(draftsMod.readDraft(mixedKey)).toBe('')
+      expect(quotesMod.draftQuotes(mixedKey)).toEqual([])
+      expect(modelsMod.draftModelMentions(mixedKey)).toEqual([])
+    })
+  })
+
+  describe('editQueuedMessage session-switch persistence and attachment cap guards (#7083, #7082)', () => {
+    const makeAtt = (id: string, name = `${id}.png`): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      uri: null,
+      mimeType: 'image/png',
+      size: 256,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+
+    const makeDraftTile = (id: string) => ({
+      key: `tile-${id}`,
+      name: `${id}.png`,
+      kind: 'image' as const,
+      status: 'ready' as const,
+      attachment: makeAtt(id),
+      thumb: null,
+      size: 256,
+      pixels: null,
+      scaled: null,
+      error: null,
+    })
+
+    it('merges dequeued text into session A persisted draft when switching to session B while unqueue is in flight (#7083)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const eventsMod = await import('@renderer/app/events')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const viewMod = await import('./view')
+
+      const sessionA = 'sess-7083-a'
+      const sessionB = 'sess-7083-b'
+
+      viewMod.openSession(sessionA, '/repo/a')
+      draftsMod.writeDraft(sessionA, 'existing')
+      draftsMod.flushDraft(sessionA)
+
+      const unqueueGate = deferred<void>()
+      const hostCalls: Array<{ method: string; params: unknown }> = []
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        hostCalls.push({ method, params })
+        if (method === 'sessions.unqueue') return unqueueGate.promise
+        return Promise.resolve(undefined)
+      })
+
+      const events: import('@renderer/app/events').AppEvent[] = []
+      const stopEvents = eventsMod.onAppEvent((event) => events.push(event))
+
+      try {
+        const editing = actionsMod.editQueuedMessage(
+          sessionA,
+          { id: 'q-7083', content: [{ type: 'text', text: 'queued' }] },
+          null,
+        )
+
+        // Immediately switch to session B before sessions.unqueue returns (unmounting A's composer).
+        viewMod.openSession(sessionB, '/repo/b')
+        draftsMod.flushDraft(sessionA)
+
+        unqueueGate.resolve(undefined)
+        const overflow = await editing
+        expect(overflow).toBe(0)
+
+        // Session A persisted draft holds both existing + queued; session B stays untouched.
+        expect(draftsMod.readDraft(sessionA)).toBe('existing\n\nqueued')
+        expect(draftsMod.readDraft(sessionB)).toBe('')
+        expect(events).toEqual([{ kind: 'draft-written', draft: sessionA, focus: true }])
+        expect(hostCalls).toEqual([
+          {
+            method: 'sessions.unqueue',
+            params: { sessionId: sessionA, itemId: 'q-7083', holdForEdit: true },
+          },
+          {
+            method: 'sessions.discardUnqueued',
+            params: { sessionId: sessionA, itemId: 'q-7083' },
+          },
+        ])
+
+        // Simulate switching back to A after full module reload: persisted localStorage holds both.
+        vi.resetModules()
+        const reloadedDrafts = await import('@renderer/features/session/composer/drafts')
+        expect(reloadedDrafts.readDraft(sessionA)).toBe('existing\n\nqueued')
+        expect(reloadedDrafts.readDraft(sessionB)).toBe('')
+      } finally {
+        stopEvents()
+      }
+    })
+
+    it('blocks editing a queued screenshot before unqueue when draft already has 20 attachments and allows 19+1 or text-only (#7082)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionFull = 'sess-7082-full'
+      const existing20 = Array.from({ length: ATTACHMENT_LIMIT }, (_, i) =>
+        makeDraftTile(`att-draft-${i}`),
+      )
+      attachmentsStore.setDraftAttachments(sessionFull, existing20)
+      draftsMod.writeDraft(sessionFull, 'full draft')
+
+      const removedIds: string[] = []
+      const unqueueCalls: unknown[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.unqueue') unqueueCalls.push(params)
+        if (method === 'attachments.remove') removedIds.push(String(params?.id))
+        return Promise.resolve(undefined)
+      })
+
+      const queuedShot = makeAtt('att-queued-shot', 'screenshot.png')
+      const overflowFull = await actionsMod.editQueuedMessage(
+        sessionFull,
+        {
+          id: 'q-shot-full',
+          content: [
+            { type: 'text', text: 'Queued with shot' },
+            { type: 'ref', ref: { kind: 'attachment', attachment: queuedShot } },
+          ],
+        },
+        null,
+      )
+      expect(overflowFull).toBe(1)
+      expect(unqueueCalls).toEqual([])
+      expect(removedIds).toEqual([])
+      expect(draftsMod.readDraft(sessionFull)).toBe('full draft')
+      expect(attachmentsStore.draftAttachments(sessionFull)).toHaveLength(ATTACHMENT_LIMIT)
+
+      // Text-only queued message still restores even when draft has 20 attachments.
+      const overflowTextOnly = await actionsMod.editQueuedMessage(
+        sessionFull,
+        {
+          id: 'q-text-only',
+          content: [{ type: 'text', text: 'Plain text queued' }],
+        },
+        null,
+      )
+      expect(overflowTextOnly).toBe(0)
+      expect(unqueueCalls).toHaveLength(1)
+      expect(removedIds).toEqual([])
+      expect(draftsMod.readDraft(sessionFull)).toBe('full draft\n\nPlain text queued')
+      expect(attachmentsStore.draftAttachments(sessionFull)).toHaveLength(ATTACHMENT_LIMIT)
+
+      // With 19 existing attachments: a 2-attachment queued item is blocked pre-flight,
+      // while a 1-attachment queued item succeeds without deleting any cache record.
+      const session19 = 'sess-7082-19'
+      attachmentsStore.setDraftAttachments(
+        session19,
+        Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) => makeDraftTile(`att-19-${i}`)),
+      )
+      unqueueCalls.length = 0
+      removedIds.length = 0
+
+      const overflow19Plus2 = await actionsMod.editQueuedMessage(
+        session19,
+        {
+          id: 'q-two-shots',
+          content: [
+            { type: 'ref', ref: { kind: 'attachment', attachment: makeAtt('att-q-a') } },
+            { type: 'ref', ref: { kind: 'attachment', attachment: makeAtt('att-q-b') } },
+          ],
+        },
+        null,
+      )
+      expect(overflow19Plus2).toBe(1)
+      expect(unqueueCalls).toEqual([])
+      expect(removedIds).toEqual([])
+
+      const overflow19Plus1 = await actionsMod.editQueuedMessage(
+        session19,
+        {
+          id: 'q-one-shot',
+          content: [{ type: 'ref', ref: { kind: 'attachment', attachment: queuedShot } }],
+        },
+        null,
+      )
+      expect(overflow19Plus1).toBe(0)
+      expect(unqueueCalls).toEqual([
+        { sessionId: session19, itemId: 'q-one-shot', holdForEdit: true },
+      ])
+      expect(removedIds).toEqual([])
+      expect(attachmentsStore.draftAttachments(session19)).toHaveLength(ATTACHMENT_LIMIT)
+      expect(
+        attachmentsStore
+          .draftAttachments(session19)
+          .some((item) => item.attachment?.id === queuedShot.id),
+      ).toBe(true)
+    })
+
+    it('rolls back unqueue without deleting attachment cache if draft fills up while unqueue is in flight, and reserves slots against concurrent edits (#7082)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-7082-race'
+      const initial19 = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
+        makeDraftTile(`att-race-${i}`),
+      )
+      attachmentsStore.setDraftAttachments(sessionId, initial19)
+      draftsMod.writeDraft(sessionId, 'race draft')
+
+      const unqueueGate = deferred<void>()
+      const removedIds: string[] = []
+      const restoreCalls: unknown[] = []
+      const discardCalls: unknown[] = []
+      const unqueueCalls: unknown[] = []
+
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.unqueue') {
+          unqueueCalls.push(params)
+          return unqueueGate.promise
+        }
+        if (method === 'sessions.restoreUnqueued') {
+          restoreCalls.push(params)
+          return Promise.resolve({ restored: true })
+        }
+        if (method === 'sessions.discardUnqueued') {
+          discardCalls.push(params)
+          return Promise.resolve(undefined)
+        }
+        if (method === 'attachments.remove') {
+          removedIds.push(String(params?.id))
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const shot1 = makeAtt('att-race-shot-1', 'shot1.png')
+      const shot2 = makeAtt('att-race-shot-2', 'shot2.png')
+
+      // Start editing first queued item (19 + 1 = 20 -> passes pre-flight and reserves 1 slot).
+      const editFirst = actionsMod.editQueuedMessage(
+        sessionId,
+        {
+          id: 'q-race-1',
+          content: [
+            { type: 'text', text: 'First shot text' },
+            { type: 'ref', ref: { kind: 'attachment', attachment: shot1 } },
+          ],
+        },
+        null,
+      )
+
+      // Concurrent edit of second queued item sees 19 + 1 reserved + 1 = 21 -> rejected pre-flight!
+      const overflowSecond = await actionsMod.editQueuedMessage(
+        sessionId,
+        {
+          id: 'q-race-2',
+          content: [{ type: 'ref', ref: { kind: 'attachment', attachment: shot2 } }],
+        },
+        null,
+      )
+      expect(overflowSecond).toBe(1)
+      expect(unqueueCalls).toEqual([{ sessionId, itemId: 'q-race-1', holdForEdit: true }])
+
+      // While first unqueue is still in flight, user adds a 20th attachment directly to the draft.
+      attachmentsStore.setDraftAttachments(sessionId, [...initial19, makeDraftTile('att-user-20')])
+
+      // First unqueue resolves -> post-unqueue re-check detects overflow, rolls back via
+      // sessions.restoreUnqueued, keeps draft untouched, and NEVER calls attachments.remove.
+      unqueueGate.resolve(undefined)
+      const overflowFirst = await editFirst
+      expect(overflowFirst).toBe(1)
+      expect(restoreCalls).toEqual([{ sessionId, itemId: 'q-race-1' }])
+      expect(discardCalls).toEqual([])
+      expect(removedIds).toEqual([])
+      expect(draftsMod.readDraft(sessionId)).toBe('race draft')
+      expect(attachmentsStore.draftAttachments(sessionId)).toHaveLength(ATTACHMENT_LIMIT)
+      expect(
+        attachmentsStore
+          .draftAttachments(sessionId)
+          .some((item) => item.attachment?.id === shot1.id),
+      ).toBe(false)
     })
   })
 })

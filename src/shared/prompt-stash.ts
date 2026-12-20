@@ -102,6 +102,32 @@ export interface DraftQuote {
   turnNumber?: number
 }
 
+/** File location metadata when a composer comment comes from the Files pane's inline review. */
+export interface DraftFileComment {
+  projectPath: string
+  /** Attached workspace root folder when the file lives outside `projectPath`. */
+  root?: string
+  path: string
+  startLine: number
+  endLine: number
+  text: string
+}
+
+/**
+ * A comment on a passage of an agent message or a code range of a file, waiting in the composer:
+ * `start` and `end` are the passage's offsets in the text of the message `entryId`, which mark it
+ * in the thread again; `file`, when present, identifies a file review comment instead.
+ */
+export interface DraftComment {
+  id: string
+  entryId: string
+  passage: string
+  start: number
+  end: number
+  comment: string
+  file?: DraftFileComment
+}
+
 /** Snapshot of a single stashed prompt entry. */
 export interface StashedPrompt {
   id: string
@@ -116,6 +142,7 @@ export interface StashedPrompt {
   modelMentions?: ModelMentionRef[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
+  comments?: DraftComment[]
   delegateTarget: DelegateTarget | null
 }
 
@@ -131,6 +158,7 @@ export interface StashedPromptInput {
   modelMentions?: readonly ModelMentionRef[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
+  comments?: readonly DraftComment[]
   delegateTarget?: DelegateTarget | null
 }
 
@@ -224,6 +252,69 @@ export function isDelegateTarget(value: unknown): value is DelegateTarget {
     value.name.trim().length > 0 &&
     (value.hostId === undefined || typeof value.hostId === 'string')
   )
+}
+
+export function isDraftFileComment(value: unknown): value is DraftFileComment {
+  return (
+    isRecord(value) &&
+    typeof value.projectPath === 'string' &&
+    (value.root === undefined || typeof value.root === 'string') &&
+    typeof value.path === 'string' &&
+    typeof value.startLine === 'number' &&
+    Number.isFinite(value.startLine) &&
+    typeof value.endLine === 'number' &&
+    Number.isFinite(value.endLine) &&
+    typeof value.text === 'string'
+  )
+}
+
+export function isDraftComment(value: unknown): value is DraftComment {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.entryId === 'string' &&
+    typeof value.passage === 'string' &&
+    typeof value.start === 'number' &&
+    Number.isFinite(value.start) &&
+    typeof value.end === 'number' &&
+    Number.isFinite(value.end) &&
+    typeof value.comment === 'string' &&
+    (value.file === undefined || isDraftFileComment(value.file))
+  )
+}
+
+function cloneDraftComment(item: DraftComment): DraftComment {
+  return {
+    id: item.id,
+    entryId: item.entryId,
+    passage: item.passage,
+    start: item.start,
+    end: item.end,
+    comment: item.comment,
+    ...(item.file !== undefined
+      ? {
+          file: {
+            projectPath: item.file.projectPath,
+            ...(item.file.root !== undefined ? { root: item.file.root } : {}),
+            path: item.file.path,
+            startLine: item.file.startLine,
+            endLine: item.file.endLine,
+            text: item.file.text,
+          },
+        }
+      : {}),
+  }
+}
+
+function dedupeComments(items: readonly DraftComment[]): DraftComment[] {
+  const seen = new Set<string>()
+  const out: DraftComment[] = []
+  for (const item of items) {
+    if (!isDraftComment(item) || seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push(cloneDraftComment(item))
+  }
+  return out
 }
 
 function dedupeAttachments(items: readonly SavedAttachment[]): SavedAttachment[] {
@@ -330,15 +421,19 @@ function dedupeBrowserAnnotations(
   return out
 }
 
-/** Whether an input payload contains stashable content (non-empty text, attachments, artifacts, or page annotations). */
+/** Whether an input payload contains stashable content (non-empty text, attachments, artifacts, page annotations, or comments). */
 export function hasStashableContent(
-  input: Pick<StashedPromptInput, 'text' | 'attachments' | 'artifacts' | 'browserAnnotations'>,
+  input: Pick<
+    StashedPromptInput,
+    'text' | 'attachments' | 'artifacts' | 'browserAnnotations' | 'comments'
+  >,
 ): boolean {
   return (
     input.text.trim().length > 0 ||
     input.attachments.length > 0 ||
     input.artifacts.length > 0 ||
-    input.browserAnnotations.length > 0
+    input.browserAnnotations.length > 0 ||
+    (input.comments?.length ?? 0) > 0
   )
 }
 
@@ -355,6 +450,7 @@ export function normalizeStashedPromptInput(
   const modelMentions = referencedModelMentions(text, input.modelMentions ?? [])
   const artifacts = dedupeArtifacts(input.artifacts)
   const browserAnnotations = dedupeBrowserAnnotations(input.browserAnnotations)
+  const comments = dedupeComments(input.comments ?? [])
   const delegateTarget = isDelegateTarget(input.delegateTarget) ? input.delegateTarget : null
   return {
     scopeKey,
@@ -366,6 +462,7 @@ export function normalizeStashedPromptInput(
     ...(modelMentions.length > 0 ? { modelMentions } : {}),
     artifacts,
     browserAnnotations,
+    ...(comments.length > 0 ? { comments } : {}),
     delegateTarget,
   }
 }
@@ -412,9 +509,14 @@ function parseEntry(value: unknown): StashedPrompt | null {
   const browserAnnotations = Array.isArray(value.browserAnnotations)
     ? dedupeBrowserAnnotations(value.browserAnnotations.filter(isBrowserElementAnnotation))
     : []
+  const comments = Array.isArray(value.comments)
+    ? dedupeComments(value.comments.filter(isDraftComment))
+    : []
   const delegateTarget = isDelegateTarget(value.delegateTarget) ? value.delegateTarget : null
 
-  if (!hasStashableContent({ text, attachments, artifacts, browserAnnotations })) return null
+  if (!hasStashableContent({ text, attachments, artifacts, browserAnnotations, comments })) {
+    return null
+  }
 
   return {
     id: value.id,
@@ -428,6 +530,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
     ...(modelMentions.length > 0 ? { modelMentions } : {}),
     artifacts,
     browserAnnotations,
+    ...(comments.length > 0 ? { comments } : {}),
     delegateTarget,
   }
 }
@@ -496,6 +599,22 @@ export function resolveRestoredDelegateTarget(
   const targetScope = normalizePromptStashScopeKey(targetScopeKey)
   if (entryScope === null || targetScope === null || entryScope !== targetScope) return null
   return entry.delegateTarget
+}
+
+/**
+ * Returns cloned passage/file comments from a stashed entry only when it belongs to the exact same
+ * composer scope; legacy unscoped or mismatched entries return an empty array so thread passage
+ * offsets from one session never leak into another.
+ */
+export function resolveRestoredComments(
+  entry: Pick<StashedPrompt, 'scopeKey' | 'comments'>,
+  targetScopeKey: string | null | undefined,
+): DraftComment[] {
+  if (!entry.comments || entry.comments.length === 0) return []
+  const entryScope = normalizePromptStashScopeKey(entry.scopeKey)
+  const targetScope = normalizePromptStashScopeKey(targetScopeKey)
+  if (entryScope === null || targetScope === null || entryScope !== targetScope) return []
+  return dedupeComments(entry.comments)
 }
 
 /** Produces a single-line compact preview with inline quote and session tokens expanded. */

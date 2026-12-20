@@ -24,6 +24,7 @@ import {
   removeStashedPrompt,
   removeStashedPromptsByScope,
   removeStashedPromptsForBot,
+  resolveRestoredComments,
   resolveRestoredDelegateTarget,
   restoreRemovedStashedPrompts,
   stashedPromptsForScope,
@@ -34,6 +35,12 @@ import {
   type StashedPrompt,
   type StashedPromptInput,
 } from '@renderer/stores/prompt-stash'
+import {
+  commentsOf,
+  removeComments,
+  setReplyComments,
+  useReplyComments,
+} from '@renderer/stores/reply-comments'
 import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
 import {
   releaseUnusedSavedAttachments,
@@ -250,9 +257,11 @@ export function usePromptStash({
     [allItems, scopeKey],
   )
   const effectiveDisabled = disabled || box.disabled
-  const canStash = useBoxText(box, (text) =>
-    hasMessage(text, box.attachments, box.artifacts, box.browserAnnotations),
-  )
+  const comments = useReplyComments(box.draft)
+  const canStash =
+    useBoxText(box, (text) =>
+      hasMessage(text, box.attachments, box.artifacts, box.browserAnnotations),
+    ) || comments.length > 0
 
   const pane = usePane()
   const paneFocused = pane?.focused ?? true
@@ -300,6 +309,7 @@ export function usePromptStash({
     const modelMentions = referencedModelMentions(text, draftModelMentions(box.draft))
     const artifacts = draftArtifactAttachments(box.draft)
     const browserAnnotations = draftBrowserAnnotations(box.draft)
+    const comments = commentsOf(box.draft)
     const delegateTarget = draftDelegateTarget(box.draft)
     return {
       scopeKey: box.draft,
@@ -311,6 +321,7 @@ export function usePromptStash({
       modelMentions,
       artifacts,
       browserAnnotations,
+      comments,
       delegateTarget,
     }
   }, [box, t])
@@ -354,6 +365,7 @@ export function usePromptStash({
       setDraftModelMentions(box.draft, restored.modelMentions ?? [])
       setDraftArtifactAttachments(box.draft, restored.artifacts)
       setDraftBrowserAnnotations(box.draft, restored.browserAnnotations)
+      setReplyComments(box.draft, resolveRestoredComments(restored, scopeKey))
       setDraftDelegateTarget(box.draft, resolveRestoredDelegateTarget(restored, scopeKey))
       restoreSavedAttachments(box.draft, compatible, hostId)
       box.update(restored.text, restored.text.length)
@@ -397,7 +409,9 @@ export function usePromptStash({
     }
     if (!entry) return false
 
-    // Clear the composer and draft while keeping host attachments held by the stashed entry.
+    // Clear reply comments before box.take() clears the draft so neither memory nor storage keeps
+    // stale copies or schedules a trailing debounced write; host attachments stay held by the stash.
+    removeComments(box.draft)
     box.take()
     if (evicted.length > 0) {
       releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
@@ -444,12 +458,13 @@ export function usePromptStash({
   const onShortcut = useEffectEvent(() => {
     if (!focusedRef.current || effectiveDisabled) return
     const text = box.editor.current?.text() ?? box.source.text
-    const hasCurrent = hasMessage(
-      text,
-      draftAttachments(box.draft),
-      draftArtifactAttachments(box.draft),
-      draftBrowserAnnotations(box.draft),
-    )
+    const hasCurrent =
+      hasMessage(
+        text,
+        draftAttachments(box.draft),
+        draftArtifactAttachments(box.draft),
+        draftBrowserAnnotations(box.draft),
+      ) || commentsOf(box.draft).length > 0
     if (hasCurrent) {
       stashCurrent()
       return

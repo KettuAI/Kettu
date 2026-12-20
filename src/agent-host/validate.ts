@@ -5268,10 +5268,17 @@ export function createValidators(platform: Platform): Validators {
       if (o.holdForUndo !== undefined && typeof o.holdForUndo !== 'boolean') {
         throw invalidParams('holdForUndo must be a boolean')
       }
+      if (o.holdForEdit !== undefined && typeof o.holdForEdit !== 'boolean') {
+        throw invalidParams('holdForEdit must be a boolean')
+      }
+      if (o.holdForUndo === true && o.holdForEdit === true) {
+        throw invalidParams('holdForUndo and holdForEdit cannot both be true')
+      }
       return {
         sessionId: sessionId(o),
         itemId: string(o, 'itemId', ID_CHARS),
         ...(o.holdForUndo === true ? { holdForUndo: true } : {}),
+        ...(o.holdForEdit === true ? { holdForEdit: true } : {}),
       }
     },
     'sessions.restoreUnqueued': queueItem,
