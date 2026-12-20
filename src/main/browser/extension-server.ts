@@ -87,6 +87,31 @@ export interface ExtensionDesktopStatePayload {
   extensionUpdate?: { latestVersion: string; releaseUrl: string } | null
 }
 
+export type ExtensionDisconnectInitiator = 'desktop' | 'browser' | 'host' | 'extension' | 'ipc'
+
+export interface ExtensionDisconnectInfo {
+  initiator: ExtensionDisconnectInitiator
+  reason: string
+  exitCode: number | null
+  connectedDurationMs: number
+  lastInboundAgoMs: number
+  lastPingLatencyMs: number | null
+  missedHeartbeats: number
+  hostPid: number | null
+  hostUptimeMs: number | null
+}
+
+export interface ExtensionReconnectReport {
+  initiator: string | null
+  reason: string | null
+  disconnectedAt: number | null
+  gapMs: number | null
+  previousConnectedAt: number | null
+  hostExitCode: number | null
+  trigger: string | null
+  swRestarted: boolean
+}
+
 export interface ExtensionHello {
   instanceId: string
   profileName: string
@@ -95,6 +120,8 @@ export interface ExtensionHello {
   browserVersion: string
   extensionVersion: string
   extensionId: string
+  hostPid: number | null
+  reconnect: ExtensionReconnectReport | null
 }
 
 export type ExtensionUserAction =
@@ -108,8 +135,8 @@ export type ExtensionUserAction =
   | 'openExtensionUpdate'
 
 export interface ExtensionServerEvents {
-  onConnect?(conn: ExtensionConnection): void
-  onDisconnect?(conn: ExtensionConnection): void
+  onConnect?(conn: ExtensionConnection, reconnectGapMs?: number | null): void
+  onDisconnect?(conn: ExtensionConnection, info?: ExtensionDisconnectInfo): void
   onCdpEvent?(
     conn: ExtensionConnection,
     tabId: number,
@@ -142,6 +169,13 @@ interface PendingReq {
   timer: ReturnType<typeof setTimeout>
 }
 
+interface PendingPing {
+  resolve(latencyMs: number): void
+  reject(error: Error): void
+  timer: ReturnType<typeof setTimeout>
+  startedAt: number
+}
+
 export class ExtensionConnection {
   readonly instanceId: string
   profileName: string
@@ -150,13 +184,21 @@ export class ExtensionConnection {
   readonly browserVersion: string
   readonly extensionVersion: string
   readonly extensionId: string
+  readonly hostPid: number | null
+  readonly reconnectReport: ExtensionReconnectReport | null
+  readonly connectedAt: number
+  lastInboundAt: number
+  lastPingLatencyMs: number | null = null
+  missedHeartbeats = 0
   private readonly socket: Socket
   private readonly pending = new Map<number, PendingReq>()
-  private readonly pingWaiters = new Map<number, () => void>()
+  private readonly pingWaiters = new Map<number, PendingPing>()
   private nextId = 1
+  private lastPingTs = 0
   private closed = false
 
   constructor(socket: Socket, hello: ExtensionHello) {
+    const now = Date.now()
     this.socket = socket
     this.instanceId = hello.instanceId
     this.profileName = hello.profileName
@@ -165,10 +207,18 @@ export class ExtensionConnection {
     this.browserVersion = hello.browserVersion
     this.extensionVersion = hello.extensionVersion
     this.extensionId = hello.extensionId
+    this.hostPid = hello.hostPid
+    this.reconnectReport = hello.reconnect
+    this.connectedAt = now
+    this.lastInboundAt = now
   }
 
   get alive(): boolean {
     return !this.closed && !this.socket.destroyed
+  }
+
+  markInbound(now = Date.now()): void {
+    this.lastInboundAt = now
   }
 
   sendMessage(message: object): void {
@@ -192,6 +242,7 @@ export class ExtensionConnection {
         this.pending.delete(id)
         reject(new Error(`Extension request ${method} timed out`))
       }, timeoutMs)
+      timer.unref?.()
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
@@ -209,17 +260,28 @@ export class ExtensionConnection {
 
   ping(timeoutMs = 5_000): Promise<number> {
     if (!this.alive) return Promise.reject(new Error('Browser extension is disconnected'))
-    const ts = Date.now()
+    const startedAt = Date.now()
+    const ts = Math.max(startedAt, this.lastPingTs + 1)
+    this.lastPingTs = ts
     return new Promise<number>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pingWaiters.delete(ts)
         reject(new Error('Extension ping timed out'))
       }, timeoutMs)
-      this.pingWaiters.set(ts, () => {
-        clearTimeout(timer)
-        resolve(Date.now() - ts)
+      timer.unref?.()
+      this.pingWaiters.set(ts, {
+        resolve,
+        reject,
+        timer,
+        startedAt,
       })
-      this.sendMessage({ type: 'ping', ts })
+      try {
+        this.sendMessage({ type: 'ping', ts })
+      } catch (err) {
+        clearTimeout(timer)
+        this.pingWaiters.delete(ts)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
     })
   }
 
@@ -240,17 +302,26 @@ export class ExtensionConnection {
     const waiter = this.pingWaiters.get(ts)
     if (!waiter) return
     this.pingWaiters.delete(ts)
-    waiter()
+    clearTimeout(waiter.timer)
+    const latencyMs = Math.max(0, Date.now() - waiter.startedAt)
+    this.lastPingLatencyMs = latencyMs
+    this.missedHeartbeats = 0
+    waiter.resolve(latencyMs)
   }
 
   close(reason = 'Extension connection closed'): void {
     if (this.closed) return
     this.closed = true
+    const err = new Error(reason)
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer)
-      entry.reject(new Error(reason))
+      entry.reject(err)
     }
     this.pending.clear()
+    for (const [, waiter] of this.pingWaiters) {
+      clearTimeout(waiter.timer)
+      waiter.reject(err)
+    }
     this.pingWaiters.clear()
     if (!this.socket.destroyed) this.socket.destroy()
   }
@@ -273,9 +344,105 @@ export interface ExtensionServerOptions {
   socketPath?: string
   /** Override connect descriptor file path (tests). */
   connectFilePath?: string
+  /** Periodic keepalive ping interval in ms (default 15_000; 0 disables heartbeats). */
+  heartbeatIntervalMs?: number
+  /** Timeout per heartbeat ping in ms (default 5_000). */
+  heartbeatTimeoutMs?: number
+  /** Consecutive missed heartbeats before evicting an unresponsive connection (default 2). */
+  maxMissedHeartbeats?: number
+  /** Threshold in ms above which a ping or heartbeat logs a slow-latency warning (default 1_000). */
+  slowPingWarnMs?: number
 }
 
 const SOCKET_PROBE_TIMEOUT_MS = 500
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5_000
+const DEFAULT_MAX_MISSED_HEARTBEATS = 2
+const DEFAULT_SLOW_PING_WARN_MS = 1_000
+const MAX_DISCONNECT_HISTORY = 64
+
+interface DisconnectAttribution {
+  initiator: ExtensionDisconnectInitiator
+  reason: string
+  exitCode: number | null
+  hostUptimeMs?: number | null
+}
+
+interface DisconnectRecord {
+  at: number
+  info: ExtensionDisconnectInfo
+}
+
+interface HeartbeatState {
+  timer: ReturnType<typeof setTimeout> | null
+  probing: boolean
+}
+
+function normalizePid(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : null
+}
+
+function normalizeNonNegativeNumber(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null
+}
+
+function normalizeShortString(raw: unknown, maxLen = 160): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed
+}
+
+function normalizeDisconnectInitiator(raw: unknown): ExtensionDisconnectInitiator {
+  if (
+    raw === 'desktop' ||
+    raw === 'browser' ||
+    raw === 'host' ||
+    raw === 'extension' ||
+    raw === 'ipc'
+  ) {
+    return raw
+  }
+  return 'host'
+}
+
+function parseReconnectReport(raw: unknown): ExtensionReconnectReport | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  const initiator = normalizeShortString(rec.initiator, 32)
+  const reason = normalizeShortString(rec.reason, 160)
+  const trigger = normalizeShortString(rec.trigger, 64)
+  const disconnectedAt = normalizeNonNegativeNumber(rec.disconnectedAt)
+  const gapMs = normalizeNonNegativeNumber(rec.gapMs)
+  const previousConnectedAt = normalizeNonNegativeNumber(rec.previousConnectedAt)
+  const hostExitCode =
+    typeof rec.hostExitCode === 'number' && Number.isInteger(rec.hostExitCode)
+      ? rec.hostExitCode
+      : null
+  const swRestarted = rec.swRestarted === true
+  if (
+    !initiator &&
+    !reason &&
+    !trigger &&
+    disconnectedAt === null &&
+    gapMs === null &&
+    previousConnectedAt === null &&
+    hostExitCode === null &&
+    !swRestarted
+  ) {
+    return null
+  }
+  return {
+    initiator,
+    reason,
+    disconnectedAt,
+    gapMs,
+    previousConnectedAt,
+    hostExitCode,
+    trigger,
+    swRestarted,
+  }
+}
 
 interface SocketIdentity {
   dev: number
@@ -357,6 +524,10 @@ export class ExtensionServer {
   private readonly mode: 'unix' | 'tcp'
   private readonly customSocketPath?: string
   private readonly customConnectPath?: string
+  private readonly heartbeatIntervalMs: number
+  private readonly heartbeatTimeoutMs: number
+  private readonly maxMissedHeartbeats: number
+  private readonly slowPingWarnMs: number
 
   private server: Server | null = null
   private activeIpcPath: string | null = null
@@ -367,6 +538,9 @@ export class ExtensionServer {
   private tcpToken: string | null = null
 
   private readonly connections = new Map<string, ExtensionConnection>()
+  private readonly heartbeats = new Map<ExtensionConnection, HeartbeatState>()
+  private readonly pendingDisconnectMeta = new WeakMap<ExtensionConnection, DisconnectAttribution>()
+  private readonly lastDisconnectByInstance = new Map<string, DisconnectRecord>()
   private defaultInstanceId: string | null = null
 
   constructor(options: ExtensionServerOptions) {
@@ -376,6 +550,19 @@ export class ExtensionServer {
     this.mode = options.transport ?? (this.env.platform === 'win32' ? 'tcp' : 'unix')
     this.customSocketPath = options.socketPath
     this.customConnectPath = options.connectFilePath
+    this.heartbeatIntervalMs =
+      options.heartbeatIntervalMs !== undefined
+        ? Math.max(0, options.heartbeatIntervalMs)
+        : DEFAULT_HEARTBEAT_INTERVAL_MS
+    this.heartbeatTimeoutMs = Math.max(
+      20,
+      options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS,
+    )
+    this.maxMissedHeartbeats = Math.max(
+      1,
+      Math.floor(options.maxMissedHeartbeats ?? DEFAULT_MAX_MISSED_HEARTBEATS),
+    )
+    this.slowPingWarnMs = Math.max(50, options.slowPingWarnMs ?? DEFAULT_SLOW_PING_WARN_MS)
   }
 
   get ipcPath(): string | null {
@@ -431,6 +618,41 @@ export class ExtensionServer {
     for (const conn of this.connections.values()) {
       if (conn.alive) conn.sendStateSync(state)
     }
+  }
+
+  /** Returns the most recent recorded disconnect metadata for `instanceId`, if any. */
+  getLastDisconnect(instanceId: string): DisconnectRecord | null {
+    return this.lastDisconnectByInstance.get(instanceId) ?? null
+  }
+
+  /**
+   * Immediately triggers a liveness ping across all live connections (e.g. after system wake
+   * from sleep) so responsive extensions stay warm and stale ones are evicted quickly.
+   */
+  probeAllConnectionsNow(): void {
+    for (const conn of [...this.connections.values()]) {
+      if (!conn.alive) continue
+      this.runHeartbeatProbe(conn)
+    }
+  }
+
+  /**
+   * Synchronously evicts a dead or wedged connection, logs structured disconnect attribution,
+   * updates active connection maps, closes the IPC socket, and fires `onDisconnect` once.
+   */
+  evictConnection(
+    conn: ExtensionConnection,
+    closeReason: string,
+    attribution: {
+      initiator: ExtensionDisconnectInitiator
+      reason: string
+      exitCode: number | null
+      hostUptimeMs?: number | null
+    },
+  ): boolean {
+    if (this.connections.get(conn.instanceId) !== conn) return false
+    this.pendingDisconnectMeta.set(conn, attribution)
+    return this.finalizeDisconnect(conn, closeReason, attribution)
   }
 
   async start(): Promise<void> {
@@ -537,9 +759,16 @@ export class ExtensionServer {
   }
 
   async close(): Promise<void> {
-    for (const conn of this.connections.values()) {
+    for (const conn of [...this.connections.values()]) {
+      this.stopHeartbeat(conn)
+      this.pendingDisconnectMeta.set(conn, {
+        initiator: 'desktop',
+        reason: 'desktop_shutdown',
+        exitCode: null,
+      })
       conn.close('Kettu desktop shutting down')
     }
+    this.heartbeats.clear()
     this.connections.clear()
     this.defaultInstanceId = null
 
@@ -635,12 +864,177 @@ export class ExtensionServer {
     return timingSafeEqual(expected, actual)
   }
 
+  private stopHeartbeat(conn: ExtensionConnection): void {
+    const state = this.heartbeats.get(conn)
+    if (!state) return
+    if (state.timer) clearTimeout(state.timer)
+    this.heartbeats.delete(conn)
+  }
+
+  private scheduleHeartbeat(conn: ExtensionConnection, delayMs = this.heartbeatIntervalMs): void {
+    if (this.heartbeatIntervalMs <= 0 || !conn.alive) return
+    if (this.connections.get(conn.instanceId) !== conn) return
+    let state = this.heartbeats.get(conn)
+    if (!state) {
+      state = { timer: null, probing: false }
+      this.heartbeats.set(conn, state)
+    }
+    if (state.timer) clearTimeout(state.timer)
+    const waitMs = Math.max(10, delayMs)
+    state.timer = setTimeout(() => {
+      const active = this.heartbeats.get(conn)
+      if (!active) return
+      active.timer = null
+      if (!conn.alive || this.connections.get(conn.instanceId) !== conn) {
+        this.stopHeartbeat(conn)
+        return
+      }
+      const idleMs = Date.now() - conn.lastInboundAt
+      const minIdleBeforePing = Math.floor(this.heartbeatIntervalMs / 2)
+      if (idleMs < minIdleBeforePing) {
+        this.scheduleHeartbeat(conn, this.heartbeatIntervalMs - idleMs)
+        return
+      }
+      this.runHeartbeatProbe(conn)
+    }, waitMs)
+    state.timer.unref?.()
+  }
+
+  private runHeartbeatProbe(conn: ExtensionConnection): void {
+    if (!conn.alive || this.connections.get(conn.instanceId) !== conn) {
+      this.stopHeartbeat(conn)
+      return
+    }
+    let state = this.heartbeats.get(conn)
+    if (!state) {
+      state = { timer: null, probing: false }
+      this.heartbeats.set(conn, state)
+    }
+    if (state.probing) return
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    state.probing = true
+    void conn
+      .ping(this.heartbeatTimeoutMs)
+      .then((latencyMs) => {
+        const active = this.heartbeats.get(conn)
+        if (!active) return
+        active.probing = false
+        if (!conn.alive || this.connections.get(conn.instanceId) !== conn) {
+          this.stopHeartbeat(conn)
+          return
+        }
+        if (latencyMs >= this.slowPingWarnMs) {
+          this.events.log?.('warn', 'Slow extension heartbeat ping', {
+            instanceId: conn.instanceId,
+            browserName: conn.browserName,
+            profileName: conn.profileName,
+            hostPid: conn.hostPid,
+            latencyMs,
+          })
+        }
+        this.scheduleHeartbeat(conn, this.heartbeatIntervalMs)
+      })
+      .catch((error: unknown) => {
+        const active = this.heartbeats.get(conn)
+        if (active) active.probing = false
+        if (!conn.alive || this.connections.get(conn.instanceId) !== conn) {
+          this.stopHeartbeat(conn)
+          return
+        }
+        conn.missedHeartbeats += 1
+        const errMsg = error instanceof Error ? error.message : String(error)
+        this.events.log?.('warn', 'Extension heartbeat ping failed', {
+          instanceId: conn.instanceId,
+          browserName: conn.browserName,
+          profileName: conn.profileName,
+          hostPid: conn.hostPid,
+          missedHeartbeats: conn.missedHeartbeats,
+          maxMissedHeartbeats: this.maxMissedHeartbeats,
+          lastInboundAgoMs: Math.max(0, Date.now() - conn.lastInboundAt),
+          error: errMsg,
+        })
+        if (conn.missedHeartbeats >= this.maxMissedHeartbeats) {
+          this.evictConnection(conn, 'Extension heartbeat timed out', {
+            initiator: 'desktop',
+            reason: 'heartbeat_timeout',
+            exitCode: null,
+          })
+          return
+        }
+        // Trigger a quick confirmation probe so truly dead pipes are evicted promptly without
+        // waiting another full idle interval.
+        const retryDelayMs = Math.min(1_000, Math.max(10, Math.floor(this.heartbeatIntervalMs / 3)))
+        this.scheduleHeartbeat(conn, retryDelayMs)
+      })
+  }
+
+  private recordDisconnectHistory(instanceId: string, record: DisconnectRecord): void {
+    this.lastDisconnectByInstance.delete(instanceId)
+    this.lastDisconnectByInstance.set(instanceId, record)
+    if (this.lastDisconnectByInstance.size > MAX_DISCONNECT_HISTORY) {
+      const oldestKey = this.lastDisconnectByInstance.keys().next().value
+      if (oldestKey !== undefined) this.lastDisconnectByInstance.delete(oldestKey)
+    }
+  }
+
+  private finalizeDisconnect(
+    conn: ExtensionConnection,
+    closeReason: string,
+    attribution: DisconnectAttribution,
+  ): boolean {
+    const current = this.connections.get(conn.instanceId)
+    if (current !== conn) return false
+    this.stopHeartbeat(conn)
+    this.connections.delete(conn.instanceId)
+    if (this.defaultInstanceId === conn.instanceId) {
+      this.defaultInstanceId = this.listConnections()[0]?.instanceId ?? null
+    }
+    const now = Date.now()
+    const info: ExtensionDisconnectInfo = {
+      initiator: attribution.initiator,
+      reason: attribution.reason,
+      exitCode: attribution.exitCode,
+      connectedDurationMs: Math.max(0, now - conn.connectedAt),
+      lastInboundAgoMs: Math.max(0, now - conn.lastInboundAt),
+      lastPingLatencyMs: conn.lastPingLatencyMs,
+      missedHeartbeats: conn.missedHeartbeats,
+      hostPid: conn.hostPid,
+      hostUptimeMs: attribution.hostUptimeMs ?? null,
+    }
+    this.recordDisconnectHistory(conn.instanceId, { at: now, info })
+    const logLevel: 'info' | 'warn' = attribution.reason === 'desktop_shutdown' ? 'info' : 'warn'
+    this.events.log?.(logLevel, 'Extension IPC disconnected', {
+      instanceId: conn.instanceId,
+      browserName: conn.browserName,
+      profileName: conn.profileName,
+      hostPid: info.hostPid,
+      initiator: info.initiator,
+      reason: info.reason,
+      exitCode: info.exitCode,
+      connectedDurationMs: info.connectedDurationMs,
+      lastInboundAgoMs: info.lastInboundAgoMs,
+      lastPingLatencyMs: info.lastPingLatencyMs,
+      missedHeartbeats: info.missedHeartbeats,
+      hostUptimeMs: info.hostUptimeMs,
+    })
+    conn.close(closeReason)
+    this.events.onDisconnect?.(conn, info)
+    return true
+  }
+
   private acceptSocket(socket: Socket): void {
     const decoder = new NativeFrameDecoder()
     const reassembler = new ExtensionChunkReassembler()
     let authenticated = this.mode === 'unix'
     let hostInfoReceived = false
     let hostBrowserId: ExternalExtensionBrowserId | null = null
+    let hostPid: number | null = null
+    let closingAttribution: DisconnectAttribution | null = null
+    let socketErrorReason: string | null = null
+    let cleanedUp = false
     let conn: ExtensionConnection | null = null
 
     socket.on('data', (chunk: Buffer) => {
@@ -673,12 +1067,28 @@ export class ExtensionServer {
           return
         }
 
+        if (rec.type === 'hostClosing') {
+          const reason = normalizeShortString(rec.reason, 120) ?? 'host_closing'
+          const ioKind = normalizeShortString(rec.ioKind, 64)
+          closingAttribution = {
+            initiator: normalizeDisconnectInitiator(rec.initiator),
+            reason: ioKind ? `${reason}:${ioKind}` : reason,
+            exitCode:
+              typeof rec.exitCode === 'number' && Number.isInteger(rec.exitCode)
+                ? rec.exitCode
+                : null,
+            hostUptimeMs: normalizeNonNegativeNumber(rec.uptimeMs),
+          }
+          continue
+        }
+
         if (!conn) {
-          // 接收 kettu-browser-host 在转发 hello 之前主动上报的规范宿主浏览器标识（仅采信首个 hostInfo）。
+          // Capture normalized host browser identity and PID emitted by kettu-browser-host before hello.
           if (rec.type === 'hostInfo') {
             if (!hostInfoReceived) {
               hostInfoReceived = true
               hostBrowserId = normalizeExternalExtensionBrowserId(rec.hostBrowserId)
+              hostPid = normalizePid(rec.pid)
             }
             continue
           }
@@ -700,9 +1110,31 @@ export class ExtensionServer {
             extensionVersion:
               typeof rec.extensionVersion === 'string' ? rec.extensionVersion : '0.0.0',
             extensionId: typeof rec.extensionId === 'string' ? rec.extensionId : '',
+            hostPid,
+            reconnect: parseReconnectReport(rec.reconnect),
           }
           const previous = this.connections.get(hello.instanceId)
-          if (previous) previous.close('Replaced by newer extension connection')
+          if (previous) {
+            this.stopHeartbeat(previous)
+            const now = Date.now()
+            this.pendingDisconnectMeta.set(previous, {
+              initiator: 'desktop',
+              reason: 'replaced_by_new_connection',
+              exitCode: null,
+            })
+            this.events.log?.('info', 'Replaced existing extension IPC connection', {
+              instanceId: previous.instanceId,
+              previousHostPid: previous.hostPid,
+              nextHostPid: hello.hostPid,
+              previousConnectedDurationMs: Math.max(0, now - previous.connectedAt),
+            })
+            previous.close('Replaced by newer extension connection')
+          }
+
+          const priorDisconnect = this.lastDisconnectByInstance.get(hello.instanceId) ?? null
+          const reconnectGapMs = priorDisconnect
+            ? Math.max(0, Date.now() - priorDisconnect.at)
+            : null
 
           conn = new ExtensionConnection(socket, hello)
           this.connections.set(hello.instanceId, conn)
@@ -728,32 +1160,63 @@ export class ExtensionServer {
             type: 'welcome',
             appVersion: this.appVersion,
             ipcPath: this.activeIpcPath ?? undefined,
+            ...(this.heartbeatIntervalMs > 0
+              ? { heartbeatIntervalMs: this.heartbeatIntervalMs }
+              : {}),
             state: initialState,
           })
-          this.events.onConnect?.(conn)
+          this.events.log?.(
+            'info',
+            reconnectGapMs !== null ? 'Extension IPC reconnected' : 'Extension IPC connected',
+            {
+              instanceId: conn.instanceId,
+              browserName: conn.browserName,
+              profileName: conn.profileName,
+              extensionVersion: conn.extensionVersion,
+              hostPid: conn.hostPid,
+              ...(reconnectGapMs !== null ? { reconnectGapMs } : {}),
+              ...(priorDisconnect
+                ? {
+                    previousInitiator: priorDisconnect.info.initiator,
+                    previousReason: priorDisconnect.info.reason,
+                    previousExitCode: priorDisconnect.info.exitCode,
+                  }
+                : {}),
+              ...(conn.reconnectReport ? { extensionReconnect: conn.reconnectReport } : {}),
+            },
+          )
+          this.scheduleHeartbeat(conn)
+          this.events.onConnect?.(conn, reconnectGapMs)
           continue
         }
 
+        conn.markInbound()
         this.dispatchMessage(conn, rec)
       }
     })
 
     const cleanup = () => {
+      if (cleanedUp) return
+      cleanedUp = true
       reassembler.clear()
       if (!conn) return
-      const current = this.connections.get(conn.instanceId)
-      if (current === conn) {
-        this.connections.delete(conn.instanceId)
-        if (this.defaultInstanceId === conn.instanceId) {
-          this.defaultInstanceId = this.listConnections()[0]?.instanceId ?? null
+      this.stopHeartbeat(conn)
+      const explicitMeta = this.pendingDisconnectMeta.get(conn)
+      const attribution: DisconnectAttribution = explicitMeta ??
+        closingAttribution ?? {
+          initiator: socketErrorReason ? 'ipc' : 'host',
+          reason: socketErrorReason ?? 'socket_close',
+          exitCode: null,
         }
-        conn.close('Extension disconnected')
-        this.events.onDisconnect?.(conn)
-      }
+      this.finalizeDisconnect(conn, 'Extension disconnected', attribution)
     }
 
     socket.on('close', cleanup)
-    socket.on('error', cleanup)
+    socket.on('error', (err: NodeJS.ErrnoException) => {
+      const code = typeof err.code === 'string' && err.code ? err.code : err.message
+      socketErrorReason = `socket_error:${code || 'unknown'}`
+      cleanup()
+    })
   }
 
   private dispatchMessage(conn: ExtensionConnection, rec: Record<string, unknown>): void {
@@ -766,6 +1229,11 @@ export class ExtensionServer {
             rec.result,
             typeof rec.error === 'string' ? rec.error : undefined,
           )
+        }
+        return
+      case 'ping':
+        if (typeof rec.ts === 'number') {
+          conn.sendMessage({ type: 'pong', ts: rec.ts })
         }
         return
       case 'pong':
