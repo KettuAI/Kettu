@@ -614,9 +614,9 @@ function extractConfiguredPermissionConfig(
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
  * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
  * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode for interactive top-level sessions (turned off via
- * `disableDefaultModeRequestUserInput` on delegated child sessions so they report blockers back to
- * their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
+ * Default mode for interactive user sessions (including manually created sub-sessions; turned off
+ * via `disableDefaultModeRequestUserInput` on delegated child sessions and automated runs so they
+ * report blockers back to their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
  * Codex refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
  * memory Codex's own off, so it neither reads its memories nor makes them from it.
  */

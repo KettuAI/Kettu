@@ -2456,6 +2456,23 @@ function isRecoverableInterruptedOrigin(origin: SessionRecord['origin']): boolea
   return origin === 'user' || origin === 'bot_main' || origin === 'bot_work'
 }
 
+/**
+ * Whether a session should disable Codex's `features.default_mode_request_user_input` in Default
+ * mode. Applies only to delegated or automated sessions (started by another session, remote host,
+ * plugin, native subagent, or routine) so interactive user sessions (including manually created
+ * sub-sessions with `parentId !== null` and no delegation starter) keep structured question cards.
+ */
+export function shouldDisableDefaultModeRequestUserInput(
+  record: Pick<SessionRecord, 'origin' | 'startedBy' | 'remoteStartedBy'>,
+): boolean {
+  return (
+    record.startedBy !== undefined ||
+    record.remoteStartedBy !== undefined ||
+    record.origin === 'subagent' ||
+    record.origin === 'routine'
+  )
+}
+
 /** Marks Kettu's interrupted-resume prompt so the thread renders it as a Kettu divider. */
 function interruptedResumeFrom(interrupted: SessionInterrupted, appVersion?: string): FromSession {
   const waiting: InterruptedResumeWaiting | undefined = interrupted.waitingForUser
@@ -15919,12 +15936,7 @@ export class SessionManager {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
-    const disableDefaultModeRequestUserInput =
-      record.parentId !== null ||
-      record.startedBy !== undefined ||
-      record.remoteStartedBy !== undefined ||
-      record.origin === 'subagent' ||
-      record.origin === 'routine'
+    const disableDefaultModeRequestUserInput = shouldDisableDefaultModeRequestUserInput(record)
     const liveForPerms = this.live.get(sessionId)
     const enforcePermissions =
       record.origin === 'routine' ||

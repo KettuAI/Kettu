@@ -783,8 +783,8 @@ export interface SessionOptions {
   disableNativeComputerUse?: boolean
   /**
    * Disables Codex's `features.default_mode_request_user_input` for delegated child sessions and
-   * non-top-level automated runs so workers cannot emit out-of-band async user-input cards directly
-   * to the user instead of reporting back to their parent session.
+   * automated runs (subagents and routines) so workers cannot emit out-of-band async user-input
+   * cards directly to the user instead of reporting back to their parent session.
    */
   disableDefaultModeRequestUserInput?: boolean
   /**
