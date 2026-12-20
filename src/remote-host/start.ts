@@ -2269,6 +2269,7 @@ export function startRemoteHost(
         const startedAt = Date.now()
         const direction = op.kind === 'push-file' ? 'upload' : 'download'
         const kind = op.kind === 'pull-archive' ? 'archive' : 'file'
+        const transferName = typeof op.name === 'string' && op.name.trim().length > 0 ? op.name : ''
         const controller = new AbortController()
         activeTransfers.set(transferId, controller)
         let lastProgressEmit = 0
@@ -2290,7 +2291,7 @@ export function startRemoteHost(
               hostId,
               direction,
               kind,
-              name: patch.name ?? op.name,
+              name: patch.name ?? transferName,
               bytesDone: patch.bytesDone,
               bytesTotal: patch.bytesTotal,
               state: patch.state,
@@ -2302,7 +2303,7 @@ export function startRemoteHost(
           })
         }
         emit({ bytesDone: 0, bytesTotal: null, state: 'running' })
-        void withRunning(async () => {
+        const started = withRunning(async () => {
           try {
             if (op.kind === 'pull-file') {
               const res = await pullRemoteFileToPath(
@@ -2324,7 +2325,7 @@ export function startRemoteHost(
                 },
               )
               emit({
-                name: res.filename,
+                name: transferName || res.filename,
                 bytesDone: res.bytesWritten,
                 bytesTotal: res.bytesWritten,
                 state: 'done',
@@ -2347,7 +2348,7 @@ export function startRemoteHost(
                 },
               )
               emit({
-                name: res.archiveName,
+                name: transferName || res.archiveName,
                 bytesDone: res.bytesWritten,
                 bytesTotal: res.bytesWritten,
                 state: 'done',
@@ -2371,7 +2372,7 @@ export function startRemoteHost(
                 },
               )
               emit({
-                name: res.savedName,
+                name: res.savedName || transferName,
                 bytesDone: res.bytesWritten,
                 bytesTotal: res.bytesWritten,
                 state: 'done',
@@ -2389,6 +2390,15 @@ export function startRemoteHost(
             activeTransfers.delete(transferId)
           }
         })
+        if (!started) {
+          activeTransfers.delete(transferId)
+          emit({
+            bytesDone: 0,
+            bytesTotal: null,
+            state: 'error',
+            error: 'Remote host is not running',
+          })
+        }
         break
       }
       case 'remote-host:list-ports': {
