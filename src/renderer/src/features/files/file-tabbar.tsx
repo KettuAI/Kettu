@@ -31,7 +31,7 @@ import {
   useFilesStore,
   type BatchCloseBlockedTab,
 } from '@renderer/stores/files'
-import { useFileReviews } from '@renderer/stores/file-reviews'
+import { fileReviewTabId, useFileReviews } from '@renderer/stores/file-reviews'
 import {
   docKey,
   keepDoc,
@@ -102,7 +102,10 @@ export function FileTabBar({
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const item of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    for (const item of reviews) {
+      const key = fileReviewTabId(item)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
     return counts
   }, [reviews])
 

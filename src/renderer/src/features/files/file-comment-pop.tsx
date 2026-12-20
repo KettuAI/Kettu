@@ -23,6 +23,8 @@ const EDGE = 10
 
 interface FileCommentPopProps {
   panel: string
+  /** Optional unique draft cache key (e.g. multi-root tab id); defaults to `path`. */
+  draftPath?: string
   path: string
   range: [number, number]
   text: string
@@ -37,6 +39,7 @@ interface FileCommentPopProps {
  */
 export function FileCommentPop({
   panel,
+  draftPath,
   path,
   range,
   text,
@@ -46,7 +49,8 @@ export function FileCommentPop({
 }: FileCommentPopProps) {
   const { t } = useTranslation(['files', 'artifacts'])
   const [startLine, endLine] = range
-  const [body, setBody] = useState(() => getReviewDraft(panel, path, startLine, endLine))
+  const draftKeyPath = draftPath ?? path
+  const [body, setBody] = useState(() => getReviewDraft(panel, draftKeyPath, startLine, endLine))
   const popRef = useRef<HTMLDivElement>(null)
   const reduce = useReducedMotionConfig()
 
@@ -76,18 +80,18 @@ export function FileCommentPop({
 
   const updateBody = (next: string) => {
     setBody(next)
-    setReviewDraft(panel, path, startLine, endLine, next)
+    setReviewDraft(panel, draftKeyPath, startLine, endLine, next)
   }
 
   const submit = () => {
     const trimmed = body.trim()
     if (!trimmed) return
-    clearReviewDraft(panel, path, startLine, endLine)
+    clearReviewDraft(panel, draftKeyPath, startLine, endLine)
     onSubmit(trimmed)
   }
 
   const cancel = () => {
-    clearReviewDraft(panel, path, startLine, endLine)
+    clearReviewDraft(panel, draftKeyPath, startLine, endLine)
     onCancel()
   }
 

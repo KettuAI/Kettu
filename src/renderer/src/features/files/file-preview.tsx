@@ -123,10 +123,12 @@ import {
 } from '@renderer/stores/files'
 import {
   addFileReview,
+  resolveFileReviewTarget,
   useFileReviews,
   useFileReviewsStore,
   type FileReviewItem,
 } from '@renderer/stores/file-reviews'
+import { sameRepoPath } from '@renderer/stores/project-repos'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
 import { OfficeOpenBar } from './office-open'
@@ -138,6 +140,7 @@ import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './fi
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
+import { rootFileDisplayPath } from './multi-root'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
 import { nameOf } from './paths'
@@ -202,7 +205,8 @@ export function FilePreview({
     [projectPath, file.path, file.root, file.relativePath, file.agent],
   )
   const { root: fileRoot, path: relPath } = fileTarget
-  const displayPath = displayPathOf(file)
+  const externalRoot = !file.agent && !sameRepoPath(fileRoot, projectPath) ? fileRoot : undefined
+  const displayPath = displayPathOf(projectPath, file)
   const markdown = isMarkdownPath(relPath) && file.content?.kind === 'text'
   const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
@@ -222,16 +226,25 @@ export function FilePreview({
     () =>
       allReviews
         .map((item, index) => ({ item, number: index + 1 }))
-        .filter(({ item }) => item.path === file.path),
-    [allReviews, file.path],
+        .filter(({ item }) => {
+          if (file.agent) return false
+          const target = resolveFileReviewTarget(item)
+          return (
+            sameRepoPath(target.root ?? target.projectPath, fileRoot) && target.path === relPath
+          )
+        }),
+    [allReviews, file.agent, fileRoot, relPath],
   )
   const [draftPop, setDraftPop] = useState<{
+    tabId: string
+    root?: string
     path: string
+    displayPath: string
     range: [number, number]
     text: string
     at: AnchorBox
   } | null>(null)
-  const activeDraftPop = draftPop?.path === file.path ? draftPop : null
+  const activeDraftPop = draftPop?.tabId === file.path ? draftPop : null
   const isCodeSelectionTrackable =
     floatingChat.active &&
     !!floatingChat.sessionId &&
@@ -425,9 +438,17 @@ export function FilePreview({
       if (!doc) return
       const passage = linesPassage(doc, range[0], range[1])
       if (!passage?.lines) return
-      setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+      setDraftPop({
+        tabId: file.path,
+        ...(externalRoot && { root: externalRoot }),
+        path: relPath,
+        displayPath,
+        range: passage.lines,
+        text: passage.text,
+        at,
+      })
     },
-    [projectPath, file.path],
+    [projectPath, file.path, externalRoot, relPath, displayPath],
   )
   const openSelectionReview = (): void => {
     const passage = passageIn(root.current, projectPath, file, source)
@@ -448,7 +469,15 @@ export function FilePreview({
             bottom: bodyRect.top + 48,
           }
         : { left: 200, right: 420, top: 160, bottom: 184 }
-    setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+    setDraftPop({
+      tabId: file.path,
+      ...(externalRoot && { root: externalRoot }),
+      path: relPath,
+      displayPath,
+      range: passage.lines,
+      text: passage.text,
+      at,
+    })
   }
   // With a passage selected, only that passage goes, not the whole file.
   const canReference =
@@ -699,9 +728,10 @@ export function FilePreview({
         )}
         {activeDraftPop && (
           <FileCommentPop
-            key={`${activeDraftPop.path}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
+            key={`${activeDraftPop.tabId}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
             panel={panel}
-            path={activeDraftPop.path}
+            draftPath={activeDraftPop.tabId}
+            path={activeDraftPop.displayPath}
             range={activeDraftPop.range}
             text={activeDraftPop.text}
             at={activeDraftPop.at}
@@ -709,6 +739,7 @@ export function FilePreview({
             onSubmit={(comment) => {
               addFileReview(panel, {
                 projectPath,
+                ...(activeDraftPop.root && { root: activeDraftPop.root }),
                 path: activeDraftPop.path,
                 startLine: activeDraftPop.range[0],
                 endLine: activeDraftPop.range[1],
@@ -725,11 +756,10 @@ export function FilePreview({
 }
 
 /** The file as the bar and a quote name it: under its folder's name when outside the project. */
-function displayPathOf(file: OpenFile): string {
-  const relPath = file.relativePath ?? file.path
-  return file.root
-    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
-    : relPath
+function displayPathOf(projectPath: string, file: OpenFile): string {
+  if (file.agent) return file.relativePath ?? file.path
+  const target = resolveOpenFileTarget(projectPath, file)
+  return rootFileDisplayPath(target.root, target.path, projectPath)
 }
 
 /**
@@ -1314,7 +1344,7 @@ function FileReader({
  */
 function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const { t } = useTranslation(['files', 'composer'])
-  const path = displayPathOf(file)
+  const path = displayPathOf(projectPath, file)
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
