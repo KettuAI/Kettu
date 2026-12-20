@@ -7,7 +7,9 @@ import {
   isBotDeliveryPendingDecision,
   type BotDelivery,
 } from '@shared/bot-delivery'
+import { baseRefProblem, isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
+  deliveryActionText,
   deliveryAfterAction,
   deliveryCleaned,
   deliveryContext,
@@ -17,6 +19,7 @@ import {
   deliveryStopped,
   extractWorkDeliveryRules,
   isLegacyBotWorkRoleContext,
+  isMissingWorktreeOrRepoError,
   sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
 } from './delivery'
@@ -471,5 +474,83 @@ describe('report_delivery misfilled rule fallback (#6822)', () => {
     ].join('\n')
     expect(isLegacyBotWorkRoleContext(mainContext)).toBe(false)
     expect(sanitizeLegacyBotWorkContext(mainContext)).toBe(mainContext)
+  })
+})
+
+describe('Source base branch persistence, normalization, and merge target (#7492)', () => {
+  it('validates base refs safely and normalizes worktree base refs to clean branch names', () => {
+    expect(isValidBaseRef('dev')).toBe(true)
+    expect(isValidBaseRef('release/v1.0')).toBe(true)
+    expect(isValidBaseRef('origin/dev')).toBe(true)
+    expect(isValidBaseRef('refs/heads/dev')).toBe(true)
+    expect(isValidBaseRef('HEAD')).toBe(true)
+
+    for (const bad of [
+      '',
+      '-x',
+      '--all',
+      '@',
+      'main..dev',
+      'dev@{upstream}',
+      'HEAD~1',
+      'main^',
+      'dev:file',
+      'a b',
+      'dev.lock',
+      '.hidden',
+      'a//b',
+      '/dev',
+      'dev/',
+    ]) {
+      expect(baseRefProblem(bad)).not.toBeNull()
+      expect(isValidBaseRef(bad)).toBe(false)
+    }
+
+    expect(normalizeWorktreeBaseBranch('dev')).toBe('dev')
+    expect(normalizeWorktreeBaseBranch('origin/dev')).toBe('dev')
+    expect(normalizeWorktreeBaseBranch('upstream/release/v1', 'upstream')).toBe('release/v1')
+    expect(normalizeWorktreeBaseBranch('refs/heads/dev')).toBe('dev')
+    expect(normalizeWorktreeBaseBranch('refs/remotes/origin/release/v1')).toBe('release/v1')
+    expect(normalizeWorktreeBaseBranch('HEAD')).toBeNull()
+    expect(normalizeWorktreeBaseBranch('')).toBeNull()
+    expect(normalizeWorktreeBaseBranch(null)).toBeNull()
+  })
+
+  it('persists source base branch on delivery records and targets it on Merge and Push & PR actions', () => {
+    const reported = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'origin/dev', added: 12, removed: 3, files: 2, uncommitted: 0 },
+      1000,
+    )
+    expect(reported.base).toBe('dev')
+
+    const afterMerge = deliveryAfterAction(reported, 'merge')
+    expect(afterMerge.steps).toEqual([
+      { kind: 'push', state: 'todo' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
+    expect(deliveryActionText('merge', afterMerge)).toContain('merge this change into dev')
+    expect(deliveryActionText('merge', afterMerge)).not.toContain('into main')
+
+    const afterPr = deliveryAfterAction(reported, 'push_pr')
+    expect(deliveryActionText('push_pr', afterPr)).toContain('pull request into dev')
+
+    // When change reading fails or has HEAD, fallbackBase preserves the recorded source branch.
+    const fromFallback = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'HEAD', added: null, removed: null, files: null, uncommitted: null },
+      2000,
+      'release/v2',
+    )
+    expect(fromFallback.base).toBe('release/v2')
+
+    expect(isMissingWorktreeOrRepoError(Object.assign(new Error('nope'), { code: 'ENOENT' }))).toBe(
+      true,
+    )
+    expect(isMissingWorktreeOrRepoError(new Error('fatal: not a git repository'))).toBe(true)
+    expect(isMissingWorktreeOrRepoError(new Error('EPERM operation not permitted'))).toBe(false)
   })
 })

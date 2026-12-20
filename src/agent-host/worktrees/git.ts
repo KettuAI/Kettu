@@ -48,6 +48,7 @@ import type {
 import { copyLocalFiles } from './copy'
 import {
   branchFromTemplate,
+  checkWorktreeBase,
   checkWorktreeBranch,
   cleanSlug,
   folderNameFor,
@@ -768,6 +769,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return null
   }
 
+  async function primaryRemote(repo: string): Promise<string | null> {
+    const remotesResult = await git(repo, ['remote'])
+    const remotes = ok(remotesResult)
+      ? remotesResult.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+      : []
+    return remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0]! : null
+  }
+
   /**
    * Resolves a repository's default branch ref and commit: primary remote `HEAD`, then `main`,
    * then `master`, falling back to current `HEAD` branch or commit. Returns `null` outside a
@@ -778,14 +790,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   ): Promise<{ base: string; baseOid: string } | null> {
     if (!(await isInsideWorkTree(repo))) return null
 
-    const remotesResult = await git(repo, ['remote'])
-    const remotes = ok(remotesResult)
-      ? remotesResult.stdout
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line.length > 0)
-      : []
-    const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0]! : null
+    const remote = await primaryRemote(repo)
 
     if (remote !== null) {
       const symResult = await git(repo, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`])
@@ -819,6 +824,66 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return null
   }
 
+  /**
+   * Resolves the repository's currently checked-out branch (e.g. `dev`) when HEAD points to a
+   * committed branch, falling back cleanly to `resolveDefaultBase` when HEAD is detached or on an
+   * unborn branch. Returns `null` outside a committed Git repository.
+   */
+  async function resolveCurrentOrDefaultBase(
+    repo: string,
+  ): Promise<{ base: string; baseOid: string } | null> {
+    if (!(await isInsideWorkTree(repo))) return null
+
+    const headBranch = await symbolicRefShort(repo, 'HEAD')
+    if (headBranch) {
+      const branchOid = await resolveCommit(repo, `refs/heads/${headBranch}`)
+      if (branchOid !== null) return { base: headBranch, baseOid: branchOid }
+    }
+
+    return resolveDefaultBase(repo)
+  }
+
+  /**
+   * Validates and resolves an explicit base branch/ref against the repository's refs.
+   * Resolves `HEAD` to the checked-out branch name when on a branch (keeping `'HEAD'` when
+   * detached), prefers local branches (`refs/heads/...`), then remote-tracking refs, then
+   * tags/commits via `rev-parse`.
+   */
+  async function resolveExplicitBase(
+    repo: string,
+    rawBase: string,
+  ): Promise<{ base: string; baseOid: string } | null> {
+    const checked = checkWorktreeBase(rawBase)
+    if (checked === 'HEAD') {
+      const headBranch = await symbolicRefShort(repo, 'HEAD')
+      if (headBranch) {
+        const branchOid = await resolveCommit(repo, `refs/heads/${headBranch}`)
+        if (branchOid !== null) return { base: headBranch, baseOid: branchOid }
+      }
+      const headOid = await resolveCommit(repo, 'HEAD')
+      return headOid !== null ? { base: 'HEAD', baseOid: headOid } : null
+    }
+    if (checked.startsWith('refs/')) {
+      const oid = await resolveCommit(repo, checked)
+      return oid !== null ? { base: checked, baseOid: oid } : null
+    }
+    const localOid = await resolveCommit(repo, `refs/heads/${checked}`)
+    if (localOid !== null) return { base: checked, baseOid: localOid }
+
+    const remoteDirectOid = await resolveCommit(repo, `refs/remotes/${checked}`)
+    if (remoteDirectOid !== null) return { base: checked, baseOid: remoteDirectOid }
+
+    const remote = await primaryRemote(repo)
+    if (remote !== null) {
+      const remotePrefixed = `${remote}/${checked}`
+      const remoteOid = await resolveCommit(repo, `refs/remotes/${remotePrefixed}`)
+      if (remoteOid !== null) return { base: remotePrefixed, baseOid: remoteOid }
+    }
+
+    const fallbackOid = await resolveCommit(repo, checked)
+    return fallbackOid !== null ? { base: checked, baseOid: fallbackOid } : null
+  }
+
   async function defaultBase(projectPath: string): Promise<string | null> {
     const resolved = await resolveDefaultBase(projectPath)
     return resolved?.base ?? null
@@ -826,19 +891,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /**
    * Resolves the base ref for one repository inside a task folder: prefers `preferred` when
-   * supplied, then falls back to the repository's own default branch.
+   * supplied, then falls back to the repository's currently checked-out branch (or default branch
+   * when detached).
    */
   async function resolveRepoBase(
     repo: string,
     preferred?: string,
-  ): Promise<{ base: string; baseOid: string }> {
+  ): Promise<{ base: string; baseOid: string; matchedPreferred: boolean }> {
     if (preferred !== undefined) {
-      const preferredOid = await resolveCommit(repo, preferred)
-      if (preferredOid !== null) return { base: preferred, baseOid: preferredOid }
+      const matched = await resolveExplicitBase(repo, preferred)
+      if (matched !== null) return { ...matched, matchedPreferred: true }
     }
 
-    const resolved = await resolveDefaultBase(repo)
-    if (resolved !== null) return resolved
+    const resolved = await resolveCurrentOrDefaultBase(repo)
+    if (resolved !== null) return { ...resolved, matchedPreferred: false }
 
     throw invalidParams(t('worktree.repoUnborn', { path: repo }))
   }
@@ -867,16 +933,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     let base: string
     let baseOid: string
     if (request.base === undefined) {
-      const resolved = await resolveDefaultBase(repoRoot)
+      const resolved = await resolveCurrentOrDefaultBase(repoRoot)
       if (resolved === null) throw invalidParams(t('worktree.repoUnborn', { path: project }))
       base = resolved.base
       baseOid = resolved.baseOid
     } else {
-      const resolvedOid = await resolveCommit(repoRoot, request.base)
-      if (resolvedOid === null)
+      const resolved = await resolveExplicitBase(repoRoot, request.base)
+      if (resolved === null)
         throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
-      base = request.base
-      baseOid = resolvedOid
+      base = resolved.base
+      baseOid = resolved.baseOid
     }
 
     const wanted = wantedBranch(request)
@@ -993,10 +1059,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
 
     const selected = selection.selected
+    const explicitBase = request.base !== undefined ? checkWorktreeBase(request.base) : undefined
     const resolvedBases = await mapLimit(selected, TASK_FOLDER_CONCURRENCY, async (repo) => ({
       repo,
-      ...(await resolveRepoBase(repo, request.base)),
+      ...(await resolveRepoBase(repo, explicitBase)),
     }))
+    if (explicitBase !== undefined && !resolvedBases.some((entry) => entry.matchedPreferred)) {
+      throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
+    }
     const baseByKey = new Map(resolvedBases.map((entry) => [pathKey(entry.repo, platform), entry]))
 
     const wanted = wantedBranch(request)
@@ -1119,7 +1189,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         (item) =>
           samePath(request.projectPath, item.repo, platform) ||
           isInside(request.projectPath, item.repo, platform),
-      ) ?? orderedRepos[0]!
+      ) ??
+      (explicitBase !== undefined
+        ? orderedRepos.find((item) => baseByKey.get(pathKey(item.repo, platform))?.matchedPreferred)
+        : undefined) ??
+      orderedRepos[0]!
 
     return {
       path: canonicalContainer,
@@ -1132,6 +1206,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   async function create(request: WorktreeRequest): Promise<WorktreeRecord> {
+    if (request.base !== undefined) checkWorktreeBase(request.base)
     if (request.projectRepositories === undefined && request.repositories === undefined) {
       return createSingle(request)
     }
@@ -1269,11 +1344,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const probeTargets = requestedCanonical ?? canonicalProjectRepos
     const probed = await mapLimit(probeTargets, TASK_FOLDER_CONCURRENCY, async (repo) => {
       try {
-        if (request.base === undefined) {
-          return (await resolveDefaultBase(repo)) !== null ? repo : null
-        }
-        const oid = await resolveCommit(repo, 'HEAD')
-        return oid !== null ? repo : null
+        return (await resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
       } catch {
         return null
       }
@@ -1473,9 +1544,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   async function mergeTargets(repoPath: string, baseRefName: string): Promise<string[]> {
+    const remoteOriginRef =
+      !baseRefName.startsWith('refs/') &&
+      !baseRefName.startsWith('origin/') &&
+      baseRefName !== 'HEAD'
+        ? `refs/remotes/origin/${baseRefName}`
+        : null
     const targets = await Promise.all([
       resolveCommit(repoPath, baseRefName),
       resolveCommit(repoPath, `${baseRefName}@{upstream}`),
+      remoteOriginRef !== null ? resolveCommit(repoPath, remoteOriginRef) : Promise.resolve(null),
       resolveCommit(repoPath, 'refs/remotes/origin/HEAD'),
     ])
     return [...new Set(targets.filter((oid): oid is string => oid !== null))]
@@ -1491,6 +1569,19 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     managedChildPaths?: ReadonlySet<string>,
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
+    if (!(await isDirectory(repoPath))) {
+      if (!folderThere) {
+        return {
+          exists: false,
+          branchExists: false,
+          head: null,
+          uncommitted: 0,
+          unpushed: 0,
+          merged: false,
+        }
+      }
+      throw new HostError('git_error', `Repository directory does not exist: ${repoPath}`)
+    }
     const listed = folderThere ? await listWorktrees(repoPath) : []
     const there = listed.slice(1).some((entry) => samePath(entry.path, worktreePath, platform))
     // 若 Git 登记已移除但 Kettu 托管目录仍残留在磁盘（例如先前 Windows EBUSY 半完成态），
@@ -1674,7 +1765,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       } else {
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
-    } else {
+    } else if (await isDirectory(projectPath)) {
       await prune(projectPath)
     }
 
@@ -1770,7 +1861,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           // superproject does not see a deleted submodule (`D <submod>`).
           await mkdir(entry.path, { recursive: true })
         }
-      } else {
+      } else if (await isDirectory(entry.repo)) {
         await prune(entry.repo)
       }
 
@@ -1818,7 +1909,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const existing = record.repositories.find((item) => samePath(item.repo, repo, platform))
     if (existing) return existing
 
-    const { base, baseOid } = await resolveRepoBase(repo, request.base ?? record.base)
+    let base: string
+    let baseOid: string
+    if (request.base !== undefined) {
+      const explicit = await resolveExplicitBase(repo, request.base)
+      if (explicit === null) {
+        throw invalidParams(t('worktree.baseNotFound', { base: JSON.stringify(request.base) }))
+      }
+      base = explicit.base
+      baseOid = explicit.baseOid
+    } else {
+      const resolved = await resolveRepoBase(repo, record.base)
+      base = resolved.base
+      baseOid = resolved.baseOid
+    }
     const containerRoot = await canonical(record.path).catch(() => record.path)
     const targetPath = resolveAddedRepositoryPath({
       containerRoot,

@@ -28,6 +28,7 @@ import {
 import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
+import { HostError } from '../errors'
 import { MemoryService } from '../memory/service'
 import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
 import { BotStorage } from './storage'
@@ -14292,6 +14293,314 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
     } finally {
       await mgr.dispose()
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Bot worktree source base branch delivery target and resilient discard (#7492)', () => {
+  it('records worktreeBase from created worktree, defaults delivery card Merge to dev, and persists baseBranch across reload', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-7492-merge-'))
+    const localSessions = makeFakeSessionBridge()
+    localSessions.bridge.createWorkSession = vi.fn(async (params) => {
+      const id = `work-7492-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      return {
+        sessionId: id,
+        branch: 'kettu/dev-feature',
+        worktree: true,
+        baseBranch: params.baseBranch ?? 'dev',
+      }
+    })
+    // Simulate botWorkChange returning null (e.g. git status unavailable) so request.worktreeBase must sustain delivery.base.
+    localSessions.bridge.botWorkChange = vi.fn(async () => null)
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => 'kept' as const)
+    localSessions.bridge.worktreeState = () => 'active'
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Dev Bot',
+        handle: 'dev-bot-7492',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'commands' }],
+      })
+
+      const work = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Dev feature',
+        prompt: 'Implement on dev',
+        baseBranch: 'dev',
+      })
+      expect(work.baseBranch).toBe('dev')
+      expect(work.worktreeBase).toBe('dev')
+      expect(localSessions.bridge.createWorkSession).toHaveBeenCalledWith(
+        expect.objectContaining({ baseBranch: 'dev' }),
+      )
+
+      await mgr.reportDelivery(work.sessionId!, {
+        summary: 'Implemented dev feature',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 800,
+        rule: null,
+        steps: [],
+      })
+
+      const reported = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
+      expect(reported.delivery?.base).toBe('dev')
+      expect(botDeliveryWaits(reported.delivery)).toBe(true)
+
+      const mergedClick = await mgr.deliveryAction(work.id, 'merge')
+      expect(mergedClick.delivery?.choice).toBe('merge')
+      expect(mergedClick.delivery?.steps).toEqual([
+        { kind: 'push', state: 'todo' },
+        { kind: 'merge', state: 'todo', into: 'dev' },
+        { kind: 'cleanup', state: 'todo' },
+      ])
+      const mergePrompt = localSessions.sent.at(-1)?.text ?? ''
+      expect(mergePrompt).toContain('merge this change into dev')
+      expect(mergePrompt).not.toContain('into main')
+
+      // Reloading BotManager from disk preserves both explicit baseBranch and resolved worktreeBase.
+      const reloadedMgr = new BotManager({
+        userDataPath: tmp,
+        platform: 'darwin',
+        hostName: () => 'Local Mac',
+        settings: () => makeHostSettings(),
+        projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+        agents: () => [fakeAgent('codex', 'Codex', true)],
+        sessions: localSessions.bridge,
+        emit: () => {},
+        log: () => {},
+      })
+      try {
+        await reloadedMgr.load()
+        const persisted = (await reloadedMgr.workOf(bot.id)).find((r) => r.id === work.id)!
+        expect(persisted.baseBranch).toBe('dev')
+        expect(persisted.worktreeBase).toBe('dev')
+        expect(persisted.delivery?.base).toBe('dev')
+      } finally {
+        await reloadedMgr.dispose()
+      }
+
+      // Invalid explicit baseBranch is rejected cleanly before dispatch.
+      await expect(
+        mgr.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: '/local/repo',
+          title: 'Bad base',
+          prompt: 'Should fail',
+          baseBranch: '--all',
+        }),
+      ).rejects.toThrow(/baseBranch is not a branch or commit/i)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('clears delivery card cleanly and idempotently on Discard when worktree/branch/project is missing or remote returns not_found', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-7492-discard-'))
+    const localSessions = makeFakeSessionBridge()
+    let removeMode: 'enoent' | 'not_found' | 'locked' | 'gone' = 'enoent'
+    localSessions.bridge.createWorkSession = vi.fn(async () => ({
+      sessionId: `work-d-${Math.random().toString(36).slice(2, 8)}`,
+      branch: 'kettu/already-cleaned',
+      worktree: true,
+      baseBranch: 'dev',
+    }))
+    localSessions.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 5,
+      removed: 1,
+      files: 1,
+      uncommitted: 0,
+    }))
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => {
+      if (removeMode === 'enoent') {
+        throw Object.assign(new Error('spawn git ENOENT: no such file or directory'), {
+          code: 'ENOENT',
+        })
+      }
+      if (removeMode === 'not_found') {
+        throw new HostError('not_found', 'No worktree to remove')
+      }
+      if (removeMode === 'locked') {
+        throw new HostError('git_error', 'worktree is locked by user')
+      }
+      return 'gone' as const
+    })
+    localSessions.bridge.worktreeState = () => 'active'
+
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: {
+              sessionId: 'remote-sess-7492',
+              branch: 'kettu/rem',
+              worktree: true,
+              baseBranch: 'dev',
+            },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'read') {
+          return {
+            ok: true,
+            data: {
+              delivery: {
+                summary: 'Remote dev change',
+                checks: [{ name: 'Tests', ok: true }],
+                checksMs: 500,
+                rule: null,
+                steps: [],
+                base: 'dev',
+                added: 3,
+                removed: 0,
+                files: 1,
+                reportedAt: 100,
+              },
+            },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'clean') {
+          if (call.why === 'merged') return { ok: true, data: { result: 'kept' } }
+          return { ok: false, code: 'not_found', message: 'Session or worktree not found' }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'sync') {
+          return { ok: true, data: {} }
+        }
+        return { ok: true, data: {} }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Discard Bot',
+        handle: 'discard-bot-7492',
+        agentId: 'codex',
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/repo', level: 'commands' },
+          { kind: 'computer', hostId: 'host-linux', level: 'commands' },
+        ],
+      })
+
+      // 1. Project dir renamed/moved (ENOENT): discard clears card cleanly with cleanedAt stamped.
+      removeMode = 'enoent'
+      const workMoved = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Moved repo task',
+        prompt: 'Work on dev',
+      })
+      await mgr.reportDelivery(workMoved.sessionId!, {
+        summary: 'Done before repo moved',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: null,
+        steps: [],
+      })
+      const afterMovedDiscard = await mgr.deliveryAction(workMoved.id, 'discard')
+      expect(afterMovedDiscard.delivery?.choice).toBe('discard')
+      expect(afterMovedDiscard.delivery?.cleanedAt).toBeDefined()
+      expect(botDeliveryWaits(afterMovedDiscard.delivery)).toBe(false)
+
+      // Calling discard a second time is idempotent (no conflict thrown).
+      const afterSecondDiscard = await mgr.deliveryAction(workMoved.id, 'discard')
+      expect(afterSecondDiscard.delivery?.choice).toBe('discard')
+      expect(afterSecondDiscard.delivery?.cleanedAt).toBe(afterMovedDiscard.delivery?.cleanedAt)
+
+      // 2. Transient/locked removal error still settles card (`choice: 'discard'`, cleanedAt unset),
+      //    and a retry once unlocked/gone upgrades cleanedAt idempotently.
+      removeMode = 'locked'
+      const workLocked = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Locked worktree task',
+        prompt: 'Work on dev',
+      })
+      await mgr.reportDelivery(workLocked.sessionId!, {
+        summary: 'Done on locked worktree',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 300,
+        rule: null,
+        steps: [],
+      })
+      const afterLockedDiscard = await mgr.deliveryAction(workLocked.id, 'discard')
+      expect(afterLockedDiscard.delivery?.choice).toBe('discard')
+      expect(afterLockedDiscard.delivery?.cleanedAt).toBeUndefined()
+      expect(botDeliveryWaits(afterLockedDiscard.delivery)).toBe(false)
+
+      removeMode = 'not_found'
+      const afterRetryDiscard = await mgr.deliveryAction(workLocked.id, 'discard')
+      expect(afterRetryDiscard.delivery?.choice).toBe('discard')
+      expect(afterRetryDiscard.delivery?.cleanedAt).toBeDefined()
+
+      // 3. Remote work whose session/worktree was already deleted returns not_found -> cleared cleanly.
+      const remoteWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote discard task',
+        prompt: 'Work on remote dev',
+      })
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: 100,
+      })
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(current?.delivery?.base).toBe('dev')
+      })
+      const afterRemoteDiscard = await mgr.deliveryAction(remoteWork.id, 'discard')
+      expect(afterRemoteDiscard.delivery?.choice).toBe('discard')
+      expect(afterRemoteDiscard.delivery?.cleanedAt).toBeDefined()
+      expect(botDeliveryWaits(afterRemoteDiscard.delivery)).toBe(false)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
     }
   })
 })

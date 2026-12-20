@@ -2880,6 +2880,7 @@ export class AgentHost {
               ...(params.role !== undefined ? { role: params.role } : {}),
               worktree: params.worktree === true,
               ...(params.repositories ? { repositories: params.repositories } : {}),
+              ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
               ...(params.visibility ? { visibility: params.visibility } : {}),
               ...(params.retryOf ? { retryOf: params.retryOf } : {}),
               ...(params.after ? { after: params.after } : {}),

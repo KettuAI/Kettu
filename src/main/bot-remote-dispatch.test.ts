@@ -539,6 +539,67 @@ describe('dispatchRemoteBotSession', () => {
       expect(errRes.message).not.toContain('Upgrade Kettu')
     }
   })
+
+  it('forwards explicit baseBranch, returns normalized worktree baseBranch, and preserves remote base errors (#7492)', async () => {
+    const callHost = vi.fn(async () => ({
+      id: 'remote-dev-1',
+      branch: 'kettu/dev-fix',
+      worktree: {
+        path: '/srv/Projects-worktrees/dev-fix',
+        branch: 'kettu/dev-fix',
+        base: 'origin/dev',
+        baseOid: 'a'.repeat(40),
+        state: 'ready',
+      },
+    }))
+
+    const okRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/api',
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        baseBranch: 'dev',
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(okRes).toEqual({
+      ok: true,
+      data: {
+        sessionId: 'remote-dev-1',
+        branch: 'kettu/dev-fix',
+        worktree: true,
+        baseBranch: 'dev',
+      },
+    })
+    expect(callHost).toHaveBeenCalledWith(
+      expect.any(String),
+      'sessions.create',
+      expect.objectContaining({
+        worktree: { base: 'dev' },
+      }),
+    )
+
+    // Remote invalid baseBranch errors must stay verbatim rather than being wrapped as Upgrade Kettu.
+    const badBaseHost = vi.fn(async () => {
+      throw { code: 'invalid_params', message: 'Base branch "nope" not found in repository.' }
+    })
+    const badBaseRes = await dispatchRemoteBotSession({
+      call: makeCall({
+        projectPath: '/srv/api',
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        baseBranch: 'nope',
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost: badBaseHost,
+    })
+    expect(badBaseRes.ok).toBe(false)
+    if (!badBaseRes.ok) {
+      expect(badBaseRes.message).toContain('nope')
+      expect(badBaseRes.message).not.toContain('Upgrade Kettu')
+    }
+  })
 })
 
 describe('checkRemoteBotFolder (#3472)', () => {
@@ -1520,7 +1581,12 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
     expect(gitRes).toEqual({
       ok: true,
-      data: { sessionId: 'remote-git-1', branch: 'kettu/remote-fix', worktree: true },
+      data: {
+        sessionId: 'remote-git-1',
+        branch: 'kettu/remote-fix',
+        worktree: true,
+        baseBranch: 'dev',
+      },
     })
   })
 })

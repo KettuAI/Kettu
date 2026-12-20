@@ -15,6 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   AVATAR_PACK_MAX_IMAGE_BYTES,
   AVATAR_PACK_STATES,
@@ -1390,6 +1391,12 @@ function parseRequest(raw: unknown): BotRequest | null {
     o.repositories.length > 0 &&
     o.repositories.every((item) => typeof item === 'string' && item.trim() !== '')
       ? { repositories: o.repositories.map((item) => item.trim()) }
+      : {}),
+    ...(typeof o.baseBranch === 'string' && isValidBaseRef(o.baseBranch.trim())
+      ? { baseBranch: o.baseBranch.trim() }
+      : {}),
+    ...(typeof o.worktreeBase === 'string' && normalizeWorktreeBaseBranch(o.worktreeBase) !== null
+      ? { worktreeBase: normalizeWorktreeBaseBranch(o.worktreeBase) }
       : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,

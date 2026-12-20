@@ -564,4 +564,44 @@ describe('WorktreeManager.createDefault explicit deep repositories (#7852)', () 
       ignoreRepositories: undefined,
     })
   })
+
+  it('forwards explicit base from createDefault and bypasses the non-Git null shortcut (#7492)', async () => {
+    const receivedBases: Array<string | undefined> = []
+    let defaultBaseCalls = 0
+    const manager = new WorktreeManager({
+      git: makeGitStub({
+        defaultBase: async () => {
+          defaultBaseCalls += 1
+          return null
+        },
+        create: async (request) => {
+          receivedBases.push(request.base)
+          return makeRecord({ base: request.base ?? 'dev' })
+        },
+      }),
+      platform: PLATFORM,
+      settings: () => ({
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: false,
+      }),
+      root: () => null,
+      env: async () => ({}),
+      log: () => undefined,
+    })
+
+    // Without explicit base, a non-Git folder returns null.
+    expect(await manager.createDefault('/work/plain', { text: 'no base' })).toBeNull()
+    expect(defaultBaseCalls).toBe(1)
+
+    // With explicit base, createDefault delegates directly so git.create validates it.
+    const record = await manager.createDefault('/work/repo', {
+      text: 'explicit base',
+      base: 'release/v1',
+    })
+    expect(record?.base).toBe('release/v1')
+    expect(receivedBases).toEqual(['release/v1'])
+    expect(defaultBaseCalls).toBe(1)
+  })
 })

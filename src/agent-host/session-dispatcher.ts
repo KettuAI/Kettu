@@ -653,6 +653,7 @@ export class SessionDispatcher {
     role?: string
     worktree?: boolean
     repositories?: string[]
+    baseBranch?: string
     report: boolean
   }): Promise<{ summary: SessionSummary; delegationId: string }> {
     await this.load()
@@ -696,7 +697,7 @@ export class SessionDispatcher {
       ...(params.worktree && params.targetProjectPath !== null
         ? {
             worktree: {
-              base: 'HEAD',
+              base: params.baseBranch ?? 'HEAD',
               ...(resolvedRepositories ? { repositories: resolvedRepositories } : {}),
             },
           }

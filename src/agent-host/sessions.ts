@@ -1,6 +1,7 @@
 // Live sessions: the authoritative thread state, prompts, permissions, cancellation, the
 // session lifecycle, sub-sessions, and the session index.
 
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import {
   buildProviderEffortOption,
   classifyProviderSwitch,
@@ -467,6 +468,7 @@ import {
   deliveryFromReport,
   deliveryNextText,
   isLegacyBotWorkRoleContext,
+  isMissingWorktreeOrRepoError,
   sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
 } from './bots/delivery'
@@ -587,7 +589,7 @@ import { holdsNothing, mayBeEmpty } from './empty-sessions'
 import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
-import { HostError, invalidParams, notFound } from './errors'
+import { HostError, invalidParams, isHostError, notFound } from './errors'
 import { listOf, t, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
@@ -10349,12 +10351,19 @@ export class SessionManager {
     worktree?: boolean
     /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
     repositories?: string[]
+    /** Optional explicit base branch/ref for the new worktree. */
+    baseBranch?: string
     /** Set false for Bot-only extra folders so they are never added to the sidebar project list. */
     registerProject?: boolean
     bot: BotSessionRef
     /** Authoritative origin attribution for the work session's opening prompt. */
     from?: FromSession
-  }): Promise<{ sessionId: string; branch: string | null; worktree: boolean }> {
+  }): Promise<{
+    sessionId: string
+    branch: string | null
+    worktree: boolean
+    baseBranch?: string | null
+  }> {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -10374,7 +10383,12 @@ export class SessionManager {
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (botWorktreeForLevel(level, { extraFolder: params.registerProject === false })) {
-      worktree = await this.createBotWorktree(projectPath, params.title, params.repositories)
+      worktree = await this.createBotWorktree(
+        projectPath,
+        params.title,
+        params.repositories,
+        params.baseBranch,
+      )
       newWorktree = worktree !== undefined
     }
     const now = this.now()
@@ -10470,10 +10484,12 @@ export class SessionManager {
       }
       throw error
     }
+    const baseBranch = normalizeWorktreeBaseBranch(live.record.worktree?.base)
     return {
       sessionId: live.id,
       branch: live.record.branch,
       worktree: hasActiveWorktree(live.record.worktree),
+      ...(baseBranch !== null ? { baseBranch } : {}),
     }
   }
 
@@ -10782,7 +10798,7 @@ export class SessionManager {
    * remote's name, and the lines and files it changes against it; null without a worktree.
    */
   async botWorkChange(sessionId: string): Promise<{
-    base: string
+    base: string | null
     added: number | null
     removed: number | null
     files: number | null
@@ -10793,14 +10809,14 @@ export class SessionManager {
     if (!worktree || worktree.path === '' || worktree.removed !== undefined) return null
     const git = this.deps.git()
     const cwd = worktree.cwd ?? worktree.path
-    let base = worktree.base
+    let base = normalizeWorktreeBaseBranch(worktree.base)
     if (!git || (worktree.repositories && worktree.repositories.length > 0)) {
       return { base, added: null, removed: null, files: null, uncommitted: null }
     }
     try {
       const status = await git.status(cwd)
       const remote = status.remote?.name
-      if (remote && base.startsWith(`${remote}/`)) base = base.slice(remote.length + 1)
+      base = normalizeWorktreeBaseBranch(worktree.base, remote)
       const context = await git.pullRequestContext(cwd, worktree.base, {
         preferLocalBase: true,
         ...(worktree.baseOid ? { baseOid: worktree.baseOid } : {}),
@@ -10860,7 +10876,13 @@ export class SessionManager {
     }
     if (!checksPassed(report)) return CHECKS_FAILED_TEXT
     const change = await this.botWorkChange(sessionId)
-    const delivery = deliveryFromReport(previous, report, change, this.now())
+    const delivery = deliveryFromReport(
+      previous,
+      report,
+      change,
+      this.now(),
+      normalizeWorktreeBaseBranch(record.worktree?.base),
+    )
     record.botDelivery = delivery
     this.saveRecord(sessionId)
     return deliveryNextText(delivery)
@@ -10980,6 +11002,17 @@ export class SessionManager {
     return state.branchExists && state.merged && state.uncommitted === 0
   }
 
+  private markBotWorktreeGone(worktreePath: string): void {
+    const key = pathKey(worktreePath, this.deps.platform)
+    this.preparing.delete(key)
+    this.missingWorktrees.delete(key)
+    this.keptWorktrees.delete(key)
+    this.markWorktree(worktreePath, (item) => {
+      item.removed = 'branch'
+      delete item.pending
+    })
+  }
+
   async removeBotWorktree(
     sessionId: string,
     why: 'merged' | 'discarded',
@@ -10988,8 +11021,24 @@ export class SessionManager {
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
     if (worktree.removed !== undefined) return 'gone'
-    const state = await this.inspectWorktree(sessionId)
-    if (!state.exists && !state.branchExists) return 'gone'
+    let state: WorktreeInspection & { others: string[] }
+    try {
+      state = await this.inspectWorktree(sessionId)
+    } catch (error) {
+      if (why === 'discarded' && isMissingWorktreeOrRepoError(error)) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Worktree or repository missing during bot discard for session ${sessionId} (path=${worktree.path}): ${error instanceof Error ? error.message : String(error)}`,
+        )
+        this.markBotWorktreeGone(worktree.path)
+        return 'gone'
+      }
+      throw error
+    }
+    if (!state.exists && !state.branchExists) {
+      this.markBotWorktreeGone(worktree.path)
+      return 'gone'
+    }
     if (why === 'merged') {
       if (!state.merged || state.uncommitted > 0) return 'kept'
       const held = this.worktreeActiveHold(worktree.path, sessionId)
@@ -11005,13 +11054,51 @@ export class SessionManager {
       return 'kept'
     }
     // Discarded work takes the branch Kettu made for it too, merged or not.
-    await this.removeWorktree(
-      sessionId,
-      why === 'discarded' ? 'discard' : 'delete',
-      state,
-      `bot-${why}`,
-    )
-    return 'removed'
+    try {
+      await this.removeWorktree(
+        sessionId,
+        why === 'discarded' ? 'discard' : 'delete',
+        state,
+        `bot-${why}`,
+      )
+      return 'removed'
+    } catch (error) {
+      if (why !== 'discarded') throw error
+      if (isMissingWorktreeOrRepoError(error)) {
+        this.markBotWorktreeGone(worktree.path)
+        return 'gone'
+      }
+      if (isHostError(error) && error.code === 'conflict') {
+        // Worktree or branch may have been deleted externally between inspect and remove;
+        // re-inspect once so discard converges cleanly instead of failing.
+        let refreshed: WorktreeInspection & { others: string[] }
+        try {
+          refreshed = await this.inspectWorktree(sessionId)
+        } catch (reInspectError) {
+          if (isMissingWorktreeOrRepoError(reInspectError)) {
+            this.markBotWorktreeGone(worktree.path)
+            return 'gone'
+          }
+          throw error
+        }
+        if (!refreshed.exists && !refreshed.branchExists) {
+          this.markBotWorktreeGone(worktree.path)
+          return 'gone'
+        }
+        if (refreshed.others.length > 0) return 'kept'
+        try {
+          await this.removeWorktree(sessionId, 'discard', refreshed, 'bot-discarded')
+          return 'removed'
+        } catch (retryError) {
+          if (isMissingWorktreeOrRepoError(retryError)) {
+            this.markBotWorktreeGone(worktree.path)
+            return 'gone'
+          }
+          throw retryError
+        }
+      }
+      throw error
+    }
   }
 
   /**
@@ -18545,8 +18632,8 @@ export class SessionManager {
       title?: string
       /** Optional BCP 47 UI language tag of the client sending the first message. */
       language?: string
-      /** A new worktree to work in, cut from `base`; omitted on a sub-session to inherit its parent's. */
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      /** A new worktree to work in, cut from `base` (or the current branch when omitted); omitted on a sub-session to inherit its parent's. */
+      worktree?: { base?: string; branch?: string; repositories?: string[] }
       /** 已校验存在的关联 worktree（续用已有 worktree 时显式绑定，优先于父会话继承且不重新 prepare）。 */
       existingWorktree?: WorktreeRecord
       /** A role to start as, by its reference. */
@@ -18708,7 +18795,16 @@ export class SessionManager {
     } else if (params.bot !== undefined) {
       if (botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false })) {
         const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
-        worktree = await this.createBotWorktree(projectPath, text, params.worktree?.repositories)
+        const explicitBase =
+          params.worktree?.base && params.worktree.base !== 'HEAD'
+            ? params.worktree.base
+            : undefined
+        worktree = await this.createBotWorktree(
+          projectPath,
+          text,
+          params.worktree?.repositories,
+          explicitBase,
+        )
         newWorktree = worktree !== undefined
       }
     } else if (params.worktree !== undefined) {
@@ -18716,7 +18812,7 @@ export class SessionManager {
         throw invalidParams(t('session.worktreeNeedsRepo'))
       }
       const request: Parameters<WorktreeManager['create']>[1] = {
-        base: params.worktree.base,
+        ...(params.worktree.base === undefined ? {} : { base: params.worktree.base }),
         ...(params.worktree.branch === undefined ? {} : { branch: params.worktree.branch }),
         ...(params.worktree.repositories === undefined
           ? {}
@@ -20113,7 +20209,7 @@ export class SessionManager {
       provider?: SessionProviderView | null
       options?: Record<string, string | boolean>
       preparedId?: string
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      worktree?: { base?: string; branch?: string; repositories?: string[] }
       existingWorktree?: WorktreeRecord
       startedBy?: string
       from?: FromSession
@@ -43808,6 +43904,8 @@ export class SessionManager {
       worktree?: boolean
       /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
       repositories?: string[]
+      /** Optional explicit base branch/ref for the new worktree. */
+      baseBranch?: string
       /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
       externalTitle?: string
     },
@@ -43853,7 +43951,7 @@ export class SessionManager {
         ...(params.worktree && !existingWorktree
           ? {
               worktree: {
-                base: 'HEAD',
+                ...(params.baseBranch !== undefined ? { base: params.baseBranch } : {}),
                 ...(params.repositories ? { repositories: params.repositories } : {}),
               },
             }
@@ -43914,7 +44012,7 @@ export class SessionManager {
       ...(params.worktree && !existingWorktree
         ? {
             worktree: {
-              base: 'HEAD',
+              ...(params.baseBranch !== undefined ? { base: params.baseBranch } : {}),
               ...(params.repositories ? { repositories: params.repositories } : {}),
             },
           }
@@ -46384,19 +46482,22 @@ export class SessionManager {
   }
 
   /**
-   * Allocates an isolated worktree cut from the repository's default branch for a write-capable
-   * Bot work session or Bot routine run; returns undefined when worktrees are unavailable or the
-   * folder has no committed Git repository.
+   * Allocates an isolated worktree cut from `base` (when specified) or the repository's currently
+   * checked-out branch (falling back to its default branch if detached) for a write-capable Bot
+   * work session or Bot routine run; returns undefined when worktrees are unavailable or the
+   * folder has no committed Git repository (unless an explicit `base` was requested).
    */
   private async createBotWorktree(
     projectPath: string,
     text: string,
     repositories?: string[],
+    base?: string,
   ): Promise<WorktreeRecord | undefined> {
     const manager = this.deps.worktrees
     if (!manager || this.deps.scratch.contains(projectPath)) return undefined
     const request = {
       text,
+      ...(base !== undefined ? { base } : {}),
       ...(repositories && repositories.length > 0 ? { repositories } : {}),
     }
     const worktree =

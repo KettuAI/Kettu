@@ -5015,6 +5015,217 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     expect(botDispatchCalls).toHaveLength(0)
   })
 
+  it('start_session validates and forwards baseBranch for Bot, local, and remote sessions while rejecting unsafe refs and conflicts (#7492)', async () => {
+    const botDispatchCalls: unknown[] = []
+    const localStartCalls: unknown[] = []
+    const remoteStartCalls: unknown[] = []
+    const botMain: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+    }
+    const plainParent = session('starter', null)
+    const createdChild = session('child-base', 'starter')
+
+    const tools = new SessionTools({
+      info: (id: string) =>
+        id === 'bot-main'
+          ? botMain
+          : id === 'starter'
+            ? plainParent
+            : id === 'child-base'
+              ? createdChild
+              : null,
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          state: 'ready',
+          signIn: 'signed-in',
+        } as unknown as AgentStatus,
+      ],
+      started: () => [],
+      limits: () => ({ working: 3, reports: 10 }),
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      mode: async () => null,
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      starterRank: () => 4,
+      inheritanceScope: () => 'same-scope',
+      offersFullAccess: () => true,
+      startMode: () => undefined,
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'b1' : null),
+      botDispatch: async (params: unknown) => {
+        botDispatchCalls.push(params)
+        return {
+          status: 'running',
+          requestId: 'req-base-1',
+          sessionId: 'work-base-1',
+          targetHostName: 'This Mac',
+          projectName: 'Projects',
+        }
+      },
+      start: async (_ownerId: string, params: unknown) => {
+        localStartCalls.push(params)
+        return 'child-base'
+      },
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'This Mac',
+            platform: 'darwin',
+            online: true,
+            projects: [{ path: '/work/Projects', name: 'Projects' }],
+            agents: [],
+          },
+          {
+            hostId: 'remote-1',
+            name: 'Build Linux',
+            platform: 'linux',
+            online: true,
+            projects: [{ path: '/srv/Projects', name: 'Projects' }],
+            agents: [],
+          },
+        ],
+        listRemoteAgents: async () => ({
+          agents: [
+            {
+              id: 'codex',
+              name: 'Codex',
+              harness: 'codex',
+              status: 'ready',
+              offersFullAccess: true,
+            },
+          ],
+          roles: [],
+        }),
+        resolveHost: async () => ({
+          hostId: 'remote-1',
+          name: 'Build Linux',
+          platform: 'linux',
+          online: true,
+          projects: [{ path: '/srv/Projects', name: 'Projects' }],
+          agents: [],
+        }),
+        resolveProject: (target: { hostId: string | null }) =>
+          target.hostId === 'remote-1'
+            ? { path: '/srv/Projects', name: 'Projects' }
+            : { path: '/work/Projects', name: 'Projects' },
+        startRemoteFromTool: async (params: unknown) => {
+          remoteStartCalls.push(params)
+          return {
+            delegationId: 'rdisp-1',
+            summary: {
+              id: 'remote-child-1',
+              agentId: 'codex',
+              projectPath: '/srv/Projects',
+              title: 'Remote Base',
+              status: 'running',
+              updatedAt: Date.now(),
+              createdAt: Date.now(),
+              parentId: null,
+              branch: 'kettu/remote-base',
+            },
+          }
+        },
+        remoteStartedCandidates: () => [],
+      } as unknown as SessionDispatcher,
+    } as unknown as SessionToolsDeps)
+
+    // 1. Bot main chat forwards baseBranch to botDispatch.
+    const botRes = await tools.call({ sessionId: 'bot-main', project: '/bot' }, 'start_session', {
+      prompt: 'Fix bug on dev',
+      project: '/work/Projects',
+      baseBranch: 'dev',
+    })
+    expect(botRes.isError).toBeUndefined()
+    expect(botDispatchCalls).toHaveLength(1)
+    expect(botDispatchCalls[0]).toMatchObject({
+      projectPath: '/work/Projects',
+      baseBranch: 'dev',
+    })
+
+    // 2. Regular local session passing baseBranch implies worktree: true and forwards baseBranch.
+    const localRes = await tools.call(caller, 'start_session', {
+      prompt: 'Implement on release/v1',
+      project: '/work/Projects',
+      baseBranch: 'release/v1',
+    })
+    expect(localRes.isError).toBeUndefined()
+    expect(localStartCalls).toHaveLength(1)
+    expect(localStartCalls[0]).toMatchObject({
+      projectPath: '/work/Projects',
+      worktree: true,
+      baseBranch: 'release/v1',
+    })
+
+    // 3. Regular remote session forwards baseBranch with worktree: true.
+    const remoteRes = await tools.call(caller, 'start_session', {
+      prompt: 'Build on origin/dev',
+      host: 'remote-1',
+      project: '/srv/Projects',
+      baseBranch: 'origin/dev',
+    })
+    expect(remoteRes.isError).toBeUndefined()
+    expect(remoteStartCalls).toHaveLength(1)
+    expect(remoteStartCalls[0]).toMatchObject({
+      worktree: true,
+      baseBranch: 'origin/dev',
+    })
+
+    // 4. Rejects unsafe/malformed refs, non-string values, and invalid combinations.
+    for (const bad of [
+      '',
+      '   ',
+      ' dev ',
+      '--all',
+      '-b',
+      'main..dev',
+      'dev@{0}',
+      'HEAD~1',
+      'dev:file',
+      123,
+    ]) {
+      const res = await tools.call(caller, 'start_session', {
+        prompt: 'Bad ref',
+        baseBranch: bad,
+      })
+      expect(res.isError).toBe(true)
+      expect(res.structuredContent).toMatchObject({ code: 'invalid' })
+    }
+
+    const wtConflict = await tools.call(caller, 'start_session', {
+      prompt: 'Conflict',
+      worktree: false,
+      baseBranch: 'dev',
+    })
+    expect(wtConflict.isError).toBe(true)
+    expect(text(wtConflict)).toContain('worktree: false')
+
+    const scratchConflict = await tools.call(caller, 'start_session', {
+      prompt: 'Scratch conflict',
+      project: null,
+      baseBranch: 'dev',
+    })
+    expect(scratchConflict.isError).toBe(true)
+    expect(scratchConflict.structuredContent).toMatchObject({ code: 'invalid' })
+
+    const wsConflict = await tools.call(
+      { sessionId: 'bot-main', project: '/bot' },
+      'start_session',
+      {
+        prompt: 'Workspace conflict',
+        baseBranch: 'dev',
+      },
+    )
+    expect(wsConflict.isError).toBe(true)
+    expect(wsConflict.structuredContent).toMatchObject({ code: 'invalid' })
+  })
+
   it('Bot start_session 显式传 worktree: false 命中写权限强制隔离时返回明确说明与 worktree_forced 标记 (#4942)', async () => {
     const botMain: ToolSession = {
       ...session('bot-main', null),
