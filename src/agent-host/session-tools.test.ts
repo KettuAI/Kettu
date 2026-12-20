@@ -12197,3 +12197,167 @@ describe('Bot work effective permission reporting (#7709)', () => {
     expect(text(out)).toContain('Kettu Bot ceiling')
   })
 })
+
+describe('cross-project artifact visibility hint (#7382)', () => {
+  it('includes a cross-project/cross-host artifact visibility hint on cross-project start_session only', async () => {
+    const sessions: ToolSession[] = [
+      { ...session('caller', null), projectPath: '/repo-a' },
+      { ...session('same-proj', 'caller'), projectPath: '/repo-a' },
+      { ...session('other-proj', 'caller'), projectPath: '/repo-b' },
+      { ...session('scratch-child', 'caller'), projectPath: '/scratch/s1', scratch: true },
+    ]
+    const peerTarget = {
+      hostId: 'peer-1',
+      name: 'Studio Mac',
+      platform: 'darwin' as const,
+      online: true,
+      self: false,
+      projects: [{ path: '/remote/repo-b', name: 'repo-b' }],
+      agents: [{ id: 'codex', name: 'Codex', harnessId: 'codex', ready: true }],
+      load: null,
+    }
+    const startRemoteFromTool = vi.fn(async () => ({
+      summary: {
+        id: 'remote-1',
+        title: 'Remote work',
+        agentId: 'codex' as const,
+        status: 'running' as const,
+        updatedAt: 1,
+        createdAt: 1,
+        parentId: null,
+        startedBy: null,
+        archived: false,
+        projectPath: '/remote/repo-b',
+      },
+    }))
+    const t = new SessionTools({
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      list: () => sessions,
+      lastReply: async () => null,
+      history: async () => ({ turns: [], hasMore: false, total: 0 }),
+      rename: () => {},
+      work: () => [],
+      archiveAfterTurn: () => {},
+      archiveNow: async () => {},
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async (_callerId: string, params: { projectPath?: string | null }) => {
+        if (params.projectPath === null) return 'scratch-child'
+        if (params.projectPath === '/repo-b') return 'other-proj'
+        return 'same-proj'
+      },
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: async () => ({ model: null, effort: null }),
+      held: () => false,
+      send: async () => ({ delivered: 'sent' }),
+      stop: async () => ({
+        stoppedTurn: false,
+        clearedQueue: 0,
+        stoppedSubagents: [],
+        stoppedSessions: [],
+        stoppedTasks: [],
+        alreadyIdle: true,
+      }),
+      started: () => [],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      name: () => 'Caller',
+      agentName: () => 'Codex',
+      agentLabel: () => 'Codex',
+      agents: () => [
+        {
+          id: 'codex',
+          name: 'Codex',
+          installed: true,
+          signedIn: true,
+          apiKey: false,
+          disabled: false,
+        },
+      ],
+      roles: async () => [],
+      role: async () => null,
+      mode: async () => ({ id: 'auto', name: 'Auto' }),
+      starterRank: () => 2 as ModeRank,
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'Local',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [
+              { path: '/repo-a', name: 'repo-a' },
+              { path: '/repo-b', name: 'repo-b' },
+            ],
+            agents: [],
+            load: null,
+          },
+          peerTarget,
+        ],
+        resolveHost: async (host: string) => {
+          if (host === 'peer-1') return peerTarget
+          throw new Error(`Unknown host ${host}`)
+        },
+        resolveProject: (_target: unknown, project: string | null | undefined) =>
+          project === 'repo-b' || project === '/repo-b'
+            ? { path: '/repo-b', name: 'repo-b' }
+            : project === '/remote/repo-b'
+              ? { path: '/remote/repo-b', name: 'repo-b' }
+              : { path: '/repo-a', name: 'repo-a' },
+        listRemoteAgents: async () => ({
+          agents: [
+            {
+              id: 'codex',
+              name: 'Codex',
+              status: 'ready',
+              offersFullAccess: true,
+              models: null,
+              efforts: null,
+              modes: null,
+            },
+          ],
+          roles: [],
+        }),
+        startRemoteFromTool,
+      },
+    } as unknown as SessionToolsDeps)
+
+    const caller = { sessionId: 'caller', project: '/repo-a' }
+
+    // Same-project dispatch omits the cross-project artifact hint.
+    const sameRes = await t.call(caller, 'start_session', { prompt: 'Check tests here' })
+    expect(sameRes.isError).toBeUndefined()
+    expect(text(sameRes)).not.toContain('artifacts are scoped to their project')
+
+    // Cross-project local dispatch includes the project-scoped artifact visibility hint.
+    const crossRes = await t.call(caller, 'start_session', {
+      project: 'repo-b',
+      prompt: 'Inspect repo-b',
+    })
+    expect(crossRes.isError).toBeUndefined()
+    expect(text(crossRes)).toContain(
+      'Note: artifacts are scoped to their project, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.',
+    )
+
+    // No-project scratch dispatch from a project also includes the hint.
+    const scratchRes = await t.call(caller, 'start_session', {
+      project: null,
+      prompt: 'Scratch task',
+    })
+    expect(scratchRes.isError).toBeUndefined()
+    expect(text(scratchRes)).toContain('artifacts are scoped to their project')
+
+    // Remote host dispatch includes the cross-host artifact visibility hint.
+    const remoteRes = await t.call(caller, 'start_session', {
+      host: 'peer-1',
+      project: '/remote/repo-b',
+      prompt: 'Remote task',
+    })
+    expect(remoteRes.isError).toBeUndefined()
+    expect(text(remoteRes)).toContain(
+      'Note: artifacts are scoped to their project and host, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.',
+    )
+  })
+})
