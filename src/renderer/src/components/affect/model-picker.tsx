@@ -16,6 +16,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  applyModelPickerFill,
   nextModelPickerFillState,
   type ModelPickerFillState,
 } from "@shared/model-picker-fill";
@@ -911,19 +912,19 @@ export function ModelPicker({
     count: 0,
     phase: "done",
   });
-  const promoted =
-    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
-      ? Math.min(fillState.count, more.length)
-      : 0;
+  const rawPromoted =
+    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig ? fillState.count : 0;
   const adaptiveHeight =
     fillList && isOpen && !busy && !cardBody && more.length > 0 && fillState.sig === fillSig
       ? (fillState.targetHeight ?? null)
       : null;
-  const place = order ? new Map(order.map((id, i) => [id, i])) : null;
-  const inOrder = (list: PickerModel[]) =>
-    place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
-  const visibleModels = inOrder(promoted > 0 ? models.concat(more.slice(0, promoted)) : models);
-  const remainingMore = inOrder(promoted > 0 ? more.slice(promoted) : more);
+  const { promoted, visibleModels, remainingMore } = applyModelPickerFill({
+    models,
+    more,
+    fillList,
+    promotedCount: rawPromoted,
+    order,
+  });
   const shownMore = remainingMore.filter((m) =>
     moreFilter
       ? moreFilter(m, q)
