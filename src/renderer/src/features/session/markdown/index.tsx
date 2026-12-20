@@ -45,8 +45,11 @@ export function Markdown(props: MarkdownProps) {
 
 export interface DiffProps {
   path: string
+  oldPath?: string | null
   oldText: string | null
   newText: string
+  /** Precomputed git unified patch to render directly with faithful line numbers. */
+  patch?: string
   /** 单 Hunk 内联时的 1-based 修改前起始行号（与 `newStart` 成对出现，与 `hunks` 互斥）。 */
   oldStart?: number
   /** 单 Hunk 内联时的 1-based 修改后起始行号（与 `oldStart` 成对出现，与 `hunks` 互斥）。 */
