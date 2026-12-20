@@ -187,6 +187,8 @@ Restart=always
 RestartSec=2
 # Keep KillMode=mixed to prevent orphan host/agent leaks; CLI and desktop warn before restarting active terminal/cgroup processes.
 KillMode=mixed
+# Keep the daemon and other sessions alive if a child is OOM-killed on cgroup v2 (systemd >= 243).
+OOMPolicy=continue
 TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s
 
 [Install]
