@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_FULL_ACCESS } from './agents'
 import {
   botChatLevel,
+  botChatOfSession,
   botDefaultWorkVisibility,
+  botRequestChatSession,
+  botRequestSourceChat,
   botShowsWorkInProjects,
   botSpaceBreadcrumbs,
   botSpaceFolderParent,
@@ -881,6 +884,99 @@ describe('BotLimits inactivityLimitMinutes (#7708)', () => {
     expect(normalizeBotLimits({ inactivityLimitMinutes: 999 })).toEqual({
       ...DEFAULT_BOT_LIMITS,
       inactivityLimitMinutes: 240,
+    })
+  })
+})
+
+describe('botRequestSourceChat (#7173)', () => {
+  it('preserves archived originating Bot chat title while keeping live reporting routed to default chat', () => {
+    const baseBot = {
+      createdAt: 1,
+      mainSessionId: 's1',
+      defaultChatId: 'main',
+      chats: [
+        {
+          id: 'main',
+          kind: 'main' as const,
+          sessionId: 's1',
+          title: '日常沟通',
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'c2',
+          kind: 'user' as const,
+          sessionId: 's2',
+          title: '青松计划',
+          archived: false,
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+    }
+    const reqFromC2 = { source: { kind: 'main' as const, sessionId: 's2' } }
+
+    // 1. Before archiving: both historical source and live reporting resolve to c2.
+    expect(botRequestSourceChat(baseBot, reqFromC2)?.title).toBe('青松计划')
+    expect(botRequestChatSession(baseBot, reqFromC2)).toBe('s2')
+
+    // 2. After archiving c2: historical source keeps "青松计划" while live reporting falls back to s1.
+    const archivedBot = {
+      ...baseBot,
+      chats: baseBot.chats.map((chat) => (chat.id === 'c2' ? { ...chat, archived: true } : chat)),
+    }
+    const archivedOrigin = botRequestSourceChat(archivedBot, reqFromC2)
+    expect(archivedOrigin).toMatchObject({
+      id: 'c2',
+      sessionId: 's2',
+      title: '青松计划',
+      archived: true,
+    })
+    expect(botRequestChatSession(archivedBot, reqFromC2)).toBe('s1')
+
+    // 3. After restoring c2: still resolves to "青松计划".
+    const restoredOrigin = botRequestSourceChat(baseBot, reqFromC2)
+    expect(restoredOrigin).toMatchObject({
+      id: 'c2',
+      sessionId: 's2',
+      title: '青松计划',
+      archived: false,
+    })
+
+    // 4. When originating sessionId is missing or deleted, falls back to the active default chat.
+    expect(botRequestSourceChat(archivedBot, { source: { kind: 'main' } })?.title).toBe('日常沟通')
+    expect(
+      botRequestSourceChat(archivedBot, { source: { kind: 'main', sessionId: 's-deleted' } })
+        ?.title,
+    ).toBe('日常沟通')
+
+    // 5. Handoffs do not belong to a chat of the target Bot.
+    expect(
+      botRequestSourceChat(archivedBot, { source: { kind: 'handoff', sessionId: 's2' } }),
+    ).toBeNull()
+
+    // 6. Even if all chats are archived while mainSessionId still references an archived session,
+    // botChatOfSession returns the stored archived chat instead of a blank synthetic slot.
+    const allArchivedBot = {
+      createdAt: 1,
+      mainSessionId: 's2',
+      chats: [
+        {
+          id: 'c2',
+          kind: 'user' as const,
+          sessionId: 's2',
+          title: '青松计划',
+          archived: true,
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+    }
+    expect(botChatOfSession(allArchivedBot, 's2')).toMatchObject({
+      id: 'c2',
+      title: '青松计划',
+      archived: true,
     })
   })
 })

@@ -3236,4 +3236,30 @@ describe('MemoryTools independent Bot memory enablement (#6496)', () => {
       }
     }
   })
+
+  it('paginates and searches past 30 builtin Bot memory entries via listPage (#7172)', async () => {
+    const memory = service()
+    for (let i = 1; i <= 31; i++) {
+      now += 1000
+      const label = `条目${String(i).padStart(2, '0')}`
+      await memory.save(botScope, null, draft(label, `正文 ${label}`), USER)
+    }
+
+    const page1 = await memory.listPage(botScope, { offset: 0, limit: 30 })
+    expect(page1.items).toHaveLength(30)
+    expect(page1.total).toBe(31)
+    expect(page1.hasMore).toBe(true)
+    expect(page1.items[0]?.title).toBe('条目31')
+    expect(page1.items.some((entry) => entry.title === '条目01')).toBe(false)
+
+    const page2 = await memory.listPage(botScope, { offset: 30, limit: 30 })
+    expect(page2.items.map((entry) => entry.title)).toEqual(['条目01'])
+    expect(page2.total).toBe(31)
+    expect(page2.hasMore).toBe(false)
+
+    const hitEarliest = await memory.listPage(botScope, { query: '条目01', offset: 0, limit: 30 })
+    expect(hitEarliest.items.map((entry) => entry.title)).toEqual(['条目01'])
+    expect(hitEarliest.total).toBe(1)
+    expect(hitEarliest.hasMore).toBe(false)
+  })
 })

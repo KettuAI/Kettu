@@ -5859,6 +5859,100 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         version: 0,
       })
     })
+
+    it('paginates past 30 builtin Bot memory entries with accurate total and ignores stale loadMore after refresh (#7172)', async () => {
+      const botMem = await import('@renderer/features/bots/bot-memory-store')
+      const pagedBotId = 'bot-paged-31'
+
+      const all31 = Array.from({ length: 31 }, (_, idx) => {
+        const num = String(31 - idx).padStart(2, '0')
+        return {
+          id: `entry-${num}`,
+          title: `条目${num}`,
+          description: `说明${num}`,
+          body: `正文${num}`,
+          createdAt: 1000 - idx,
+          updatedAt: 1000 - idx,
+          source: { agentId: null, sessionId: null },
+        }
+      })
+
+      const staleMore = deferred<{
+        items: typeof all31
+        hasMore: boolean
+        total: number
+        mode: 'keyword'
+      }>()
+      let staleTriggered = false
+
+      hostAtMock.mockImplementation(
+        (
+          _hostId: string | null,
+          method: string,
+          params?: { offset?: number; limit?: number; query?: string },
+        ) => {
+          if (method !== 'memory.query') return Promise.resolve(undefined)
+          const offset = params?.offset ?? 0
+          const limit = params?.limit ?? 30
+          if (staleTriggered && offset === 30) {
+            staleTriggered = false
+            return staleMore.promise
+          }
+          const items = all31.slice(offset, offset + limit)
+          return Promise.resolve({
+            items,
+            hasMore: offset + items.length < all31.length,
+            total: all31.length,
+            mode: 'keyword' as const,
+          })
+        },
+      )
+
+      // 1. Page 1 returns 30 items with total: 31 and hasMore: true.
+      const page1 = await botMem.refreshBotMemory(pagedBotId, { home: null, force: true })
+      expect(page1).toHaveLength(30)
+      expect(botMem.useBotMemoryStore.getState().meta[pagedBotId]).toEqual({
+        hasMore: true,
+        total: 31,
+        mode: 'keyword',
+      })
+
+      // 2. loadMoreBotMemory appends the 31st earliest entry and clears hasMore.
+      await botMem.loadMoreBotMemory(pagedBotId, null)
+      const afterMore = botMem.useBotMemoryStore.getState()
+      expect(afterMore.entries[pagedBotId]).toHaveLength(31)
+      expect(afterMore.entries[pagedBotId]?.at(-1)?.title).toBe('条目01')
+      expect(afterMore.meta[pagedBotId]).toEqual({
+        hasMore: false,
+        total: 31,
+        mode: 'keyword',
+      })
+
+      // 3. Stale in-flight loadMore must not overwrite a newer refreshBotMemory.
+      await botMem.refreshBotMemory(pagedBotId, { home: null, force: true })
+      staleTriggered = true
+      const pendingMore = botMem.loadMoreBotMemory(pagedBotId, null)
+      await botMem.refreshBotMemory(pagedBotId, { home: null, force: true })
+      staleMore.resolve({
+        items: [
+          {
+            id: 'stale-entry',
+            title: 'Stale',
+            description: '',
+            body: '',
+            createdAt: 1,
+            updatedAt: 1,
+            source: { agentId: null, sessionId: null },
+          },
+        ],
+        hasMore: false,
+        total: 99,
+        mode: 'keyword',
+      })
+      await pendingMore
+      expect(botMem.useBotMemoryStore.getState().entries[pagedBotId]).toHaveLength(30)
+      expect(botMem.useBotMemoryStore.getState().meta[pagedBotId]?.total).toBe(31)
+    })
   })
 
   describe('threads store rewatchAll generation & focusSession error recovery (#6481)', () => {

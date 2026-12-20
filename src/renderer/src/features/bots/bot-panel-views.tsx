@@ -41,8 +41,8 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  botChats,
-  botRequestChatSession,
+  botChatOfSession,
+  botRequestSourceChat,
   botSpaceBreadcrumbs,
   botSpaceFolderParent,
   type BotMemoryProposal,
@@ -67,6 +67,11 @@ import {
 } from '@shared/media'
 import type { MemoryEntry } from '@shared/memory'
 import { guardBotMemoryMutation, switchBotLayerToBuiltinOnHost } from '@shared/bot-memory-access'
+import {
+  resolveBotMemoryTotalCount,
+  shouldShowBotMemoryLoadMore,
+  shouldUseRemoteBotMemorySearch,
+} from '@shared/bot-memory-list'
 import { BUILTIN_MEMORY_BACKEND_ID } from '@shared/plugin-memory'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
@@ -168,18 +173,16 @@ function useChatNameOf(bot: BotView): (sessionId: string | null) => string | nul
   const { t } = useTranslation('bots')
   const botRequests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   return useMemo(() => {
-    const chats = botChats(bot)
     return (sessionId: string | null): string | null => {
       if (!sessionId) return null
-      const chat = chats.find((item) => item.sessionId === sessionId)
+      const chat = botChatOfSession(bot, sessionId)
       if (chat) return chat.title || (chat.kind === 'main' ? t('chats.main') : t('chats.untitled'))
       const request = botRequests.find((item) => item.sessionId === sessionId)
       if (request) {
         if (request.source.kind === 'channel' && request.source.channelTitle) {
           return request.source.channelTitle
         }
-        const from = botRequestChatSession(bot, request)
-        const owner = chats.find((item) => item.sessionId === from)
+        const owner = botRequestSourceChat(bot, request)
         if (owner) {
           return owner.title || (owner.kind === 'main' ? t('chats.main') : t('chats.untitled'))
         }
@@ -305,10 +308,23 @@ export function BotMemorySection({
   }, [bot.id, canAccessHost, home, memoryChanges, isExternal, isReady])
 
   const trimmedQuery = query.trim()
-  const useRemoteSearch = canAccessHost && isExternal && isReady
+  const handleQueryChange = useCallback((next: string) => {
+    setQuery(next)
+    if (next.trim() === '') {
+      setDebouncedQuery('')
+    }
+  }, [])
+  const useRemoteSearch = shouldUseRemoteBotMemorySearch({
+    canAccessHost,
+    isReady,
+    isExternal,
+    hasMore: Boolean(pageMeta?.hasMore),
+    loadedCount: entries?.length ?? 0,
+    total: pageMeta?.total,
+  })
   useEffect(() => {
     if (!useRemoteSearch) return
-    if (trimmedQuery === debouncedQuery) return
+    if (trimmedQuery === debouncedQuery || trimmedQuery === '') return
     const timer = window.setTimeout(
       () => setDebouncedQuery(trimmedQuery),
       EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS,
@@ -316,9 +332,11 @@ export function BotMemorySection({
     return () => window.clearTimeout(timer)
   }, [trimmedQuery, debouncedQuery, useRemoteSearch])
 
+  const effectiveRemoteQuery = trimmedQuery === '' ? '' : debouncedQuery
+  const pendingDebounce = useRemoteSearch && trimmedQuery !== '' && trimmedQuery !== debouncedQuery
   const searchKey =
-    useRemoteSearch && debouncedQuery !== ''
-      ? `${bot.id}\n${memoryChanges}\n${debouncedQuery}`
+    useRemoteSearch && effectiveRemoteQuery !== ''
+      ? `${bot.id}\n${memoryChanges}\n${effectiveRemoteQuery}`
       : null
 
   useEffect(() => {
@@ -328,7 +346,7 @@ export function BotMemorySection({
     const seq = ++searchSeqRef.current
     hostAt(liveAccess.homeHostId, 'memory.query', {
       scope: { layer: 'bot', botId: bot.id },
-      query: debouncedQuery,
+      query: effectiveRemoteQuery,
       offset: 0,
       limit: EXTERNAL_MEMORY_PAGE_SIZE,
     }).then(
@@ -355,7 +373,7 @@ export function BotMemorySection({
     return () => {
       searchSeqRef.current += 1
     }
-  }, [bot.id, debouncedQuery, offlineHost, searchKey])
+  }, [bot.id, effectiveRemoteQuery, offlineHost, searchKey])
 
   const sorted = useMemo(
     () =>
@@ -364,10 +382,10 @@ export function BotMemorySection({
   )
   const activeSearchResult =
     searchKey !== null && searchResult?.key === searchKey ? searchResult : null
-  const searching = searchKey !== null && activeSearchResult === null
+  const searching = pendingDebounce || (searchKey !== null && activeSearchResult === null)
   const shown = useMemo(() => {
     if (useRemoteSearch) {
-      if (debouncedQuery !== '') return activeSearchResult?.items ?? []
+      if (trimmedQuery !== '') return activeSearchResult?.items ?? []
       return sorted
     }
     const q = trimmedQuery.toLowerCase()
@@ -375,14 +393,17 @@ export function BotMemorySection({
     return sorted.filter((entry) =>
       [entry.title, entry.description, entry.body].some((text) => text.toLowerCase().includes(q)),
     )
-  }, [useRemoteSearch, debouncedQuery, activeSearchResult, sorted, trimmedQuery])
+  }, [useRemoteSearch, activeSearchResult, sorted, trimmedQuery])
 
-  const activeHasMore =
-    canAccessHost && isExternal
-      ? debouncedQuery !== ''
-        ? Boolean(activeSearchResult?.hasMore)
-        : Boolean(pageMeta?.hasMore)
-      : false
+  const activeHasMore = shouldShowBotMemoryLoadMore({
+    canAccessHost,
+    isReady,
+    hasQuery: trimmedQuery !== '',
+    useRemoteSearch,
+    searching,
+    listHasMore: Boolean(pageMeta?.hasMore),
+    searchHasMore: Boolean(activeSearchResult?.hasMore),
+  })
 
   const handleLoadMore = async () => {
     if (loadingMore || !activeHasMore) return
@@ -394,7 +415,7 @@ export function BotMemorySection({
         const currentItems = activeSearchResult?.items ?? []
         const page = await hostAt(liveAccess.homeHostId, 'memory.query', {
           scope: { layer: 'bot', botId: bot.id },
-          query: debouncedQuery,
+          query: effectiveRemoteQuery,
           offset: currentItems.length,
           limit: EXTERNAL_MEMORY_PAGE_SIZE,
         })
@@ -521,7 +542,10 @@ export function BotMemorySection({
   const loaded = entries !== undefined
   const isEmpty = loaded && entries.length === 0 && proposals.length === 0 && trimmedQuery === ''
   const showOfflineEmpty = !canAccessHost && !loaded && proposals.length === 0
-  const totalCount = isExternal && pageMeta?.total !== undefined ? pageMeta.total : sorted.length
+  const totalCount = resolveBotMemoryTotalCount({
+    total: pageMeta?.total,
+    loadedCount: sorted.length,
+  })
 
   const degradedTitleKey =
     botStatus.state === 'needs_setup'
@@ -621,7 +645,7 @@ export function BotMemorySection({
         <>
           <ColumnSearch
             value={query}
-            onChange={setQuery}
+            onChange={handleQueryChange}
             placeholder={
               hasSemantic
                 ? t('memory.semanticSearchPlaceholder', { name: bot.name })
@@ -718,7 +742,12 @@ export function BotMemorySection({
               {!searching && !activeSearchResult?.error && shown.length === 0 && trimmedQuery && (
                 <div className="kbp-none-v">
                   <p>{t('memory.noMatchQuery', { query: trimmedQuery })}</p>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setQuery('')}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleQueryChange('')}
+                  >
                     {t('memory.clearSearch')}
                   </Button>
                 </div>
