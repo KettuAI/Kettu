@@ -3,12 +3,15 @@ import { resolveShownBotChatSession, type Bot } from './bots'
 import { defaultStopShortcut } from './computer-use'
 import {
   canTriggerFindInSession,
+  eventToShortcut,
   findAllShortcutConflicts,
   findShortcutConflict,
   findToggleWindowConflict,
   isValidToggleWindowShortcut,
+  matchesShortcutEvent,
   sanitizeToggleWindowShortcut,
   toElectronAccelerator,
+  validateCustomShortcut,
   validateGlobalShortcut,
   type BotFindInSessionContext,
   type FindInSessionContext,
@@ -448,5 +451,244 @@ describe('find-in-session (Mod+F) routing for session and Bot workbench views (#
       'bot-sess-1',
     )
     expect(resolveShownBotChatSession(undefined, { 'bot-1': 'main' })).toBeNull()
+  })
+})
+
+describe('numpad and primary-row digit shortcut recording and matching (#8072)', () => {
+  const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const
+
+  it('records and matches Numpad0-Numpad9 with NumLock on across Windows and Linux', () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      for (const digit of DIGITS) {
+        const numpadEvent = {
+          key: digit,
+          code: `Numpad${digit}`,
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+        }
+        const recorded = eventToShortcut(numpadEvent, platform)
+        expect(recorded).toEqual({ kind: 'shortcut', shortcut: `Mod+Alt+${digit}` })
+        if (recorded.kind !== 'shortcut') continue
+
+        expect(validateCustomShortcut(recorded.shortcut, platform)).toMatchObject({
+          ok: true,
+          normalized: `Mod+Alt+${digit}`,
+        })
+
+        // The recorded numpad press and the matching primary-row digit press both trigger.
+        expect(matchesShortcutEvent(numpadEvent, recorded.shortcut, platform)).toBe(true)
+        expect(
+          matchesShortcutEvent(
+            { ...numpadEvent, code: `Digit${digit}` },
+            recorded.shortcut,
+            platform,
+          ),
+        ).toBe(true)
+
+        // Different digits and mismatched modifiers must not trigger.
+        const otherDigit = String((Number(digit) + 1) % 10)
+        expect(
+          matchesShortcutEvent(
+            { ...numpadEvent, key: otherDigit, code: `Numpad${otherDigit}` },
+            recorded.shortcut,
+            platform,
+          ),
+        ).toBe(false)
+        expect(
+          matchesShortcutEvent({ ...numpadEvent, altKey: false }, recorded.shortcut, platform),
+        ).toBe(false)
+        expect(
+          matchesShortcutEvent({ ...numpadEvent, shiftKey: true }, recorded.shortcut, platform),
+        ).toBe(false)
+      }
+    }
+  })
+
+  it('records and matches Numpad0-Numpad9 on macOS alongside primary-row digits', () => {
+    for (const digit of DIGITS) {
+      const ctrlEvent = {
+        key: digit,
+        code: `Numpad${digit}`,
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+      }
+      const recordedCtrl = eventToShortcut(ctrlEvent, 'darwin')
+      expect(recordedCtrl).toEqual({ kind: 'shortcut', shortcut: `Ctrl+${digit}` })
+      expect(validateCustomShortcut(`Ctrl+${digit}`, 'darwin')).toMatchObject({
+        ok: true,
+        normalized: `Ctrl+${digit}`,
+      })
+      expect(matchesShortcutEvent(ctrlEvent, `Ctrl+${digit}`, 'darwin')).toBe(true)
+      expect(
+        matchesShortcutEvent({ ...ctrlEvent, code: `Digit${digit}` }, `Ctrl+${digit}`, 'darwin'),
+      ).toBe(true)
+      // Cmd and Ctrl remain distinct on macOS.
+      expect(matchesShortcutEvent(ctrlEvent, `Mod+${digit}`, 'darwin')).toBe(false)
+      expect(
+        matchesShortcutEvent(
+          { ...ctrlEvent, ctrlKey: false, metaKey: true },
+          `Ctrl+${digit}`,
+          'darwin',
+        ),
+      ).toBe(false)
+
+      // Cmd+Alt, Alt, and Ctrl+Shift numpad combos also record and match on macOS.
+      const cmdAltEvent = {
+        key: digit,
+        code: `Numpad${digit}`,
+        metaKey: true,
+        altKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+      }
+      expect(eventToShortcut(cmdAltEvent, 'darwin')).toEqual({
+        kind: 'shortcut',
+        shortcut: `Mod+Alt+${digit}`,
+      })
+      expect(matchesShortcutEvent(cmdAltEvent, `Mod+Alt+${digit}`, 'darwin')).toBe(true)
+
+      const ctrlShiftEvent = {
+        key: digit,
+        code: `Numpad${digit}`,
+        ctrlKey: true,
+        shiftKey: true,
+        altKey: false,
+        metaKey: false,
+      }
+      expect(eventToShortcut(ctrlShiftEvent, 'darwin')).toEqual({
+        kind: 'shortcut',
+        shortcut: `Ctrl+Shift+${digit}`,
+      })
+      expect(matchesShortcutEvent(ctrlShiftEvent, `Ctrl+Shift+${digit}`, 'darwin')).toBe(true)
+    }
+  })
+
+  it('does not falsely match digit shortcuts when NumLock is off on Windows/Linux', () => {
+    const navCases: ReadonlyArray<{ digit: string; eventKey: string; canonicalNav: string }> = [
+      { digit: '1', eventKey: 'End', canonicalNav: 'End' },
+      { digit: '2', eventKey: 'ArrowDown', canonicalNav: 'Down' },
+      { digit: '3', eventKey: 'PageDown', canonicalNav: 'PageDown' },
+      { digit: '4', eventKey: 'ArrowLeft', canonicalNav: 'Left' },
+      { digit: '6', eventKey: 'ArrowRight', canonicalNav: 'Right' },
+      { digit: '7', eventKey: 'Home', canonicalNav: 'Home' },
+      { digit: '8', eventKey: 'ArrowUp', canonicalNav: 'Up' },
+      { digit: '9', eventKey: 'PageUp', canonicalNav: 'PageUp' },
+    ]
+
+    for (const platform of ['win32', 'linux'] as const) {
+      for (const { digit, eventKey, canonicalNav } of navCases) {
+        const navEvent = {
+          key: eventKey,
+          code: `Numpad${digit}`,
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+        }
+        // NumLock-off navigation presses must never trigger digit shortcuts.
+        expect(matchesShortcutEvent(navEvent, `Mod+Alt+${digit}`, platform)).toBe(false)
+        expect(matchesShortcutEvent({ ...navEvent, altKey: false }, `Mod+${digit}`, platform)).toBe(
+          false,
+        )
+
+        // Recording and matching agree on the navigation key, including with Alt held.
+        const recordedNav = eventToShortcut(navEvent, platform)
+        expect(recordedNav).toEqual({ kind: 'shortcut', shortcut: `Mod+Alt+${canonicalNav}` })
+        expect(matchesShortcutEvent(navEvent, `Mod+Alt+${canonicalNav}`, platform)).toBe(true)
+        // Turning NumLock back on stops matching the navigation binding.
+        expect(
+          matchesShortcutEvent({ ...navEvent, key: digit }, `Mod+Alt+${canonicalNav}`, platform),
+        ).toBe(false)
+      }
+
+      // Unsupported NumLock-off keys (Insert on Numpad0, Clear/Unidentified on Numpad5) never match digits.
+      for (const unsupported of [
+        { digit: '0', key: 'Insert' },
+        { digit: '5', key: 'Clear' },
+        { digit: '5', key: 'Unidentified' },
+      ]) {
+        const event = {
+          key: unsupported.key,
+          code: `Numpad${unsupported.digit}`,
+          ctrlKey: true,
+          altKey: true,
+          shiftKey: false,
+          metaKey: false,
+        }
+        expect(eventToShortcut(event, platform)).toEqual({ kind: 'unsupported' })
+        expect(matchesShortcutEvent(event, `Mod+Alt+${unsupported.digit}`, platform)).toBe(false)
+      }
+
+      // A mismatched numpad code/key pair is rejected symmetrically by recording and matching.
+      const mismatched = {
+        key: '8',
+        code: 'Numpad7',
+        ctrlKey: true,
+        altKey: true,
+        shiftKey: false,
+        metaKey: false,
+      }
+      expect(eventToShortcut(mismatched, platform)).toEqual({ kind: 'unsupported' })
+      expect(matchesShortcutEvent(mismatched, 'Mod+Alt+7', platform)).toBe(false)
+      expect(matchesShortcutEvent(mismatched, 'Mod+Alt+8', platform)).toBe(false)
+    }
+  })
+
+  it('preserves physical Digit0-Digit9 matching across Shift, Option, non-US layouts, and code-less events', () => {
+    const shiftedDigit7 = {
+      key: '&',
+      code: 'Digit7',
+      ctrlKey: true,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+    }
+    expect(eventToShortcut(shiftedDigit7, 'win32')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Mod+Shift+7',
+    })
+    expect(matchesShortcutEvent(shiftedDigit7, 'Mod+Shift+7', 'win32')).toBe(true)
+
+    // macOS Option+Digit7 emits a non-digit character, but physical Digit7 still normalizes to '7'.
+    const macOptionDigit7 = {
+      key: '\u00b6',
+      code: 'Digit7',
+      altKey: true,
+      ctrlKey: false,
+      shiftKey: false,
+      metaKey: false,
+    }
+    expect(eventToShortcut(macOptionDigit7, 'darwin')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Alt+7',
+    })
+    expect(matchesShortcutEvent(macOptionDigit7, 'Alt+7', 'darwin')).toBe(true)
+
+    // French AZERTY top-row Digit7 emits accented character without Shift, still matching Digit7.
+    const azertyDigit7 = {
+      key: '\u00e8',
+      code: 'Digit7',
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+    }
+    expect(eventToShortcut(azertyDigit7, 'linux')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Mod+Alt+7',
+    })
+    expect(matchesShortcutEvent(azertyDigit7, 'Mod+Alt+7', 'linux')).toBe(true)
+
+    // Synthetic events without a physical code still fall back to event.key.
+    const codelessDigit7 = { key: '7', ctrlKey: true, altKey: true }
+    expect(eventToShortcut(codelessDigit7, 'win32')).toEqual({
+      kind: 'shortcut',
+      shortcut: 'Mod+Alt+7',
+    })
+    expect(matchesShortcutEvent(codelessDigit7, 'Mod+Alt+7', 'win32')).toBe(true)
   })
 })
