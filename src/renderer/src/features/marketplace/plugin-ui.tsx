@@ -22,6 +22,7 @@ import { toHandle, type MarketListing } from '@shared/market-publish'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { Pill, SettingSwitch } from '@renderer/features/settings/controls'
 import {
@@ -352,23 +353,19 @@ export function PluginUninstallDialog({
     activeLayers.length > 0
       ? formatMemoryLayerNames(activeLayers, (layer) => t(`plugin.memoryLayer.${layer}`), locale)
       : ''
-  const body =
-    activeLayers.length > 0 ? (
-      <>
-        <span className="block">{t('plugin.remove.body')}</span>
-        <span className="mt-2 block text-primary">
-          {t('plugin.remove.memoryGuard', { layers: layersText })}
-        </span>
-      </>
-    ) : (
-      t('plugin.remove.body')
-    )
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
       title={t('plugin.remove.title', { name: title })}
-      body={body}
+      body={t('plugin.remove.body')}
+      note={
+        activeLayers.length > 0 ? (
+          <DialogNote tone="info">
+            {t('plugin.remove.memoryGuard', { layers: layersText })}
+          </DialogNote>
+        ) : undefined
+      }
       confirm={t('plugin.remove.confirm')}
       action={async () => {
         await uninstallPlugin(scope, plugin)

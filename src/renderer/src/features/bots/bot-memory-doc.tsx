@@ -61,7 +61,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { Markdown } from '@renderer/features/session/markdown'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import {
   backendDisplayName,
@@ -1020,7 +1019,7 @@ export function BotMemoryDocPage({
 
       {canDelete && (
         <AlertDialog open={removing} onOpenChange={setRemoving}>
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {entry ? t('memory.deleteConfirmTitle', { title: entry.title }) : ''}

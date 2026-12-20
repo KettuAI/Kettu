@@ -51,7 +51,14 @@ import { toast } from '@renderer/components/ui/toast'
 import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
 import { i18n } from '@renderer/lib/i18n'
-import { fileManagerName, formatShortcut, isMac, isMod, isWeb } from '@renderer/lib/platform'
+import {
+  fileManagerName,
+  formatShortcut,
+  isMac,
+  isMod,
+  isWeb,
+  isWindows,
+} from '@renderer/lib/platform'
 import {
   openFile,
   readIgnoredFolder,
@@ -512,10 +519,34 @@ export function FileTree({
   }
 
   const [deleting, setDeleting] = useState<Deleting | null>(null)
+  const trashWithoutConfirm = async (outer: string[]) => {
+    const outcome = await deleteEntries(projectPath, outer, false, targetHostId)
+    if (outcome === 'no-trash') {
+      setDeleting({ paths: outer, permanently: true, unsaved: [] })
+      return
+    }
+    if (outcome !== 'done') return
+    setSelected(NO_PATHS)
+    const trash = t(
+      isMac ? 'tree.trash.mac' : isWindows ? 'tree.trash.windows' : 'tree.trash.linux',
+    )
+    toast(
+      outer.length === 1
+        ? t('tree.movedToTrashOne', { name: nameOf(outer[0]!), trash })
+        : t('tree.movedToTrashMany', { count: outer.length, trash }),
+      undefined,
+      { icon: Delete02Icon },
+    )
+  }
   const askDelete = (paths: string[]) => {
     if (paths.length === 0) return
     const outer = outermost(paths)
-    setDeleting({ paths: outer, permanently: false, unsaved: unsavedUnder(projectPath, outer) })
+    const unsaved = unsavedUnder(projectPath, outer)
+    if (unsaved.length > 0) {
+      setDeleting({ paths: outer, permanently: false, unsaved })
+      return
+    }
+    void trashWithoutConfirm(outer)
   }
   const answerDelete = async (confirmed: boolean) => {
     const asked = deleting

@@ -31,16 +31,18 @@ export function RunningWorkList({
 }) {
   const { t } = useTranslation('updates')
   return (
-    <ul className={cn('mt-3.5 flex min-w-0 flex-col text-ui', className)}>
+    <ul
+      className={cn(
+        'flex min-w-0 flex-col divide-y divide-border-soft rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui',
+        className,
+      )}
+    >
       {sessions.map((s) => (
-        <li
-          key={s.sessionId}
-          className="flex h-8.5 shrink-0 items-center gap-2.5 border-b border-border-soft"
-        >
-          <AgentMark agent={s.agentId} size={16} />
+        <li key={s.sessionId} className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5">
+          <AgentMark agent={s.agentId} size={15} />
           <span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
           {s.turnStartedAt !== null ? (
-            <span className="flex shrink-0 items-center gap-2 text-small text-tertiary tabular">
+            <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary tabular">
               <RingSpinner aria-hidden />
               {runningFor(now - s.turnStartedAt)}
             </span>
@@ -54,11 +56,8 @@ export function RunningWorkList({
         </li>
       ))}
       {terminals.map((terminal) => (
-        <li
-          key={terminal.id}
-          className="flex h-8.5 shrink-0 items-center gap-2.5 border-b border-border-soft"
-        >
-          <Glyph icon={ComputerTerminal01Icon} className="shrink-0 text-icon" />
+        <li key={terminal.id} className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5">
+          <Glyph icon={ComputerTerminal01Icon} size={14} className="shrink-0 text-icon" />
           <span className="min-w-0 flex-1 truncate font-mono text-xs">{terminal.title}</span>
           <span
             className={cn(

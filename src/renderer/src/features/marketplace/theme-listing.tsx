@@ -34,18 +34,7 @@ import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-s
 import { Button } from '@renderer/components/affect/button'
 import { BrandIcon } from '@renderer/components/brand'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -53,11 +42,11 @@ import {
   themeFile,
 } from '@renderer/features/settings/theme-colors'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { useReason } from '@renderer/features/settings/theme-reason'
 import { useDark } from '@renderer/hooks/use-dark'
 import { basename, dirname, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
-import { receiveThemes } from '@renderer/stores/themes'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { checkCommunityListingUpdate } from './detail-update-check'
@@ -73,7 +62,12 @@ import {
 } from './item-page-parts'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
-import { summaryContrastTotal, themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
+import {
+  summaryContrastTotal,
+  themePartsOf,
+  uninstallMarketplaceTheme,
+  useMarketplaceThemeAction,
+} from './theme-hooks'
 
 const formatRatio = (ratio: number) => (Math.floor(ratio * 100) / 100).toFixed(2)
 
@@ -92,11 +86,11 @@ export function ThemeListingPage({
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files'])
   const scope = useHostScope()
+  const formatReason = useReason()
   const locale = i18n.language
   const appDark = useDark()
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
-  const [removeOpen, setRemoveOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
 
   const localizedName = communityName(listing, locale)
@@ -320,11 +314,22 @@ export function ThemeListingPage({
             onSelect: () => void revealInstalled(),
           },
           {
-            label: t('settings:appearance.theme.remove'),
+            label: t('settings:appearance.theme.removeImmediate'),
             icon: Delete02Icon,
             danger: true,
             divider: true,
-            onSelect: () => setRemoveOpen(true),
+            onSelect: () => {
+              if (!localInstalled) return
+              void uninstallMarketplaceTheme({
+                id: localInstalled.id,
+                name: localInstalled.theme.name,
+                listingId: listing.id,
+                formatReason,
+                onRemoved: () => {
+                  if (tab === 'installed') back()
+                },
+              })
+            },
           },
         ]
       : []),
@@ -634,42 +639,6 @@ export function ThemeListingPage({
       </div>
 
       {action.conflictDialog}
-
-      <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-        <AlertDialogContent className={CONFIRM}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('settings:appearance.theme.removeTitle', { name: installed?.theme.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('settings:appearance.theme.removeDescription')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setRemoveOpen(false)
-                if (!installed) return
-                const { id, theme } = installed
-                void window.kettu.themes
-                  .remove(id)
-                  .then(async () => {
-                    receiveThemes(await window.kettu.themes.get())
-                    toast(t('settings:appearance.theme.removed', { name: theme.name }))
-                    if (tab === 'installed') back()
-                  })
-                  .catch((error: unknown) => {
-                    toast(errorMessage(error), undefined, { tone: 'warning' })
-                  })
-              }}
-            >
-              {t('settings:appearance.theme.removeConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />
     </>

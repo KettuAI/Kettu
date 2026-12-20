@@ -2,11 +2,14 @@
    theme's tokens, so they follow the chosen theme and color mode. The doubled class outranks the
    component's own rules, which it injects after this sheet. */
 
-/* The button's primary is the theme's primary button, the same as the shadcn one's. */
+/* The button's primary and destructive fills share tokens with the shadcn button. */
 .ui-buttonc.ui-buttonc {
   --ui-btnc-solid: var(--primary-from);
   --ui-btnc-solid-hover: var(--primary-hover-from);
   --ui-btnc-on-solid: var(--primary-foreground);
+  --ui-btnc-danger: var(--button-danger-fg);
+  --ui-btnc-danger-bg: var(--button-danger-bg);
+  --ui-btnc-danger-bg-hover: var(--button-danger-hover-bg);
 }
 /* The button stops its motion under the system's reduced motion only; the app's own Reduce motion
    setting stops it too. */
@@ -14163,9 +14166,9 @@ button.kettu-ctx__part-row:focus-visible {
   --ui-btnc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
   --ui-btnc-shadow-hover: 0 0 0 0.5px var(--border-default), var(--elevation-card);
   --ui-btnc-wash: var(--bg-hover);
-  --ui-btnc-danger: var(--danger);
-  --ui-btnc-danger-bg: color-mix(in srgb, var(--danger) 8%, transparent);
-  --ui-btnc-danger-bg-hover: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ui-btnc-danger: var(--button-danger-fg);
+  --ui-btnc-danger-bg: var(--button-danger-bg);
+  --ui-btnc-danger-bg-hover: var(--button-danger-hover-bg);
   --ui-btnc-focus: var(--focus-ring-color);
 }
 [data-installed-theme] .ui-ccc {

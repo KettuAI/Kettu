@@ -22,7 +22,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -520,13 +520,16 @@ export function CommandLogsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="kl-dialog">
+      <DialogContent size="viewer" showCloseButton className="kl-dialog">
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{t('logs.title')}</DialogTitle>
+        </DialogHeader>
         <div className="kl-modal">
           {/* 左栏：当前会话全部命令运行记录 */}
           <aside className="kl-rail" data-collapsed={railCollapsed || undefined}>
             <div className="kl-rail-head">
               <div className="kl-rail-title">
-                <DialogTitle className="kl-dialog-title">{t('logs.title')}</DialogTitle>
+                <span className="kl-rail-label">{t('logs.filterAll')}</span>
                 <span className="kl-count-pill tabular">{runs.length}</span>
               </div>
               <Button
@@ -640,14 +643,6 @@ export function CommandLogsDialog({
                               : t('actions.stop')}
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t('logs.keyClose')}
-                        onClick={() => onOpenChange(false)}
-                      >
-                        <PaneIcon icon={Cancel01Icon} size={15} />
-                      </Button>
                     </div>
                   </div>
 
@@ -675,19 +670,19 @@ export function CommandLogsDialog({
                   {/* 元信息条 */}
                   <div className="kl-meta-strip">
                     <span className="kl-meta-kv">
-                      <span>{t('logs.metaSource')}:</span>
+                      <span>{t('logs.metaSource')}</span>
                       <code>{runSourceLabel(selectedRun)}</code>
                     </span>
                     {formatClockTime(selectedRun.startedAt) && (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaStarted')}:</span>
+                        <span>{t('logs.metaStarted')}</span>
                         <code className="tabular">{formatClockTime(selectedRun.startedAt)}</code>
                       </span>
                     )}
                     {(selectedRun.status === 'running' && selectedRun.startedAt !== null) ||
                     selectedRun.durationMs !== null ? (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaDuration')}:</span>
+                        <span>{t('logs.metaDuration')}</span>
                         <code className="tabular">
                           {selectedRun.status === 'running' && selectedRun.startedAt !== null ? (
                             <Clock since={selectedRun.startedAt} />
@@ -699,7 +694,7 @@ export function CommandLogsDialog({
                     ) : null}
                     {!selectedRun.isSchedule && (
                       <span className="kl-meta-kv">
-                        <span>{t('logs.metaSize')}:</span>
+                        <span>{t('logs.metaSize')}</span>
                         <code className="tabular">
                           {t('detail.linesCount', { count: parsedLines.length })} ·{' '}
                           {formatByteSize(log.totalBytes)}

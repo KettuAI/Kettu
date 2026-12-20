@@ -36,16 +36,17 @@
     "cancelled": "已取消"
   },
   "menu": {
-    "cancel": "取消需求…",
-    "cancelTitle": "取消“{{title}}”？",
-    "cancelBody": "正在做的步骤会停下。它们的会话留着，做过什么还能看。",
-    "cancelBodyBranch": "正在做的步骤会停下。它们的会话、需求的工作树和分支都留着。",
-    "cancelConfirm": "取消需求",
+    "cancel": "停止需求…",
+    "cancelTitle": "停止需求「{{title}}」？",
+    "cancelBody": "正在做的步骤会停下；各步骤的会话留着，做过什么还能看。",
+    "cancelBodyBranch": "正在做的步骤会停下；各步骤的会话、工作树和分支都留着。",
+    "cancelConfirm": "停止",
     "keepRunning": "继续做",
-    "deleteBody": "需求和它各步骤的会话删除后无法恢复。归档会保留它们。",
-    "deleteBodyBranch": "需求和它各步骤的会话删除后无法恢复。分支 {{branch}} 和它的工作树会留着。",
+    "deleteBody": "需求和各步骤的会话会删掉，找不回来；归档可以留着它们。",
+    "deleteBodyBranch": "需求和各步骤的会话会删掉，找不回来；分支 {{branch}} 和工作树会留着。",
     "renameTitle": "重命名需求",
-    "archived": "已归档“{{title}}”"
+    "archived": "已归档「{{title}}」",
+    "deleteTitle": "删除需求「{{title}}」？"
   },
   "crumb": {
     "back": "回到 {{title}}"

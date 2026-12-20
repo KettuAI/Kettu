@@ -122,7 +122,8 @@ import {
   type ArchivedProjectEntry,
   type FacetOption,
 } from './archived-model'
-import { CONFIRM, ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
+import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
+import { ControlError, IconAction, LoadingDots, Segmented, SetButton } from './controls'
 import { EmptyCard } from './rows'
 
 /** Rows drawn in full on first paint; the rest upgrade as they near the viewport or when idle. */
@@ -2044,6 +2045,9 @@ function DeleteArchivedDialog({
     (item): item is { botId: string; name: string; live: BotView } => Boolean(item.live),
   )
 
+  const singleBotWork = !several && first !== null && isBotWorkSession(first.summary)
+  const singleBotName = owningBots[0]?.name ?? 'Bot'
+
   const description = (() => {
     if (several) {
       if (botWorkEntries.length === 0) return t('archived.deleteManyBody')
@@ -2056,11 +2060,8 @@ function DeleteArchivedDialog({
         bots: botsText,
       })
     }
-    if (first && isBotWorkSession(first.summary)) {
-      const botName = owningBots[0]?.name ?? 'Bot'
-      return subTotal > 0
-        ? t('archived.deleteOneBotWorkBodyWithSubs', { bot: botName, count: subTotal })
-        : t('archived.deleteOneBotWorkBody', { bot: botName })
+    if (singleBotWork) {
+      return t('archived.deleteOneBotWorkBody', { bot: singleBotName })
     }
     return subTotal > 0
       ? t('archived.deleteOneBodyWithSubs', { count: subTotal })
@@ -2140,22 +2141,32 @@ function DeleteArchivedDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={cn('gap-3.5 px-5.5', CONFIRM)}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('archived.deleteManyTitle', { count: shown.length })
               : t('archived.deleteOneTitle', { title: first?.title ?? '' })}
           </AlertDialogTitle>
-          <AlertDialogDescription className="text-small text-secondary">
-            {description}
-          </AlertDialogDescription>
-          {shownSkipped > 0 && (
-            <p className="min-w-0 max-w-full text-small wrap-anywhere text-secondary">
-              {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
-            </p>
-          )}
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
+        {singleBotWork && (
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.goes'),
+                tone: 'gone',
+                items: [
+                  t('archived.deleteOneBotWorkGoesChat'),
+                  ...(subTotal > 0
+                    ? [t('archived.deleteOneBotWorkGoesSubs', { count: subTotal })]
+                    : []),
+                  t('archived.deleteOneBotWorkGoesRecord', { bot: singleBotName }),
+                ],
+              },
+            ]}
+          />
+        )}
         {several && (
           <div
             className="k-ar-dlg-list"
@@ -2190,6 +2201,11 @@ function DeleteArchivedDialog({
             })}
           </div>
         )}
+        {shownSkipped > 0 && (
+          <DialogNote tone="info">
+            {t('archived.deleteBotWorkRunningSkipped', { count: shownSkipped })}
+          </DialogNote>
+        )}
         {liveOwningBots.length > 0 && (
           <div className="k-ar-dlg-bots">
             {liveOwningBots.map((item) => (
@@ -2217,7 +2233,7 @@ function DeleteArchivedDialog({
             ))}
           </div>
         )}
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void confirmDelete()}>
             {several

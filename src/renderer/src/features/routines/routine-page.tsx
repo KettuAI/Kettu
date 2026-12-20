@@ -597,10 +597,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {t('routine.keptConfirmTitle', { count: trimming })}
+                {t('routine.keptConfirmTitle', { count: routine.sessions - trimming })}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {t('routine.keptConfirm', { count: routine.sessions - trimming })}
+                {t('routine.keptConfirm', { count: trimming })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

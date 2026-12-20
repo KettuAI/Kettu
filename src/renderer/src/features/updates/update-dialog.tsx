@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowUpRight01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { RunningWork } from '@shared/ipc'
@@ -18,15 +18,17 @@ import {
   type ReleaseNotes,
   type ReleaseNotesRange,
 } from '@shared/updates'
-import { Button as AffectButton } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { BrandIcon } from '@renderer/components/brand'
 import {
   AlertDialog,
   AlertDialogContent,
   AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { Button } from '@renderer/components/ui/button'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -37,10 +39,8 @@ import {
   setCachedReleaseNotesRange,
   useUpdatesStore,
 } from '@renderer/stores/updates'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
 import {
-  buildEyebrow,
   releaseNotesViewFromItems,
   useCompactDialogHeight,
   useHighlightImage,
@@ -265,15 +265,6 @@ export function UpdateDialogView({
   const primaryHtmlUrl =
     activeEntry?.release.htmlUrl ?? (normalizedVersion ? releaseUrl(normalizedVersion) : null)
 
-  const eyebrow = buildEyebrow({
-    t,
-    context: 'pending',
-    canRestart: true,
-    normalizedFrom,
-    releaseCount: entries.length,
-    dateLabel: null,
-  })
-
   const fadeWatch = useMemo(
     () => [shownNotes, shownImageUrl, rangeLoading] as const,
     [shownNotes, shownImageUrl, rangeLoading],
@@ -289,53 +280,55 @@ export function UpdateDialogView({
     }
   }
 
-  const note = waiting
+  const description = waiting
     ? t('dialog.waiting')
     : waitable
-      ? `${t('dialog.waitable')}${notWaited ? t('dialog.notWaited') : ''}`
+      ? t(notWaited ? 'dialog.waitableBody' : 'dialog.waitableBodyClean')
       : busy
         ? `${t('dialog.stops')}${cgroupWarning}`
-        : t('dialog.note')
+        : normalizedFrom
+          ? t('dialog.readyDescFrom', { from: normalizedFrom })
+          : t('dialog.readyDesc')
 
   const close = () => onOpenChange(false)
   let footerActions: ReactNode
   if (waiting) {
     footerActions = (
       <>
-        <AffectButton variant="ghost" size="md" onClick={onStopWaiting}>
-          {t('dialog.stopWaiting')}
-        </AffectButton>
-        <AffectButton variant="secondary" size="md" onClick={onRestartNow}>
+        <Button variant="outline" size="md" className="sm:mr-auto" onClick={onRestartNow}>
           {t('dialog.restart')}
-        </AffectButton>
-        <AffectButton ref={defaultButton} variant="primary" size="md" onClick={close}>
+        </Button>
+        <Button variant="outline" size="md" onClick={onStopWaiting}>
+          {t('dialog.stopWaiting')}
+        </Button>
+        <Button ref={defaultButton} size="md" onClick={close}>
           {t('dialog.keepWaiting')}
-        </AffectButton>
+        </Button>
       </>
     )
   } else if (waitable) {
     footerActions = (
       <>
-        <AffectButton variant="ghost" size="md" onClick={close}>
-          {t('dialog.later')}
-        </AffectButton>
-        <AffectButton variant="secondary" size="md" onClick={onRestartNow}>
+        <Button variant="outline" size="md" className="sm:mr-auto" onClick={onRestartNow}>
           {t('dialog.restart')}
-        </AffectButton>
-        <AffectButton ref={defaultButton} variant="primary" size="md" onClick={onRestartWhenIdle}>
+        </Button>
+        <Button variant="outline" size="md" onClick={close}>
+          {t('dialog.later')}
+        </Button>
+        <Button ref={defaultButton} size="md" onClick={onRestartWhenIdle}>
           {t('dialog.restartWhenIdle')}
-        </AffectButton>
+        </Button>
       </>
     )
   } else {
     footerActions = (
       <>
-        <AffectButton variant="secondary" size="md" onClick={close}>
+        <Button variant="outline" size="md" onClick={close}>
           {t('dialog.later')}
-        </AffectButton>
-        <AffectButton ref={defaultButton} variant="primary" size="md" onClick={onRestartNow}>
-          {t('dialog.restart')}
-        </AffectButton>
+        </Button>
+        <Button ref={defaultButton} size="md" onClick={onRestartNow}>
+          {t('dialog.restartSimple')}
+        </Button>
       </>
     )
   }
@@ -343,21 +336,24 @@ export function UpdateDialogView({
   return (
     <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
+        size="wide"
         initialFocus={defaultButton}
         data-slot="update-dialog"
         className="rn-dlg rn-dlg--update"
       >
-        <header data-slot="update-dialog-header" className="rn-head">
-          <BrandIcon size={40} className="rn-icon" />
-          <div className="rn-titles">
-            <p data-slot="update-dialog-eyebrow" className="rn-eyebrow">
-              {eyebrow}
-            </p>
-            <AlertDialogTitle className="rn-title">
-              {t('dialog.title', { version: version ?? '' })}
-            </AlertDialogTitle>
-          </div>
-        </header>
+        <AlertDialogHeader data-slot="update-dialog-header">
+          <AlertDialogTitle>{t('dialog.title', { version: version ?? '' })}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+
+        {busy && (
+          <RunningWorkList
+            sessions={sessions}
+            terminals={terminals}
+            now={now}
+            className="rn-restart__list"
+          />
+        )}
 
         {entries.length > 1 && activeEntry && (
           <div data-slot="update-dialog-version-tabs" className="rn-seg">
@@ -400,48 +396,32 @@ export function UpdateDialogView({
               ) : (
                 <ReleaseNotesSkeleton english={english} compactHeight />
               )}
+              {primaryHtmlUrl && (
+                <div className="mt-3">
+                  <a
+                    href={primaryHtmlUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={t('releaseNotes.openExternalHint')}
+                    data-slot="update-dialog-github-link"
+                    className="rn-link"
+                  >
+                    <span>{t('releaseNotes.fullNotesOnGitHub')}</span>
+                    <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
+                  </a>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        <div data-slot="update-dialog-restart" className="rn-restart">
-          {busy && (
-            <>
-              <p className="rn-restart__h">
-                {waiting || waitable ? t('dialog.working') : t('dialog.running')}
-              </p>
-              <RunningWorkList
-                sessions={sessions}
-                terminals={terminals}
-                now={now}
-                className="rn-restart__list mt-1"
-              />
-            </>
-          )}
-          <AlertDialogDescription className="rn-restart__note">
-            <Glyph icon={InformationCircleIcon} size={14} className="rn-restart__icon" />
-            <span>{note}</span>
-          </AlertDialogDescription>
-        </div>
+        {busy && (
+          <DialogNote tone="info" data-slot="update-dialog-restart">
+            {t('dialog.note')}
+          </DialogNote>
+        )}
 
-        <footer data-slot="update-dialog-footer" className="rn-foot">
-          {primaryHtmlUrl ? (
-            <a
-              href={primaryHtmlUrl}
-              target="_blank"
-              rel="noreferrer"
-              title={t('releaseNotes.openExternalHint')}
-              data-slot="update-dialog-github-link"
-              className="rn-link"
-            >
-              <span>{t('releaseNotes.fullNotesOnGitHub')}</span>
-              <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
-            </a>
-          ) : (
-            <span />
-          )}
-          <span className="rn-foot__act">{footerActions}</span>
-        </footer>
+        <AlertDialogFooter data-slot="update-dialog-footer">{footerActions}</AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

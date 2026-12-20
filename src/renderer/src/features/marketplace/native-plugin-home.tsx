@@ -1099,7 +1099,11 @@ export function NativePluginHome({
           <ConfirmDialog
             open={confirmUninstall}
             onOpenChange={setConfirmUninstall}
-            title={t('nativePlugins.remove.title', { name: title })}
+            title={
+              isIsland || isRemoteDesktop
+                ? t('nativePlugins.remove.title', { name: title })
+                : t('nativePlugins.remove.titleSpaced', { name: title })
+            }
             body={
               isIsland
                 ? t('nativePlugins.remove.bodyIsland', { size: sizeLabel })
@@ -1107,6 +1111,7 @@ export function NativePluginHome({
                   ? t('nativePlugins.remove.bodyRemoteDesktop', { size: sizeLabel })
                   : t('nativePlugins.remove.bodyGeneric', { name: title, size: sizeLabel })
             }
+            sub={isRemoteDesktop ? t('nativePlugins.remove.subRemoteDesktop') : undefined}
             confirm={t('nativePlugins.remove.confirm')}
             action={handleUninstall}
           />

@@ -8,7 +8,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { SessionWorktree, WorktreeFailure } from '@shared/git'
-import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
@@ -279,10 +279,10 @@ function OutputDialog({
   const { t } = useTranslation('session')
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-2xl max-w-[90vw] gap-3 sm:max-w-[90vw]">
-        <DialogTitle className="pr-8 font-sans text-ui font-medium">
-          {t('worktree.outputTitle')}
-        </DialogTitle>
+      <DialogContent size="wide" showCloseButton>
+        <DialogHeader>
+          <DialogTitle>{t('worktree.outputTitle')}</DialogTitle>
+        </DialogHeader>
         {error ? (
           <p className="text-ui text-danger">{t('worktree.outputFailed', { message: error })}</p>
         ) : log === null ? (

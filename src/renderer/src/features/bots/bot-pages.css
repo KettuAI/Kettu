@@ -4723,21 +4723,14 @@ button.kbs-crumb:hover {
   display: flex;
   flex-direction: column;
   height: min(82vh, 760px);
-  padding: 0;
-  gap: 0;
   overflow: hidden;
-}
-.kbp-diff-dialog__head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 10px 44px 10px 16px;
-  border-bottom: var(--border-width) solid var(--border-subtle);
 }
 .kbp-diff-dialog__body {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-card);
 }
 
 /* ---------- Bot-scoped Routines subpages (#6588) ---------- */

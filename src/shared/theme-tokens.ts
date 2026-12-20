@@ -19,7 +19,7 @@ export const THEME_VALUE_TOKENS: Readonly<Record<string, ThemeTokenSpec>> = {
   'radius-2xl': { kind: 'length', min: 0, max: 32, default: 12 },
   'radius-card': { kind: 'length', min: 0, max: 32, default: 12 },
   'radius-modal': { kind: 'length', min: 0, max: 32, default: 12 },
-  'radius-dialog': { kind: 'length', min: 0, max: 32, default: 12 },
+  'radius-dialog': { kind: 'length', min: 0, max: 32, default: 16 },
   'radius-segments': { kind: 'length', min: 0, max: 24, default: 8 },
   'radius-segment': { kind: 'length', min: 0, max: 20, default: 6 },
   'radius-pill': { kind: 'length', min: 0, max: 9999, default: 9999 },

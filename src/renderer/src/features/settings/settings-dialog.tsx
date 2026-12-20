@@ -115,11 +115,14 @@ export function SettingsDialogContent({
 export function SettingsDialogHeader({
   title,
   actions,
+  showCloseButton = true,
   children,
 }: {
   title: ReactNode
   /** Optional compact actions placed beside the close button. */
   actions?: ReactNode
+  /** Hide the top-right close button when the footer provides an explicit Cancel/Reject action. */
+  showCloseButton?: boolean
   /** The line under the title. */
   children?: ReactNode
 }) {
@@ -128,16 +131,24 @@ export function SettingsDialogHeader({
     <div className="kettu-sd__head">
       <div className="kettu-sd__titles">
         <DialogTitle className="kettu-sd__title">{title}</DialogTitle>
-        <div className="kettu-sd__title-actions">
-          {actions}
-          <DialogClose
-            render={
-              <button type="button" className="ui-as-icon-btn" aria-label={t('actions.close')} />
-            }
-          >
-            <Icon icon={Cancel01Icon} size={16} />
-          </DialogClose>
-        </div>
+        {(actions || showCloseButton) && (
+          <div className="kettu-sd__title-actions">
+            {actions}
+            {showCloseButton && (
+              <DialogClose
+                render={
+                  <button
+                    type="button"
+                    className="ui-as-icon-btn"
+                    aria-label={t('actions.close')}
+                  />
+                }
+              >
+                <Icon icon={Cancel01Icon} size={16} />
+              </DialogClose>
+            )}
+          </div>
+        )}
       </div>
       {children && <DialogDescription className="kettu-sd__desc">{children}</DialogDescription>}
     </div>

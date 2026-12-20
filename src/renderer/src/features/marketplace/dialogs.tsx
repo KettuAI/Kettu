@@ -17,6 +17,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { SetButton } from '@renderer/features/settings/controls'
 import {
@@ -362,59 +363,49 @@ export function UninstallDialog({
   )
 }
 
-/** A destructive action's one confirmation; what it says when the action fails stays in it. */
+/** A destructive action's one confirmation; closes immediately and surfaces any failure via toast. */
 export function ConfirmDialog({
   open,
   onOpenChange,
   title,
   body,
+  sub,
+  note,
   confirm,
+  variant = 'destructive',
   action,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
   body: ReactNode
+  sub?: ReactNode
+  note?: ReactNode
   confirm: string
+  variant?: 'destructive' | 'default'
   action: () => Promise<void>
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const run = async () => {
-    setBusy(true)
-    setError(null)
+    onOpenChange(false)
     try {
       await action()
-      onOpenChange(false)
     } catch (e) {
-      setError(errorMessage(e))
-    } finally {
-      setBusy(false)
+      toast(t('dialogs.failed', { error: errorMessage(e) }), undefined, { tone: 'warning' })
     }
   }
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (busy) return
-        if (!next) setError(null)
-        onOpenChange(next)
-      }}
-    >
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{body}</AlertDialogDescription>
+          {sub && <DialogSub>{sub}</DialogSub>}
         </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-xs text-danger" data-selectable="">
-            {t('dialogs.failed', { error })}
-          </p>
-        )}
+        {note}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void run()}>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant={variant} onClick={() => void run()}>
             {confirm}
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -360,17 +360,21 @@
       "description_other": "{{count}} 个提交会直接进入默认分支 {{branch}}，不经过 PR。",
       "descriptionUncounted": "此分支会直接进入默认分支 {{branch}}，不经过 PR。",
       "tagsTitle": "推送 {{branch}} 并携带标签？",
-      "tagsDescription_other": "{{branch}} 的待推送提交上包含 {{count}} 个尚未推送到 {{remote}} 的本地标签。",
-      "action": "推送到 {{branch}}"
+      "tagsDescription_other": "{{branch}} 待推送的提交上有 {{count}} 个本地标签，还没推送到 {{remote}}。",
+      "action": "推送",
+      "tagsTitle_other": "推送 {{branch}} 和 {{count}} 个标签？"
     },
     "pushTags": {
       "detected_other": "检测到 {{count}} 个待推送本地标签",
       "atomicNote": "原子推送会将分支与这些标签一并推送，确保要么全部成功，要么全部不更新。",
       "checking": "正在检查本地标签…",
-      "pushWithTags": "推送分支与标签",
+      "pushWithTags": "推送分支和标签",
       "pushBranchOnly": "仅推送分支",
-      "publishWithTags": "发布分支与标签",
-      "publishBranchOnly": "仅发布分支"
+      "publishWithTags": "发布分支和标签",
+      "publishBranchOnly": "仅发布分支",
+      "atomicSub": "一起推送时要么全部成功，要么都不更新。",
+      "localTag": "本地标签",
+      "publishNote_other": "检测到 {{count}} 个待推送本地标签。原子推送会把分支和这些标签一起推送，要么全部成功，要么全部不更新。"
     },
     "publish": {
       "title": "发布到 GitHub",
@@ -433,29 +437,32 @@
       "empty": "没有输出"
     },
     "discard": {
-      "titleOne": "丢弃 {{name}} 的更改？",
+      "titleOne": "丢弃「{{name}}」的更改？",
       "title_one": "丢弃 {{count}} 个文件的更改？",
       "title_other": "丢弃 {{count}} 个文件的更改？",
-      "description_one": "文件会恢复到上次提交时的样子；如果是新文件，则会被删除。此操作无法撤销。",
-      "description_other": "文件会恢复到上次提交时的样子，新文件会被删除。此操作无法撤销。",
+      "description_one": "文件会回到上次提交时的样子，新文件会被删掉，找不回来。",
+      "description_other": "文件会回到上次提交时的样子，新文件会被删掉，找不回来。",
       "action": "丢弃"
     },
     "dropStash": {
       "title": "删除 {{ref}}？",
-      "description": "这会永久删除该条 Stash 及其中暂存的更改，且无法撤销。",
-      "descriptionWithMessage": "“{{message}}”将被永久删除，且无法撤销。",
+      "description": "这条 Stash 和其中暂存的更改会永久删掉。",
+      "descriptionWithMessage": "「{{message}}」和其中暂存的更改会永久删掉。",
       "action": "删除"
     },
     "dirtyConflict": {
-      "switchTitle": "本地更改阻止切换到 {{branch}}",
-      "pullTitle": "本地更改阻止拉取",
-      "description": "Git 检测到未提交的更改会被覆盖，已中止操作。你可以一键 Stash 暂存这些更改并继续，稍后随时在 Stash 区域恢复。",
+      "switchTitle": "暂存更改并切换到 {{branch}}？",
+      "pullTitle": "暂存更改并拉取？",
+      "description": "Git 发现这些未提交的更改会被覆盖，已中止操作。暂存后随时可以在 Stash 里恢复。",
       "messageLabel": "Stash 备注（可选）",
       "messagePlaceholder": "留空将使用 Git 默认备注",
       "alreadyStashed": "之前的更改已安全暂存到 Stash，但后续操作仍未能完成：",
-      "stashAndContinue": "一键 Stash 并继续",
+      "stashAndContinue": "暂存并切换",
       "stashing": "正在暂存…",
-      "continuing": "正在继续…"
+      "continuing": "正在继续…",
+      "descriptionSwitch": "Git 发现这些未提交的更改会被覆盖，已中止切换。暂存后随时可以在 Stash 里恢复。",
+      "stashAndSwitch": "暂存并切换",
+      "stashAndPull": "暂存并拉取"
     },
     "commit": {
       "message": "提交信息",

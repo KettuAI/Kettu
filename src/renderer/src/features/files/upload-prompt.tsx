@@ -10,7 +10,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import { DialogOption } from '@renderer/components/ui/dialog-parts'
 import { useUploadStore, type ReplaceAsk, type ReplaceChoice } from './upload'
 
 /** Asks whether an upload replaces what has its name, for the side panel `panel`'s uploads. */
@@ -26,38 +26,34 @@ export function ReplacePrompt({ panel }: { panel: string }) {
   }
   const answer = (choice: ReplaceChoice) => asking?.answer(choice, all)
   const what = { name: shown?.name ?? '', place: shown?.place ?? '' }
-  // Enter replaces, as a file manager's question does; Esc stops.
-  const replace = useRef<HTMLButtonElement>(null)
+  // Default focus lands on Skip so pressing Enter never overwrites a file unexpectedly; Esc stops.
+  const skip = useRef<HTMLButtonElement>(null)
   return (
     <AlertDialog open={asking !== null} onOpenChange={(open) => !open && answer('stop')}>
-      <AlertDialogContent className="sm:max-w-[420px]" initialFocus={replace}>
+      <AlertDialogContent initialFocus={skip}>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('upload.replaceTitle', { name: what.name })}</AlertDialogTitle>
+          <AlertDialogTitle>
+            {shown?.folder
+              ? t('upload.mergeTitle', { name: what.name })
+              : t('upload.replaceTitle', { name: what.name })}
+          </AlertDialogTitle>
           <AlertDialogDescription>
             {shown?.folder ? t('upload.replaceFolder', what) : t('upload.replaceFile', what)}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {!!shown?.rest && (
-          <label className="flex items-center gap-2.5 text-ui text-secondary">
-            <Checkbox checked={all} onCheckedChange={(checked) => setAll(checked === true)} />
-            {t('upload.forTheRest')}
-          </label>
+          <DialogOption checked={all} onCheckedChange={setAll} label={t('upload.forTheRest')} />
         )}
         {/* Stop apart on the left, away from the answers for this item. */}
         <AlertDialogFooter>
-          <Button
-            variant="outline"
-            size="dialog"
-            className="sm:mr-auto"
-            onClick={() => answer('stop')}
-          >
+          <Button variant="outline" size="md" className="sm:mr-auto" onClick={() => answer('stop')}>
             {t('upload.stop')}
           </Button>
-          <Button variant="outline" size="dialog" onClick={() => answer('skip')}>
+          <Button ref={skip} variant="outline" size="md" onClick={() => answer('skip')}>
             {t('upload.skip')}
           </Button>
-          <AlertDialogAction ref={replace} onClick={() => answer('replace')}>
-            {t('upload.replace')}
+          <AlertDialogAction onClick={() => answer('replace')}>
+            {shown?.folder ? t('upload.merge') : t('upload.replace')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -10,7 +10,8 @@
     "done": "完成",
     "hidePassword": "隐藏密码",
     "retry": "重试",
-    "showPassword": "显示密码"
+    "showPassword": "显示密码",
+    "undo": "撤销"
   },
   "untitledSession": "未命名会话",
   "loading": "正在加载",
@@ -157,5 +158,13 @@
     "save": "保存",
     "saving": "保存中…",
     "indicator": "有未保存修改"
+  },
+  "dialog": {
+    "goes": "会去掉",
+    "stays": "会留下",
+    "deleted": "会删掉",
+    "cleared": "会清除",
+    "unaffected": "不受影响",
+    "listSep": "、"
   }
 }

@@ -1966,7 +1966,7 @@ function FileDialog({
   }, [open, text, hostId, card.id])
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent size="wide" showCloseButton>
         <DialogHeader>
           <DialogTitle>{nameOf(card.workflow, i18n.language)}</DialogTitle>
         </DialogHeader>

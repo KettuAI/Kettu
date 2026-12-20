@@ -81,7 +81,6 @@ import { RunMark } from '@renderer/features/routines/run-mark'
 import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
-  CONFIRM,
   DangerButton,
   Pill,
   SetButton,
@@ -1101,13 +1100,13 @@ function BotRoutineBody({
         }}
       >
         {trimming !== null && (
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {tr('routine.keptConfirmTitle', { count: trimming })}
+                {tr('routine.keptConfirmTitle', { count: routine.sessions - trimming })}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {tr('routine.keptConfirm', { count: routine.sessions - trimming })}
+                {tr('routine.keptConfirm', { count: trimming })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

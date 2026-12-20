@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertDialog,
@@ -10,9 +10,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Spinner } from '@renderer/components/ui/spinner'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
-import { CONFIRM } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openSession } from '@renderer/stores/view'
@@ -37,29 +36,29 @@ export function CopyWorkSessionDialog({
   projectName,
   onCopied,
 }: CopyWorkSessionDialogProps) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'common'])
   const copyAsMySession = useBotsStore((s) => s.copyAsMySession)
-  const [copying, setCopying] = useState(false)
+  const copyingRef = useRef(false)
 
   const confirm = async () => {
-    if (copying) return
-    setCopying(true)
+    if (copyingRef.current) return
+    copyingRef.current = true
+    onOpenChange(false)
     try {
       const copied = await copyAsMySession(sessionId, botId)
       toast(t('work.copiedToast'))
-      onOpenChange(false)
       onCopied?.(copied.id)
       openSession(copied.id, copied.projectPath)
     } catch (error) {
       toast(errorMessage(error))
     } finally {
-      setCopying(false)
+      copyingRef.current = false
     }
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !copying && onOpenChange(next)}>
-      <AlertDialogContent className={CONFIRM}>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('work.copyConfirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription>
@@ -67,17 +66,11 @@ export function CopyWorkSessionDialog({
               ? t('work.copyConfirmBody', { project: projectName, bot: botName })
               : t('work.copyConfirmBodyNoProject', { bot: botName })}
           </AlertDialogDescription>
+          <DialogSub>{t('work.copyConfirmSub', { bot: botName })}</DialogSub>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={copying}>{t('create.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            disabled={copying}
-            onClick={(event) => {
-              event.preventDefault()
-              void confirm()
-            }}
-          >
-            {copying && <Spinner className="size-3.5" />}
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void confirm()}>
             {t('work.copyConfirmAction')}
           </AlertDialogAction>
         </AlertDialogFooter>

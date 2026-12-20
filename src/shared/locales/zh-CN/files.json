@@ -333,15 +333,18 @@
       "windows": "回收站",
       "linux": "回收站"
     },
-    "deleteOne": "删除“{{name}}”？",
-    "deleteMany": "删除这 {{count}} 项？",
-    "deleteForGoodOne": "永久删除“{{name}}”？",
-    "deleteForGoodMany": "永久删除这 {{count}} 项？",
-    "toTrash": "之后可以从{{trash}}里找回。",
-    "noTrash": "这台电脑上没法放进废纸篓，删除后无法撤销。",
-    "unsavedGo": "{{names}} 里没保存的修改会丢失。",
+    "deleteOne": "把「{{name}}」移到{{trash}}？",
+    "deleteMany": "把 {{count}} 项移到{{trash}}？",
+    "deleteForGoodOne": "永久删除「{{name}}」？",
+    "deleteForGoodMany": "永久删除 {{count}} 项？",
+    "toTrash": "之后可以从{{trash}}放回。",
+    "noTrash": "这台电脑上没法放进废纸篓，删掉后找不回来。",
+    "unsavedGo": "「{{names}}」里没保存的修改会丢失。",
     "moveToTrash": "移到{{trash}}",
-    "deleteForGood": "永久删除"
+    "deleteForGood": "永久删除",
+    "unsavedGoMany": "{{names}} 里没保存的修改会丢失。",
+    "movedToTrashOne": "已把「{{name}}」移到{{trash}}",
+    "movedToTrashMany": "已把 {{count}} 项移到{{trash}}"
   },
   "upload": {
     "choose": "上传文件…",
@@ -361,13 +364,15 @@
     "tooLarge": "超过了 {{limit}}，一次上传最多这么大",
     "unreadable": "没能读取这个文件",
     "hostTooOld": "那台电脑上的 Kettu 版本太旧，还不能上传。请先在那台电脑上更新。",
-    "replaceTitle": "替换“{{name}}”？",
-    "replaceFile": "{{place}} 里已经有“{{name}}”了。替换会覆盖原来的那个。",
-    "replaceFolder": "{{place}} 里已经有文件夹“{{name}}”了。替换会把两个文件夹合在一起：同名的文件被覆盖，其余的都留着。",
+    "replaceTitle": "替换「{{name}}」？",
+    "replaceFile": "{{place}}里已经有同名文件，替换会覆盖它。",
+    "replaceFolder": "{{place}}里已有同名文件夹，合并只覆盖同名文件。",
     "forTheRest": "后面的也这样处理",
     "replace": "替换",
     "skip": "跳过",
-    "stop": "停止上传"
+    "stop": "停止上传",
+    "mergeTitle": "合并到「{{name}}」？",
+    "merge": "合并"
   },
   "reader": {
     "callout": {

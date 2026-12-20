@@ -211,38 +211,41 @@
     "titleTooLong": "Use {{count}} characters or fewer.",
     "rename": "Rename",
     "eraseTitle": "Delete “{{title}}” permanently?",
-    "eraseDescription_one": "Its one version will be removed from this computer. This cannot be undone.",
-    "eraseDescription_web_one": "Its one version will be removed from {{host}}. This cannot be undone.",
-    "eraseDescription_other": "Its {{count}} versions will be removed from this computer. This cannot be undone.",
-    "eraseDescription_web_other": "Its {{count}} versions will be removed from {{host}}. This cannot be undone.",
-    "erase": "Delete",
-    "deleteTitle": "Delete “{{title}}”?",
-    "deleteDescription": "It moves to Recently deleted, where it stays for 30 days.",
-    "unpublishToo": "Unpublish it too",
+    "eraseDescription_one": "Its version will be deleted from this computer and can’t be recovered.",
+    "eraseDescription_web_one": "Its version will be deleted from {{host}} and can’t be recovered.",
+    "eraseDescription_other": "Its {{count}} versions will be deleted from this computer and can’t be recovered.",
+    "eraseDescription_web_other": "Its {{count}} versions will be deleted from {{host}} and can’t be recovered.",
+    "erase": "Delete permanently",
+    "deleteTitle": "Move “{{title}}” to Recently deleted?",
+    "deleteDescription": "It stays in Recently deleted for 30 days.",
+    "unpublishToo": "Stop publishing too",
     "unpublishTooDescription": "Its link stops working for everyone who has it.",
-    "unpublishMany_one": "Unpublish {{count}} published artifact too",
-    "unpublishMany_other": "Unpublish {{count}} published artifacts too",
+    "unpublishMany_one": "Stop publishing this published page too",
+    "unpublishMany_other": "Stop publishing these {{count}} pages too",
     "unpublishManyDescription": "Their links stop working for everyone who has them.",
-    "delete": "Delete",
+    "delete": "Move to Recently deleted",
     "deleteBatchTitle_one": "Move {{count}} artifact to Recently deleted?",
     "deleteBatchTitle_other": "Move {{count}} artifacts to Recently deleted?",
-    "deleteBatchDescription_one": "They move to Recently deleted for 30 days. {{count}} of them is currently published.",
-    "deleteBatchDescription_other": "They move to Recently deleted for 30 days. {{count}} of them are currently published.",
+    "deleteBatchDescription_one": "They stay in Recently deleted for 30 days; 1 is published.",
+    "deleteBatchDescription_other": "They stay in Recently deleted for 30 days; {{count}} are published.",
     "deleting": "Moving…",
     "eraseBatchTitle_one": "Delete {{count}} artifact permanently?",
     "eraseBatchTitle_other": "Delete {{count}} artifacts permanently?",
-    "eraseBatchDescription_one": "{{count}} artifact and all of its history will be removed from this computer. This cannot be undone.",
-    "eraseBatchDescription_other": "{{count}} artifacts and all of their history will be removed from this computer. This cannot be undone.",
-    "eraseBatchDescription_web_one": "{{count}} artifact and all of its history will be removed from {{host}}. This cannot be undone.",
-    "eraseBatchDescription_web_other": "{{count}} artifacts and all of their history will be removed from {{host}}. This cannot be undone.",
-    "eraseBatchConfirm": "Delete permanently ({{count}})",
+    "eraseBatchDescription_one": "This artifact and all its history will be deleted from this computer and can’t be recovered.",
+    "eraseBatchDescription_other": "These artifacts and all their history will be deleted from this computer and can’t be recovered.",
+    "eraseBatchDescription_web_one": "This artifact and all its history will be deleted from {{host}} and can’t be recovered.",
+    "eraseBatchDescription_web_other": "These artifacts and all their history will be deleted from {{host}} and can’t be recovered.",
+    "eraseBatchConfirm": "Delete {{count}} permanently",
     "emptyTrashTitle": "Empty Recently deleted?",
-    "emptyTrashDescription_one": "The {{count}} artifact in Recently deleted will be permanently removed from this computer. This cannot be undone.",
-    "emptyTrashDescription_other": "All {{count}} artifacts in Recently deleted will be permanently removed from this computer. This cannot be undone.",
-    "emptyTrashDescription_web_one": "The {{count}} artifact in Recently deleted will be permanently removed from {{host}}. This cannot be undone.",
-    "emptyTrashDescription_web_other": "All {{count}} artifacts in Recently deleted will be permanently removed from {{host}}. This cannot be undone.",
-    "emptyTrashConfirm": "Empty trash ({{count}})",
-    "erasing": "Deleting…"
+    "emptyTrashDescription_one": "The 1 artifact and its history will be deleted from this computer.",
+    "emptyTrashDescription_other": "All {{count}} artifacts and their history will be deleted from this computer.",
+    "emptyTrashDescription_web_one": "The 1 artifact and its history will be deleted from {{host}}.",
+    "emptyTrashDescription_web_other": "All {{count}} artifacts and their history will be deleted from {{host}}.",
+    "emptyTrashConfirm": "Empty",
+    "erasing": "Deleting…",
+    "unpublishEraseMany_one": "Stop publishing 1 published page too",
+    "unpublishEraseMany_other": "Stop publishing {{count}} published pages too",
+    "deleteBatchConfirm": "Move to Recently deleted"
   },
   "batch": {
     "toolbar": "Batch artifact actions",
@@ -448,13 +451,13 @@
     "cellIn": "v{{version}}",
     "ask": "Ask {{agent}}",
     "width": {
+      "390": "Phone · 390",
+      "768": "Tablet · 768",
+      "1280": "Desktop · 1280",
       "label": "Page width",
       "short": "Width",
       "button": "Page width: {{width}}",
       "fill": "Fill",
-      "1280": "Desktop · 1280",
-      "768": "Tablet · 768",
-      "390": "Phone · 390",
       "scaled": "{{width}} · {{percent}}%"
     },
     "errors": {
@@ -610,10 +613,10 @@
     "published": "Version {{version}}, published {{ago}}",
     "update": "Update to version {{version}}",
     "openLink": "Open",
-    "unpublish": "Unpublish",
+    "unpublish": "Stop publishing",
     "unpublishAsk": "Unpublish…",
-    "unpublishTitle": "Unpublish “{{title}}”?",
-    "unpublishDescription": "Its link stops working for everyone who has it. The artifact stays here.",
+    "unpublishTitle": "Stop publishing “{{title}}”?",
+    "unpublishDescription": "Anyone with the link won’t be able to open it; the artifact itself stays here.",
     "cancel": "Cancel",
     "tryAgain": "Try again",
     "noAccountPublished": "Connect the Cloudflare account that published it to change it.",
@@ -642,10 +645,11 @@
     "autoFollows": "Follows the latest version automatically.",
     "autoSkipped": "Not published automatically.",
     "autoNotice": {
-      "title": "Publish new artifacts to your Kettu account?",
-      "body": "Kettu publishes each new artifact privately to your Kettu account, so only you can open it when signed in. It uses your cloud storage. Pages on Kettu follow their artifact’s latest version, including pages you open to an access code or to everyone. You can change this in Settings › Sharing.",
-      "continue": "Continue",
-      "turnOff": "Turn off"
+      "title": "Auto-publish new artifacts to your Kettu account?",
+      "body": "Each new artifact is published privately so only you can open it when signed in, using your cloud storage. Change this any time in Settings › Sharing.",
+      "continue": "Auto-publish",
+      "turnOff": "Turn off auto-publish",
+      "note": "Published pages stay updated with the artifact’s latest version, including pages set to access code or public."
     },
     "selfHosted": {
       "connect": "Publish to your own Cloudflare account. Connect it in Settings › Sharing.",
@@ -715,9 +719,9 @@
     "deleteMessage": "Delete unsent message",
     "deleteMessageFailed": "The message could not be deleted. {{error}}",
     "deleteTitle": "Delete comment?",
-    "deleteTitleReplies": "Delete thread?",
-    "deleteDescription": "This permanently removes this comment from the artifact and cannot be undone. Messages already sent in the main session conversation are not affected.",
-    "deleteDescriptionReplies": "This permanently removes this comment thread and all {{count}} messages from the artifact and cannot be undone. Messages already sent in the main session conversation are not affected.",
+    "deleteTitleReplies": "Delete this comment and its replies?",
+    "deleteDescription": "This comment will be permanently deleted from the artifact; conversations in the main session aren’t affected.",
+    "deleteDescriptionReplies": "These {{count}} messages will be permanently deleted; conversations in the main session aren’t affected.",
     "deleteConfirm": "Delete",
     "deleting": "Deleting…",
     "deleteFailed": "The comment could not be deleted. {{error}}",
@@ -736,8 +740,8 @@
     "sendSelected_other": "Send {{count}} selected comments",
     "deleteBatchTitle_one": "Delete {{count}} comment?",
     "deleteBatchTitle_other": "Delete {{count}} comments?",
-    "deleteBatchDescription_one": "This permanently removes {{count}} selected comment from the artifact and cannot be undone. Messages already sent in the main session conversation are not affected.",
-    "deleteBatchDescription_other": "This permanently removes {{count}} selected comments from the artifact and cannot be undone. Messages already sent in the main session conversation are not affected.",
+    "deleteBatchDescription_one": "The selected comment will be permanently deleted; conversations in the main session aren’t affected.",
+    "deleteBatchDescription_other": "The selected comments will be permanently deleted; conversations in the main session aren’t affected.",
     "deleteBatchConfirm": "Delete {{count}}",
     "deleteBatchPartial": "Deleted {{done}} of {{total}} comments. {{error}}",
     "resolveBatchPartial": "Updated {{done}} of {{total}} comments. {{error}}",
@@ -784,7 +788,8 @@
       "gone": "Original spot is gone",
       "resolved": "Resolved",
       "resolvedIn": "Resolved in v{{version}}"
-    }
+    },
+    "deleteThreadConfirm": "Delete {{count}}"
   },
   "edit": {
     "title": "Edit",
@@ -885,14 +890,16 @@
     "count": "{{number}} / {{count}}"
   },
   "consent": {
-    "filesTitle": "Let “{{title}}” read files in {{project}}?",
-    "filesBody": "The page can read any file in this project, but can’t change them or send them anywhere. You can take this back in Settings › Artifacts.",
-    "sampleTitle": "Let “{{title}}” ask {{agent}}?",
-    "sampleBody": "Each question runs in a hidden session with no tools: it can’t read or change files or run commands. It uses your own {{agent}} plan, at most two questions at a time.",
+    "filesTitle": "Allow “{{title}}” to read files in “{{project}}”?",
+    "filesBody": "The page can read any file in the project, but can’t change files or send them anywhere.",
+    "sampleTitle": "Allow “{{title}}” to ask {{agent}}?",
+    "sampleBody": "Each question runs in a hidden session with no tools—it can’t read or edit files or run commands.",
     "yourAgent": "your agent",
     "allow": "Allow",
     "deny": "Don’t allow",
-    "failed": "Your answer could not be saved: {{error}}"
+    "failed": "Your answer could not be saved: {{error}}",
+    "filesSub": "Revoke this any time in Settings › Artifacts.",
+    "sampleSub": "Uses your own {{agent}} usage, up to two questions at a time."
   },
   "board": {
     "canvases": {
@@ -1260,7 +1267,7 @@
   "saveToProject": {
     "menu": "Save to project…",
     "title": "Save to project",
-    "description": "Saved as Markdown in {{project}}, with its pictures in an images folder beside it.",
+    "description": "Saved as Markdown in “{{project}}”, with images in an images folder beside it.",
     "path": "File in the project",
     "pictures": "A path relative to the project, ending in .md.",
     "invalid": "Use a path inside the project that ends in .md.",
@@ -1279,7 +1286,7 @@
   "saveBack": {
     "menu": "Save back to {{file}}",
     "sync": "Keep the file in sync",
-    "title": "Save back to {{file}}?",
+    "title": "Save back to “{{file}}”?",
     "description": "Version {{version}} replaces {{path}} in the project.",
     "changes": "What changes in the file",
     "lost": {
@@ -1289,15 +1296,43 @@
       "csv": "Only the first sheet is written, as plain values: formulas are saved as their results and styles are dropped."
     },
     "dontAsk": "Don’t ask again for this file",
-    "replace": "Replace file",
-    "changedTitle": "{{file}} changed outside Kettu",
+    "replace": "Save back",
+    "changedTitle": "Save back to “{{file}}”?",
     "changedDescription": "It was changed after Kettu opened it or last saved to it. Replacing it with version {{version}} loses those changes.",
-    "replaceAnyway": "Replace anyway",
+    "replaceAnyway": "Save back",
     "saved": "Saved to {{path}}",
     "syncing": "Saved to {{path}}, kept in sync",
     "stopped": "{{path}} is no longer kept in sync",
     "syncStopped": "{{file}} changed outside Kettu, so it is no longer kept in sync",
     "syncStoppedDescription": "New versions are not written there until you save back again.",
-    "stoppedChanged": "Stopped: the file changed outside Kettu"
+    "stoppedChanged": "Stopped: the file changed outside Kettu",
+    "ledger": {
+      "docx": {
+        "goes": [
+          "Word styles, fonts, and colors",
+          "Page layout, headers, and footers",
+          "Comments and tracked changes"
+        ],
+        "stays": ["Headings, lists, tables, images, and footnotes, written from this document"]
+      },
+      "pptx": {
+        "goes": ["Animations and transitions", "Slide masters and layouts"],
+        "stays": ["Rewritten from these slides; elements imported as images stay images"]
+      },
+      "xlsx": {
+        "goes": [
+          "Images and pivot tables",
+          "Data validation, conditional formatting, and macros",
+          "Charts Kettu couldn’t read"
+        ],
+        "stays": [
+          "Values, formulas, styles, merges, column widths, frozen panes, filters, and charts"
+        ]
+      },
+      "csv": {
+        "goes": ["Additional sheets", "Formulas and styles"],
+        "stays": ["First sheet’s values (formulas saved as computed values)"]
+      }
+    }
   }
 }

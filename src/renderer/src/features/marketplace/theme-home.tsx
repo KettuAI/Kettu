@@ -82,7 +82,7 @@ import {
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
-import { CONFIRM, SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
+import { SettingSelect, SettingSwitch } from '@renderer/features/settings/controls'
 import {
   BUILTIN_COLORS,
   themeColors,
@@ -112,6 +112,7 @@ import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
+import { uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
@@ -960,12 +961,27 @@ function ThemeHomeInner({
       icon: isWeb ? Copy01Icon : FolderOpenIcon,
       onSelect: revealInFiles,
     })
+    const marketplaceListingId = baseInstalled?.marketplace?.listingId
     overflowItems.push({
-      label: t('settings:appearance.theme.remove'),
+      label: marketplaceListingId
+        ? t('settings:appearance.theme.removeImmediate')
+        : t('settings:appearance.theme.remove'),
       icon: Delete02Icon,
       danger: true,
       divider: true,
-      onSelect: () => setRemoveOpen(true),
+      onSelect: () => {
+        if (marketplaceListingId) {
+          void uninstallMarketplaceTheme({
+            id,
+            name: themeName,
+            listingId: marketplaceListingId,
+            formatReason: reason,
+            onRemoved: back,
+          })
+          return
+        }
+        setRemoveOpen(true)
+      },
     })
   }
 
@@ -1800,7 +1816,7 @@ function ThemeHomeInner({
 
       {!isBuiltIn && !baseInstalled?.plugin && (
         <AlertDialog surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 {t('settings:appearance.theme.removeTitle', { name: themeName })}

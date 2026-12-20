@@ -7255,7 +7255,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
         expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
 
-        // Parent + listed child overlap when archiving all, but disjoint subSessions: false is allowed.
+        // Parent + listed child overlap while checking; idle sub-sessions archive together without
+        // asking, while running work in the tree still opens the subSessions dialog.
         const parentWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
         hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
           if (method === 'sessions.runningWork') {
@@ -7266,17 +7267,50 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           return Promise.resolve(undefined)
         })
 
-        const parentFlow = archiveMod.confirmArchive(['s-parent'])
+        const idleParentFlow = archiveMod.confirmArchive(['s-parent'])
         await flushMicrotasks()
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-child')).toBe(true)
         expect(await archiveMod.confirmArchive(['s-child'])).toBeNull()
         parentWork.resolve({ sessions: [] })
         await vi.advanceTimersByTimeAsync(0)
+        expect(archiveMod.useArchiveQuestion.getState().question).toBeNull()
+        expect(await idleParentFlow).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+
+        const busyParentWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+        hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+          if (method === 'sessions.runningWork') {
+            const ids = (params as { sessionIds: string[] }).sessionIds
+            if (ids.includes('s-parent')) return busyParentWork.promise
+            return Promise.resolve({ sessions: [] })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const busyParentFlow = archiveMod.confirmArchive(['s-parent'])
+        await flushMicrotasks()
+        busyParentWork.resolve({
+          sessions: [
+            {
+              sessionId: 's-child',
+              agentId: 'claude-code',
+              title: 'Session s-child',
+              turn: true,
+              waiting: 0,
+              commands: [],
+              tasks: [],
+              subagents: [],
+              scheduled: 0,
+              unnamed: false,
+            },
+          ],
+        })
+        await vi.advanceTimersByTimeAsync(0)
         const subQuestion = archiveMod.useArchiveQuestion.getState().question
         expect(subQuestion?.kind).toBe('subSessions')
         subQuestion!.answer({ subSessions: true })
         archiveMod.useArchiveQuestion.setState({ question: null })
-        expect(await parentFlow).toEqual({ subSessions: true })
+        expect(await busyParentFlow).toEqual({ subSessions: true })
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
       } finally {
         archiveMod.resetArchiveConfirmState()

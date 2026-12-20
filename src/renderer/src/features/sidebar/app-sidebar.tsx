@@ -187,6 +187,7 @@ import {
 } from './reveal-session'
 import { archiveFinishedSessions } from './archive-finished'
 import { ArchiveProjectDialog } from './archive-project'
+import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
 import { BotWorkGroupRow } from './bot-work-group-row'
@@ -209,7 +210,7 @@ import {
   SidebarPinsMenuItems,
 } from './project-menu'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { CreateProjectGroupDialog, DissolveProjectGroupDialog } from './project-group-dialog'
+import { CreateProjectGroupDialog } from './project-group-dialog'
 import { ActivityGroupedProjectList, GroupedProjectList } from './project-group-list'
 import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
 import { RemoveProjectDialog } from './remove-project'
@@ -333,17 +334,15 @@ export function SidebarList() {
   // One dialog each serves every project; they mount the first time a project asks for them.
   const [importing, setImporting] = useState<{ project: Project; open: boolean } | null>(null)
   const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
-  const [archiving, setArchiving] = useState<{ project: Project; open: boolean } | null>(null)
+  const [archiving, setArchiving] = useState<{
+    project: Project
+    initialWork?: ProjectArchiveWorkState
+    open: boolean
+  } | null>(null)
   const [removing, setRemoving] = useState<{ project: Project; open: boolean } | null>(null)
   const [creatingGroup, setCreatingGroup] = useState<{
     hostId: string | null
     assignProject?: Project
-    open: boolean
-  } | null>(null)
-  const [dissolvingGroup, setDissolvingGroup] = useState<{
-    hostId: string | null
-    group: ProjectGroup
-    projectCount: number
     open: boolean
   } | null>(null)
   const importSessions = useCallback(
@@ -354,19 +353,15 @@ export function SidebarList() {
     (project: Project) => setEditing({ path: project.path, open: true }),
     [],
   )
-  const archiveProject = useCallback(
-    (project: Project) => setArchiving({ project, open: true }),
-    [],
-  )
+  const archiveProject = useCallback((project: Project) => {
+    void archiveProjectWithCheck(project, (target, initialWork) =>
+      setArchiving({ project: target, initialWork, open: true }),
+    )
+  }, [])
   const removeProject = useCallback((project: Project) => setRemoving({ project, open: true }), [])
   const createGroup = useCallback(
     (hostId: string | null, assignProject?: Project) =>
       setCreatingGroup({ hostId, assignProject, open: true }),
-    [],
-  )
-  const dissolveGroup = useCallback(
-    (hostId: string | null, group: ProjectGroup, projectCount: number) =>
-      setDissolvingGroup({ hostId, group, projectCount, open: true }),
     [],
   )
   const handleMoveHost = useCallback(
@@ -454,7 +449,6 @@ export function SidebarList() {
                   onArchive={archiveProject}
                   onRemove={removeProject}
                   onCreateGroup={createGroup}
-                  onDissolveGroup={dissolveGroup}
                 />
               </>
             ) : (
@@ -494,7 +488,6 @@ export function SidebarList() {
                       onArchive={archiveProject}
                       onRemove={removeProject}
                       onCreateGroup={createGroup}
-                      onDissolveGroup={dissolveGroup}
                     />
                   ))}
                 </SortableList>
@@ -526,7 +519,6 @@ export function SidebarList() {
               onArchive={archiveProject}
               onRemove={removeProject}
               onCreateGroup={createGroup}
-              onDissolveGroup={dissolveGroup}
             />
           </>
         )}
@@ -549,6 +541,7 @@ export function SidebarList() {
       {archiving && (
         <ArchiveProjectDialog
           project={archiving.project}
+          initialWork={archiving.initialWork}
           open={archiving.open}
           onOpenChange={(open) => setArchiving({ ...archiving, open })}
         />
@@ -566,15 +559,6 @@ export function SidebarList() {
           assignProject={creatingGroup.assignProject}
           open={creatingGroup.open}
           onOpenChange={(open) => setCreatingGroup({ ...creatingGroup, open })}
-        />
-      )}
-      {dissolvingGroup && (
-        <DissolveProjectGroupDialog
-          hostId={dissolvingGroup.hostId}
-          group={dissolvingGroup.group}
-          projectCount={dissolvingGroup.projectCount}
-          open={dissolvingGroup.open}
-          onOpenChange={(open) => setDissolvingGroup({ ...dissolvingGroup, open })}
         />
       )}
     </div>
@@ -785,7 +769,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
   onArchive,
   onRemove,
   onCreateGroup,
-  onDissolveGroup,
   hostId,
   away,
 }: {
@@ -799,7 +782,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
   onCreateGroup: (hostId: string | null, assignProject?: Project) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   hostId: string | null
   away: boolean
 }) {
@@ -879,7 +861,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
         away={away}
         onToggleCollapse={toggleGroup}
         onCreateGroup={onCreateGroup}
-        onDissolveGroup={onDissolveGroup}
         renderProject={renderProject}
         renderNoProject={renderNoProject}
       />
@@ -918,7 +899,6 @@ const ProjectList = memo(function ProjectList({
   onArchive,
   onRemove,
   onCreateGroup,
-  onDissolveGroup,
   hostId = null,
   away = false,
 }: {
@@ -932,7 +912,6 @@ const ProjectList = memo(function ProjectList({
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
   onCreateGroup: (hostId: string | null, assignProject?: Project) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
   hostId?: string | null
   away?: boolean
 }) {
@@ -985,7 +964,6 @@ const ProjectList = memo(function ProjectList({
         onArchive={onArchive}
         onRemove={onRemove}
         onCreateGroup={onCreateGroup}
-        onDissolveGroup={onDissolveGroup}
         hostId={hostId}
         away={away}
       />
@@ -1020,7 +998,6 @@ const ProjectList = memo(function ProjectList({
           away={away}
           onToggleCollapse={toggleGroup}
           onCreateGroup={onCreateGroup}
-          onDissolveGroup={onDissolveGroup}
           renderProject={renderGroupedProject}
         />
       </>
@@ -1071,7 +1048,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
   onArchive,
   onRemove,
   onCreateGroup,
-  onDissolveGroup,
 }: {
   hostId: string | null
   projects: readonly Project[]
@@ -1083,7 +1059,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
   onCreateGroup: (hostId: string | null, assignProject?: Project) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
 }) {
   const { t } = useTranslation('sidebar')
   const remoteHost = useOtherHost(hostId)
@@ -1222,7 +1197,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
         onArchive={onArchive}
         onRemove={onRemove}
         onCreateGroup={onCreateGroup}
-        onDissolveGroup={onDissolveGroup}
         hostId={hostId}
         away={away}
       />
@@ -1247,7 +1221,6 @@ const HostSection = memo(function HostSection({
   onArchive,
   onRemove,
   onCreateGroup,
-  onDissolveGroup,
 }: {
   hostId: string | null
   index: number
@@ -1261,7 +1234,6 @@ const HostSection = memo(function HostSection({
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
   onCreateGroup: (hostId: string | null, assignProject?: Project) => void
-  onDissolveGroup: (hostId: string | null, group: ProjectGroup, projectCount: number) => void
 }) {
   const { t } = useTranslation(['sidebar', 'bots', 'settings'])
   const away = isAway(useOtherHost(hostId)?.connection ?? null)
@@ -1476,7 +1448,6 @@ const HostSection = memo(function HostSection({
                     onArchive={onArchive}
                     onRemove={onRemove}
                     onCreateGroup={onCreateGroup}
-                    onDissolveGroup={onDissolveGroup}
                     hostId={hostId}
                     away={away}
                   />

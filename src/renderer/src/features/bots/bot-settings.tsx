@@ -77,6 +77,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { minutesLabel } from '@renderer/features/routines/model'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
@@ -84,7 +85,6 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
 import {
-  CONFIRM,
   DangerButton,
   Pill,
   SetButton,
@@ -1870,14 +1870,16 @@ function ComputerSection({
   )
 
   const move = async () => {
-    if (!moveTo?.hostId || moving) return
+    const dest = moveTo
+    const destName = moveToName
+    if (!dest?.hostId || moving) return
+    setMoveTo(null)
     setMoving(true)
     try {
-      await moveHome(bot.id, moveTo.hostId)
-      setMoveTo(null)
+      await moveHome(bot.id, dest.hostId)
       closeBotManage()
       openNewSession(null, null)
-      toast(t('manage.movedToast', { name: bot.name, host: moveToName }), undefined, {
+      toast(t('manage.movedToast', { name: bot.name, host: destName }), undefined, {
         tone: 'success',
       })
     } catch (error) {
@@ -1913,7 +1915,7 @@ function ComputerSection({
               <SetButton
                 aria-haspopup="menu"
                 aria-expanded={open}
-                disabled={busyWork || homes.length === 0}
+                disabled={busyWork || moving || homes.length === 0}
                 title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
                 iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
                 onClick={toggle}
@@ -1953,22 +1955,35 @@ function ComputerSection({
         </PlainRow>
       </RowGroup>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
             </AlertDialogTitle>
-            <AlertDialogDescription>{t('manage.moveConfirmBody')}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t('manage.moveConfirmBody', { host: moveToName })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
+          <DialogLedger
+            rows={[
+              {
+                label: t('manage.moveLedgerMove'),
+                items: [t('manage.moveLedgerMoveItem')],
+              },
+              {
+                label: t('manage.moveLedgerClean'),
+                tone: 'gone',
+                items: [t('manage.moveLedgerCleanItem')],
+              },
+              {
+                label: t('delete.stays'),
+                items: [t('manage.moveLedgerStaysItem', { name: bot.name })],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={moving}
-              onClick={(e) => {
-                e.preventDefault()
-                void move()
-              }}
-            >
+            <AlertDialogAction onClick={() => void move()}>
               {t('manage.moveConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

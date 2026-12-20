@@ -217,9 +217,13 @@
       "forgot": "忘记密码？清除此浏览器数据"
     },
     "resetDialog": {
-      "title": "清除此浏览器的数据？",
-      "description": "这将清除此浏览器中保存的锁屏密码、已配对电脑、登录状态与浏览器设置。你电脑上的会话与数据不受影响，清除后可重新配对。",
-      "confirm": "清除并重置"
+      "title": "清除这个浏览器里的数据？",
+      "description": "清除后，可以重新配对这个浏览器。",
+      "confirm": "清除",
+      "goesLock": "锁屏密码",
+      "goesPaired": "已配对的电脑和登录状态",
+      "goesSettings": "浏览器设置",
+      "staysHost": "你电脑上的会话和数据"
     },
     "settings": {
       "setPassword": "设置密码",

@@ -50,7 +50,6 @@ import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
@@ -120,8 +119,10 @@ export function HostFolderDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* A zero minimum on the one column, so a long path never widens the dialog past its edge. */}
       <DialogContent
+        size="wide"
+        showCloseButton={false}
         initialFocus={list}
-        className="@container grid-cols-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-[560px]"
+        className="@container grid-cols-[minmax(0,1fr)] overflow-hidden"
       >
         {canBrowse && (
           <HostScopeContext.Provider value={scope}>
@@ -424,30 +425,19 @@ function Browser({
   const footerError = failed ?? unsupportedReason
   return (
     <div className="contents" onKeyDown={onDialogKeyDown}>
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-[radial-gradient(180px_100px_at_40px_36px,color-mix(in_srgb,var(--control-on)_13%,transparent),transparent)]"
-      />
-      <DialogHeader className="flex-row items-start gap-3.5 px-5 pt-5 pr-12 pb-4">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-(--shell-logo-bg) text-primary shadow-card">
-          <HostIcon platform={platform} className="size-5" />
-        </span>
-        <div className="flex min-w-0 flex-col gap-1">
-          <DialogTitle>{titleText}</DialogTitle>
-          <DialogDescription>{descriptionText}</DialogDescription>
-        </div>
+      <DialogHeader>
+        <DialogTitle>{titleText}</DialogTitle>
+        <DialogDescription>{descriptionText}</DialogDescription>
       </DialogHeader>
       {attaching && (
-        <div className="px-5 pb-3">
-          <div className="flex items-center gap-2 rounded-xl bg-(--tray) px-3 py-2 text-hint text-secondary shadow-outline [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]">
-            <Glyph icon={InformationCircleIcon} size={14} className="shrink-0 text-tertiary" />
-            <span className="min-w-0 leading-snug">
-              {t('newSession.hostFolders.attachScopeNotice')}
-            </span>
-          </div>
+        <div className="flex items-center gap-2 rounded-xl bg-(--tray) px-3 py-2 text-hint text-secondary shadow-outline [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]">
+          <Glyph icon={InformationCircleIcon} size={14} className="shrink-0 text-tertiary" />
+          <span className="min-w-0 leading-snug">
+            {t('newSession.hostFolders.attachScopeNotice')}
+          </span>
         </div>
       )}
-      <div className="px-5 pb-4">
+      <div className="flex flex-col gap-1.5">
         <div className="flex h-9 items-center rounded-xl bg-card px-1 shadow-outline">
           <Button
             variant="ghost"
@@ -512,40 +502,40 @@ function Browser({
             </>
           )}
         </div>
-      </div>
-      <div className="flex h-7 items-center justify-between gap-3 px-6 text-hint text-tertiary">
-        <span className="inline-flex items-center gap-1.5">
-          {atDrives ? t('newSession.hostFolders.drives') : t('newSession.hostFolders.folders')}
-          {!hostOffline && current && !('error' in current) && !completionError && (
-            <span className="tabular-nums">{folders.length}</span>
-          )}
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={note}
-                  className="grid size-4 place-items-center rounded-full outline-none hover:text-primary focus-ring"
-                />
-              }
-            >
-              <Glyph icon={InformationCircleIcon} size={13} />
-            </TooltipTrigger>
-            <TooltipContent>{note}</TooltipContent>
-          </Tooltip>
-        </span>
-        {folders.length > 0 && (
-          <span className="hidden items-center gap-3.5 @md:inline-flex">
-            <span className="inline-flex items-center gap-1.5">
-              <Kbd>↵</Kbd>
-              {t('newSession.hostFolders.goIn')}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <Kbd>⌫</Kbd>
-              {t('newSession.hostFolders.goUp')}
-            </span>
+        <div className="flex h-6 items-center justify-between gap-3 px-1 text-hint text-tertiary">
+          <span className="inline-flex items-center gap-1.5">
+            {atDrives ? t('newSession.hostFolders.drives') : t('newSession.hostFolders.folders')}
+            {!hostOffline && current && !('error' in current) && !completionError && (
+              <span className="tabular-nums">{folders.length}</span>
+            )}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={note}
+                    className="grid size-4 place-items-center rounded-full outline-none hover:text-primary focus-ring"
+                  />
+                }
+              >
+                <Glyph icon={InformationCircleIcon} size={13} />
+              </TooltipTrigger>
+              <TooltipContent>{note}</TooltipContent>
+            </Tooltip>
           </span>
-        )}
+          {folders.length > 0 && (
+            <span className="hidden items-center gap-3.5 @md:inline-flex">
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>↵</Kbd>
+                {t('newSession.hostFolders.goIn')}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Kbd>⌫</Kbd>
+                {t('newSession.hostFolders.goUp')}
+              </span>
+            </span>
+          )}
+        </div>
       </div>
       <div
         ref={list}
@@ -562,7 +552,7 @@ function Browser({
         aria-busy={!current || opening}
         onKeyDown={onKeyDown}
         className={cn(
-          'relative mx-5 h-68 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]',
+          'relative h-68 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]',
           opening && 'pointer-events-none opacity-60',
         )}
       >
@@ -601,12 +591,12 @@ function Browser({
             <EmptyContent>
               <div className="flex items-center gap-2">
                 {parent && (
-                  <Button variant="outline" size="dialog" onClick={() => go(parent)}>
+                  <Button variant="outline" size="md" onClick={() => go(parent)}>
                     <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
                     {t('newSession.hostFolders.goUp')}
                   </Button>
                 )}
-                <Button variant="outline" size="dialog" onClick={retry}>
+                <Button variant="outline" size="md" onClick={retry}>
                   <Glyph icon={ReloadIcon} data-icon="inline-start" />
                   {t('newSession.hostFolders.retry')}
                 </Button>
@@ -635,12 +625,12 @@ function Browser({
             <EmptyContent>
               <div className="flex items-center gap-2">
                 {parent && (
-                  <Button variant="outline" size="dialog" onClick={() => go(parent)}>
+                  <Button variant="outline" size="md" onClick={() => go(parent)}>
                     <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
                     {t('newSession.hostFolders.goUp')}
                   </Button>
                 )}
-                <Button variant="outline" size="dialog" onClick={retry}>
+                <Button variant="outline" size="md" onClick={retry}>
                   <Glyph icon={ReloadIcon} data-icon="inline-start" />
                   {t('newSession.hostFolders.retry')}
                 </Button>
@@ -751,33 +741,31 @@ function Browser({
         )}
       </div>
       {onNoProject && !pickOnly && (
-        <div className="px-5 pt-3">
-          <button
-            type="button"
-            disabled={opening || creating}
-            onClick={chooseNoProject}
-            className="group flex w-full items-center gap-2.5 rounded-xl bg-(--tray) px-3 py-2 text-left shadow-outline outline-none transition-colors hover:bg-hover focus-ring disabled:pointer-events-none disabled:opacity-50 [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]"
-          >
-            <span className="grid size-6.5 shrink-0 place-items-center rounded-md bg-card text-secondary shadow-outline">
-              <Glyph icon={NO_PROJECT_ICON} size={15} />
+        <button
+          type="button"
+          disabled={opening || creating}
+          onClick={chooseNoProject}
+          className="group flex w-full items-center gap-2.5 rounded-xl bg-(--tray) px-3 py-2 text-left shadow-outline outline-none transition-colors hover:bg-hover focus-ring disabled:pointer-events-none disabled:opacity-50 [--tray:var(--bg-subtle)] dark:[--tray:var(--bg-app)]"
+        >
+          <span className="grid size-6.5 shrink-0 place-items-center rounded-md bg-card text-secondary shadow-outline">
+            <Glyph icon={NO_PROJECT_ICON} size={15} />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-ui font-medium text-primary">
+              {t('newSession.noProject')}
             </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-ui font-medium text-primary">
-                {t('newSession.noProject')}
-              </span>
-              <span className="truncate text-hint text-tertiary">
-                {t('newSession.hostFolders.noProjectHint', { host: name })}
-              </span>
+            <span className="truncate text-hint text-tertiary">
+              {t('newSession.hostFolders.noProjectHint', { host: name })}
             </span>
-            <Glyph
-              icon={ArrowRight01Icon}
-              size={13}
-              className="shrink-0 text-tertiary transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
-            />
-          </button>
-        </div>
+          </span>
+          <Glyph
+            icon={ArrowRight01Icon}
+            size={13}
+            className="shrink-0 text-tertiary transition-transform group-hover:translate-x-0.5 group-hover:text-primary"
+          />
+        </button>
       )}
-      <DialogFooter className="flex-row items-center justify-between gap-3 px-5 pt-4 pb-5 sm:justify-between">
+      <DialogFooter className="flex-row items-center justify-between gap-3 sm:justify-between">
         {footerError ? (
           <p role="alert" className="flex min-w-0 items-center gap-1.5 text-xs text-danger">
             <Glyph icon={AlertCircleIcon} size={14} className="shrink-0" />
@@ -799,19 +787,19 @@ function Browser({
             )}
           />
         )}
-        <div className="flex shrink-0 gap-1.5">
-          <DialogClose render={<Button variant="outline" size="dialog" />}>
+        <div className="flex shrink-0 gap-2">
+          <DialogClose render={<Button variant="outline" size="md" />}>
             {t('common:actions.cancel')}
           </DialogClose>
           <Button
-            size="dialog"
+            size="md"
             disabled={!canOpen}
             aria-keyshortcuts={isMac ? 'Meta+Enter' : 'Control+Enter'}
             onClick={() => void openProject()}
           >
             {opening && <Spinner data-icon="inline-start" />}
             {attaching ? t('newSession.hostFolders.attach') : t('newSession.hostFolders.open')}
-            <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,var(--primary-foreground)_70%,transparent)] shadow-none">
+            <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_12%,transparent)] px-1 text-key text-(--primary-foreground) shadow-none">
               {formatShortcut('Mod+Enter')}
             </Kbd>
           </Button>

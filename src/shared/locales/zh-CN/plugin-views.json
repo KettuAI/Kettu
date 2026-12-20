@@ -14,7 +14,7 @@
   "truncated": "只显示前 {{count}} 项",
   "newerKettu": "这个视图需要更新的 Kettu 才能显示。",
   "confirm": {
-    "default": "要继续吗？",
+    "default": "",
     "title": "{{label}}？"
   },
   "error": {
@@ -44,6 +44,10 @@
     "name": "项目名称",
     "expiresIn": "剩余 {{time}}",
     "queue": "第 {{current}} / {{total}} 项",
-    "failed": "无法添加项目：{{error}}"
+    "failed": "无法添加项目：{{error}}",
+    "title": "添加为侧边栏项目？",
+    "description": "{{plugin}} 想把下面这个本地文件夹添加为侧边栏项目。",
+    "descriptionHost": "{{plugin}} 想把 {{host}} 上的下面这个文件夹添加为侧边栏项目。",
+    "nameMeta": "项目名称：{{name}}"
   }
 }

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertCircleIcon, Folder01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
+import { useEffect, useRef, useState } from 'react'
+import { Folder01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
@@ -13,11 +13,15 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import {
+  DialogList,
+  DialogListItem,
+  DialogNote,
+  DialogOption,
+} from '@renderer/components/ui/dialog-parts'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -133,36 +137,34 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   const spinner = (branch: 'keep' | 'delete') =>
     doing === branch && <Spinner data-icon="inline-start" />
 
+  const branchMeta =
+    inspected && choice === 'branch'
+      ? t('worktree.mergedMeta', { base: worktree.base })
+      : inspected && choice === 'worktree' && inspected.branchExists
+        ? t('worktree.notMergedMeta', { base: worktree.base })
+        : undefined
+
   return (
-    <AlertDialogContent
-      initialFocus={keep}
-      className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-132"
-    >
+    <AlertDialogContent initialFocus={keep}>
       <AlertDialogHeader>
-        <AlertDialogTitle>{t('worktree.removeTitle')}</AlertDialogTitle>
+        <AlertDialogTitle>{t('worktree.removeTitle', { title })}</AlertDialogTitle>
+        <AlertDialogDescription>
+          {reason === 'archived'
+            ? t('worktree.afterArchive', { title })
+            : reason === 'deleting'
+              ? t('worktree.afterDelete', { title })
+              : t('worktree.keepsConversation')}
+        </AlertDialogDescription>
       </AlertDialogHeader>
-      <div
-        className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-control text-secondary"
-        title={hostPath(worktree.path)}
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <Glyph icon={Folder01Icon} size={14} className="size-3.5 shrink-0 text-icon" />
-          <span className="truncate font-mono text-xs text-primary">
-            {basename(hostPath(worktree.path))}
-          </span>
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5">
-          <Glyph icon={GitBranchIcon} size={14} className="size-3.5 shrink-0 text-icon" />
-          <span className="truncate font-mono text-xs text-primary">{worktree.branch}</span>
-        </span>
-      </div>
-      <AlertDialogDescription className="text-small text-tertiary">
-        {reason === 'archived'
-          ? t('worktree.afterArchive', { title })
-          : reason === 'deleting'
-            ? t('worktree.afterDelete', { title })
-            : t('worktree.keepsConversation')}
-      </AlertDialogDescription>
+
+      <DialogList title={hostPath(worktree.path)}>
+        <DialogListItem icon={Folder01Icon} mono meta={t('worktree.worktreeMeta')}>
+          {basename(hostPath(worktree.path))}
+        </DialogListItem>
+        <DialogListItem icon={GitBranchIcon} mono meta={branchMeta}>
+          {worktree.branch}
+        </DialogListItem>
+      </DialogList>
 
       {inspected === null && readError === null && (
         <div aria-busy className="flex flex-col gap-2 py-1">
@@ -172,76 +174,81 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
         </div>
       )}
       {readError !== null && (
-        <Note tone="danger">{t('worktree.inspectFailed', { error: readError })}</Note>
+        <DialogNote tone="danger">{t('worktree.inspectFailed', { error: readError })}</DialogNote>
       )}
 
       {inspected && shared && (
-        <Note>
-          <span>{t('worktree.others', { count: others.length })}</span>
-          <ul className="mt-1 list-none">
-            {others.map((name, index) => (
-              <li key={inspected.others[index]} className="truncate text-primary">
-                {name}
-              </li>
-            ))}
-          </ul>
-          <label className="mt-2 flex items-center gap-2.25 text-primary">
-            <Checkbox checked={stopOthers} onCheckedChange={setStopOthers} disabled={busy} />
-            {t('worktree.stopOthers', { count: others.length })}
-          </label>
-        </Note>
+        <>
+          <DialogNote tone="warn">
+            <div>
+              <span>{t('worktree.others', { count: others.length })}</span>
+              <ul className="mt-1 list-none">
+                {others.map((name, index) => (
+                  <li key={inspected.others[index]} className="truncate font-medium text-primary">
+                    {name}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </DialogNote>
+          <DialogOption
+            checked={stopOthers}
+            onCheckedChange={setStopOthers}
+            disabled={busy}
+            label={t('worktree.stopOthers', { count: others.length })}
+          />
+        </>
       )}
 
       {inspected && choice === 'atStake' && (
-        <Note>
-          {inspected.uncommitted > 0 && (
-            <span className="block">
-              <Trans
-                t={t}
-                i18nKey="worktree.uncommitted"
-                count={inspected.uncommitted}
-                components={{ files: <b className="font-semibold text-primary" /> }}
-              />
-            </span>
-          )}
-          {inspected.unpushed > 0 && !inspected.merged && (
-            <span className="block">
-              <Trans
-                t={t}
-                i18nKey="worktree.unpushed"
-                count={inspected.unpushed}
-                components={{ files: <b className="font-semibold text-primary" /> }}
-              />
-            </span>
-          )}
-        </Note>
-      )}
-      {inspected && choice === 'branch' && (
-        <p className="text-small text-tertiary">{t('worktree.merged', { base: worktree.base })}</p>
-      )}
-      {inspected && choice === 'worktree' && inspected.branchExists && (
-        <p className="text-small text-tertiary">
-          {t('worktree.notMerged', { base: worktree.base })}
-        </p>
+        <DialogNote tone="danger">
+          <div>
+            {inspected.uncommitted > 0 && (
+              <span className="block">
+                <Trans
+                  t={t}
+                  i18nKey="worktree.uncommitted"
+                  count={inspected.uncommitted}
+                  components={{ files: <b className="font-semibold text-primary" /> }}
+                />
+              </span>
+            )}
+            {inspected.unpushed > 0 && !inspected.merged && (
+              <span className="block">
+                <Trans
+                  t={t}
+                  i18nKey="worktree.unpushed"
+                  count={inspected.unpushed}
+                  components={{ files: <b className="font-semibold text-primary" /> }}
+                />
+              </span>
+            )}
+          </div>
+        </DialogNote>
       )}
 
-      {failure?.kind === 'conflict' && <Note tone="danger">{t('worktree.conflict')}</Note>}
+      {failure?.kind === 'conflict' && (
+        <DialogNote tone="danger">{t('worktree.conflict')}</DialogNote>
+      )}
       {failure?.kind === 'git' && (
-        <Note tone="danger">
-          <span className="block">{t('worktree.gitRefused')}</span>
-          <span className="mt-1 block font-mono text-xs break-words whitespace-pre-wrap text-primary">
-            {failure.message}
-          </span>
-          <span className="mt-1 block">{t('worktree.inUse')}</span>
-        </Note>
+        <DialogNote tone="danger">
+          <div>
+            <span className="block">{t('worktree.gitRefused')}</span>
+            <span className="mt-1 block font-mono text-xs break-words whitespace-pre-wrap text-primary">
+              {failure.message}
+            </span>
+            <span className="mt-1 block">{t('worktree.inUse')}</span>
+          </div>
+        </DialogNote>
       )}
-      {failure?.kind === 'other' && <Note tone="danger">{failure.message}</Note>}
+      {failure?.kind === 'other' && <DialogNote tone="danger">{failure.message}</DialogNote>}
 
-      <AlertDialogFooter className="pt-1 sm:flex-wrap">
+      <AlertDialogFooter className="sm:flex-wrap">
         {choice === 'branch' && failure?.kind !== 'conflict' && (
           <Button
-            variant="ghost"
-            className="mr-auto text-secondary"
+            variant="outline"
+            size="md"
+            className="sm:mr-auto"
             disabled={!ready || busy}
             onClick={() => void remove('keep')}
           >
@@ -250,18 +257,17 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
           </Button>
         )}
         <AlertDialogCancel ref={keep} disabled={busy}>
-          {t('worktree.keep')}
+          {t('common:actions.cancel')}
         </AlertDialogCancel>
         {(readError !== null || failure?.kind === 'conflict') && (
-          <Button size="dialog" variant="outline" onClick={checkAgain}>
+          <Button size="md" variant="outline" onClick={checkAgain}>
             {t('worktree.checkAgain')}
           </Button>
         )}
         {failure?.kind !== 'conflict' && readError === null && (
           <Button
-            size="dialog"
-            // Clean and unshared, removing loses nothing; otherwise it reads as the risk it is.
-            variant={choice !== null && choice !== 'atStake' && !shared ? 'default' : 'destructive'}
+            size="md"
+            variant="destructive"
             disabled={!ready || busy}
             onClick={() => void remove(choice === 'branch' ? 'delete' : 'keep')}
           >
@@ -275,26 +281,5 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
         )}
       </AlertDialogFooter>
     </AlertDialogContent>
-  )
-}
-
-/** A note in the style of the delete dialog's: what is at stake, or why removing stopped. */
-function Note({ children, tone }: { children: ReactNode; tone?: 'danger' }) {
-  return (
-    <div
-      role={tone === 'danger' ? 'alert' : undefined}
-      className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary"
-    >
-      <Glyph
-        icon={tone === 'danger' ? AlertCircleIcon : GitBranchIcon}
-        size={15}
-        className={
-          tone === 'danger'
-            ? 'mt-0.5 size-3.75 shrink-0 text-danger'
-            : 'mt-0.5 size-3.75 shrink-0 text-icon'
-        }
-      />
-      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">{children}</div>
-    </div>
   )
 }

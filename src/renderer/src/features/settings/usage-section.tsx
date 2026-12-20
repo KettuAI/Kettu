@@ -31,7 +31,6 @@ import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   Pill,
@@ -305,7 +304,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
         </span>
       </div>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('settings.reimport.title', { agent: name })}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -315,6 +314,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 void reimport()
                 setOpen(false)
@@ -440,7 +440,7 @@ export function ClearRecord() {
         {t('settings.clear.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('settings.clear.title')}</AlertDialogTitle>
             <AlertDialogDescription>{t('settings.clear.description')}</AlertDialogDescription>

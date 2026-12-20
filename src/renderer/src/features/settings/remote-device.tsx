@@ -23,7 +23,8 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSettingsItem } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
+import { ControlError, DangerButton, IconAction, Pill, Skel } from './controls'
 import { useDeviceRemove } from './device-remove'
 import { DeviceIcon, DeviceTile, ThisBrowserBadge } from './remote-parts'
 import { changeDevice, deviceLine, nextDeviceName, whenAt } from './remote-text'
@@ -432,6 +433,7 @@ function RemoveDevice({ device }: { device: PairedDevice }) {
   const setOpen = (next: boolean): void =>
     useDeviceRemove.setState({ open: next ? { hostId, id: device.id } : null })
   const remove = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     const failed = await changeDevice(t, () => api.remote.removeDevice(device.id))
@@ -440,15 +442,16 @@ function RemoveDevice({ device }: { device: PairedDevice }) {
       setBusy(false)
       return
     }
-    setOpen(false)
     back()
   }
   return (
     <>
       <ControlError error={open ? null : error} />
-      <DangerButton onClick={() => setOpen(true)}>{t('remote.device.remove.button')}</DangerButton>
+      <DangerButton busy={busy} onClick={() => setOpen(true)}>
+        {t('remote.device.remove.button')}
+      </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {own
@@ -459,10 +462,20 @@ function RemoveDevice({ device }: { device: PairedDevice }) {
               {own ? t('remote.web.removeBody') : t('remote.device.remove.body', onHost)}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-xs text-danger">{error}</p>}
+          {!own && (
+            <DialogLedger
+              rows={[
+                {
+                  label: t('common:dialog.goes'),
+                  tone: 'gone',
+                  items: [t('remote.device.remove.goesKey'), t('remote.device.remove.goesCache')],
+                },
+              ]}
+            />
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+            <AlertDialogAction variant="destructive" onClick={() => void remove()}>
               {t('remote.device.remove.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

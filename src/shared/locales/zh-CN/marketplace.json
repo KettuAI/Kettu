@@ -271,7 +271,7 @@
     },
     "uninstall": {
       "title": "卸载 {{name}}？",
-      "body": "新会话启动时将不再带上它，它的密钥也会从这台电脑上删除。",
+      "body": "新会话启动时不再带上它，它的密钥也会从这台电脑上删掉。",
       "confirm": "卸载"
     },
     "add": {
@@ -315,9 +315,9 @@
     },
     "failed": "操作失败：{{error}}",
     "removeSkill": {
-      "title": "移除 {{name}}？",
-      "body": "智能体的新会话将不再带上它，它的文件也会从这台电脑上删除。",
-      "confirm": "移除"
+      "title": "卸载 {{name}}？",
+      "body": "智能体的新会话不再带上它，它的文件也会从这台电脑上删掉。",
+      "confirm": "卸载"
     },
     "skill": {
       "title": "从 GitHub 添加技能",
@@ -330,7 +330,7 @@
     },
     "remove": {
       "title": "移除 {{name}}？",
-      "body": "新会话将不再带上它，Kettu 也会在这台电脑上退出它的登录。",
+      "body": "新会话不再带上它，Kettu 也会在这台电脑上退出它的登录。",
       "confirm": "移除"
     }
   },
@@ -624,7 +624,7 @@
       "urlHint": "github.com 上的仓库，或仓库中的一个文件夹。",
       "urlInvalid": "请输入 github.com 上的地址。",
       "urlPlaceholder": "https://github.com/owner/repo",
-      "githubSubmit": "继续"
+      "githubSubmit": "下一步"
     },
     "toast": {
       "inspectFailed": "无法读取插件：{{error}}",
@@ -690,8 +690,8 @@
     },
     "remove": {
       "title": "卸载 {{name}}？",
-      "body": "它带来的内容会一起移除：技能、MCP 服务器、命令、角色和工作流。",
-      "memoryGuard": "当前正在托管{{layers}}记忆。卸载后将自动把这些记忆层切回 Kettu 内置（Markdown），不会删除你的本地文件或远端数据。",
+      "body": "它带来的技能、命令、角色、MCP 和 Workflow 都会删掉。",
+      "memoryGuard": "它正在托管{{layers}}记忆。卸载后这层记忆切回 Kettu 内置的 Markdown，你的本地文件和远端数据都不删。",
       "confirm": "卸载"
     },
     "memoryLayer": {
@@ -956,8 +956,8 @@
     },
     "remove": {
       "menu": "删除…",
-      "title": "删除 {{name}}？",
-      "body": "它的文件和固定都会删除。已经在用它的需求会按各自的副本继续。",
+      "title": "删除「{{name}}」？",
+      "body": "它的文件和固定项会删掉；正在用它的需求按各自的副本继续。",
       "confirm": "删除"
     },
     "approval": {
@@ -1258,7 +1258,7 @@
       "viewAsOthers": "以别人的视角看",
       "viewAsOthersLine": "别人看到的条目页",
       "viewAsOthersPrivate": "只有你能看到它",
-      "unlist": "下架…",
+      "unlist": "下架",
       "unlistLine": "装了的人照常能用",
       "listAgain": "重新上架",
       "delete": "删除…",
@@ -1284,7 +1284,7 @@
     "toast": {
       "published": "已发布 {{name}} {{version}}",
       "held": "{{name}} {{version}} 等待审核",
-      "unlisted": "已下架 {{name}}",
+      "unlisted": "已下架「{{name}}」",
       "listed": "{{name}} 已重新上架",
       "deleted": "已删除 {{name}}",
       "withdrawn": "已撤回 {{name}} 的 {{version}}",
@@ -1330,20 +1330,20 @@
         "lineKept": "超过 {{count}} 个字符；修改前保持不变，下次编辑时按新限制。"
       },
       "unlist": {
-        "title": "下架 {{name}}？",
-        "body_zero": "它会离开市场，不再有新的安装。还没有人装过它。",
-        "body_one": "它会离开市场，不再有新的安装。装了它的 1 个人照常能用，也照常收到更新。",
-        "body_other": "它会离开市场，不再有新的安装。装了它的 {{count}} 个人照常能用，也照常收到更新。",
+        "title": "下架「{{name}}」？",
+        "body_zero": "它会离开市场，不再有新的安装；还没有人装过它。",
+        "body_one": "它会离开市场，不再有新的安装；装了它的 1 个人照常能用，也照常收到更新。",
+        "body_other": "它会离开市场，不再有新的安装；装了它的 {{count}} 个人照常能用，也照常收到更新。",
         "confirm": "下架"
       },
       "delete": {
-        "title": "删除 {{name}}？",
-        "body": "它会永久离开市场，不能再下载，文件会被删掉。已经装了的人留着自己的那份。",
+        "title": "删除「{{name}}」？",
+        "body": "它会永久离开市场，文件删掉，不能再下载；已经装了的人留着自己的那份。",
         "confirm": "删除"
       },
       "withdraw": {
-        "title": "撤回 {{version}}？",
-        "body": "它的文件会被删掉，装着它的人下次更新时换到 {{current}}。",
+        "title": "撤回「{{name}}」{{version}}？",
+        "body": "这个版本的文件会删掉，装着它的人下次更新时换到 {{current}}。",
         "confirm": "撤回"
       },
       "files": {
@@ -2234,11 +2234,13 @@
       "verified": "SHA-256 已通过"
     },
     "remove": {
-      "title": "卸载 {{name}}？",
-      "bodyIsland": "卸载会立即停止灵动岛、移除 {{size}} 插件文件，并自动恢复 macOS 系统通知。",
-      "bodyRemoteDesktop": "卸载会立即断开所有远端连接、移除 {{size}} 辅助程序与独立应用包，并自动关闭远程桌面开关。",
-      "bodyGeneric": "卸载会立即停止 {{name}} 并移除 {{size}} 插件文件。",
-      "confirm": "确认卸载"
+      "title": "卸载{{name}}？",
+      "bodyIsland": "灵动岛立即停止，{{size}} 插件文件删掉，系统通知恢复。",
+      "bodyRemoteDesktop": "所有远端连接立即断开，{{size}} 辅助程序和独立应用包删掉。",
+      "bodyGeneric": "它会立即停止，{{size}} 插件文件会删掉。",
+      "confirm": "卸载",
+      "titleSpaced": "卸载 {{name}}？",
+      "subRemoteDesktop": "远程桌面开关会自动关闭。"
     },
     "toast": {
       "installed": "{{name}} 已安装并启用",
@@ -4034,17 +4036,17 @@
     "usedByBots": "已用于 {{count}} 个 Bot · {{avatars}} 个角色",
     "unusedPack": "{{avatars}} 个角色 · {{states}} 种状态 · 尚未使用",
     "apply": "应用",
-    "applyNamed": "将 {{name}} 应用到 Bot",
+    "applyNamed": "应用到 Bot",
     "applyTitle": "将 {{name}} 应用到 Bot",
     "applyDesc": "把 {{pack}} 中的 {{count}} 种状态表情图复制到所选 Bot 目录。",
-    "applyToBot": "应用到 {{bot}}",
+    "applyToBot": "应用到「{{bot}}」",
     "useInBots": "在 Bot 中使用",
     "chooseBot": "选择一个已有 Bot",
     "onePicked": "已选 1 个",
     "createNewBot": "新建 Bot",
     "createNewBotDesc": "打开新建 Bot 页选用已装头像包",
     "clickToInspect": "点击任意角色查看各尺寸效果",
-    "selectedChar": "当前预览",
+    "selectedChar": "当前预览：",
     "installFromFolder": "从文件夹安装头像包",
     "removePack": "移除头像包",
     "removeSafeNote": "移除头像包不会影响已经选用它的 Bot，因为选中时已将表情图副本保存在各 Bot 目录中。",

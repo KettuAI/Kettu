@@ -14,7 +14,7 @@
   "truncated": "Showing the first {{count}}",
   "newerKettu": "This view needs a newer Kettu to show.",
   "confirm": {
-    "default": "Do you want to go on with this?",
+    "default": "",
     "title": "{{label}}?"
   },
   "error": {
@@ -44,6 +44,10 @@
     "name": "Project name",
     "expiresIn": "Expires in {{time}}",
     "queue": "{{current}} of {{total}}",
-    "failed": "Couldn’t add project: {{error}}"
+    "failed": "Couldn’t add project: {{error}}",
+    "title": "Add as sidebar project?",
+    "description": "{{plugin}} wants to add this local folder as a sidebar project.",
+    "descriptionHost": "{{plugin}} wants to add this folder on {{host}} as a sidebar project.",
+    "nameMeta": "Project name: {{name}}"
   }
 }
