@@ -17,7 +17,14 @@ import { useSettingsStore } from '@renderer/stores/settings'
  * Explains why Kettu's public catalog is absent in Local mode and offers a single Turn on button
  * that flips `cloud.marketplaceCatalog` on this computer.
  */
-export function LocalCatalogOffCard({ className }: { className?: string }) {
+export function LocalCatalogOffCard({
+  className,
+  discover = false,
+}: {
+  className?: string
+  /** Set on Discover, where GitHub skills and MCP Registry servers are listed below the card. */
+  discover?: boolean
+}) {
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
   const [busy, setBusy] = useState(false)
@@ -43,7 +50,7 @@ export function LocalCatalogOffCard({ className }: { className?: string }) {
         </span>
         <div className="mk4-catalog__b">
           <b>{t('localCatalog.title')}</b>
-          <p>{t('localCatalog.body')}</p>
+          <p>{t(discover ? 'localCatalog.bodyDiscover' : 'localCatalog.body')}</p>
           <small>
             <Icon icon={Shield01Icon} size={13} />
             <span>{t('localCatalog.privacy')}</span>

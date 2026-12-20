@@ -535,7 +535,7 @@ function DiscoverBody({
             showScope
           />
 
-          {catalogOff && <LocalCatalogOffCard />}
+          {catalogOff && <LocalCatalogOffCard discover />}
 
           {sections.length === 0 ? (
             <div className="ui-as-rise ui-as-int-empty">

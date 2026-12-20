@@ -4157,7 +4157,8 @@
   },
   "localCatalog": {
     "title": "Kettu’s catalog is off in Local mode",
-    "body": "Workflows, Bot avatar packs and anything else published on Kettu come from Kettu’s catalog. Skills from GitHub and MCP servers from the MCP Registry are below as usual.",
+    "body": "Workflows, Bot avatar packs and anything else published on Kettu come from Kettu’s catalog.",
+    "bodyDiscover": "Workflows, Bot avatar packs and anything else published on Kettu come from Kettu’s catalog. Skills from GitHub and MCP servers from the MCP Registry are below as usual.",
     "privacy": "Read-only. It needs no account and sends nothing that identifies you or this computer.",
     "turnOn": "Turn on"
   },
