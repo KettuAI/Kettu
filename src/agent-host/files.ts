@@ -1,6 +1,7 @@
 // A project's files for the Files pane: listed, read and searched through git when the project
 // is in a repository, and through a bounded walk of the folder when it is not.
 
+import { execFile, type ExecFileException } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import {
@@ -102,6 +103,8 @@ export interface FilesServiceDeps {
   chmodHandle?(handle: FileHandle, mode: number): Promise<void>
   /** Wraps the open FileHandle used during in-place writes, for tests. */
   wrapInPlaceHandle?(handle: FileHandle): InPlaceHandle
+  /** Overrides macOS extended-attribute detection and migration during atomic replacement, for tests. */
+  macosExtendedAttributes?: MacosExtendedAttributesOps
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -300,6 +303,145 @@ export async function preserveFileMode(
     if (!CHMOD_UNSUPPORTED.has(code)) throw error
   }
 }
+
+// Attached automatically by the macOS 13+ kernel to newly created files and immutable from
+// user space, so its sole presence does not require seeding the replacement temp file from `real`.
+const KERNEL_MANAGED_MACOS_XATTRS: ReadonlySet<string> = new Set(['com.apple.provenance'])
+
+const MACOS_XATTR_TIMEOUT_MS = 30_000
+const MACOS_XATTR_MAX_BUFFER = 4 * 1024 * 1024
+
+// Error signatures emitted by `/usr/bin/xattr` on volumes without extended-attribute support
+// (e.g. NFSv3 or FUSE mounts).
+const XATTR_UNSUPPORTED_PATTERN =
+  /\b(?:ENOTSUP|EOPNOTSUPP|ENOSYS)\b|\[Errno (?:45|78)\]|Operation not supported|Function not implemented/i
+
+export type RunSystemCommand = (
+  file: string,
+  args: readonly string[],
+  options: { timeoutMs: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+) => Promise<{ stdout: string; stderr: string }>
+
+export interface MacosExtendedAttributesOps {
+  /**
+   * Returns whether `sourcePath` has extended attributes (Finder tags, resource forks, Finder
+   * info, custom xattrs, etc.) that must be migrated onto the atomic replacement temp file.
+   */
+  hasExtendedAttributes(sourcePath: string): Promise<boolean>
+  /**
+   * Copies extended attributes from `sourcePath` onto the already-created `tempPath` without
+   * replacing `tempPath`'s inode. Throws if attributes cannot be preserved safely.
+   */
+  copyExtendedAttributes(sourcePath: string, tempPath: string): Promise<void>
+}
+
+function runSystemCommand(
+  file: string,
+  args: readonly string[],
+  options: { timeoutMs: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      {
+        encoding: 'utf8',
+        timeout: options.timeoutMs,
+        maxBuffer: options.maxBuffer,
+        env: options.env,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const err = error as ExecFileException & { stdout?: string; stderr?: string }
+          err.stdout = stdout
+          err.stderr = stderr
+          reject(err)
+          return
+        }
+        resolve({ stdout, stderr })
+      },
+    )
+  })
+}
+
+/**
+ * Parses `/usr/bin/xattr -s` output into attribute names that require migration onto a newly
+ * created replacement file, excluding kernel-managed `com.apple.provenance`.
+ */
+export function parsePreservableMacosXattrs(stdout: string): string[] {
+  return stdout
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    .filter((line) => line !== '' && !KERNEL_MANAGED_MACOS_XATTRS.has(line))
+}
+
+function isXattrUnsupportedError(error: unknown): boolean {
+  const err = error as (NodeJS.ErrnoException & { stderr?: string }) | undefined
+  const code = typeof err?.code === 'string' ? err.code : ''
+  if (code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') return true
+  const detail = `${err?.stderr ?? ''}\n${err?.message ?? ''}`
+  return XATTR_UNSUPPORTED_PATTERN.test(detail)
+}
+
+/**
+ * macOS extended-attribute preservation helpers backed by `/usr/bin/xattr` and `/bin/cp`.
+ * Using `/bin/cp -- src tmp` delegates to Apple's kernel-backed `fcopyfile(COPYFILE_XATTR)` so
+ * arbitrarily large binary resource forks, Finder tag plists, FinderInfo, compressed files, and
+ * kernel-protected attributes (such as `com.apple.macl`) are handled safely without `ARG_MAX`
+ * limits or shell interpolation.
+ */
+export function createMacosExtendedAttributesOps(
+  runCommand: RunSystemCommand = runSystemCommand,
+): MacosExtendedAttributesOps {
+  return {
+    async hasExtendedAttributes(sourcePath: string): Promise<boolean> {
+      try {
+        const { stdout, stderr } = await runCommand('/usr/bin/xattr', ['-s', '--', sourcePath], {
+          timeoutMs: MACOS_XATTR_TIMEOUT_MS,
+          maxBuffer: MACOS_XATTR_MAX_BUFFER,
+          env: { ...process.env, LC_ALL: 'C' },
+        })
+        if (stderr.trim() !== '') {
+          throw new Error(`Failed to inspect macOS extended attributes: ${stderr.trim()}`)
+        }
+        return parsePreservableMacosXattrs(stdout).length > 0
+      } catch (error) {
+        if (isXattrUnsupportedError(error)) return false
+        const detail =
+          (error as { stderr?: string } | undefined)?.stderr?.trim() ||
+          (error instanceof Error ? error.message : String(error))
+        throw new Error(
+          `Unable to inspect macOS extended attributes before replacing file: ${detail}`,
+          { cause: error },
+        )
+      }
+    },
+
+    async copyExtendedAttributes(sourcePath: string, tempPath: string): Promise<void> {
+      try {
+        const { stderr } = await runCommand('/bin/cp', ['--', sourcePath, tempPath], {
+          timeoutMs: MACOS_XATTR_TIMEOUT_MS,
+          maxBuffer: MACOS_XATTR_MAX_BUFFER,
+          env: { ...process.env, LC_ALL: 'C' },
+        })
+        if (stderr.trim() !== '') {
+          throw new Error(`macOS extended attributes copy reported a warning: ${stderr.trim()}`)
+        }
+      } catch (error) {
+        const detail =
+          (error as { stderr?: string } | undefined)?.stderr?.trim() ||
+          (error instanceof Error ? error.message : String(error))
+        throw new Error(
+          `Unable to preserve macOS extended attributes before replacing file: ${detail}`,
+          { cause: error },
+        )
+      }
+    },
+  }
+}
+
+const DEFAULT_MACOS_XATTR_OPS = createMacosExtendedAttributesOps()
 
 function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
@@ -1875,6 +2017,12 @@ export class FilesService {
     }
   }
 
+  private macosXattrs(): MacosExtendedAttributesOps | null {
+    if (this.deps.platform !== 'darwin') return null
+    if (this.deps.macosExtendedAttributes) return this.deps.macosExtendedAttributes
+    return process.platform === 'darwin' ? DEFAULT_MACOS_XATTR_OPS : null
+  }
+
   /** Writes beside the file and renames over it, so a crash leaves one whole file or the other. */
   private async replace(
     real: string,
@@ -1887,9 +2035,33 @@ export class FilesService {
       `.${this.paths.basename(real)}.${randomBytes(4).toString('hex')}.kettu-tmp`,
     )
     const fileMode = mode & 0o7777
-    const handle = await open(temp, 'wx', fileMode || 0o666)
+    const xattrOps = this.macosXattrs()
+    const preserveXattrs = xattrOps !== null && (await xattrOps.hasExtendedAttributes(real))
+    // When seeding macOS extended attributes onto the temporary file, keep it owner-writable even
+    // if the source is read-only (e.g. 0o444); `preserveFileMode` restores `fileMode` before sync.
+    const openMode = preserveXattrs ? (fileMode || 0o666) | 0o600 : fileMode || 0o666
+    const handle = await open(temp, 'wx', openMode)
     try {
-      await handle.writeFile(bytes)
+      if (preserveXattrs && xattrOps) {
+        if (((await handle.stat()).mode & 0o600) !== 0o600) {
+          await preserveFileMode(handle, openMode, this.deps.platform)
+        }
+        await xattrOps.copyExtendedAttributes(real, temp)
+        const [handleInfo, tempInfo] = await Promise.all([handle.stat(), lstat(temp)])
+        if (
+          !tempInfo.isFile() ||
+          tempInfo.ino !== handleInfo.ino ||
+          tempInfo.dev !== handleInfo.dev
+        ) {
+          throw new Error(
+            `Temporary file identity changed while preserving extended attributes: ${temp}`,
+          )
+        }
+        await handle.truncate(0)
+        await writeAll(handle, bytes, 0)
+      } else {
+        await handle.writeFile(bytes)
+      }
       // The mode given to open is reduced by the umask.
       const chmodTarget = this.deps.chmodHandle
         ? { chmod: (nextMode: number) => this.deps.chmodHandle!(handle, nextMode) }

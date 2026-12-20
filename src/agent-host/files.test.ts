@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import {
   chmod,
   link,
@@ -10,12 +11,23 @@ import {
   rm,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT, isDirectoryReadError } from '@shared/files'
-import { copyName, FilesService, preserveFileMode, writeAll, type InPlaceHandle } from './files'
+import {
+  copyName,
+  createMacosExtendedAttributesOps,
+  FilesService,
+  parsePreservableMacosXattrs,
+  preserveFileMode,
+  writeAll,
+  type InPlaceHandle,
+  type RunSystemCommand,
+} from './files'
 import { createExec, type Exec } from './git/exec'
 import { tempFolder } from './testing/temp'
 
@@ -1814,3 +1826,443 @@ describe('FilesService in-place hardlink writes (#7464)', () => {
     expect(await readFile(bigB, 'utf8')).toBe(original)
   })
 })
+
+const execFileAsync = promisify(execFile)
+
+// Authentic binary plist encoding `["Red\n6"]` as stored by Finder in `com.apple.metadata:_kMDItemUserTags`.
+const FINDER_RED_TAG_PLIST = Buffer.from([
+  0x62, 0x70, 0x6c, 0x69, 0x73, 0x74, 0x30, 0x30, 0xa1, 0x01, 0x55, 0x52, 0x65, 0x64, 0x0a, 0x36,
+  0x08, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x10,
+])
+
+const FINDER_RED_INFO = Buffer.from([
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+])
+
+async function writeXattrHex(filePath: string, name: string, value: Buffer): Promise<void> {
+  await execFileAsync('/usr/bin/xattr', ['-wx', '--', name, value.toString('hex'), filePath], {
+    encoding: 'utf8',
+  })
+}
+
+async function readXattrBytes(filePath: string, name: string): Promise<Buffer> {
+  const { stdout } = await execFileAsync('/usr/bin/xattr', ['-px', '--', name, filePath], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  })
+  return Buffer.from(stdout.replace(/\s+/g, ''), 'hex')
+}
+
+async function listXattrs(filePath: string): Promise<string[]> {
+  const { stdout } = await execFileAsync('/usr/bin/xattr', ['-s', '--', filePath], {
+    encoding: 'utf8',
+  })
+  return stdout
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    .filter((line) => line !== '')
+}
+
+describe('macOS extended attribute helpers (#7468)', () => {
+  it('parses preservable xattr names while skipping empty lines and kernel provenance', () => {
+    expect(parsePreservableMacosXattrs('')).toEqual([])
+    expect(parsePreservableMacosXattrs('com.apple.provenance\n')).toEqual([])
+    expect(
+      parsePreservableMacosXattrs(
+        [
+          'com.apple.provenance',
+          'com.apple.metadata:_kMDItemUserTags',
+          'com.apple.ResourceFork',
+          'com.apple.FinderInfo',
+          '-leading-dash',
+          'user.keep trailing ',
+          '',
+        ].join('\n'),
+      ),
+    ).toEqual([
+      'com.apple.metadata:_kMDItemUserTags',
+      'com.apple.ResourceFork',
+      'com.apple.FinderInfo',
+      '-leading-dash',
+      'user.keep trailing ',
+    ])
+  })
+
+  it('invokes /usr/bin/xattr and /bin/cp with LC_ALL=C and -- path guard, ignoring unsupported volumes and failing closed on errors', async () => {
+    const calls: Array<{ file: string; args: readonly string[]; lcAll: string | undefined }> = []
+    let nextOutput: { stdout: string; stderr: string } = {
+      stdout: 'com.apple.provenance\n',
+      stderr: '',
+    }
+    let nextError: Error | null = null
+
+    const runner: RunSystemCommand = async (file, args, options) => {
+      calls.push({ file, args, lcAll: options.env.LC_ALL })
+      if (nextError) {
+        const err = nextError
+        nextError = null
+        throw err
+      }
+      return nextOutput
+    }
+
+    const ops = createMacosExtendedAttributesOps(runner)
+
+    // Only com.apple.provenance => fast path returns false.
+    expect(await ops.hasExtendedAttributes('/tmp/-file.txt')).toBe(false)
+    expect(calls.at(-1)).toEqual({
+      file: '/usr/bin/xattr',
+      args: ['-s', '--', '/tmp/-file.txt'],
+      lcAll: 'C',
+    })
+
+    // User tag present => returns true.
+    nextOutput = {
+      stdout: 'com.apple.provenance\ncom.apple.metadata:_kMDItemUserTags\n',
+      stderr: '',
+    }
+    expect(await ops.hasExtendedAttributes('/tmp/tagged.txt')).toBe(true)
+
+    // Unsupported filesystem errors => returns false cleanly so saves still succeed on NFS/FUSE.
+    for (const unsupported of [
+      errno('ENOTSUP', 'listxattr'),
+      errno('EOPNOTSUPP', 'listxattr'),
+      errno('ENOSYS', 'listxattr'),
+      Object.assign(new Error('Command failed'), {
+        stderr: "xattr: [Errno 45] Operation not supported: '/mnt/file.txt'\n",
+      }),
+      Object.assign(new Error('Command failed'), {
+        stderr: "xattr: [Errno 78] Function not implemented: '/mnt/file.txt'\n",
+      }),
+    ]) {
+      nextError = unsupported
+      expect(await ops.hasExtendedAttributes('/mnt/file.txt')).toBe(false)
+    }
+
+    // Real inspection failures (e.g. EACCES or non-empty stderr) propagate fail-closed.
+    nextError = Object.assign(new Error('Command failed'), {
+      stderr: "xattr: [Errno 13] Permission denied: '/tmp/secret.txt'\n",
+    })
+    await expect(ops.hasExtendedAttributes('/tmp/secret.txt')).rejects.toThrow(/Permission denied/)
+
+    nextOutput = { stdout: '', stderr: 'xattr: unexpected warning\n' }
+    await expect(ops.hasExtendedAttributes('/tmp/warn.txt')).rejects.toThrow(/unexpected warning/)
+
+    // copyExtendedAttributes succeeds when /bin/cp exits cleanly with empty stderr.
+    nextOutput = { stdout: '', stderr: '' }
+    await ops.copyExtendedAttributes('/tmp/-src.txt', '/tmp/.tmp.kettu-tmp')
+    expect(calls.at(-1)).toEqual({
+      file: '/bin/cp',
+      args: ['--', '/tmp/-src.txt', '/tmp/.tmp.kettu-tmp'],
+      lcAll: 'C',
+    })
+
+    // Any stderr warning from /bin/cp (even exit code 0) fails closed.
+    nextOutput = {
+      stdout: '',
+      stderr:
+        'cp: /tmp/src.txt: could not copy extended attributes to /tmp/dst.txt: No space left\n',
+    }
+    await expect(ops.copyExtendedAttributes('/tmp/src.txt', '/tmp/dst.txt')).rejects.toThrow(
+      /could not copy extended attributes/,
+    )
+
+    // Non-zero exit from /bin/cp fails closed.
+    nextError = Object.assign(new Error('Command failed'), {
+      stderr: 'cp: /tmp/src.txt: Input/output error\n',
+    })
+    await expect(ops.copyExtendedAttributes('/tmp/src.txt', '/tmp/dst.txt')).rejects.toThrow(
+      /Input\/output error/,
+    )
+  })
+
+  it('never invokes macOS xattr hooks on non-darwin platforms', async () => {
+    const { root } = await setup()
+    const target = path.join(root, 'sample.txt')
+    await writeFile(target, 'before')
+
+    let nonDarwinCalls = 0
+    const nonDarwinPlatform = process.platform === 'win32' ? 'win32' : 'linux'
+    const nonDarwinFiles = new FilesService({
+      exec: noGit,
+      platform: nonDarwinPlatform,
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      macosExtendedAttributes: {
+        hasExtendedAttributes: async () => {
+          nonDarwinCalls++
+          return true
+        },
+        copyExtendedAttributes: async () => {
+          nonDarwinCalls++
+        },
+      },
+    })
+    await nonDarwinFiles.write(root, 'sample.txt', `after-${nonDarwinPlatform}`, null)
+    expect(await readFile(target, 'utf8')).toBe(`after-${nonDarwinPlatform}`)
+    expect(nonDarwinCalls).toBe(0)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'skips xattr copy on darwin fast path and aborts before rename if xattr migration fails or swaps temp inode',
+    async () => {
+      const { root } = await setup()
+      const target = path.join(root, 'sample.txt')
+      await writeFile(target, 'before')
+
+      // On darwin, when hasExtendedAttributes returns false, copyExtendedAttributes is skipped.
+      let copyCalls = 0
+      const fastPathFiles = new FilesService({
+        exec: noGit,
+        platform: 'darwin',
+        media: async () => null,
+        describeMedia: async () => null,
+        trash: async () => {},
+        macosExtendedAttributes: {
+          hasExtendedAttributes: async () => false,
+          copyExtendedAttributes: async () => {
+            copyCalls++
+          },
+        },
+      })
+      await fastPathFiles.write(root, 'sample.txt', 'fast-after', null)
+      expect(copyCalls).toBe(0)
+      expect(await readFile(target, 'utf8')).toBe('fast-after')
+
+      await writeFile(target, 'before')
+
+      // On darwin, copy failure aborts before rename, leaves target intact, and cleans temp file.
+      const failingCopyFiles = new FilesService({
+        exec: noGit,
+        platform: 'darwin',
+        media: async () => null,
+        describeMedia: async () => null,
+        trash: async () => {},
+        macosExtendedAttributes: {
+          hasExtendedAttributes: async () => true,
+          copyExtendedAttributes: async () => {
+            throw new Error('simulated xattr copy failure')
+          },
+        },
+      })
+      await expect(failingCopyFiles.write(root, 'sample.txt', 'after', null)).rejects.toThrow(
+        /simulated xattr copy failure/,
+      )
+      expect(await readFile(target, 'utf8')).toBe('before')
+      expect(await readdir(root)).toEqual(['sample.txt'])
+
+      // On darwin, if copy swaps tempPath to a different inode, replace aborts cleanly before rename.
+      const inodeSwapFiles = new FilesService({
+        exec: noGit,
+        platform: 'darwin',
+        media: async () => null,
+        describeMedia: async () => null,
+        trash: async () => {},
+        macosExtendedAttributes: {
+          hasExtendedAttributes: async () => true,
+          copyExtendedAttributes: async (_sourcePath, tempPath) => {
+            await unlink(tempPath)
+            await writeFile(tempPath, 'swapped-inode')
+          },
+        },
+      })
+      await expect(inodeSwapFiles.write(root, 'sample.txt', 'after', null)).rejects.toThrow(
+        /identity changed/i,
+      )
+      expect(await readFile(target, 'utf8')).toBe('before')
+      expect(await readdir(root)).toEqual(['sample.txt'])
+    },
+  )
+})
+
+describe.skipIf(process.platform !== 'darwin')(
+  'FilesService macOS extended attribute preservation (#7468)',
+  () => {
+    it('preserves Finder tags, ResourceFork, FinderInfo, empty xattrs, and mode byte-for-byte on regular file saves', async () => {
+      const { root, files } = await setup()
+      const filePath = path.join(root, 'sample.txt')
+      await writeFile(filePath, 'before')
+      await chmod(filePath, 0o640)
+
+      const resourceFork = Buffer.from('sample-data', 'utf8')
+      await writeXattrHex(filePath, 'com.apple.metadata:_kMDItemUserTags', FINDER_RED_TAG_PLIST)
+      await writeXattrHex(filePath, 'com.apple.ResourceFork', resourceFork)
+      await writeXattrHex(filePath, 'com.apple.FinderInfo', FINDER_RED_INFO)
+      await writeXattrHex(filePath, 'user.empty', Buffer.alloc(0))
+
+      const initial = await files.read(root, 'sample.txt', true)
+      expect(initial.kind).toBe('text')
+      if (initial.kind !== 'text') return
+
+      // 1. Standard save: 'before' -> 'after'
+      const afterSave = await files.write(root, 'sample.txt', 'after', initial.version)
+      expect(afterSave.size).toBe(5)
+      expect(await readFile(filePath, 'utf8')).toBe('after')
+      expect((await stat(filePath)).mode & 0o777).toBe(0o640)
+      expect(await readXattrBytes(filePath, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+        FINDER_RED_TAG_PLIST,
+      )
+      expect(await readXattrBytes(filePath, 'com.apple.ResourceFork')).toEqual(resourceFork)
+      expect(await readXattrBytes(filePath, 'com.apple.FinderInfo')).toEqual(FINDER_RED_INFO)
+      expect(await listXattrs(filePath)).toContain('user.empty')
+      expect(await readXattrBytes(filePath, 'user.empty')).toEqual(Buffer.alloc(0))
+      expect(await readdir(root)).toEqual(['sample.txt'])
+
+      // 2. Shrink to empty and grow back with multi-byte UTF-8: all xattrs survive every save.
+      const emptySave = await files.write(root, 'sample.txt', '', afterSave.version)
+      expect(emptySave.size).toBe(0)
+      expect(await readFile(filePath, 'utf8')).toBe('')
+      expect(await readXattrBytes(filePath, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+        FINDER_RED_TAG_PLIST,
+      )
+      expect(await readXattrBytes(filePath, 'com.apple.ResourceFork')).toEqual(resourceFork)
+
+      const utf8Text = '中文内容 🎉\n'
+      const utf8Save = await files.write(root, 'sample.txt', utf8Text, emptySave.version)
+      expect(utf8Save.size).toBe(Buffer.byteLength(utf8Text, 'utf8'))
+      expect(await readFile(filePath, 'utf8')).toBe(utf8Text)
+      expect(await readXattrBytes(filePath, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+        FINDER_RED_TAG_PLIST,
+      )
+      expect(await readXattrBytes(filePath, 'com.apple.ResourceFork')).toEqual(resourceFork)
+      expect(await readXattrBytes(filePath, 'com.apple.FinderInfo')).toEqual(FINDER_RED_INFO)
+      expect((await stat(filePath)).mode & 0o777).toBe(0o640)
+      expect(await readdir(root)).toEqual(['sample.txt'])
+    })
+
+    it('preserves large (>1 MiB) binary ResourceForks without hitting ARG_MAX limits', async () => {
+      const { root, files } = await setup()
+      const filePath = path.join(root, 'large-rsrc.txt')
+      await writeFile(filePath, 'before')
+
+      const largeFork = Buffer.alloc(1_200_000)
+      for (let i = 0; i < largeFork.length; i++) largeFork[i] = i & 0xff
+      await writeXattrHex(filePath, 'com.apple.metadata:_kMDItemUserTags', FINDER_RED_TAG_PLIST)
+      await writeFile(path.join(filePath, '..namedfork', 'rsrc'), largeFork)
+
+      const before = await files.read(root, 'large-rsrc.txt', true)
+      expect(before.kind).toBe('text')
+      if (before.kind !== 'text') return
+
+      await files.write(root, 'large-rsrc.txt', 'after', before.version)
+      expect(await readFile(filePath, 'utf8')).toBe('after')
+      expect(await readXattrBytes(filePath, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+        FINDER_RED_TAG_PLIST,
+      )
+      const preservedFork = await readFile(path.join(filePath, '..namedfork', 'rsrc'))
+      expect(preservedFork.equals(largeFork)).toBe(true)
+      expect(await readdir(root)).toEqual(['large-rsrc.txt'])
+    })
+
+    it('preserves xattrs and read-only mode (0o444) on files with spaces, leading dash, and Unicode names', async () => {
+      const { root, files } = await setup()
+      const name = '-标签 文件.txt'
+      const filePath = path.join(root, name)
+      await writeFile(filePath, 'before')
+      const resourceFork = Buffer.from('sample-data', 'utf8')
+      await writeXattrHex(filePath, 'com.apple.metadata:_kMDItemUserTags', FINDER_RED_TAG_PLIST)
+      await writeXattrHex(filePath, 'com.apple.ResourceFork', resourceFork)
+      await chmod(filePath, 0o444)
+
+      try {
+        const before = await files.read(root, name, true)
+        expect(before.kind).toBe('text')
+        if (before.kind !== 'text') return
+
+        await files.write(root, name, 'after', before.version)
+        expect(await readFile(filePath, 'utf8')).toBe('after')
+        expect((await stat(filePath)).mode & 0o777).toBe(0o444)
+        expect(await readXattrBytes(filePath, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+          FINDER_RED_TAG_PLIST,
+        )
+        expect(await readXattrBytes(filePath, 'com.apple.ResourceFork')).toEqual(resourceFork)
+        expect(await readdir(root)).toEqual([name])
+      } finally {
+        await chmod(filePath, 0o644).catch(() => {})
+      }
+    })
+
+    it('preserves Finder tags and ResourceFork through the hard-linked writeInPlace path', async () => {
+      const { root, files } = await setup()
+      const pathA = path.join(root, 'linked-a.txt')
+      const pathB = path.join(root, 'linked-b.txt')
+      await writeFile(pathA, 'before')
+      await link(pathA, pathB)
+      const originalIno = (await stat(pathA)).ino
+
+      const resourceFork = Buffer.from('sample-data', 'utf8')
+      await writeXattrHex(pathA, 'com.apple.metadata:_kMDItemUserTags', FINDER_RED_TAG_PLIST)
+      await writeXattrHex(pathA, 'com.apple.ResourceFork', resourceFork)
+
+      const before = await files.read(root, 'linked-a.txt', true)
+      expect(before.kind).toBe('text')
+      if (before.kind !== 'text') return
+
+      await files.write(root, 'linked-a.txt', 'after', before.version)
+      expect(await readFile(pathA, 'utf8')).toBe('after')
+      expect(await readFile(pathB, 'utf8')).toBe('after')
+      expect((await stat(pathA)).ino).toBe(originalIno)
+      expect((await stat(pathB)).ino).toBe(originalIno)
+      for (const p of [pathA, pathB]) {
+        expect(await readXattrBytes(p, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+          FINDER_RED_TAG_PLIST,
+        )
+        expect(await readXattrBytes(p, 'com.apple.ResourceFork')).toEqual(resourceFork)
+      }
+    })
+
+    it('saves normal files without user xattrs cleanly and preserves mode (0o640)', async () => {
+      const { root, files } = await setup()
+      const filePath = path.join(root, 'plain.txt')
+      await writeFile(filePath, 'before')
+      await chmod(filePath, 0o640)
+
+      const before = await files.read(root, 'plain.txt', true)
+      expect(before.kind).toBe('text')
+      if (before.kind !== 'text') return
+
+      await files.write(root, 'plain.txt', 'after', before.version)
+      expect(await readFile(filePath, 'utf8')).toBe('after')
+      expect((await stat(filePath)).mode & 0o777).toBe(0o640)
+      expect(await readdir(root)).toEqual(['plain.txt'])
+    })
+
+    it('keeps original content and real xattrs intact if preserving xattrs fails before rename', async () => {
+      const { root } = await setup()
+      const filePath = path.join(root, 'protected.txt')
+      await writeFile(filePath, 'before')
+      const resourceFork = Buffer.from('sample-data', 'utf8')
+      await writeXattrHex(filePath, 'com.apple.metadata:_kMDItemUserTags', FINDER_RED_TAG_PLIST)
+      await writeXattrHex(filePath, 'com.apple.ResourceFork', resourceFork)
+
+      const realOps = createMacosExtendedAttributesOps()
+      const files = new FilesService({
+        exec: noGit,
+        platform: 'darwin',
+        media: async () => null,
+        describeMedia: async () => null,
+        trash: async () => {},
+        macosExtendedAttributes: {
+          hasExtendedAttributes: (sourcePath) => realOps.hasExtendedAttributes(sourcePath),
+          copyExtendedAttributes: async () => {
+            throw new Error('disk full while copying xattrs')
+          },
+        },
+      })
+
+      await expect(files.write(root, 'protected.txt', 'after', null)).rejects.toThrow(
+        /disk full while copying xattrs/,
+      )
+      expect(await readFile(filePath, 'utf8')).toBe('before')
+      expect(await readXattrBytes(filePath, 'com.apple.metadata:_kMDItemUserTags')).toEqual(
+        FINDER_RED_TAG_PLIST,
+      )
+      expect(await readXattrBytes(filePath, 'com.apple.ResourceFork')).toEqual(resourceFork)
+      expect(await readdir(root)).toEqual(['protected.txt'])
+    })
+  },
+)
