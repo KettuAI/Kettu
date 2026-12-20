@@ -8,6 +8,7 @@ import {
   AUTO_COMPACT_MAX,
   AUTO_COMPACT_MIN,
   canonicalClaudeModel as canonicalModel,
+  isSyntheticClaudeGatewayAlias,
   PROMPT_CACHE_TTLS,
   type PromptCacheTtl,
 } from '@shared/agents'
@@ -34,7 +35,7 @@ export function listedModels(config: readonly ConfigOption[] | undefined): Liste
     // A row shown as another one is the same model under its alias.
     if (choice.shownAs || !choice.modelId) continue
     const id = canonicalModel(choice.modelId)
-    if (seen.has(id)) continue
+    if (isSyntheticClaudeGatewayAlias(id) || seen.has(id)) continue
     seen.add(id)
     models.push({ id, name: choice.name })
   }
@@ -59,16 +60,20 @@ export async function readClaudeSettings(
     for (const [key, entry] of Object.entries(settings.modelSettings)) {
       const window = windowOf(entry)
       const id = canonicalModel(key)
-      if (window !== null && !saved.has(id)) saved.set(id, window)
+      if (window !== null && !isSyntheticClaudeGatewayAlias(id) && !saved.has(id)) {
+        saved.set(id, window)
+      }
     }
   }
-  const compact: ClaudeCompactRow[] = listed.map((model) => ({
+  const visibleListed = listed.filter((model) => !isSyntheticClaudeGatewayAlias(model.id))
+  const compact: ClaudeCompactRow[] = visibleListed.map((model) => ({
     model: model.id,
     name: model.name,
     window: saved.get(model.id) ?? null,
   }))
   for (const [model, window] of saved) {
-    if (!listed.some((item) => item.id === model)) compact.push({ model, name: null, window })
+    if (!visibleListed.some((item) => item.id === model))
+      compact.push({ model, name: null, window })
   }
   const ttl = settings.promptCacheTtl
   return {

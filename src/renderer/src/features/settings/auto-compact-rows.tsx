@@ -7,7 +7,11 @@ import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, AutoCompactRow, AutoCompactSettings } from '@shared/agent-host'
-import { canonicalClaudeModel, KNOWN_CLAUDE_MODELS } from '@shared/agents'
+import {
+  canonicalClaudeModel,
+  isSyntheticClaudeGatewayAlias,
+  KNOWN_CLAUDE_MODELS,
+} from '@shared/agents'
 import {
   compactLabel,
   compactSpec,
@@ -213,6 +217,7 @@ function AddModel({
     text !== '' &&
     text.length <= MAX_MODEL_CHARS &&
     !/\s/.test(text) &&
+    !(claude && isSyntheticClaudeGatewayAlias(typed)) &&
     !shown.has(typed) &&
     !suggestions.some((choice) => choice.id === typed)
       ? [...suggestions, { id: text, name: null, custom: true }]
@@ -327,11 +332,16 @@ export function AutoCompactRows({ status }: { status: AgentStatus }) {
   const spec: CompactSpec | null = settings
     ? { unit: settings.unit, min: settings.min, max: settings.max }
     : null
-  const rows: AutoCompactRow[] = settings?.models
+  const visibleModels = settings?.models
+    ? claude
+      ? settings.models.filter((row) => !isSyntheticClaudeGatewayAlias(row.model))
+      : settings.models
+    : null
+  const rows: AutoCompactRow[] = visibleModels
     ? [
-        ...settings.models,
+        ...visibleModels,
         ...added
-          .filter((model) => !settings.models!.some((row) => row.model === model))
+          .filter((model) => !visibleModels.some((row) => row.model === model))
           .map((model) => ({ model, name: null, value: null, other: null })),
       ]
     : []
