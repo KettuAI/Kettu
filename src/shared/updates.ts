@@ -128,10 +128,14 @@ export function isBetaSettlementStatus(value: unknown): value is BetaSettlementS
   return value === 'pending' || value === 'settled'
 }
 
-/** Whether voting is currently open for a beta build (active beta still in the `testing` gate). */
+/**
+ * Whether voting is currently open for a beta build (active beta in `testing` or `blocked`
+ * status, so testers can continue approving or updating votes while a release is temporarily
+ * blocked and allow majority consensus to recover the gate).
+ */
 export function isBetaVotingOpen(status: BetaVerificationStatus | null | undefined): boolean {
   if (!status || !status.isActiveBeta) return false
-  return status.gateStatus === 'testing'
+  return status.gateStatus === 'testing' || status.gateStatus === 'blocked'
 }
 
 /** Whether a vote submission failure indicates that voting for this beta version has closed. */
