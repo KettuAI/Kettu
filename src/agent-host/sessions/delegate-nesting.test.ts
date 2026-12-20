@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -401,5 +402,271 @@ describe('unified child session and delegation nesting rules (#6826)', () => {
         parentId: inArchivedProj.id,
       }),
     ).rejects.toMatchObject({ name: 'HostError', code: 'restricted' })
+  })
+
+  it('tracks isDirectUserSessionTurn strictly per active human turn and creates detached top-level sessions with no parent/report chain (#7787)', async () => {
+    let promptGate: { sessionId: string; release: () => void } | null = null
+    const promptLog: Array<{ acpSessionId: string; text: string }> = []
+    const acpToKettu = new Map<string, string>()
+
+    let nextAcp = 0
+    const makeRuntime = (agentId: AgentId) => {
+      const modes = agentId === 'codex' ? CODEX_MODES : CLAUDE_MODES
+      const connection = {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        newSession: async () => ({
+          sessionId: `acp-${agentId}-${++nextAcp}`,
+          config: [modes],
+          commands: [],
+        }),
+        loadSession: async () => ({ config: [modes], commands: [] }),
+        setConfigOption: async (_sessionId: string, _optionId: string, value: string) => [
+          { ...modes, value },
+        ],
+        prompt: async (acpSessionId: string, blocks: Array<{ type: string; text?: string }>) => {
+          const text = blocks.map((b) => b.text ?? '').join('')
+          promptLog.push({ acpSessionId, text })
+          const kettuId = acpToKettu.get(acpSessionId)
+          if (promptGate && kettuId === promptGate.sessionId) {
+            await new Promise<void>((resolve) => {
+              const prev = promptGate!.release
+              promptGate = {
+                sessionId: kettuId,
+                release: () => {
+                  prev()
+                  resolve()
+                },
+              }
+            })
+          }
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        },
+        cancel: async () => {},
+        closeSession: async () => {},
+      }
+      return {
+        agentId,
+        init: {
+          capabilities: {
+            loadSession: true,
+            closeSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection,
+      }
+    }
+
+    const runtimes = new Map<AgentId, ReturnType<typeof makeRuntime>>()
+    const runtimeOf = (agentId: AgentId) => {
+      let rt = runtimes.get(agentId)
+      if (!rt) {
+        rt = makeRuntime(agentId)
+        runtimes.set(agentId, rt)
+      }
+      return rt
+    }
+
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: () => true,
+        isDisabled: () => false,
+        assertEnabled: () => {},
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        status: (agentId: AgentId) => ({
+          capabilities: runtimeOf(agentId).init.capabilities,
+          limits: [],
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: (agentId: AgentId) => runtimeOf(agentId),
+        ensureReady: async (agentId: AgentId) => runtimeOf(agentId),
+        name: (agentId: AgentId) => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+        signedIn: () => {},
+        authRequired: () => {},
+        hasContext: () => false,
+        refreshLimits: async () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        find: () => undefined,
+        findPrimary: () => undefined,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(tmpDir, () => {}),
+      returned: returnedFile(tmpDir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(tmpDir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => DEFAULT_SETTINGS as unknown as HostSettings,
+    })
+    managers.push(sessions)
+    await sessions.load()
+
+    const root = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+    })
+    await sessions.setConfigOption(root.id, 'mode', 'bypassPermissions')
+    const rootInfo = sessions.sessionInfo(root.id)
+    expect(rootInfo?.acpSessionId).toBeTruthy()
+    acpToKettu.set(rootInfo!.acpSessionId!, root.id)
+
+    // 1. Idle top-level session has isDirectUserSessionTurn = false; active human prompt sets it true.
+    expect(sessions.isDirectUserSessionTurn(root.id)).toBe(false)
+    promptGate = {
+      sessionId: root.id,
+      release: () => {},
+    }
+    const rootPromptCount = promptLog.length
+    await sessions.prompt(root.id, [{ type: 'text', text: 'Start an independent topic' }])
+    await vi.waitFor(() => expect(promptLog.length).toBeGreaterThan(rootPromptCount))
+    expect(sessions.isDirectUserSessionTurn(root.id)).toBe(true)
+
+    // 2. Top-level session calls startFromTool with detach: true (even with report: true passed):
+    //    produces an independent top-level session with parentId: null, startedBy: null, and NO report wakeup.
+    const detachedFromTopId = await sessions.startFromTool(root.id, {
+      prompt: 'Standalone topic from top-level',
+      title: 'Standalone Top',
+      options: {},
+      report: true,
+      detach: true,
+    })
+    const detachedFromTop = sessions.sessionInfo(detachedFromTopId)
+    expect(detachedFromTop?.origin).toBe('user')
+    expect(detachedFromTop?.parentId).toBeNull()
+    expect(detachedFromTop?.startedBy).toBeNull()
+    expect(sessions.startedBy(root.id).map((s) => s.id)).not.toContain(detachedFromTopId)
+    // Detached session created by a Full-access top-level user preserves top-level inheritance ceiling.
+    expect((await sessions.toolMode(detachedFromTopId))?.id).toBe('bypassPermissions')
+
+    // Finish root's human turn and wait for detached session's opening turn to complete.
+    promptGate.release()
+    promptGate = null
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(root.id)).session.status).toBe('ready')
+      expect((await sessions.snapshot(detachedFromTopId)).session.status).toBe('ready')
+    })
+    expect(sessions.isDirectUserSessionTurn(root.id)).toBe(false)
+
+    // Detached opening turn NEVER woke or reported back to root.
+    const rootEntriesAfterDetached = (await sessions.snapshot(root.id)).entries
+    expect(
+      rootEntriesAfterDetached.some(
+        (entry) => entry.kind === 'user' && entry.from?.sessionId === detachedFromTopId,
+      ),
+    ).toBe(false)
+
+    // 3. Derived child session: opening delegated turn is NOT a direct user turn, inter-session
+    //    follow-up is NOT a direct user turn, and a human follow-up IS a direct user turn.
+    const childId = await sessions.startFromTool(root.id, {
+      prompt: 'Delegated child task',
+      options: {},
+      report: false,
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(childId)).session.status).toBe('ready')
+    })
+    const childInfo = sessions.sessionInfo(childId)
+    expect(childInfo?.startedBy).toBe(root.id)
+    expect(childInfo?.parentId).toBe(root.id)
+    acpToKettu.set(childInfo!.acpSessionId!, childId)
+
+    // 3a. Inter-session prompt from parent keeps isDirectUserSessionTurn = false.
+    promptGate = { sessionId: childId, release: () => {} }
+    const beforeInterSession = promptLog.length
+    await sessions.sendFromTool(
+      childId,
+      'Parent follow-up',
+      { sessionId: root.id, title: 'Root', report: false },
+      false,
+    )
+    await vi.waitFor(() => expect(promptLog.length).toBeGreaterThan(beforeInterSession))
+    expect(sessions.isDirectUserSessionTurn(childId)).toBe(false)
+    promptGate.release()
+    promptGate = null
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(childId)).session.status).toBe('ready')
+    })
+
+    // 3b. Human takes over child session: isDirectUserSessionTurn becomes true and startFromTool(detach: true)
+    //     creates a clean top-level session with no parent/startedBy link and capped below Full access.
+    promptGate = { sessionId: childId, release: () => {} }
+    const beforeHumanChild = promptLog.length
+    await sessions.prompt(childId, [{ type: 'text', text: 'Split off a new top-level session' }])
+    await vi.waitFor(() => expect(promptLog.length).toBeGreaterThan(beforeHumanChild))
+    expect(sessions.isDirectUserSessionTurn(childId)).toBe(true)
+
+    const detachedFromChildId = await sessions.startFromTool(childId, {
+      prompt: 'Standalone topic from taken-over child',
+      title: 'Standalone From Child',
+      mode: 'bypassPermissions',
+      options: {},
+      report: true,
+      detach: true,
+    })
+    const detachedFromChild = sessions.sessionInfo(detachedFromChildId)
+    expect(detachedFromChild?.origin).toBe('user')
+    expect(detachedFromChild?.parentId).toBeNull()
+    expect(detachedFromChild?.startedBy).toBeNull()
+    expect(sessions.startedBy(childId).map((s) => s.id)).not.toContain(detachedFromChildId)
+    // Derived child cannot escalate a detached session to Full access on start.
+    expect((await sessions.toolMode(detachedFromChildId))?.id).not.toBe('bypassPermissions')
+
+    // Opening agent-authored turn of the newly detached session is NOT a direct user turn (blocks loops).
+    const detachedChildInfo = sessions.sessionInfo(detachedFromChildId)
+    expect(detachedChildInfo?.acpSessionId).toBeTruthy()
+    acpToKettu.set(detachedChildInfo!.acpSessionId!, detachedFromChildId)
+    expect(sessions.isDirectUserSessionTurn(detachedFromChildId)).toBe(false)
+
+    promptGate.release()
+    promptGate = null
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(childId)).session.status).toBe('ready')
+      expect((await sessions.snapshot(detachedFromChildId)).session.status).toBe('ready')
+    })
+
+    // Detached session from child never reported back or woke child.
+    const childEntriesAfterDetached = (await sessions.snapshot(childId)).entries
+    expect(
+      childEntriesAfterDetached.some(
+        (entry) => entry.kind === 'user' && entry.from?.sessionId === detachedFromChildId,
+      ),
+    ).toBe(false)
+
+    // 4. Subsequent human prompt in the newly detached top-level session activates isDirectUserSessionTurn.
+    promptGate = { sessionId: detachedFromChildId, release: () => {} }
+    const beforeHumanDetached = promptLog.length
+    await sessions.prompt(detachedFromChildId, [{ type: 'text', text: 'Continue here' }])
+    await vi.waitFor(() => expect(promptLog.length).toBeGreaterThan(beforeHumanDetached))
+    expect(sessions.isDirectUserSessionTurn(detachedFromChildId)).toBe(true)
+    promptGate.release()
+    promptGate = null
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(detachedFromChildId)).session.status).toBe('ready')
+    })
+    expect(sessions.isDirectUserSessionTurn(detachedFromChildId)).toBe(false)
+
+    // 5. External starter calling startFromTool with detach: true fails fast.
+    await expect(
+      sessions.startFromTool(EXTERNAL_MCP_STARTER, {
+        agentId: 'claude-code',
+        projectPath: projectDir,
+        prompt: 'External detach',
+        options: {},
+        report: false,
+        detach: true,
+      }),
+    ).rejects.toMatchObject({ name: 'HostError', code: 'invalid_params' })
   })
 })

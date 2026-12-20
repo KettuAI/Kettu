@@ -1546,17 +1546,20 @@ describe('MCP tool exposure by session role', () => {
         'This work does not change code in a worktree of its own, so it has nothing to deliver.',
     })
 
-    // Derived child session (leaf): self-management session tools + create_bot only (#5226).
+    // Derived child user session (leaf): self-management + target/agent lookup + detached-only
+    // start_session (#7787) + create_bot only (#5226); coordination tools stay hidden.
     const child = await listAndCall('derived-child')
     expect(child.listed).toContain('get_session')
     expect(child.listed).toContain('read_session_history')
     expect(child.listed).toContain('rename_session')
     expect(child.listed).toContain('archive_session')
+    expect(child.listed).toContain('list_targets')
+    expect(child.listed).toContain('list_agents')
+    expect(child.listed).toContain('start_session')
     expect(child.listed).toContain('create_bot')
-    expect(child.listed).not.toContain('list_targets')
-    expect(child.listed).not.toContain('start_session')
     expect(child.listed).not.toContain('send_message')
     expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('archive_completed_subsessions')
     expect(child.listed).not.toContain('unarchive_session')
     expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
@@ -1595,7 +1598,7 @@ describe('MCP tool exposure by session role', () => {
     const infoById: Record<
       string,
       {
-        origin: 'user' | 'routine'
+        origin: 'user' | 'routine' | 'task'
         startedBy: string | null
         scratch?: boolean
         routineAllowSubsessions?: boolean
@@ -1603,6 +1606,7 @@ describe('MCP tool exposure by session role', () => {
     > = {
       'codex-scratch': { origin: 'user', startedBy: null, scratch: true },
       'codex-derived': { origin: 'user', startedBy: 'parent-1', scratch: true },
+      'codex-task-derived': { origin: 'task', startedBy: 'parent-1' },
       'codex-routine': { origin: 'routine', startedBy: null, routineAllowSubsessions: false },
     }
     const deps = {
@@ -1704,7 +1708,8 @@ describe('MCP tool exposure by session role', () => {
     )
     expect(top.instructions).not.toContain('Session scope:')
 
-    // 2. Derived leaf session omits dispatch tools but explains why in MCP instructions & guide.
+    // 2. Derived user leaf session exposes detached-only start_session + target/agent discovery,
+    //    omits coordination tools, and explains depth-1 + detach: true rules in instructions & guide.
     const derived = await inspectSession('codex-derived', 'all')
     expect(derived.listed).toEqual(
       expect.arrayContaining([
@@ -1712,20 +1717,33 @@ describe('MCP tool exposure by session role', () => {
         'read_session_history',
         'list_sessions',
         'archive_session',
+        'list_targets',
+        'list_agents',
+        'start_session',
       ]),
     )
-    expect(derived.listed).not.toContain('start_session')
-    expect(derived.listed).not.toContain('list_targets')
-    expect(derived.listed).not.toContain('list_agents')
+    expect(derived.listed).not.toContain('send_message')
+    expect(derived.listed).not.toContain('stop_session')
     expect(derived.listed).not.toContain('archive_completed_subsessions')
+    expect(derived.listed).not.toContain('unarchive_session')
+    expect(derived.listed).not.toContain('mark_session_read')
     expect(derived.instructions).toContain('Session scope:')
     expect(derived.instructions).toContain('start_session')
-    expect(derived.instructions).toContain('list_targets')
+    expect(derived.instructions).toContain('detach: true')
     const derivedGuide = await derived.call('read_kettu_guide', { topic: 'sessions' })
     const derivedGuideText =
       derivedGuide.result.content[0]?.type === 'text' ? derivedGuide.result.content[0].text : ''
     expect(derivedGuideText).toContain('Session scope:')
     expect(derivedGuideText).toContain('max nesting depth is 1')
+    expect(derivedGuideText).toContain('detach: true')
+
+    // 2b. Non-user derived leaf session (e.g. task) keeps start_session/list_targets/list_agents hidden.
+    const derivedTask = await inspectSession('codex-task-derived', 'all')
+    expect(derivedTask.listed).not.toContain('start_session')
+    expect(derivedTask.listed).not.toContain('list_targets')
+    expect(derivedTask.listed).not.toContain('list_agents')
+    expect(derivedTask.instructions).toContain('Session scope:')
+    expect(derivedTask.instructions).toContain('list_targets')
 
     // 3. Routine without allowSubsessions exposes list_targets/list_agents and explains start_session omission.
     const routine = await inspectSession('codex-routine', 'all')
@@ -1740,12 +1758,13 @@ describe('MCP tool exposure by session role', () => {
 
     // 4. Gateway find_tools explains why omitted session tools were not found instead of a bare miss.
     const derivedCore = await inspectSession('codex-derived', 'core')
-    const findStart = await derivedCore.call('find_tools', { query: 'start_session' })
-    const findStartText =
-      findStart.result.content[0]?.type === 'text' ? findStart.result.content[0].text : ''
-    expect(findStartText).toContain('Session scope:')
-    expect(findStartText).toContain('start_session')
-    const findTargets = await derivedCore.call('find_tools', { query: 'list_targets' })
+    const findSend = await derivedCore.call('find_tools', { query: 'send_message' })
+    const findSendText =
+      findSend.result.content[0]?.type === 'text' ? findSend.result.content[0].text : ''
+    expect(findSendText).toContain('Session scope:')
+    expect(findSendText).toContain('detach: true')
+    const derivedTaskCore = await inspectSession('codex-task-derived', 'core')
+    const findTargets = await derivedTaskCore.call('find_tools', { query: 'list_targets' })
     const findTargetsText =
       findTargets.result.content[0]?.type === 'text' ? findTargets.result.content[0].text : ''
     expect(findTargetsText).toContain('Session scope:')

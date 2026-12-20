@@ -654,6 +654,8 @@ export class SessionDispatcher {
     worktree?: boolean
     repositories?: string[]
     baseBranch?: string
+    /** Start an independent top-level session with no `remoteStartedBy` link or dispatch tracking. */
+    detach?: boolean
     report: boolean
   }): Promise<{ summary: SessionSummary; delegationId: string }> {
     await this.load()
@@ -663,6 +665,8 @@ export class SessionDispatcher {
     if (!params.targetHost.online) {
       throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
     }
+    const detached = params.detach === true
+    const report = detached ? false : params.report
     const localHostId = this.deps.hostId().trim() || 'local'
     const localHostName = this.deps.hostName().trim()
     const originTitle = this.deps.sessionTitle(params.originSessionId)
@@ -671,7 +675,7 @@ export class SessionDispatcher {
       title: originTitle,
       hostId: localHostId,
       ...(localHostName ? { hostName: localHostName } : {}),
-      ...(params.report ? {} : { report: false }),
+      ...(report ? {} : { report: false }),
     }
     const resolvedRepositories =
       params.repositories && params.repositories.length > 0 && params.targetProjectPath !== null
@@ -703,11 +707,23 @@ export class SessionDispatcher {
           }
         : {}),
       from,
-      remoteStartedBy: {
-        hostId: localHostId,
-        ...(localHostName ? { hostName: localHostName } : {}),
-        sessionId: params.originSessionId,
-      },
+      ...(detached
+        ? {}
+        : {
+            remoteStartedBy: {
+              hostId: localHostId,
+              ...(localHostName ? { hostName: localHostName } : {}),
+              sessionId: params.originSessionId,
+            },
+          }),
+    }
+    if (detached) {
+      const created = await this.callBridge<SessionSummary>({
+        kind: 'create_session',
+        hostId: params.targetHost.hostId,
+        params: createParams,
+      })
+      return { summary: created, delegationId: '' }
     }
     const minSummarySeq = this.summarySeq
     this.pendingDispatches++

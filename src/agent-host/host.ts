@@ -2836,6 +2836,7 @@ export class AgentHost {
         botIdOfSession: (sessionId) =>
           this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
         isOwnerDirectBot: (sessionId) => this.sessions.isOwnerDirectBotMain(sessionId),
+        isDirectUserTurn: (sessionId) => this.sessions.isDirectUserSessionTurn(sessionId),
         setBotWorkVisibility: (sessionId, visibility) => {
           this.sessions.setBotWorkVisibility(sessionId, visibility)
         },
@@ -10245,7 +10246,8 @@ export class AgentHost {
         sessions.summaryLookup(sessionId, { includeFamily: includeFamily === true }),
       'sessions.create': async (params, { portId, device }) => {
         if (
-          params.remoteStartedBy !== undefined &&
+          (params.remoteStartedBy !== undefined ||
+            (params.from?.hostId !== undefined && params.permissionMode != null)) &&
           !params.bot &&
           !isRanked(harnessOf(params.agentId)) &&
           params.options
