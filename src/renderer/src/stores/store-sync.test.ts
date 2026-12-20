@@ -10299,4 +10299,435 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('pending session retry preserves worktree and start configuration (#7515)', () => {
+    beforeEach(() => {
+      vi.doMock('@renderer/features/session/markdown/preload', () => ({
+        loadMarkdown: () => Promise.resolve(undefined),
+        preloadRenderers: () => {},
+      }))
+    })
+
+    afterEach(() => {
+      vi.doUnmock('@renderer/features/session/markdown/preload')
+    })
+
+    const makeCreatedSummary = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'claude-code',
+    ): SessionSummary => ({
+      id,
+      agentId,
+      projectPath,
+      scratch: false,
+      acpSessionId: null,
+      status: 'ready',
+      title: `Session ${id}`,
+      createdAt: 100,
+      updatedAt: 200,
+      parentId: null,
+      origin: 'user',
+      attention: 'none',
+      permissionCount: 0,
+      archivedAt: null,
+      pinnedAt: null,
+      routine: null,
+      description: null,
+      missing: false,
+      branch: null,
+      pr: null,
+      cache: null,
+      model: null,
+    })
+
+    const makeCreatedSnapshot = (
+      id: string,
+      projectPath: string,
+      agentId: AgentId = 'claude-code',
+    ): SessionSnapshot => {
+      const snap = makeSnapshot(id, 1)
+      return {
+        ...snap,
+        session: {
+          ...snap.session,
+          id,
+          agentId,
+          projectPath,
+        },
+      }
+    }
+
+    const settlePendingRetry = async (predicate: () => boolean): Promise<void> => {
+      for (let i = 0; i < 40; i += 1) {
+        await flushMicrotasks()
+        if (predicate()) return
+      }
+    }
+
+    it('preserves full worktree (base, branch, repositories) and createSession options across retry, isolated from caller mutation', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+      const worktreeChoiceMod = await import('./worktree-choice')
+
+      const projectPath = '/repo/workspace'
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      worktreeChoiceMod.writeSlug('retry-worktree')
+      worktreeChoiceMod.setManualWhere(projectPath, 'worktree')
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const retryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) {
+            return Promise.reject(
+              Object.assign(new Error('Sign in required'), { code: 'auth_required' }),
+            )
+          }
+          return retryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-wt-1'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const worktree = {
+        base: 'origin/main',
+        branch: 'feat/retry-worktree',
+        repositories: ['/repo/workspace', '/repo/shared'],
+      }
+      const options = {
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        'service-tier': 'fast',
+        mode: 'full-access',
+      }
+      const provider = {
+        providerId: 'prov-custom',
+        model: 'claude-opus-4-6',
+      }
+      const prompt: UserContent[] = [{ type: 'text', text: 'Investigate in isolated worktree' }]
+
+      const firstAttempt = actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        prompt,
+        options,
+        'prep-stale-1',
+        paneId,
+        worktree,
+        'reviewer',
+        null,
+        { draft: `new:${projectPath}`, text: 'Investigate in isolated worktree' },
+        provider,
+      )
+
+      // Mutate caller-owned worktree after submission to verify PendingSession keeps an isolated copy.
+      worktree.branch = 'mutated-branch'
+      worktree.repositories.push('/repo/mutated')
+
+      await firstAttempt
+
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]).toMatchObject({
+        agentId: 'claude-code',
+        projectPath,
+        options,
+        provider,
+        prompt,
+        worktree: {
+          base: 'origin/main',
+          branch: 'feat/retry-worktree',
+          repositories: ['/repo/workspace', '/repo/shared'],
+        },
+        role: 'reviewer',
+      })
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBe('worktree')
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().slug).toBe('retry-worktree')
+
+      const failedPending = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        paneId,
+      )
+      expect(failedPending).not.toBeNull()
+      expect(failedPending?.error).toEqual({ message: 'Sign in required', code: 'auth_required' })
+      expect(failedPending?.worktree).toEqual({
+        base: 'origin/main',
+        branch: 'feat/retry-worktree',
+        repositories: ['/repo/workspace', '/repo/shared'],
+      })
+
+      actionsMod.retryPendingSession(failedPending!.id)
+      await settlePendingRetry(() => createCalls.length === 2)
+
+      expect(createCalls).toHaveLength(2)
+      expect(createCalls[1]).toMatchObject({
+        agentId: 'claude-code',
+        projectPath,
+        options,
+        provider,
+        prompt,
+        worktree: {
+          base: 'origin/main',
+          branch: 'feat/retry-worktree',
+          repositories: ['/repo/workspace', '/repo/shared'],
+        },
+        role: 'reviewer',
+      })
+      expect(createCalls[1]).not.toHaveProperty('preparedId')
+
+      retryDone.resolve(makeCreatedSummary('sess-wt-1', projectPath))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().slug).toBeNull()
+      expect(worktreeChoiceMod.useWorktreeChoice.getState().manual[projectPath]).toBeUndefined()
+    })
+
+    it('preserves worktree across consecutive retries when a retry also fails', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/multi-retry'
+      viewMod.openNewSession(projectPath, 'codex')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const thirdAttempt = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) {
+            return Promise.reject(new Error('first failure'))
+          }
+          if (createCalls.length === 2) {
+            return Promise.reject(new Error('second failure'))
+          }
+          return thirdAttempt.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-wt-3'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath, 'codex'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const expectedWorktree = {
+        base: 'dev',
+        branch: 'fix/multi-retry',
+        repositories: ['/repo/multi-retry/a', '/repo/multi-retry/b'],
+      }
+
+      await actionsMod.createSession(
+        'codex',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Retry twice' }],
+        { mode: 'auto' },
+        null,
+        paneId,
+        expectedWorktree,
+      )
+
+      const firstFailed = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+      expect(firstFailed?.error?.message).toBe('first failure')
+      expect(firstFailed?.worktree).toEqual(expectedWorktree)
+
+      // First retry also fails and must keep worktree on the replacement PendingSession entry.
+      actionsMod.retryPendingSession(firstFailed!.id)
+      await settlePendingRetry(() => {
+        const current = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+        return current !== null && current.id !== firstFailed!.id && current.error !== null
+      })
+
+      const secondFailed = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        paneId,
+      )
+      expect(secondFailed).not.toBeNull()
+      expect(secondFailed?.id).not.toBe(firstFailed?.id)
+      expect(secondFailed?.error?.message).toBe('second failure')
+      expect(secondFailed?.worktree).toEqual(expectedWorktree)
+      expect(createCalls[1]?.worktree).toEqual(expectedWorktree)
+
+      // Second retry via focused pane (no explicit id) must still forward the same worktree.
+      actionsMod.retryPendingSession()
+      await settlePendingRetry(() => createCalls.length === 3)
+
+      expect(createCalls).toHaveLength(3)
+      expect(createCalls[2]?.worktree).toEqual(expectedWorktree)
+
+      thirdAttempt.resolve(makeCreatedSummary('sess-wt-3', projectPath, 'codex'))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+
+    it('keeps worktree omitted for non-worktree sessions and preserves remote hostId and null provider on retry', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const localProject = '/repo/local-only'
+      viewMod.openNewSession(localProject, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const localCalls: HostParams<'sessions.create'>[] = []
+      const localRetryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          localCalls.push(params as HostParams<'sessions.create'>)
+          if (localCalls.length === 1) return Promise.reject(new Error('transient error'))
+          return localRetryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId =
+            (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-local-1'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, localProject))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'claude-code',
+        localProject,
+        null,
+        [{ type: 'text', text: 'Normal local session' }],
+        null,
+        null,
+        paneId,
+        null,
+      )
+
+      const failedLocal = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+      expect(failedLocal?.worktree).toBeNull()
+      expect(localCalls[0]).not.toHaveProperty('worktree')
+
+      actionsMod.retryPendingSession(failedLocal!.id)
+      await settlePendingRetry(() => localCalls.length === 2)
+
+      expect(localCalls[1]).not.toHaveProperty('worktree')
+      localRetryDone.resolve(makeCreatedSummary('sess-local-1', localProject))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+
+      // Remote scratch session (projectPath: null, targetHostId set, provider explicitly null).
+      const REMOTE_HOST = 'c'.repeat(32)
+      viewMod.openNewSession(null, 'claude-code', true, REMOTE_HOST)
+      const remotePaneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const remoteCalls: Array<{ hostId: string | null; params: HostParams<'sessions.create'> }> =
+        []
+      const remoteRetryDone = deferred<SessionSummary>()
+      hostAtMock.mockImplementation((hostId: string | null, method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          remoteCalls.push({ hostId, params: params as HostParams<'sessions.create'> })
+          if (remoteCalls.length === 1) return Promise.reject(new Error('remote start failed'))
+          return remoteRetryDone.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'claude-code',
+        null,
+        null,
+        [{ type: 'text', text: 'Remote scratch' }],
+        { effort: 'medium' },
+        null,
+        remotePaneId,
+        null,
+        null,
+        REMOTE_HOST,
+        null,
+        null,
+      )
+
+      const failedRemote = pendingMod.pendingForPane(
+        pendingMod.usePendingSession.getState(),
+        remotePaneId,
+      )
+      expect(failedRemote?.hostId).toBe(REMOTE_HOST)
+      expect(failedRemote?.provider).toBeNull()
+      expect(failedRemote?.worktree).toBeNull()
+
+      actionsMod.retryPendingSession(failedRemote!.id)
+      await settlePendingRetry(() => remoteCalls.length === 2)
+
+      expect(remoteCalls[1]).toEqual({
+        hostId: REMOTE_HOST,
+        params: expect.objectContaining({
+          agentId: 'claude-code',
+          projectPath: null,
+          options: { effort: 'medium' },
+          provider: null,
+        }),
+      })
+      expect(remoteCalls[1]?.params).not.toHaveProperty('worktree')
+
+      remoteRetryDone.resolve(makeCreatedSummary('sess-remote-1', '/tmp/scratch'))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+
+    it('preserves base-only worktree without adding undefined optional keys across retry', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const pendingMod = await import('./pending-sessions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const projectPath = '/repo/base-only'
+      viewMod.openNewSession(projectPath, 'claude-code')
+      const paneId = layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+
+      const createCalls: HostParams<'sessions.create'>[] = []
+      const retryDone = deferred<SessionSummary>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          if (createCalls.length === 1) return Promise.reject(new Error('temporary error'))
+          return retryDone.promise
+        }
+        if (method === 'sessions.snapshot') {
+          const sessionId =
+            (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-base-only'
+          return Promise.resolve(makeCreatedSnapshot(sessionId, projectPath))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.createSession(
+        'claude-code',
+        projectPath,
+        null,
+        [{ type: 'text', text: 'Base only worktree' }],
+        null,
+        null,
+        paneId,
+        { base: 'main' },
+      )
+
+      const failed = pendingMod.pendingForPane(pendingMod.usePendingSession.getState(), paneId)
+      expect(failed?.worktree).toEqual({ base: 'main' })
+      expect(Object.keys(failed?.worktree ?? {})).toEqual(['base'])
+
+      actionsMod.retryPendingSession(failed!.id)
+      await settlePendingRetry(() => createCalls.length === 2)
+
+      expect(createCalls[1]?.worktree).toEqual({ base: 'main' })
+      expect(Object.keys(createCalls[1]?.worktree ?? {})).toEqual(['base'])
+
+      retryDone.resolve(makeCreatedSummary('sess-base-only', projectPath))
+      await settlePendingRetry(() => !pendingMod.hasPendingSessions())
+      expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+  })
 })
