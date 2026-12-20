@@ -36,6 +36,7 @@ import {
   pushLocalFileToRemote,
   resolveHostPath,
   writeAll,
+  type HostFileTransferServiceOptions,
   type TransferWriteHandle,
 } from './file-transfer'
 import { HostStore } from './hosts'
@@ -1893,5 +1894,524 @@ describe('HostFileTransferService short-write and persistence guards (#7526)', (
     })
     expect((depthErr as Error).message).toMatch(/depth.*64/i)
     await expect(stat(failDepthZipPath)).rejects.toThrow()
+  })
+})
+
+function createUploadBarrier(parties: number): () => Promise<void> {
+  let arrived = 0
+  let release!: () => void
+  const gate = new Promise<void>((res) => {
+    release = res
+  })
+  return async () => {
+    arrived++
+    if (arrived >= parties) release()
+    await gate
+  }
+}
+
+function createDirectUploadHarness(
+  inboxDir: string,
+  options: Omit<HostFileTransferServiceOptions, 'getInboxConfig'> = {},
+) {
+  const inboxConfig: RemoteInboxSettings = {
+    dir: inboxDir,
+    requireConfirm: false,
+    minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+  }
+  const router = new DataLaneRouter()
+  const service = new HostFileTransferService({
+    getInboxConfig: () => inboxConfig,
+    ...options,
+  })
+  service.register(router)
+
+  const makeTransport = (peer: () => StreamMux): StreamMuxTransport => ({
+    sendJson: async (value) => {
+      queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+    },
+    sendBytes: async (stream, data) => {
+      const copy = data.slice()
+      queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+    },
+  })
+  const clientMux: StreamMux = new StreamMux({
+    role: 'initiator',
+    transport: makeTransport(() => hostMux),
+  })
+  const hostMux: StreamMux = new StreamMux({
+    role: 'responder',
+    transport: makeTransport(() => clientMux),
+    onIncoming: (req) =>
+      router.dispatch({
+        streamId: req.streamId,
+        device: {
+          id: 'dev-1',
+          publicKey: '',
+          name: 'Test',
+          kind: 'desktop',
+          platform: 'macOS',
+          model: '',
+          addedAt: 0,
+          lastConnectedAt: null,
+          account: null,
+        },
+        via: 'direct',
+        target: req.target,
+        initWindow: req.initWindow,
+        ...(req.meta !== undefined ? { meta: req.meta } : {}),
+        accept: (opts) => req.accept(opts),
+        reject: (err) => req.reject(err),
+      }),
+  })
+  cleanups.push(async () => {
+    clientMux.close()
+    hostMux.close()
+  })
+
+  const openDataStream = (
+    _hostId: string,
+    target: Parameters<HostClient['openDataStream']>[1],
+    meta?: Record<string, unknown>,
+    openOptions?: Parameters<HostClient['openDataStream']>[3],
+  ): Promise<MuxStream> => clientMux.openStream(target, { ...openOptions, meta })
+
+  return { openDataStream, clientMux, hostMux }
+}
+
+describe('HostFileTransferService concurrent upload auto-numbering (#7222)', () => {
+  it('preserves distinct auto-numbered paths and contents when concurrent uploads share a filename', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-concurrent-push-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+    const srcDirA = path.join(dir, 'A')
+    const srcDirB = path.join(dir, 'B')
+    const targetDir = path.join(dir, 'target')
+    await Promise.all([
+      mkdir(srcDirA, { recursive: true }),
+      mkdir(srcDirB, { recursive: true }),
+      mkdir(targetDir, { recursive: true }),
+    ])
+    const srcA = path.join(srcDirA, 'note.txt')
+    const srcB = path.join(srcDirB, 'note.txt')
+    await Promise.all([writeFile(srcA, 'AAA', 'utf8'), writeFile(srcB, 'BBB', 'utf8')])
+
+    // 1. Two concurrent same-name uploads hitting finalization on the exact same tick.
+    const twoPartyBarrier = createUploadBarrier(2)
+    const harness = createDirectUploadHarness(targetDir, {
+      wrapPartHandle: (realHandle) =>
+        wrapTransferHandle(realHandle, {
+          close: async () => {
+            await realHandle.close()
+            await twoPartyBarrier()
+          },
+        }),
+    })
+
+    const [resA, resB] = await Promise.all([
+      pushLocalFileToRemote(harness.openDataStream, 'host-1', { localPath: srcA, targetDir }),
+      pushLocalFileToRemote(harness.openDataStream, 'host-1', { localPath: srcB, targetDir }),
+    ])
+
+    expect(resA.done).toBe(true)
+    expect(resB.done).toBe(true)
+    expect(resA.savedPath).not.toBe(resB.savedPath)
+    expect([resA.savedName, resB.savedName].sort()).toEqual(['note (1).txt', 'note.txt'])
+    expect(await readFile(resA.savedPath, 'utf8')).toBe('AAA')
+    expect(await readFile(resB.savedPath, 'utf8')).toBe('BBB')
+    expect((await readdir(targetDir)).sort()).toEqual(['note (1).txt', 'note.txt'])
+    await expect.poll(() => harness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => harness.hostMux.activeCount).toBe(0)
+
+    // 2. Six-way concurrent burst of same-name files with unique payloads.
+    const burstTarget = path.join(dir, 'burst-target')
+    await mkdir(burstTarget, { recursive: true })
+    const burstSources = await Promise.all(
+      Array.from({ length: 6 }, async (_, idx) => {
+        const folder = path.join(dir, `burst-${idx}`)
+        await mkdir(folder, { recursive: true })
+        const filePath = path.join(folder, 'note.txt')
+        const payload = `payload-${idx}-${'x'.repeat(128)}`
+        await writeFile(filePath, payload, 'utf8')
+        return { filePath, payload }
+      }),
+    )
+
+    const sixPartyBarrier = createUploadBarrier(burstSources.length)
+    const burstHarness = createDirectUploadHarness(burstTarget, {
+      wrapPartHandle: (realHandle) =>
+        wrapTransferHandle(realHandle, {
+          close: async () => {
+            await realHandle.close()
+            await sixPartyBarrier()
+          },
+        }),
+    })
+
+    const burstResults = await Promise.all(
+      burstSources.map(({ filePath }) =>
+        pushLocalFileToRemote(burstHarness.openDataStream, 'host-1', {
+          localPath: filePath,
+          targetDir: burstTarget,
+        }),
+      ),
+    )
+
+    const savedPaths = new Set(burstResults.map((r) => r.savedPath))
+    expect(savedPaths.size).toBe(burstSources.length)
+    expect(burstResults.map((r) => r.savedName).sort()).toEqual([
+      'note (1).txt',
+      'note (2).txt',
+      'note (3).txt',
+      'note (4).txt',
+      'note (5).txt',
+      'note.txt',
+    ])
+    for (let i = 0; i < burstSources.length; i++) {
+      expect(await readFile(burstResults[i]!.savedPath, 'utf8')).toBe(burstSources[i]!.payload)
+      expect(burstResults[i]!.sha256).toBe(sha256Hex(Buffer.from(burstSources[i]!.payload, 'utf8')))
+    }
+    expect((await readdir(burstTarget)).sort()).toEqual([
+      'note (1).txt',
+      'note (2).txt',
+      'note (3).txt',
+      'note (4).txt',
+      'note (5).txt',
+      'note.txt',
+    ])
+    await expect.poll(() => burstHarness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => burstHarness.hostMux.activeCount).toBe(0)
+  })
+
+  it('prevents silent overwrites across independent service instances racing on the same directory', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-cross-instance-push-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+    const srcA = path.join(dir, 'A', 'note.txt')
+    const srcB = path.join(dir, 'B', 'note.txt')
+    const targetDir = path.join(dir, 'shared-target')
+    await Promise.all([
+      mkdir(path.dirname(srcA), { recursive: true }),
+      mkdir(path.dirname(srcB), { recursive: true }),
+      mkdir(targetDir, { recursive: true }),
+    ])
+    await Promise.all([
+      writeFile(srcA, 'INSTANCE-A', 'utf8'),
+      writeFile(srcB, 'INSTANCE-B', 'utf8'),
+    ])
+
+    // Two independent HostFileTransferService instances do not share in-process finalize locks;
+    // atomic hard-link publication still prevents silent overwrite at the filesystem layer.
+    const sharedBarrier = createUploadBarrier(2)
+    const wrapClose = (realHandle: FileHandle) =>
+      wrapTransferHandle(realHandle, {
+        close: async () => {
+          await realHandle.close()
+          await sharedBarrier()
+        },
+      })
+    const harnessA = createDirectUploadHarness(targetDir, { wrapPartHandle: wrapClose })
+    const harnessB = createDirectUploadHarness(targetDir, { wrapPartHandle: wrapClose })
+
+    const [resA, resB] = await Promise.all([
+      pushLocalFileToRemote(harnessA.openDataStream, 'host-1', { localPath: srcA, targetDir }),
+      pushLocalFileToRemote(harnessB.openDataStream, 'host-1', { localPath: srcB, targetDir }),
+    ])
+
+    expect(resA.savedPath).not.toBe(resB.savedPath)
+    expect([resA.savedName, resB.savedName].sort()).toEqual(['note (1).txt', 'note.txt'])
+    expect(await readFile(resA.savedPath, 'utf8')).toBe('INSTANCE-A')
+    expect(await readFile(resB.savedPath, 'utf8')).toBe('INSTANCE-B')
+    expect((await readdir(targetDir)).sort()).toEqual(['note (1).txt', 'note.txt'])
+    await expect.poll(() => harnessA.clientMux.activeCount).toBe(0)
+    await expect.poll(() => harnessB.clientMux.activeCount).toBe(0)
+  })
+
+  it('falls back safely to exclusive reservation when hard links are unsupported and skips directories or symlinks', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-fallback-push-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+    const srcA = path.join(dir, 'A', 'note.txt')
+    const srcB = path.join(dir, 'B', 'note.txt')
+    const fallbackTarget = path.join(dir, 'fallback-target')
+    await Promise.all([
+      mkdir(path.dirname(srcA), { recursive: true }),
+      mkdir(path.dirname(srcB), { recursive: true }),
+      mkdir(fallbackTarget, { recursive: true }),
+    ])
+    await Promise.all([writeFile(srcA, 'EXFAT-A', 'utf8'), writeFile(srcB, 'EXFAT-B', 'utf8')])
+
+    // 1. Concurrent cross-instance uploads when fs.link fails with ENOTSUP (FAT32/exFAT/SMB).
+    let linkAttempts = 0
+    const noHardLinks = {
+      link: async () => {
+        linkAttempts++
+        throw Object.assign(new Error('ENOTSUP: hard links unsupported'), { code: 'ENOTSUP' })
+      },
+    }
+    const sharedBarrier = createUploadBarrier(2)
+    const wrapClose = (realHandle: FileHandle) =>
+      wrapTransferHandle(realHandle, {
+        close: async () => {
+          await realHandle.close()
+          await sharedBarrier()
+        },
+      })
+    const harnessA = createDirectUploadHarness(fallbackTarget, {
+      wrapPartHandle: wrapClose,
+      finalizeFs: noHardLinks,
+    })
+    const harnessB = createDirectUploadHarness(fallbackTarget, {
+      wrapPartHandle: wrapClose,
+      finalizeFs: noHardLinks,
+    })
+
+    const [resA, resB] = await Promise.all([
+      pushLocalFileToRemote(harnessA.openDataStream, 'host-1', {
+        localPath: srcA,
+        targetDir: fallbackTarget,
+      }),
+      pushLocalFileToRemote(harnessB.openDataStream, 'host-1', {
+        localPath: srcB,
+        targetDir: fallbackTarget,
+      }),
+    ])
+
+    expect(linkAttempts).toBe(2)
+    expect(resA.savedPath).not.toBe(resB.savedPath)
+    expect([resA.savedName, resB.savedName].sort()).toEqual(['note (1).txt', 'note.txt'])
+    expect(await readFile(resA.savedPath, 'utf8')).toBe('EXFAT-A')
+    expect(await readFile(resB.savedPath, 'utf8')).toBe('EXFAT-B')
+    expect((await readdir(fallbackTarget)).sort()).toEqual(['note (1).txt', 'note.txt'])
+
+    // 2. Existing directory returning Windows-style EACCES on both link and open is skipped,
+    // and subsequent slots still use native hard links.
+    const dirCollisionTarget = path.join(dir, 'dir-collision')
+    await mkdir(path.join(dirCollisionTarget, 'note.txt'), { recursive: true })
+    let dirLinkCalls = 0
+    const winDirHarness = createDirectUploadHarness(dirCollisionTarget, {
+      finalizeFs: {
+        link: async (existingPath, newPath) => {
+          dirLinkCalls++
+          if (path.basename(String(newPath)) === 'note.txt') {
+            throw Object.assign(new Error('EACCES: directory collision'), { code: 'EACCES' })
+          }
+          const { link: realLink } = await import('node:fs/promises')
+          return realLink(existingPath, newPath)
+        },
+        open: async (targetPath, flags, mode) => {
+          if (path.basename(String(targetPath)) === 'note.txt') {
+            throw Object.assign(new Error('EACCES: directory open denied'), { code: 'EACCES' })
+          }
+          const { open: realOpen } = await import('node:fs/promises')
+          return realOpen(targetPath, flags, mode)
+        },
+      },
+    })
+    const dirRes = await pushLocalFileToRemote(winDirHarness.openDataStream, 'host-1', {
+      localPath: srcA,
+      targetDir: dirCollisionTarget,
+    })
+    expect(dirLinkCalls).toBe(2)
+    expect(dirRes.savedName).toBe('note (1).txt')
+    expect(await readFile(dirRes.savedPath, 'utf8')).toBe('EXFAT-A')
+    expect((await stat(path.join(dirCollisionTarget, 'note.txt'))).isDirectory()).toBe(true)
+
+    // 3. Existing symlink and dangling symlink are never overwritten in auto-number mode.
+    if (process.platform !== 'win32') {
+      const symTarget = path.join(dir, 'symlink-collision')
+      const outsideSecret = path.join(dir, 'outside-secret.txt')
+      await mkdir(symTarget, { recursive: true })
+      await writeFile(outsideSecret, 'KEEP-SECRET', 'utf8')
+      await symlink(outsideSecret, path.join(symTarget, 'note.txt'))
+      await symlink(path.join(dir, 'does-not-exist.txt'), path.join(symTarget, 'note (1).txt'))
+
+      const symHarness = createDirectUploadHarness(symTarget)
+      const symRes = await pushLocalFileToRemote(symHarness.openDataStream, 'host-1', {
+        localPath: srcB,
+        targetDir: symTarget,
+      })
+      expect(symRes.savedName).toBe('note (2).txt')
+      expect(await readFile(symRes.savedPath, 'utf8')).toBe('EXFAT-B')
+      expect(await readFile(outsideSecret, 'utf8')).toBe('KEEP-SECRET')
+      expect((await readdir(symTarget)).sort()).toEqual([
+        'note (1).txt',
+        'note (2).txt',
+        'note.txt',
+      ])
+    }
+  })
+
+  it('preserves overwrite: "replace", isolates duplicate transferIds, and cleans up on finalize failure', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-replace-and-errors-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+
+    const srcA = path.join(dir, 'A', 'note.txt')
+    const srcB = path.join(dir, 'B', 'note.txt')
+    const replaceDir = path.join(dir, 'replace-target')
+    await Promise.all([
+      mkdir(path.dirname(srcA), { recursive: true }),
+      mkdir(path.dirname(srcB), { recursive: true }),
+      mkdir(replaceDir, { recursive: true }),
+    ])
+    await Promise.all([
+      writeFile(srcA, 'REPLACED-A', 'utf8'),
+      writeFile(srcB, 'REPLACED-B', 'utf8'),
+    ])
+    await writeFile(path.join(replaceDir, 'note.txt'), 'ORIGINAL', 'utf8')
+
+    // 1. Explicit overwrite: 'replace' replaces the existing file in place.
+    const replaceHarness = createDirectUploadHarness(replaceDir)
+    const replaced = await pushLocalFileToRemote(replaceHarness.openDataStream, 'host-1', {
+      localPath: srcA,
+      targetDir: replaceDir,
+      overwrite: 'replace',
+    })
+    expect(replaced.savedName).toBe('note.txt')
+    expect(await readFile(path.join(replaceDir, 'note.txt'), 'utf8')).toBe('REPLACED-A')
+    expect(await readdir(replaceDir)).toEqual(['note.txt'])
+
+    // Concurrent overwrite: 'replace' uploads both succeed cleanly with one complete payload.
+    const replaceBarrier = createUploadBarrier(2)
+    const concurrentReplaceHarness = createDirectUploadHarness(replaceDir, {
+      wrapPartHandle: (realHandle) =>
+        wrapTransferHandle(realHandle, {
+          close: async () => {
+            await realHandle.close()
+            await replaceBarrier()
+          },
+        }),
+    })
+    const [repA, repB] = await Promise.all([
+      pushLocalFileToRemote(concurrentReplaceHarness.openDataStream, 'host-1', {
+        localPath: srcA,
+        targetDir: replaceDir,
+        overwrite: 'replace',
+      }),
+      pushLocalFileToRemote(concurrentReplaceHarness.openDataStream, 'host-1', {
+        localPath: srcB,
+        targetDir: replaceDir,
+        overwrite: 'replace',
+      }),
+    ])
+    expect(repA.savedName).toBe('note.txt')
+    expect(repB.savedName).toBe('note.txt')
+    expect(['REPLACED-A', 'REPLACED-B']).toContain(
+      await readFile(path.join(replaceDir, 'note.txt'), 'utf8'),
+    )
+    expect(await readdir(replaceDir)).toEqual(['note.txt'])
+
+    // 2. Collision exhaustion fails cleanly instead of overwriting and deletes `.part`.
+    const exhaustDir = path.join(dir, 'exhaust-target')
+    await mkdir(exhaustDir, { recursive: true })
+    await writeFile(path.join(exhaustDir, 'note.txt'), 'KEEP-EXHAUST', 'utf8')
+    const exhaustHarness = createDirectUploadHarness(exhaustDir, {
+      finalizeFs: {
+        link: async () => {
+          throw Object.assign(new Error('EEXIST: already exists'), { code: 'EEXIST' })
+        },
+      },
+    })
+    await expect(
+      pushLocalFileToRemote(exhaustHarness.openDataStream, 'host-1', {
+        localPath: srcA,
+        targetDir: exhaustDir,
+      }),
+    ).rejects.toThrow(/Too many filename collisions/)
+    expect(await readFile(path.join(exhaustDir, 'note.txt'), 'utf8')).toBe('KEEP-EXHAUST')
+    expect(await readdir(exhaustDir)).toEqual(['note.txt'])
+    await expect.poll(() => exhaustHarness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => exhaustHarness.hostMux.activeCount).toBe(0)
+
+    // 3. Fallback rename failure cleans up both the exclusive placeholder and `.part`.
+    const failRenameDir = path.join(dir, 'fail-rename-target')
+    await mkdir(failRenameDir, { recursive: true })
+    await writeFile(path.join(failRenameDir, 'note.txt'), 'KEEP-EXISTING', 'utf8')
+    const failRenameHarness = createDirectUploadHarness(failRenameDir, {
+      finalizeFs: {
+        link: async () => {
+          throw Object.assign(new Error('ENOTSUP: no hard links'), { code: 'ENOTSUP' })
+        },
+        rename: async () => {
+          throw Object.assign(new Error('EIO: simulated rename failure'), { code: 'EIO' })
+        },
+      },
+    })
+    await expect(
+      pushLocalFileToRemote(failRenameHarness.openDataStream, 'host-1', {
+        localPath: srcA,
+        targetDir: failRenameDir,
+      }),
+    ).rejects.toThrow(/EIO: simulated rename failure/)
+    expect(await readFile(path.join(failRenameDir, 'note.txt'), 'utf8')).toBe('KEEP-EXISTING')
+    expect(await readdir(failRenameDir)).toEqual(['note.txt'])
+    await expect.poll(() => failRenameHarness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => failRenameHarness.hostMux.activeCount).toBe(0)
+
+    // 4. Two concurrent uploads reusing the exact same meta.transferId do not clobber `.part`.
+    const dupIdDir = path.join(dir, 'dup-id-target')
+    await mkdir(dupIdDir, { recursive: true })
+    const dupHarness = createDirectUploadHarness(dupIdDir)
+    const encoder = new TextEncoder()
+    const decoder = new TextDecoder()
+
+    const sendRawPush = async (content: string) => {
+      const payload = encoder.encode(content)
+      const stream = await dupHarness.openDataStream(
+        'host-1',
+        { kind: 'core', service: 'file-transfer' },
+        {
+          op: 'push-file',
+          transferId: 'duplicate-transfer-id',
+          filename: 'note.txt',
+          sizeBytes: payload.byteLength,
+          sha256: sha256Hex(payload),
+          targetDir: dupIdDir,
+        },
+      )
+      const frames: Record<string, unknown>[] = []
+      let waiter: (() => void) | null = null
+      let buf = ''
+      stream.onData((chunk) => {
+        buf += decoder.decode(chunk, { stream: true })
+        stream.consume(chunk.byteLength)
+        for (;;) {
+          const nl = buf.indexOf('\n')
+          if (nl < 0) break
+          const line = buf.slice(0, nl).trim()
+          buf = buf.slice(nl + 1)
+          if (line) {
+            frames.push(JSON.parse(line) as Record<string, unknown>)
+            waiter?.()
+          }
+        }
+      })
+      const next = async () => {
+        while (frames.length === 0) {
+          await new Promise<void>((res) => {
+            waiter = () => {
+              waiter = null
+              res()
+            }
+          })
+        }
+        return frames.shift()!
+      }
+      expect(await next()).toMatchObject({ ok: true })
+      await stream.write(payload)
+      await stream.end()
+      return next()
+    }
+
+    const [dupA, dupB] = await Promise.all([sendRawPush('DUP-ONE'), sendRawPush('DUP-TWO')])
+    expect(dupA).toMatchObject({ done: true })
+    expect(dupB).toMatchObject({ done: true })
+    expect(dupA.savedPath).not.toBe(dupB.savedPath)
+    expect([dupA.savedName, dupB.savedName].sort()).toEqual(['note (1).txt', 'note.txt'])
+    expect(await readFile(String(dupA.savedPath), 'utf8')).toBe('DUP-ONE')
+    expect(await readFile(String(dupB.savedPath), 'utf8')).toBe('DUP-TWO')
+    expect((await readdir(dupIdDir)).sort()).toEqual(['note (1).txt', 'note.txt'])
+    await expect.poll(() => dupHarness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => dupHarness.hostMux.activeCount).toBe(0)
   })
 })
