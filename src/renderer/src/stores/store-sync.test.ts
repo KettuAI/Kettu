@@ -9104,6 +9104,604 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('MCP install dialog Ready targetHostId resolution (#7612)', () => {
+    const REMOTE_A = 'remote-a-7612'
+    const REMOTE_B = 'remote-b-7612'
+    const hostLabel = (id: string | null): string =>
+      id === null ? 'This Mac' : id === REMOTE_A ? 'Remote A' : id === REMOTE_B ? 'Remote B' : id
+
+    it('resolves all-remote-succeeded batch and OAuth Ready targetHostId from succeeded hosts even after reactive targets empties', async () => {
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      // All remote hosts succeed (local unchecked): reactive `targets` drops to `[]`.
+      const batchReady = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: true },
+      ])
+      expect(batchReady).toEqual({
+        ready: ['Remote A', 'Remote B'],
+        failed: [],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          readyHostId: batchReady?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      const signIn: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [REMOTE_A, REMOTE_B],
+          outcome: { [REMOTE_A]: 'done', [REMOTE_B]: 'done' },
+        }
+      const signInResult = dialogStateMod.resolveMcpInstallSignInReady(signIn, hostLabel)
+      expect(signInResult).toEqual({
+        ready: {
+          ready: ['Remote A', 'Remote B'],
+          failed: [],
+          targetHostId: REMOTE_A,
+        },
+        nothingReady: false,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          readyHostId: signInResult.ready?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+    })
+
+    it('resolves partial-succeeded Ready targetHostId to the succeeded host instead of the failed/skipped host still in reactive targets', async () => {
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      // 1. Remote A succeeds, Remote B fails -> reactive `targets` shrinks to `[REMOTE_B]`.
+      const batchAOkBFail = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: false, error: 'timeout' },
+      ])
+      expect(batchAOkBFail).toEqual({
+        ready: ['Remote A'],
+        failed: ['Remote B'],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          readyHostId: batchAOkBFail?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // 2. Remote A fails, Remote B succeeds -> reactive `targets` shrinks to `[REMOTE_A]`.
+      const batchAFailBOk = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: false, error: 'offline' },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: true },
+      ])
+      expect(batchAFailBOk).toEqual({
+        ready: ['Remote B'],
+        failed: ['Remote A'],
+        targetHostId: REMOTE_B,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_A],
+          readyHostId: batchAFailBOk?.targetHostId,
+        }),
+      ).toBe(REMOTE_B)
+
+      // 3. Multi-host OAuth: Remote A done, Remote B skipped -> settled targetHostId must be A, never skipped B.
+      const signInAOkBSkip: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [REMOTE_A, REMOTE_B],
+          outcome: { [REMOTE_A]: 'done', [REMOTE_B]: 'skipped' },
+        }
+      const signInAOkRes = dialogStateMod.resolveMcpInstallSignInReady(signInAOkBSkip, hostLabel)
+      expect(signInAOkRes).toEqual({
+        ready: { ready: ['Remote A'], failed: ['Remote B'], targetHostId: REMOTE_A },
+        nothingReady: false,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: signInAOkBSkip,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          readyHostId: signInAOkRes.ready?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // 4. Multi-host OAuth: Local skipped, Remote A done -> reactive `targets` is `[null]`, Ready target must be REMOTE_A.
+      const signInLocalSkipAOk: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [null, REMOTE_A],
+          outcome: { local: 'skipped', [REMOTE_A]: 'done' },
+        }
+      const signInLocalSkipRes = dialogStateMod.resolveMcpInstallSignInReady(
+        signInLocalSkipAOk,
+        hostLabel,
+      )
+      expect(signInLocalSkipRes).toEqual({
+        ready: { ready: ['Remote A'], failed: ['This Mac'], targetHostId: REMOTE_A },
+        nothingReady: false,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: signInLocalSkipAOk,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [null],
+          readyHostId: signInLocalSkipRes.ready?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // 5. Local failed, Remote B succeeded in batch -> reactive `targets` is `[null]`, Ready target must be REMOTE_B.
+      const batchLocalFailBOk = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: null, hostName: 'This Mac', ok: false, error: 'disk full' },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: true },
+      ])
+      expect(batchLocalFailBOk).toEqual({
+        ready: ['Remote B'],
+        failed: ['This Mac'],
+        targetHostId: REMOTE_B,
+      })
+
+      // 6. All failed (batch -> null) and all skipped (OAuth -> nothingReady: true).
+      expect(
+        dialogStateMod.resolveMcpInstallBatchReady([
+          { hostId: REMOTE_A, hostName: 'Remote A', ok: false, error: 'err' },
+          { hostId: REMOTE_B, hostName: 'Remote B', ok: false, error: 'err' },
+        ]),
+      ).toBeNull()
+      expect(
+        dialogStateMod.resolveMcpInstallSignInReady(
+          {
+            order: [REMOTE_A, REMOTE_B],
+            outcome: { [REMOTE_A]: 'skipped', [REMOTE_B]: 'skipped' },
+          },
+          hostLabel,
+        ),
+      ).toEqual({ ready: null, nothingReady: true })
+    })
+
+    it('prefers local host when both local and remote succeed, and pins in-flight batch and single-host flows', async () => {
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      // Local + remote both succeed regardless of ordering -> Ready prefers local (null).
+      const batchLocalFirst = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: null, hostName: 'This Mac', ok: true },
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: false, error: 'offline' },
+      ])
+      expect(batchLocalFirst?.targetHostId).toBeNull()
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          readyHostId: batchLocalFirst?.targetHostId,
+        }),
+      ).toBeNull()
+
+      const batchRemoteFirst = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: null, hostName: 'This Mac', ok: true },
+      ])
+      expect(batchRemoteFirst?.targetHostId).toBeNull()
+
+      const signInRemoteThenLocal: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [REMOTE_A, null],
+          outcome: { [REMOTE_A]: 'done', local: 'done' },
+        }
+      const signInBothRes = dialogStateMod.resolveMcpInstallSignInReady(
+        signInRemoteThenLocal,
+        hostLabel,
+      )
+      expect(signInBothRes.ready?.targetHostId).toBeNull()
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: signInRemoteThenLocal,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          readyHostId: signInBothRes.ready?.targetHostId,
+        }),
+      ).toBeNull()
+
+      // Mid-flight multi-host batch install stays pinned to batch targets and 'all' agents as completed hosts drop out.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          batchTargets: [REMOTE_A, REMOTE_B],
+        }),
+      ).toBe(REMOTE_A)
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          batchTargets: [REMOTE_A, REMOTE_B],
+        }),
+      ).toBe(REMOTE_A)
+      expect(
+        dialogStateMod.resolveMcpInstallAgents({
+          several: false,
+          signIn: null,
+          batchReady: false,
+          installingMany: true,
+          chosenAgents: ['claude-code'],
+        }),
+      ).toBe('all')
+
+      // Single-host remote install in multi-host mode stays pinned mid-install and on Ready after reactive targets empties.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: REMOTE_A,
+          targets: [],
+        }),
+      ).toBe(REMOTE_A)
+      // Single-host local install stays null.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: null,
+          targets: [],
+        }),
+      ).toBeNull()
+      // Unpinned form falls back to currently picked target.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+        }),
+      ).toBe(REMOTE_B)
+    })
+
+    it('keeps batch Ready targetHostId on succeeded remote host after runBatchHostInstall removes succeeded hosts from reactive choices', async () => {
+      vi.doMock('@renderer/components/ui/toast', () => ({
+        toast: (...args: unknown[]) => toastMock(...args),
+      }))
+      const { resolveComputerChoices } = await import('@shared/marketplace-computers')
+      const { hostSettingsPart } = await import('@shared/remote/host-admin')
+      const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+      const hostScopeMod = await import('./host-scope')
+      const actionsMod = await import('@renderer/features/marketplace/actions')
+      const multiHostMod = await import('@renderer/features/marketplace/multi-host')
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      const server: import('@shared/marketplace').CatalogServer = {
+        id: 'io.example/keyed-mcp-7612',
+        title: 'Keyed MCP',
+        publisher: 'example',
+        official: false,
+        description: 'Keyed test server',
+        version: '1.0.0',
+        updated: null,
+        repository: null,
+        website: null,
+        brand: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://mcp.example.test/mcp',
+          headers: [
+            {
+              name: 'Authorization',
+              input: true,
+              secret: true,
+              required: true,
+              prefix: 'Bearer ',
+              title: 'API Key',
+              description: 'Key',
+            },
+          ],
+        },
+      }
+
+      const hosts: import('@shared/marketplace-multi-host').MarketplaceTargetHost[] = [
+        {
+          id: null,
+          name: 'This Mac',
+          platform: 'darwin',
+          remote: false,
+          online: true,
+          connecting: false,
+          away: false,
+          lastOnlineAt: null,
+        },
+        {
+          id: REMOTE_A,
+          name: 'Remote A',
+          platform: 'linux',
+          remote: true,
+          online: true,
+          connecting: false,
+          away: false,
+          lastOnlineAt: null,
+        },
+        {
+          id: REMOTE_B,
+          name: 'Remote B',
+          platform: 'linux',
+          remote: true,
+          online: true,
+          connecting: false,
+          away: false,
+          lastOnlineAt: null,
+        },
+      ]
+      const computers: import('@shared/marketplace-computers').ComputerFacts[] = hosts.map((h) => ({
+        id: h.id,
+        name: h.name,
+        platform: h.platform,
+        thisComputer: !h.remote,
+        online: h.online,
+        connecting: h.connecting,
+        lastOnlineAt: h.lastOnlineAt,
+        desktop: !h.remote,
+        owned: true,
+      }))
+
+      let failHostId: string | null = null
+      const remotePartsById: Record<string, import('@shared/remote/host-admin').HostSettingsPart> =
+        {
+          [REMOTE_A]: hostSettingsPart(structuredClone(DEFAULT_SETTINGS)),
+          [REMOTE_B]: hostSettingsPart(structuredClone(DEFAULT_SETTINGS)),
+        }
+      hostAtMock.mockImplementation((_hostId: string, method: string) => {
+        if (method === 'agents.list') return Promise.resolve([])
+        if (method === 'git.tools') {
+          return Promise.resolve({
+            git: { installed: true, version: '2.0.0' },
+            gh: { state: 'missing' },
+            glab: { state: 'missing' },
+          })
+        }
+        if (method === 'market.plugins') return Promise.resolve({ plugins: [] })
+        if (method === 'market.setKeys') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const kettu = (window as unknown as { kettu: Record<string, unknown> }).kettu
+      kettu.hosts = {
+        request: vi.fn(async (hostId: string, method: string, params?: unknown) => {
+          if (method === 'settings.get') {
+            return structuredClone(remotePartsById[hostId]!)
+          }
+          if (method === 'host.info') {
+            return {
+              name: hostLabel(hostId),
+              version: '0.1.86',
+              system: 'Linux',
+              userDataPath: '/tmp/kettu',
+              isPackaged: true,
+              sharing: false,
+              updates: false,
+              remoteSwitch: false,
+              remoteReset: false,
+              thumbnails: false,
+            }
+          }
+          if (method === 'remote.status') return {}
+          if (method === 'settings.update') {
+            if (hostId === failHostId) throw new Error('remote write failed')
+            const { patch } = params as { patch: import('@shared/settings').SettingsPatch }
+            const current = remotePartsById[hostId]!
+            const edit = patch.marketplace?.mcpEdit
+            const nextMcp = edit
+              ? applyListEdit(current.marketplace.mcp, edit)
+              : (patch.marketplace?.mcp ?? current.marketplace.mcp)
+            const nextPart = {
+              ...current,
+              marketplace: { ...current.marketplace, mcp: nextMcp },
+            }
+            remotePartsById[hostId] = nextPart
+            return structuredClone(nextPart)
+          }
+          if (method === 'market.setKeys') return []
+          return undefined
+        }),
+      }
+
+      const scopeA = hostScopeMod.hostScope(REMOTE_A)
+      const scopeB = hostScopeMod.hostScope(REMOTE_B)
+      await flushMicrotasks()
+
+      const computeReactiveTargets = (pickedIds: readonly (string | null)[]) => {
+        const installed = new Set<string | null>()
+        for (const [id, scope] of [
+          [null, hostScopeMod.LOCAL_SCOPE] as const,
+          [REMOTE_A, scopeA] as const,
+          [REMOTE_B, scopeB] as const,
+        ]) {
+          if (
+            scope.useSettingsStore
+              .getState()
+              .settings.marketplace.mcp.some((s) => s.id === server.id)
+          ) {
+            installed.add(id)
+          }
+        }
+        const choices = resolveComputerChoices(computers, {}, installed)
+        const pickable = new Set(choices.filter((c) => c.why.length === 0).map((c) => c.id))
+        return computers.map((c) => c.id).filter((id) => pickedIds.includes(id) && pickable.has(id))
+      }
+
+      const resetHosts = () => {
+        remotePartsById[REMOTE_A] = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+        remotePartsById[REMOTE_B] = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+        hostScopeMod.hostScopeEvent(REMOTE_A, {
+          type: 'settings.changed',
+          settings: structuredClone(remotePartsById[REMOTE_A]!),
+        })
+        hostScopeMod.hostScopeEvent(REMOTE_B, {
+          type: 'settings.changed',
+          settings: structuredClone(remotePartsById[REMOTE_B]!),
+        })
+      }
+
+      // Case 1: Remote A & Remote B both succeed (local unchecked) -> reactive targets becomes [].
+      resetHosts()
+      failHostId = null
+      const pickedRemotes: (string | null)[] = [REMOTE_A, REMOTE_B]
+      const allRemoteResults = await multiHostMod.runBatchHostInstall(
+        server.title,
+        hosts,
+        pickedRemotes,
+        (scope, _host, fail) =>
+          actionsMod.installServer(
+            scope,
+            server,
+            'all',
+            { Authorization: 'secret-1' },
+            { silentToast: true, silentError: true, onError: fail },
+          ),
+        undefined,
+        { silentToast: true },
+      )
+      expect(computeReactiveTargets(pickedRemotes)).toEqual([])
+      const allRemoteReady = dialogStateMod.resolveMcpInstallBatchReady(allRemoteResults)
+      expect(allRemoteReady).toEqual({
+        ready: ['Remote A', 'Remote B'],
+        failed: [],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: computeReactiveTargets(pickedRemotes),
+          readyHostId: allRemoteReady?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // Case 2: Remote A succeeds, Remote B fails -> reactive targets becomes [REMOTE_B].
+      resetHosts()
+      failHostId = REMOTE_B
+      const partialResults = await multiHostMod.runBatchHostInstall(
+        server.title,
+        hosts,
+        pickedRemotes,
+        (scope, _host, fail) =>
+          actionsMod.installServer(
+            scope,
+            server,
+            'all',
+            { Authorization: 'secret-2' },
+            { silentToast: true, silentError: true, onError: fail },
+          ),
+        undefined,
+        { silentToast: true },
+      )
+      expect(computeReactiveTargets(pickedRemotes)).toEqual([REMOTE_B])
+      const partialReady = dialogStateMod.resolveMcpInstallBatchReady(partialResults)
+      expect(partialReady).toEqual({
+        ready: ['Remote A'],
+        failed: ['Remote B'],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: computeReactiveTargets(pickedRemotes),
+          readyHostId: partialReady?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // Case 3: Local + Remote A both succeed -> prefers local (null) even after reactive targets empties.
+      resetHosts()
+      failHostId = null
+      hostMock.mockResolvedValue(undefined)
+      hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({
+        settings: structuredClone(DEFAULT_SETTINGS),
+        loaded: true,
+      })
+      const localSettingsState = { current: structuredClone(DEFAULT_SETTINGS) }
+      const origLocalUpdate = hostScopeMod.LOCAL_SCOPE.useSettingsStore.getState().update
+      hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({
+        update: vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+          const edit = patch.marketplace?.mcpEdit
+          const nextMcp = edit
+            ? applyListEdit(localSettingsState.current.marketplace.mcp, edit)
+            : (patch.marketplace?.mcp ?? localSettingsState.current.marketplace.mcp)
+          localSettingsState.current = {
+            ...localSettingsState.current,
+            marketplace: { ...localSettingsState.current.marketplace, mcp: nextMcp },
+          }
+          hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({
+            settings: structuredClone(localSettingsState.current),
+          })
+        }),
+      })
+      const origSetKeys = hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().setKeys
+      hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.setState({
+        setKeys: vi.fn(async () => undefined),
+      })
+      try {
+        const pickedLocalAndRemote: (string | null)[] = [null, REMOTE_A]
+        const localAndRemoteResults = await multiHostMod.runBatchHostInstall(
+          server.title,
+          hosts,
+          pickedLocalAndRemote,
+          (scope, _host, fail) =>
+            actionsMod.installServer(
+              scope,
+              server,
+              'all',
+              { Authorization: 'secret-3' },
+              { silentToast: true, silentError: true, onError: fail },
+            ),
+          undefined,
+          { silentToast: true },
+        )
+        expect(computeReactiveTargets(pickedLocalAndRemote)).toEqual([])
+        const localAndRemoteReady =
+          dialogStateMod.resolveMcpInstallBatchReady(localAndRemoteResults)
+        expect(localAndRemoteReady).toEqual({
+          ready: ['This Mac', 'Remote A'],
+          failed: [],
+          targetHostId: null,
+        })
+        expect(
+          dialogStateMod.resolveMcpInstallTargetHostId({
+            signIn: null,
+            nowId: undefined,
+            submittedHostId: undefined,
+            targets: computeReactiveTargets(pickedLocalAndRemote),
+            readyHostId: localAndRemoteReady?.targetHostId,
+          }),
+        ).toBeNull()
+      } finally {
+        hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({ update: origLocalUpdate })
+        hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.setState({ setKeys: origSetKeys })
+      }
+    })
+  })
+
   describe('synced Bots remote work-request hostId forwarding (#7553)', () => {
     const HOST_A = 'a'.repeat(32)
     const HOST_B = 'b'.repeat(32)
