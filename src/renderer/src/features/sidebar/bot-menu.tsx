@@ -17,6 +17,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { saveBotChatRename } from '@shared/bot-chat-rename'
 import {
   botDefaultChat,
   isBotDefaultCandidate,
@@ -361,13 +362,14 @@ export function BotSubChatDialogs({
     return target.title || (summary ? sessionTitle(summary) : t('chats.untitled'))
   }
 
-  const submitRename = async (target: BotChat, nextTitle: string) => {
-    try {
-      await renameChat(bot.id, target.id, nextTitle)
-    } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
-    }
-  }
+  const submitRename = (target: BotChat, nextTitle: string): Promise<boolean> =>
+    saveBotChatRename({
+      botId: bot.id,
+      chatId: target.id,
+      nextTitle,
+      renameChat,
+      onError: (error) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+    })
 
   const confirmDelete = async (target: BotChat) => {
     const wasDefault = !target.archived && isBotDefaultChat(bot, target)

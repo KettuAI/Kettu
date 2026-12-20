@@ -1,7 +1,16 @@
 // Shared rename and delete dialogs for Bot chats, reused across the Bot workbench and sidebar.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import {
+  canCloseBotChatRenameDialog,
+  INITIAL_BOT_CHAT_RENAME_STATE,
+  resolveBotChatRenameSubmission,
+  submitBotChatRenameDialog,
+  syncBotChatRenameTarget,
+  type BotChatRenameDialogState,
+  type BotChatRenameSave,
+} from '@shared/bot-chat-rename'
 import type { BotChat } from '@shared/bots'
 import {
   AlertDialog,
@@ -23,6 +32,8 @@ import {
 } from '@renderer/components/ui/dialog'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { Input } from '@renderer/components/ui/input'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage } from '@renderer/lib/host'
 
 export function BotChatRenameDialog({
   target,
@@ -33,37 +44,56 @@ export function BotChatRenameDialog({
   target: BotChat | null
   initialTitle: string
   onClose: () => void
-  onSave: (target: BotChat, nextTitle: string) => Promise<void>
+  onSave: BotChatRenameSave<BotChat>
 }) {
   const { t } = useTranslation(['bots', 'common'])
-  const [draft, setDraft] = useState('')
-  const [trackedId, setTrackedId] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
+  const [state, setState] = useState<BotChatRenameDialogState>(() =>
+    syncBotChatRenameTarget(INITIAL_BOT_CHAT_RENAME_STATE, target, initialTitle),
+  )
+  const inFlightRef = useRef(false)
+  const generationRef = useRef(0)
 
   const targetId = target?.id ?? null
-  if (targetId !== trackedId) {
-    setTrackedId(targetId)
-    if (target) setDraft(initialTitle)
+  if (targetId !== state.targetId) {
+    setState(syncBotChatRenameTarget(state, target, initialTitle))
   }
 
-  const submit = async () => {
-    if (!target || saving) return
-    const nextTitle = draft.trim()
-    if (!nextTitle) return
-    setSaving(true)
-    try {
-      await onSave(target, nextTitle)
-      onClose()
-    } finally {
-      setSaving(false)
+  useEffect(() => {
+    inFlightRef.current = false
+    generationRef.current += 1
+    return () => {
+      inFlightRef.current = false
+      generationRef.current += 1
     }
+  }, [targetId])
+
+  const submit = async () => {
+    if (inFlightRef.current) return
+    const generation = generationRef.current
+    await submitBotChatRenameDialog({
+      target,
+      draft: state.draft,
+      saving: state.saving,
+      onSave,
+      onClose,
+      onSavingChange: (saving) => {
+        inFlightRef.current = saving
+        setState((prev) => (prev.saving === saving ? prev : { ...prev, saving }))
+      },
+      onUnhandledError: (error) => {
+        toast(errorMessage(error), undefined, { tone: 'warning' })
+      },
+      isCurrentAttempt: () => generationRef.current === generation,
+    })
   }
+
+  const canSubmit = resolveBotChatRenameSubmission(state, target) !== null
 
   return (
     <Dialog
       open={target !== null}
       onOpenChange={(open) => {
-        if (!open && !saving) onClose()
+        if (!open && canCloseBotChatRenameDialog(state.saving)) onClose()
       }}
     >
       <DialogContent showCloseButton={false}>
@@ -79,17 +109,28 @@ export function BotChatRenameDialog({
         >
           <Input
             autoFocus
-            value={draft}
+            value={state.draft}
             placeholder={t('chats.renamePlaceholder')}
             maxLength={120}
-            disabled={saving}
-            onChange={(event) => setDraft(event.target.value)}
+            disabled={state.saving}
+            onChange={(event) => {
+              const nextDraft = event.target.value
+              setState((prev) => ({ ...prev, draft: nextDraft }))
+            }}
           />
           <DialogFooter>
-            <Button type="button" variant="outline" size="md" disabled={saving} onClick={onClose}>
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              disabled={state.saving}
+              onClick={() => {
+                if (canCloseBotChatRenameDialog(state.saving)) onClose()
+              }}
+            >
               {t('common:actions.cancel')}
             </Button>
-            <Button type="submit" size="md" disabled={saving || draft.trim().length === 0}>
+            <Button type="submit" size="md" disabled={!canSubmit}>
               {t('chats.renameSave')}
             </Button>
           </DialogFooter>

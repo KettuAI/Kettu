@@ -10148,6 +10148,132 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       expect(botsMod.useBotsStore.getState().chatShown[botId]).toBe('main')
     })
+
+    it('keeps BotChatRenameDialog open with edited draft on handled bots.renameChat failure across workbench and sidebar callers (#8096)', async () => {
+      const botsMod = await import('./bots')
+      const { toast } = await import('@renderer/components/ui/toast')
+      const { errorMessage } = await import('@renderer/lib/host')
+      const {
+        INITIAL_BOT_CHAT_RENAME_STATE,
+        saveBotChatRename,
+        submitBotChatRenameDialog,
+        syncBotChatRenameTarget,
+      } = await import('@shared/bot-chat-rename')
+
+      const store = botsMod.useBotsStore.getState()
+      const botId = 'bot-rename-dialog-regression'
+      const initialChat = {
+        id: 'chat-2',
+        kind: 'user' as const,
+        sessionId: 'sess-2',
+        title: 'Old Title',
+        archived: false,
+        createdAt: 3,
+        updatedAt: 4,
+      }
+      const makeBotWithChatTitle = (title: string) =>
+        makeBot({
+          id: botId,
+          mainSessionId: 'sess-main',
+          defaultChatId: 'main',
+          chats: [
+            {
+              id: 'main',
+              kind: 'main',
+              sessionId: 'sess-main',
+              title: 'Main',
+              archived: false,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+            { ...initialChat, title, updatedAt: 5 },
+          ],
+        })
+
+      for (const caller of ['workbench', 'sidebar'] as const) {
+        toastMock.mockClear()
+        hostAtMock.mockReset()
+        store.receiveBot(makeBotWithChatTitle('Old Title'), null)
+
+        // Mirrors both ChatStripRow (workbench) and BotSubChatDialogs (sidebar) callers.
+        const onSave = (target: typeof initialChat, nextTitle: string) =>
+          saveBotChatRename({
+            botId,
+            chatId: target.id,
+            nextTitle,
+            renameChat: botsMod.useBotsStore.getState().renameChat,
+            onError: (error) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+          })
+
+        let renameTarget: typeof initialChat | null = initialChat
+        let state = syncBotChatRenameTarget(
+          INITIAL_BOT_CHAT_RENAME_STATE,
+          renameTarget,
+          'Old Title',
+        )
+        const onClose = vi.fn(() => {
+          renameTarget = null
+          state = syncBotChatRenameTarget(state, null, '')
+        })
+
+        state = { ...state, draft: `${caller} edited title` }
+
+        // First RPC attempt fails: caller catches and toasts, dialog must stay open with draft.
+        hostAtMock.mockRejectedValueOnce(new Error(`${caller}: state file read-only`))
+        const failedOutcome = await submitBotChatRenameDialog({
+          target: renameTarget,
+          draft: state.draft,
+          saving: state.saving,
+          onSave,
+          onClose,
+          onSavingChange: (saving) => {
+            state = { ...state, saving }
+          },
+        })
+
+        expect(failedOutcome).toBe('failed')
+        expect(onClose).not.toHaveBeenCalled()
+        expect(renameTarget).toBe(initialChat)
+        expect(state.draft).toBe(`${caller} edited title`)
+        expect(state.saving).toBe(false)
+        expect(toastMock).toHaveBeenCalledWith(`${caller}: state file read-only`, undefined, {
+          tone: 'warning',
+        })
+        expect(
+          botsMod.useBotsStore.getState().byId[botId]?.chats?.find((chat) => chat.id === 'chat-2')
+            ?.title,
+        ).toBe('Old Title')
+
+        // Retry after editing or recovering succeeds: updates store and closes dialog.
+        const retriedTitle = `${caller} retried title`
+        state = { ...state, draft: retriedTitle }
+        hostAtMock.mockResolvedValueOnce(makeBotWithChatTitle(retriedTitle))
+        const savedOutcome = await submitBotChatRenameDialog({
+          target: renameTarget,
+          draft: state.draft,
+          saving: state.saving,
+          onSave,
+          onClose,
+          onSavingChange: (saving) => {
+            state = { ...state, saving }
+          },
+        })
+
+        expect(savedOutcome).toBe('saved')
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(renameTarget).toBeNull()
+        expect(state.saving).toBe(false)
+        expect(hostAtMock).toHaveBeenLastCalledWith(null, 'bots.renameChat', {
+          botId,
+          chatId: 'chat-2',
+          title: retriedTitle,
+        })
+        expect(
+          botsMod.useBotsStore.getState().byId[botId]?.chats?.find((chat) => chat.id === 'chat-2')
+            ?.title,
+        ).toBe(retriedTitle)
+      }
+    })
   })
 
   describe('composer restoreAttachments / resetAttachments remote host routing (#7613)', () => {
