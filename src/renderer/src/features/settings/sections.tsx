@@ -47,6 +47,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
+import type { LoginItemStatus } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -911,18 +912,55 @@ export function AutoCollapseAfterTurn({ label }: { label: string }) {
   )
 }
 
-export function OpenAtLogin({ label, disabled }: { label: string; disabled: boolean }) {
-  const checked = useSettings().general.openAtLogin
-  const [apply, error] = useApply()
+export function OpenAtLogin({
+  text,
+  label,
+  status,
+  onRefresh,
+}: {
+  text: ReactNode
+  label: string
+  status: LoginItemStatus | null
+  onRefresh: () => Promise<LoginItemStatus | null>
+}) {
+  const { useSettingsStore } = useHostScope()
+  const saved = useSettings().general.openAtLogin
+  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+
+  // Reflect the real operating-system state whenever it is readable.
+  const checked = status?.available && status.enabled !== null ? status.enabled : saved
+  const shownError = status?.error ?? error
+
+  const toggle = async (next: boolean) => {
+    setPending(true)
+    setError(null)
+    try {
+      await useSettingsStore.getState().update({ general: { openAtLogin: next } })
+      await onRefresh()
+    } catch (e: unknown) {
+      const refreshed = await onRefresh()
+      setError(refreshed?.error ? null : errorMessage(e))
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        disabled={disabled}
-        onChange={(v) => apply({ general: { openAtLogin: v } })}
-      />
+      <RowLine text={text}>
+        <SettingSwitch
+          label={label}
+          checked={checked}
+          disabled={!status?.available || pending}
+          onChange={(v) => void toggle(v)}
+        />
+      </RowLine>
+      {shownError && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {shownError}
+        </p>
+      )}
     </>
   )
 }
