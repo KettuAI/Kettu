@@ -1107,12 +1107,13 @@
 .ks-thread .ui-tcc-group[data-open][data-sticky] > .ui-tcc__body {
   --ui-tcc-sticky-top: var(--ui-tcc-group-head-h, 32px);
 }
-/* Room left of the rail, so the fold's clip leaves the running dot's pulse whole, while clip
-   avoids creating a scroll container that would break nested card sticky headers. */
+/* Room on both sides of the rail and expanded step cards, so the fold's clip leaves the running
+   dot's pulse and each card's outer hairline border and shadow whole, while clip avoids creating
+   a scroll container that would break nested card sticky headers. */
 .ks-thread .ui-tcc-group > .ui-tcc__body > .ui-tcc__clip {
   overflow: clip;
-  margin-left: -8px;
-  padding-left: 8px;
+  margin-inline: -10px;
+  padding-inline: 10px;
 }
 .ks-thread .ui-tcc-group__list {
   grid-template-columns: minmax(0, 1fr);
