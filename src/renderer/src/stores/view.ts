@@ -30,6 +30,13 @@ import {
   type ProjectSortMode,
 } from '@shared/project-sort'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import {
+  readActivityViewCollapsed,
+  readActivityViewHeights,
+  type ActivityViewCollapsedMap,
+  type ActivityViewHeightsMap,
+  type ActivityViewId,
+} from '@shared/sidebar-activity-layout'
 import { shouldAutoExpandPinnedGroup } from '@shared/sidebar-pins'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
@@ -469,6 +476,10 @@ interface ViewStore {
   sidebarPeek: 'open' | 'closing' | null
   /** Groups the user collapsed, by path, `NO_PROJECT_GROUP` or `PINNED_GROUP`; open by default. */
   collapsedProjects: Record<string, true>
+  /** Activity bar explorer view fold flags remembered per client. */
+  activityViewCollapsed: ActivityViewCollapsedMap
+  /** Activity bar explorer view custom sash heights remembered per client (px). */
+  activityViewHeights: ActivityViewHeightsMap
   /** How the sidebar orders each host's non-pinned projects and No project group. */
   projectSort: ProjectSortMode
   /** 侧边栏主机筛选：远端 hostId、`THIS_COMPUTER`（本机）、`ONLINE_HOSTS`（仅在线电脑）或 `null`（全部电脑）。 */
@@ -556,6 +567,8 @@ interface Persisted {
   lastSessionId: string | null
   sidebarCollapsed: boolean
   collapsedProjects: Record<string, true>
+  activityViewCollapsed?: ActivityViewCollapsedMap
+  activityViewHeights?: ActivityViewHeightsMap
   projectSort?: ProjectSortMode
   /** Whether `projectSort` has been reconciled with `settings.json` (`appearance.projectSort`). */
   projectSortSynced?: boolean
@@ -626,6 +639,8 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarDrawer: false,
   sidebarPeek: null,
   collapsedProjects: saved.collapsedProjects ?? {},
+  activityViewCollapsed: readActivityViewCollapsed(saved.activityViewCollapsed),
+  activityViewHeights: readActivityViewHeights(saved.activityViewHeights),
   projectSort: readProjectSortMode(saved.projectSort),
   hostFilter: readHostFilter(saved.hostFilter),
   hostOrder: Array.isArray(saved.hostOrder)
@@ -922,6 +937,8 @@ function serializePersistedView(state: ViewStore): string {
     lastSessionId: state.main.kind === 'session' ? state.main.sessionId : null,
     sidebarCollapsed: state.sidebarCollapsed,
     collapsedProjects: state.collapsedProjects,
+    activityViewCollapsed: state.activityViewCollapsed,
+    activityViewHeights: state.activityViewHeights,
     projectSort: state.projectSort,
     ...(projectSortSynced ? { projectSortSynced: true } : {}),
     hostFilter: state.hostFilter,
@@ -980,6 +997,8 @@ useViewStore.subscribe((state, previous) => {
     state.main === previous.main &&
     state.sidebarCollapsed === previous.sidebarCollapsed &&
     state.collapsedProjects === previous.collapsedProjects &&
+    state.activityViewCollapsed === previous.activityViewCollapsed &&
+    state.activityViewHeights === previous.activityViewHeights &&
     state.projectSort === previous.projectSort &&
     state.hostFilter === previous.hostFilter &&
     state.hostOrder === previous.hostOrder &&
@@ -5004,4 +5023,19 @@ export function stepBackTo(view: HistoryView, canShow: CanShow): boolean {
   if (viewKey(applyStep(s, step).main ?? s.main) !== viewKey(view)) return false
   move('back', canShow)
   return true
+}
+
+/** Updates the folded state of one Activity bar explorer view, remembered per client. */
+export function setActivityViewCollapsed(id: ActivityViewId, collapsed: boolean): void {
+  useViewStore.setState((s) => {
+    if (Boolean(s.activityViewCollapsed[id]) === collapsed) return s
+    return {
+      activityViewCollapsed: { ...s.activityViewCollapsed, [id]: collapsed },
+    }
+  })
+}
+
+/** Updates custom sash heights for Activity bar explorer views, remembered per client. */
+export function setActivityViewHeights(heights: ActivityViewHeightsMap): void {
+  useViewStore.setState({ activityViewHeights: heights })
 }

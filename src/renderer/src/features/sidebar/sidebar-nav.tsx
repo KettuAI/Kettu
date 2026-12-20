@@ -37,12 +37,32 @@ import {
 import { HiddenPagesMenu, NavMenu } from './nav-menu'
 import { OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
+export interface SidebarNavModel {
+  labels: Record<SidebarPage | 'newSession' | 'more', string>
+  order: SidebarPage[]
+  hidden: SidebarPage[]
+  visiblePages: SidebarPage[]
+  hiddenPages: SidebarPage[]
+  availablePages: SidebarPage[]
+  active: SidebarPage | 'newSession' | null
+  activeSidebarPage: SidebarPage | null
+  moreActive: boolean
+  hasNewSessionDraft: boolean
+  overviewWaiting: number
+  routineSignal: ReturnType<typeof strongestSignal>
+  routineRunningCount: number
+  routines: { end: ReactNode; name: string | undefined }
+  marketplaceSignal: ReturnType<typeof deriveSidebarMarketplaceSignal>
+  remoteDesktop: ReturnType<typeof useRemoteDesktopAvailability>
+  openPage: (page: SidebarPage) => void
+  openMarketplaceSmart: () => void
+}
+
 /**
- * The sidebar's menu for App Shell: New session, then the pages Settings shows, in its order, with
- * the row the main area shows marked, and at the rows' ends New session's shortcut, Overview's
- * count of what is for the user and the Routines and Usage rows' marks.
+ * Shared navigation state and live signals used by both the Classic sidebar list and the Activity
+ * bar icon column so order, hidden pages, active highlight, and signals stay strictly in sync.
  */
-export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavigate'> {
+export function useSidebarNavModel(): SidebarNavModel {
   const { t } = useTranslation('sidebar')
   const { t: tu } = useTranslation('usage')
   const { t: trd } = useTranslation('remoteDesktop')
@@ -57,24 +77,10 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     remoteDesktop: trd('title'),
   }
   const routines = useRoutinesRow()
-  const usageEnd = useUsageEnd()
   const overviewBadge = useOverviewBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
-  const openMarketplaceSmart = () => {
-    if (current !== 'marketplace') {
-      if (marketplaceSummary.attentionCount > 0) {
-        openMarketplace({ tab: 'installed' })
-        return
-      }
-      if (marketplaceSummary.updateCount > 0) {
-        openMarketplace({ tab: 'updates' })
-        return
-      }
-    }
-    OPEN_PAGE.marketplace()
-  }
   const focusedPaneId = useViewStore((s) => s.layout.focus)
   const focusedPending = usePendingSession((s) => Boolean(s.byPane[focusedPaneId]))
   const current = useViewStore((s) => {
@@ -90,6 +96,26 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     if (main.kind === 'remote-desktop-hub' || main.kind === 'remote-desktop') return 'remoteDesktop'
     return null
   })
+  const openMarketplaceSmart = () => {
+    if (current !== 'marketplace') {
+      if (marketplaceSummary.attentionCount > 0) {
+        openMarketplace({ tab: 'installed' })
+        return
+      }
+      if (marketplaceSummary.updateCount > 0) {
+        openMarketplace({ tab: 'updates' })
+        return
+      }
+    }
+    OPEN_PAGE.marketplace()
+  }
+  const openPage = (page: SidebarPage) => {
+    if (page === 'marketplace') {
+      openMarketplaceSmart()
+      return
+    }
+    OPEN_PAGE[page]()
+  }
   const routineRun = useRoutineRunShown()
   // 当聚焦 pane 正展示「正在启动会话」视图时，取消「新建会话」的高亮，提示可随时点击再开新会话。
   const resolvedCurrent = current === 'newSession' && focusedPending ? null : current
@@ -100,10 +126,71 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       hidden: s.settings.appearance.sidebarHidden,
     })),
   )
+  const unavailable: SidebarPage[] = remoteDesktop.available ? [] : ['remoteDesktop']
+  const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(
+    order,
+    hidden,
+    unavailable,
+  )
+  const availablePages = useMemo(
+    () => order.filter((page) => !unavailable.includes(page)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [order, remoteDesktop.available],
+  )
+  const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
+  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
+  const newSessionDraftKey = useCurrentNewSessionDraftKey()
+  const hasNewSessionDraft = useHasSessionDraft(newSessionDraftKey)
+
+  return {
+    labels,
+    order,
+    hidden,
+    visiblePages,
+    hiddenPages,
+    availablePages,
+    active,
+    activeSidebarPage,
+    moreActive,
+    hasNewSessionDraft,
+    overviewWaiting: overviewBadge.waiting,
+    routineSignal: routines.signal,
+    routineRunningCount: routines.runningCount,
+    routines: { end: routines.end, name: routines.name },
+    marketplaceSignal,
+    remoteDesktop,
+    openPage,
+    openMarketplaceSmart,
+  }
+}
+
+/**
+ * The sidebar's menu for App Shell: New session, then the pages Settings shows, in its order, with
+ * the row the main area shows marked, and at the rows' ends New session's shortcut, Overview's
+ * count of what is for the user and the Routines and Usage rows' marks.
+ */
+export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavigate'> {
+  const { t } = useTranslation('sidebar')
+  const {
+    labels,
+    order,
+    visiblePages,
+    hiddenPages,
+    active,
+    activeSidebarPage,
+    moreActive,
+    hasNewSessionDraft,
+    overviewWaiting,
+    routines,
+    marketplaceSignal,
+    remoteDesktop,
+    openPage,
+    openMarketplaceSmart,
+  } = useSidebarNavModel()
+  const usageEnd = useUsageEnd()
   const ends: Record<SidebarPage, Partial<ShellNavItem>> = {
     overview: {
-      end:
-        overviewBadge.waiting > 0 ? <OverviewBadge waiting={overviewBadge.waiting} /> : undefined,
+      end: overviewWaiting > 0 ? <OverviewBadge waiting={overviewWaiting} /> : undefined,
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name },
@@ -121,16 +208,6 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
   }
-  const unavailable: SidebarPage[] = remoteDesktop.available ? [] : ['remoteDesktop']
-  const { visible: visiblePages, hidden: hiddenPages } = partitionSidebarPages(
-    order,
-    hidden,
-    unavailable,
-  )
-  const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
-  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
-  const newSessionDraftKey = useCurrentNewSessionDraftKey()
-  const hasNewSessionDraft = useHasSessionDraft(newSessionDraftKey)
   const newSessionTooltip = hasNewSessionDraft ? (
     <>
       <span>{t('row.draftTooltip')}</span>
@@ -187,8 +264,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       if (label === labels.newSession) return newSession()
       const page = order.find((p) => labels[p] === label)
       if (!page) return
-      if (page === 'marketplace') return openMarketplaceSmart()
-      OPEN_PAGE[page]()
+      openPage(page)
     },
   }
 }
@@ -218,12 +294,17 @@ function useRoutineRunShown(): boolean {
 }
 
 /** 侧边栏「定时任务」导航行尾部标：聚合展示当前可见主机的运行态圆点/计数与最高优先级状态。 */
-function useRoutinesRow(): { end: ReactNode; name: string | undefined } {
+function useRoutinesRow(): {
+  end: ReactNode
+  name: string | undefined
+  signal: ReturnType<typeof strongestSignal>
+  runningCount: number
+} {
   const { t: tr } = useTranslation('routines')
   const routines = useShownRoutines()
   const signal = strongestSignal(routines)
   const runningCount = runningRoutinesCount(routines)
-  if (!signal) return { end: undefined, name: undefined }
+  if (!signal) return { end: undefined, name: undefined, signal: null, runningCount }
   const detail =
     runningCount > 0 && signal.kind !== 'running'
       ? tr('signal.withRunning', {
@@ -234,6 +315,8 @@ function useRoutinesRow(): { end: ReactNode; name: string | undefined } {
   return {
     end: <RoutineSignalMark signal={signal} runningCount={runningCount} />,
     name: tr('signal.name', { signal: detail }),
+    signal,
+    runningCount,
   }
 }
 

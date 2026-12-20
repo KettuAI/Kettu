@@ -149,6 +149,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.reduceMotion',
   'appearance.zoom',
   'appearance.alwaysOnTop',
+  'appearance.sidebarStyle',
   'appearance.sidebarHover',
   'appearance.sidebarAutoFollow',
   'appearance.sidebarActivityTime',

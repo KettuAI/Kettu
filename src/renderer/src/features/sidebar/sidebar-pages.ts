@@ -7,7 +7,12 @@ import {
   TimeScheduleIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-import { SIDEBAR_PAGES, type SettingsPatch, type SidebarPage } from '@shared/settings'
+import {
+  SIDEBAR_PAGES,
+  type SettingsPatch,
+  type SidebarPage,
+  type SidebarStyle,
+} from '@shared/settings'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -61,6 +66,22 @@ export function hidePage(page: SidebarPage): void {
   const { sidebarHidden } = useSettingsStore.getState().settings.appearance
   if (!sidebarHidden.includes(page))
     update({ appearance: { sidebarHidden: [...sidebarHidden, page] } })
+}
+
+export function togglePageVisibility(page: SidebarPage): void {
+  const { sidebarHidden } = useSettingsStore.getState().settings.appearance
+  const next = sidebarHidden.includes(page)
+    ? sidebarHidden.filter((item) => item !== page)
+    : [...sidebarHidden, page]
+  update({ appearance: { sidebarHidden: next } })
+}
+
+export function setSidebarOrder(order: SidebarPage[]): void {
+  update({ appearance: { sidebarOrder: order } })
+}
+
+export function setSidebarStyle(style: SidebarStyle): void {
+  update({ appearance: { sidebarStyle: style } })
 }
 
 /** Opens the sidebar's group in Settings at a page's row, or at the first page's. */

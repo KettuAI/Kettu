@@ -34,6 +34,13 @@ import type { CustomShortcutOverrides } from './shortcuts'
 export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
 import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
+import {
+  DEFAULT_SIDEBAR_STYLE,
+  isSidebarStyle,
+  readSidebarStyle,
+  SIDEBAR_STYLES,
+  type SidebarStyle,
+} from './sidebar-style'
 import type { AgentId, HarnessId } from './thread'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -109,6 +116,13 @@ export {
 export { UPDATE_CHANNELS, type UpdateChannel }
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
 export { THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart }
+export {
+  DEFAULT_SIDEBAR_STYLE,
+  isSidebarStyle,
+  readSidebarStyle,
+  SIDEBAR_STYLES,
+  type SidebarStyle,
+}
 export {
   DEFAULT_NEW_SESSION_WORKSPACE,
   isNewSessionWorkspace,
@@ -315,6 +329,7 @@ export interface SettingsFile {
     reduceMotion: 'system' | 'always'
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
+    sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
     sidebarActivityTime: boolean // show compact last-activity time on idle session rows
@@ -1135,6 +1150,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
+    sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,
     sidebarActivityTime: true,

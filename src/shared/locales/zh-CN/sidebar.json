@@ -39,6 +39,37 @@
     "marketplaceAttention_other": "市场中有 {{count}} 项需要处理",
     "marketplaceUpdates_other": "有 {{count}} 个扩展可更新"
   },
+  "activityBar": {
+    "navLabel": "页面",
+    "resumeDraft": "继续草稿",
+    "hideFromBar": "从活动栏隐藏",
+    "pagesInBar": "活动栏里的页面",
+    "switchToClassic": "换成经典侧边栏",
+    "account": "账号",
+    "resizeView": "调整分区高度",
+    "collapseAllProjects": "折叠全部项目",
+    "expandAllProjects": "展开全部项目",
+    "densityShort": {
+      "compact": "S",
+      "comfortable": "M",
+      "detailed": "L"
+    },
+    "densityTooltip": "行尺寸：{{label}}",
+    "signals": {
+      "overviewWaiting_other": "{{count}} 件等你处理",
+      "routinesRunning_other": "{{count}} 个在跑",
+      "routinesWaiting_other": "{{count}} 个待批准",
+      "routinesFailed": "运行失败",
+      "routinesUnread": "有新结果",
+      "marketplaceAttention_other": "{{count}} 项需要处理",
+      "marketplaceUpdates_other": "{{count}} 个更新",
+      "usageToday": "今天 {{value}}",
+      "remoteConnections_other": "{{count}} 个连接",
+      "remotePaused_other": "{{count}} 个后台保活",
+      "remoteAgent_other": "智能体操控中",
+      "settingsUpdate": "有更新"
+    }
+  },
   "search": {
     "placeholder": "搜索会话、Bot、需求、产物等",
     "scopes": "搜索范围",

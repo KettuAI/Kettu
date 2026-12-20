@@ -41,6 +41,45 @@
     "marketplaceUpdates_one": "1 extension update available",
     "marketplaceUpdates_other": "{{count}} extension updates available"
   },
+  "activityBar": {
+    "navLabel": "Pages",
+    "resumeDraft": "Resume draft",
+    "hideFromBar": "Hide from Activity bar",
+    "pagesInBar": "Pages in Activity bar",
+    "switchToClassic": "Switch to Classic sidebar",
+    "account": "Account",
+    "resizeView": "Resize section",
+    "collapseAllProjects": "Collapse all projects",
+    "expandAllProjects": "Expand all projects",
+    "densityShort": {
+      "compact": "S",
+      "comfortable": "M",
+      "detailed": "L"
+    },
+    "densityTooltip": "Row size: {{label}}",
+    "signals": {
+      "overviewWaiting_one": "{{count}} waiting for you",
+      "overviewWaiting_other": "{{count}} waiting for you",
+      "routinesRunning_one": "{{count}} running",
+      "routinesRunning_other": "{{count}} running",
+      "routinesWaiting_one": "{{count}} waiting",
+      "routinesWaiting_other": "{{count}} waiting",
+      "routinesFailed": "Run failed",
+      "routinesUnread": "New run result",
+      "marketplaceAttention_one": "{{count}} needs attention",
+      "marketplaceAttention_other": "{{count}} need attention",
+      "marketplaceUpdates_one": "{{count}} update",
+      "marketplaceUpdates_other": "{{count}} updates",
+      "usageToday": "Today {{value}}",
+      "remoteConnections_one": "{{count}} connection",
+      "remoteConnections_other": "{{count}} connections",
+      "remotePaused_one": "{{count}} paused",
+      "remotePaused_other": "{{count}} paused",
+      "remoteAgent_one": "Agent in control",
+      "remoteAgent_other": "Agent in control",
+      "settingsUpdate": "Update available"
+    }
+  },
   "search": {
     "placeholder": "Search sessions, Bots, tasks and more",
     "scopes": "Search in",
