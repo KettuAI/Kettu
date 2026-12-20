@@ -554,6 +554,9 @@
     "selectHint": "Select a file to inspect or edit it, or click a folder to open it.",
     "saved": "File saved",
     "copiedPath": "Path copied",
-    "confirmDelete": "Delete “{{name}}”?"
+    "movedToTrash": "Moved “{{name}}” to the Trash on {{host}}",
+    "deletePermanentTitle": "Delete “{{name}}”?",
+    "deletePermanentDescription": "Permanently deleted from {{host}} without going to Trash.",
+    "deletePermanentAction": "Delete permanently"
   }
 }

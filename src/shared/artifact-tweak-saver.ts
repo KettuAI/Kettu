@@ -59,11 +59,11 @@ export interface TweakSession {
   /** Records parameter changes and resets the save debounce timer. */
   change(next: Readonly<ParamValues>): void
   /** Flushes any pending changes immediately (cancelling the debounce timer). */
-  flush(): Promise<void>
+  flush(): Promise<boolean>
   /** Flushes only when the user has scheduled edits waiting in the debounce window. */
-  flushIfScheduled(): Promise<void>
+  flushIfScheduled(): Promise<boolean>
   /** Retries writing pending/kept failed values immediately. */
-  retry(): Promise<void>
+  retry(): Promise<boolean>
   /** Cancels pending timers and clears unsent values (used by Undo). */
   cancel(): void
   /**
@@ -303,25 +303,25 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       onUndoneHandler = handler
     }
 
-    function flush(): Promise<void> {
+    function flush(): Promise<boolean> {
       clearTimer()
       scheduled = false
-      if (Object.keys(pending).length === 0) return Promise.resolve()
+      if (Object.keys(pending).length === 0) return Promise.resolve(true)
 
       const taskId = ++nextTaskId
       const taskEpoch = epoch
       // Record synchronously so an immediate remount sees the flushed values before the microtask runs.
       artifact.inFlightTasks.set(taskId, { frameKey, values: { ...pending } })
 
-      const run = artifact.queue.then(async () => {
+      const run = artifact.queue.then(async (): Promise<boolean> => {
         if (taskEpoch !== epoch) {
           artifact.inFlightTasks.delete(taskId)
-          return
+          return false
         }
         const send = { ...pending }
         if (Object.keys(send).length === 0) {
           artifact.inFlightTasks.delete(taskId)
-          return
+          return true
         }
         artifact.inFlightTasks.set(taskId, { frameKey, values: send })
         const base = keptBase ?? Math.max(currentVersion, artifact.lastWroteVersion)
@@ -346,7 +346,9 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
             }
             onDropUnsaved()
             notifyWrote(made, base)
+            return Object.keys(pending).length === 0
           }
+          return false
         } catch (reason: unknown) {
           if (taskEpoch === epoch) {
             const conflict = Boolean(isConflict?.(reason))
@@ -357,19 +359,23 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
             onKeepUnsaved(snapshot, base, reason)
             notifyFailed(reason, snapshot, conflict ? null : base)
           }
+          return false
         } finally {
           artifact.inFlightTasks.delete(taskId)
         }
       })
 
-      artifact.queue = run.catch(() => {})
+      artifact.queue = run.then(
+        () => {},
+        () => {},
+      )
       return run
     }
 
-    function flushIfScheduled(): Promise<void> {
+    function flushIfScheduled(): Promise<boolean> {
       if (!scheduled) {
         clearTimer()
-        return Promise.resolve()
+        return Promise.resolve(true)
       }
       return flush()
     }
@@ -386,7 +392,7 @@ export function createArtifactTweakCoordinator(): ArtifactTweakCoordinator {
       }, delayMs)
     }
 
-    function retry(): Promise<void> {
+    function retry(): Promise<boolean> {
       return flush()
     }
 

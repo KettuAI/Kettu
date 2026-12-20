@@ -355,7 +355,6 @@
     "noFramesHint": "让 {{agent}} 画出第一批画面。",
     "noFramesHintAny": "让智能体画出第一批画面。",
     "keptUntilSaved": "改动先留在这里，直到存上。",
-    "leaveUnsaved": "这个产物有一处改动没存上，仍要离开吗？",
     "showAll": "显示全部",
     "pill": {
       "view": "查看中",

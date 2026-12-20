@@ -1081,3 +1081,105 @@ export function shouldRestoreCutClipboard(outcome: {
 }): boolean {
   return outcome.failed && outcome.moved.length === 0
 }
+
+export interface HostBrowserDeleteTarget {
+  hostId: string | null
+  hostName: string
+  dir: string
+  entry: HostFsEntry
+}
+
+export type HostBrowserDeleteOutcome =
+  | { kind: 'trashed' }
+  | { kind: 'deleted-permanently' }
+  | { kind: 'needs-permanent-confirm' }
+  | { kind: 'error'; error: unknown }
+
+/**
+ * Executes a single host-browser `fs.delete` call: Trash by default (`permanently = false`),
+ * surfacing `'needs-permanent-confirm'` only when Trash is unavailable (`'unavailable'`).
+ */
+export async function executeHostBrowserDelete(options: {
+  path: string
+  permanently: boolean
+  deletePath: (path: string, permanently: boolean) => Promise<void>
+  errorCodeOf: (error: unknown) => string | null | undefined
+}): Promise<HostBrowserDeleteOutcome> {
+  const { path, permanently, deletePath, errorCodeOf } = options
+  try {
+    await deletePath(path, permanently)
+    return { kind: permanently ? 'deleted-permanently' : 'trashed' }
+  } catch (error) {
+    if (!permanently && errorCodeOf(error) === 'unavailable') {
+      return { kind: 'needs-permanent-confirm' }
+    }
+    return { kind: 'error', error }
+  }
+}
+
+export interface HostBrowserDeleteRunnerOptions {
+  deletePath: (hostId: string | null, path: string, permanently: boolean) => Promise<void>
+  errorCodeOf: (error: unknown) => string | null | undefined
+  getContext: () => { open: boolean; hostId: string | null; currentPath: string }
+  onDeleted: (target: HostBrowserDeleteTarget, permanently: boolean) => Promise<void> | void
+  onNeedPermanentConfirm: (target: HostBrowserDeleteTarget) => void
+  onError: (error: unknown) => void
+}
+
+export interface HostBrowserDeleteRunner {
+  /** Attempts Trash delete immediately; falls back to permanent confirmation when Trash is unavailable. */
+  trash(target: HostBrowserDeleteTarget): Promise<HostBrowserDeleteOutcome | 'skipped'>
+  /** Executes permanent deletion after the user confirms the destructive fallback dialog. */
+  deletePermanently(target: HostBrowserDeleteTarget): Promise<HostBrowserDeleteOutcome | 'skipped'>
+}
+
+function hostBrowserDeleteKey(hostId: string | null, path: string): string {
+  return `${hostId ?? ''}\0${path}`
+}
+
+/**
+ * Coordinates host-browser file deletion with per-path in-flight deduplication, Trash-first
+ * immediate deletion, permanent-delete fallback gating, and stale-host suppression.
+ */
+export function createHostBrowserDeleteRunner(
+  options: HostBrowserDeleteRunnerOptions,
+): HostBrowserDeleteRunner {
+  const inFlight = new Set<string>()
+
+  const run = async (
+    target: HostBrowserDeleteTarget,
+    permanently: boolean,
+  ): Promise<HostBrowserDeleteOutcome | 'skipped'> => {
+    const key = hostBrowserDeleteKey(target.hostId, target.entry.path)
+    if (inFlight.has(key)) return 'skipped'
+    inFlight.add(key)
+    try {
+      const outcome = await executeHostBrowserDelete({
+        path: target.entry.path,
+        permanently,
+        deletePath: (path, permanent) => options.deletePath(target.hostId, path, permanent),
+        errorCodeOf: options.errorCodeOf,
+      })
+      if (outcome.kind === 'trashed' || outcome.kind === 'deleted-permanently') {
+        await options.onDeleted(target, permanently)
+        return outcome
+      }
+      if (outcome.kind === 'needs-permanent-confirm') {
+        const ctx = options.getContext()
+        if (ctx.open && ctx.hostId === target.hostId) {
+          options.onNeedPermanentConfirm(target)
+        }
+        return outcome
+      }
+      options.onError(outcome.error)
+      return outcome
+    } finally {
+      inFlight.delete(key)
+    }
+  }
+
+  return {
+    trash: (target) => run(target, false),
+    deletePermanently: (target) => run(target, true),
+  }
+}

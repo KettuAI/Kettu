@@ -12,6 +12,7 @@ import { dropUnsaved, keepUnsaved, unsavedAt, unsavedSlot } from '@renderer/stor
 import { ColorInput } from './edit-panel'
 import type { EditorFrame } from './editor'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
+import { useUnsaved } from './unsaved'
 import { useEditRun } from './use-edit-run'
 
 const tweakCoordinator = createArtifactTweakCoordinator()
@@ -199,37 +200,53 @@ function TweakBody({
     }
   }, [saver])
 
-  const undo =
-    !readOnly && run.undo
-      ? () => {
-          saver.setVersion(version)
-          undoingRef.current = true
-          failedUndoRef.current = false
-          void run
-            .undo?.(() => saver.undo(baseline))
-            .then(
-              (made) => {
-                undoingRef.current = false
-                if (made === null || !mountedRef.current) return
-                valuesRef.current = baseline
-                setValues(baseline)
-                frameOfRef.current()?.params(baseline)
-              },
-              (reason: unknown) => {
-                undoingRef.current = false
-                failedUndoRef.current = true
-                run.failed(reason)
-              },
-            )
-        }
-      : null
+  const runUndo = async (): Promise<boolean> => {
+    if (readOnly || !run.undo) return false
+    saver.setVersion(version)
+    undoingRef.current = true
+    failedUndoRef.current = false
+    try {
+      const made = await run.undo(() => saver.undo(baseline))
+      undoingRef.current = false
+      if (made === null) return false
+      if (mountedRef.current) {
+        valuesRef.current = baseline
+        setValues(baseline)
+        frameOfRef.current()?.params(baseline)
+      }
+      return true
+    } catch (reason: unknown) {
+      undoingRef.current = false
+      failedUndoRef.current = true
+      run.failed(reason)
+      return false
+    }
+  }
+
+  const undo = !readOnly && run.undo ? () => void runUndo() : null
+
+  const saveNow = async (): Promise<boolean> => {
+    if (failedUndoRef.current && run.undo) {
+      return runUndo()
+    }
+    return saver.retry()
+  }
+
+  const discard = () => {
+    failedUndoRef.current = false
+    saver.cancel()
+    run.dismiss()
+  }
+
+  useUnsaved(artifactId, run.save?.state === 'failed', {
+    slot,
+    isDirty: run.isFailed,
+    save: saveNow,
+    discard,
+  })
 
   const write = () => {
-    if (failedUndoRef.current && undo) {
-      undo()
-      return
-    }
-    void saver.retry()
+    void saveNow()
   }
 
   const change = (next: Values) => {
