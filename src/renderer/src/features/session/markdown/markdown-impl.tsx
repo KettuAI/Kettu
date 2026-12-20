@@ -8,7 +8,6 @@ import {
   Suspense,
   useContext,
   useDeferredValue,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -70,7 +69,7 @@ import { rehypePlugins } from './rehype'
 import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
-import { createStreamGate, InsideLink, LiveContext, StreamGateContext } from './live'
+import { InsideLink, LiveContext } from './live'
 import type { MarkdownProps } from './index'
 
 // KaTeX, its styles and fonts load with the first formula, not with every reply.
@@ -544,10 +543,6 @@ function MarkdownImpl({
   useLayoutEffect(() => {
     named.setWorkspaceRoot(projectPath)
   }, [named, projectPath])
-  const [streamGate] = useState(() => createStreamGate(activeStreaming))
-  useEffect(() => {
-    streamGate.setLive(activeStreaming)
-  }, [streamGate, activeStreaming])
   const allowReveal = live && !reducedMotion && !multiStreaming && pace === 'normal'
   const rootRef = useRef<HTMLDivElement>(null)
   const containCutoff =
@@ -562,25 +557,23 @@ function MarkdownImpl({
   return (
     <div ref={rootRef} className={cn('markdown', className)}>
       <NamedMediaContext value={named}>
-        <StreamGateContext value={streamGate}>
-          {chunks.map((chunk, i) => {
-            const isTail = i === chunks.length - 1
-            return (
-              // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
-              // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
-              <Chunk
-                key={i}
-                markdown={chunk}
-                live={live && isTail}
-                reveal={allowReveal && isTail}
-                plugins={plugins}
-                components={customComponents}
-                remarkPlugins={customRemarkPlugins}
-                hardBreaks={hardBreaks}
-              />
-            )
-          })}
-        </StreamGateContext>
+        {chunks.map((chunk, i) => {
+          const isTail = i === chunks.length - 1
+          return (
+            // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
+            // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
+            <Chunk
+              key={i}
+              markdown={chunk}
+              live={live && isTail}
+              reveal={allowReveal && isTail}
+              plugins={plugins}
+              components={customComponents}
+              remarkPlugins={customRemarkPlugins}
+              hardBreaks={hardBreaks}
+            />
+          )
+        })}
       </NamedMediaContext>
     </div>
   )

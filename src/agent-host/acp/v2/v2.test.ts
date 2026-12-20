@@ -3008,6 +3008,105 @@ describe('DualAcpConnection protocol negotiation', () => {
     }
   })
 
+  it('preserves Antigravity and CodeBuddy router flags on transient readHelp timeout and updates live via _kettu/router_capabilities over ACP v2 (#7855)', async () => {
+    let agyClient: {
+      notify: (method: `_${string}`, params?: unknown) => Promise<void>
+    } | null = null
+    const forkMetas: Array<Record<string, unknown> | undefined> = []
+    const ignored: string[] = []
+    let forkSeq = 0
+
+    const agyApp = v2Agent({ name: 'agy-v2-pending' })
+      .onRequest(v2Methods.agent.initialize, (ctx) => {
+        agyClient = ctx.client
+        return {
+          protocolVersion: 2,
+          info: { name: 'Antigravity ACP Server', version: '1.6.1' },
+          capabilities: { session: { fork: {} } },
+          _meta: {
+            'sh.kettu/session-flag-pending': '--dangerously-skip-permissions',
+            'sh.kettu/session-args-pending': ['--app-data-dir'],
+          },
+        }
+      })
+      .onRequest(v2Methods.agent.session.fork, (ctx) => {
+        forkMetas.push(ctx.params._meta as Record<string, unknown> | undefined)
+        return { sessionId: `agy-v2-f-${++forkSeq}`, configOptions: [] }
+      })
+
+    const agyConn = AcpV2Connection.connect(inProcessTransport(agyApp), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      traffic: () => {},
+      account: () => {},
+      ignored: (_id, detail) => ignored.push(detail),
+      log: () => {},
+      agyAppDataDir: async (id) => (id === 'ide-v2' ? 'antigravity' : 'antigravity-cli'),
+    })
+    try {
+      await agyConn.initialize('0.1.85')
+      expect(agyConn.offersFullAccess?.()).toBe(true)
+
+      await agyConn.forkSession('ide-v2', '/repo', { fullAccess: true })
+      expect(forkMetas[0]).toEqual({
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+        'sh.kettu/session-flag': true,
+      })
+
+      await agyClient!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': null,
+        'sh.kettu/session-args': [],
+      })
+      await vi.waitFor(() => {
+        expect(agyConn.offersFullAccess?.()).toBe(false)
+      })
+      expect(ignored).toEqual([])
+
+      await agyConn.forkSession('ide-v2', '/repo', { fullAccess: true })
+      expect(forkMetas[1]).toBeUndefined()
+    } finally {
+      agyConn.close()
+    }
+
+    let cbClient: {
+      notify: (method: `_${string}`, params?: unknown) => Promise<void>
+    } | null = null
+    const cbApp = v2Agent({ name: 'codebuddy-v2-pending' }).onRequest(
+      v2Methods.agent.initialize,
+      (ctx) => {
+        cbClient = ctx.client
+        return {
+          protocolVersion: 2,
+          info: { name: 'CodeBuddy', version: '2.191.1' },
+          capabilities: { session: {} },
+          _meta: { 'sh.kettu/session-flag-pending': '--no-session-persistence' },
+        }
+      },
+    )
+    const cbConn = AcpV2Connection.connect(inProcessTransport(cbApp), {
+      agentId: 'codebuddy',
+      name: 'Codebuddy Code',
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+    })
+    try {
+      await cbConn.initialize('0.1.85')
+      expect(cbConn.unpromptedSessions).toBe(true)
+
+      await cbClient!.notify('_kettu/router_capabilities', {
+        'sh.kettu/session-flag': null,
+        'sh.kettu/session-args': [],
+      })
+      await vi.waitFor(() => {
+        expect(cbConn.unpromptedSessions).toBe(false)
+      })
+    } finally {
+      cbConn.close()
+    }
+  })
+
   it('enables unprompted option probing for Devin over ACP v2 when session.delete is advertised (#6684)', async () => {
     const deletedSessions: string[] = []
     const closedSessions: string[] = []

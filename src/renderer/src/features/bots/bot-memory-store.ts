@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import type {
   MemoryEntry,
   MemoryLayerBackendStatus,
@@ -7,7 +8,7 @@ import type {
   MemoryScope,
   PluginMemoryBackendInfo,
 } from '@shared/memory'
-import { host, hostAt } from '@renderer/lib/host'
+import { botHost, hostAt } from '@renderer/lib/host'
 import {
   beginMemoryProvidersOverviewRead,
   completeMemoryProvidersOverviewRead,
@@ -106,7 +107,12 @@ export function refreshBotMemory(
 ): Promise<MemoryEntry[]> {
   const options: RefreshBotMemoryOptions =
     typeof optionsOrFetch === 'function' ? { fetchList: optionsOrFetch } : (optionsOrFetch ?? {})
-  const { home = null, force = false, fetchList } = options
+  const { force = false, fetchList } = options
+  const home = resolveBotHomeHostId({
+    botId,
+    homes: options.home !== undefined ? { [botId]: options.home } : undefined,
+    learnedHostId: botHost(botId),
+  })
   const key = hostKey(home)
   // Capture the host's memoryChanges version BEFORE firing `memory.query` so a mid-flight
   // `memory.changed` event is never misattributed to the stale in-flight response.
@@ -143,7 +149,7 @@ export function refreshBotMemory(
   const promise = (
     fetchList
       ? fetchList(scope).then((items): MemoryListResult => ({ items, hasMore: false }))
-      : host('memory.query', { scope, offset: 0, limit: EXTERNAL_MEMORY_PAGE_SIZE })
+      : hostAt(home, 'memory.query', { scope, offset: 0, limit: EXTERNAL_MEMORY_PAGE_SIZE })
   )
     .then((page) => {
       if (latestSeq.get(botId) !== seq) {
@@ -170,9 +176,17 @@ export function refreshBotMemory(
 }
 
 /** Loads the next page for `botId` and appends unique entries into the SWR store. */
-export async function loadMoreBotMemory(botId: string): Promise<MemoryListResult> {
+export async function loadMoreBotMemory(
+  botId: string,
+  home?: string | null,
+): Promise<MemoryListResult> {
   const current = useBotMemoryStore.getState().entries[botId] ?? []
-  const page = await host('memory.query', {
+  const targetHome = resolveBotHomeHostId({
+    botId,
+    homes: home !== undefined ? { [botId]: home } : undefined,
+    learnedHostId: botHost(botId),
+  })
+  const page = await hostAt(targetHome, 'memory.query', {
     scope: { layer: 'bot', botId },
     offset: current.length,
     limit: EXTERNAL_MEMORY_PAGE_SIZE,

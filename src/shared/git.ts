@@ -198,6 +198,8 @@ export interface PullRequest {
   crossRepository?: boolean
   checks: {
     state: 'none' | 'pending' | 'passing' | 'failing'
+    /** True when the hosting CLI omitted CI/pipeline status so `'none'` cannot be treated as confirmed no-CI. */
+    unknown?: boolean
     passed: number
     failed: number
     pending: number
@@ -228,6 +230,20 @@ export function isMergeRequest(pr: Pick<PullRequest, 'provider'>): boolean {
 /** Display prefix for a pull/merge request identifier: `#` on GitHub, `!` on GitLab. */
 export function pullRequestNumberPrefix(pr: Pick<PullRequest, 'provider'>): '#' | '!' {
   return pr.provider === 'gitlab' ? '!' : '#'
+}
+
+/** Open, with nothing failing, nothing pending, CI status known, no conflicts and no review that blocks it. */
+export function isPullRequestReadyToMerge(
+  pr: Pick<PullRequest, 'state' | 'checks' | 'mergeable' | 'review'>,
+): boolean {
+  return (
+    pr.state === 'open' &&
+    !pr.checks.unknown &&
+    (pr.checks.state === 'passing' || pr.checks.state === 'none') &&
+    pr.mergeable === 'clean' &&
+    pr.review !== 'review_required' &&
+    pr.review !== 'changes_requested'
+  )
 }
 
 export interface PullRequestAuthor {

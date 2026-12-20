@@ -49,9 +49,28 @@ async function run(
   return log
 }
 
-/** `git pull`, fast-forward only, so a branch that needs a merge fails instead. */
-export function pull(exec: Exec, cwd: string): Promise<string> {
-  return run(exec, cwd, 'git', ['pull', '--ff-only', '--no-rebase'], SYNC_TIMEOUT_MS)
+export interface PullSource {
+  remote: string
+  branch: string
+}
+
+/**
+ * `git pull`, fast-forward only, so a branch that needs a merge fails instead. When `source` is
+ * given (a pushed branch with no local upstream tracking config), pulls that explicit remote
+ * branch instead of relying on configured tracking info.
+ */
+export function pull(exec: Exec, cwd: string, source?: PullSource | null): Promise<string> {
+  const args = source
+    ? [
+        'pull',
+        '--ff-only',
+        '--no-rebase',
+        '--',
+        checkRemoteName(source.remote),
+        `refs/heads/${checkBranchName(source.branch)}`,
+      ]
+    : ['pull', '--ff-only', '--no-rebase']
+  return run(exec, cwd, 'git', args, SYNC_TIMEOUT_MS)
 }
 
 function checkRemoteName(remote: string): string {

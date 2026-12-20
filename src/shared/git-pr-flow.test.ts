@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   defaultBranchPendingWork,
   evaluateBoardPrAction,
+  isPullRequestReadyToMerge,
   isSamePullRequestBranch,
   isSameRepoDefaultBranch,
   isValidBranchName,
@@ -9,6 +10,7 @@ import {
   suggestPrBranchName,
   validatePrBranchName,
   type GitStatus,
+  type PullRequest,
 } from './git'
 
 function makeStatus(overrides: Partial<GitStatus> = {}): GitStatus {
@@ -439,5 +441,92 @@ describe('suggestPrBranchName and planDefaultBranchPrSteps', () => {
       },
     })
     expect(planDefaultBranchPrSteps(allDone)).toEqual([])
+
+    // Branch pushed without -u (upstream inferred from refs/remotes/<remote>/<branch>, setUpstream: false)
+    // requires no redundant push when in sync and only a push step when locally ahead.
+    const inferredAhead = makeStatus({
+      head: { branch: 'feat/no-u', oid: 'def5678', detached: false },
+      upstream: { name: 'origin/feat/no-u', ahead: 1, behind: 0 },
+      push: {
+        kind: 'remote',
+        remote: 'origin',
+        github: { owner: 'octo', repo: 'repo' },
+        branch: 'feat/no-u',
+        setUpstream: false,
+      },
+    })
+    expect(planDefaultBranchPrSteps(inferredAhead)).toEqual(['push'])
+    expect(evaluateBoardPrAction(inferredAhead, null, false)).toEqual({
+      kind: 'open-create',
+      enabled: true,
+      unpublished: false,
+    })
+    expect(evaluateBoardPrAction(inferredAhead, { number: 77 }, false)).toEqual({
+      kind: 'open-existing',
+      enabled: true,
+      prNumber: 77,
+    })
+  })
+})
+
+describe('isPullRequestReadyToMerge', () => {
+  function makePr(overrides: Partial<PullRequest> = {}): PullRequest {
+    return {
+      provider: 'gitlab',
+      url: 'https://gitlab.example.com/org/repo/-/merge_requests/12',
+      owner: 'org',
+      repo: 'repo',
+      number: 12,
+      title: 'Merge request',
+      state: 'open',
+      head: 'feat/ci',
+      base: 'main',
+      checks: { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] },
+      review: null,
+      mergeable: 'clean',
+      updatedAt: 1000,
+      author: null,
+      createdAt: 1000,
+      mergedAt: null,
+      closedAt: null,
+      additions: 0,
+      deletions: 0,
+      changedFiles: 1,
+      ...overrides,
+    }
+  }
+
+  it('allows confirmed passing checks or confirmed no-CI, and blocks pending, failing, or unknown CI', () => {
+    expect(isPullRequestReadyToMerge(makePr())).toBe(true)
+    expect(
+      isPullRequestReadyToMerge(
+        makePr({ checks: { state: 'passing', passed: 1, failed: 0, pending: 0, runs: [] } }),
+      ),
+    ).toBe(true)
+
+    expect(
+      isPullRequestReadyToMerge(
+        makePr({
+          checks: { state: 'none', unknown: true, passed: 0, failed: 0, pending: 0, runs: [] },
+          mergeable: 'clean',
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isPullRequestReadyToMerge(
+        makePr({ checks: { state: 'pending', passed: 0, failed: 0, pending: 1, runs: [] } }),
+      ),
+    ).toBe(false)
+    expect(
+      isPullRequestReadyToMerge(
+        makePr({ checks: { state: 'failing', passed: 0, failed: 1, pending: 0, runs: [] } }),
+      ),
+    ).toBe(false)
+    expect(isPullRequestReadyToMerge(makePr({ mergeable: 'unknown' }))).toBe(false)
+    expect(isPullRequestReadyToMerge(makePr({ mergeable: 'blocked' }))).toBe(false)
+    expect(isPullRequestReadyToMerge(makePr({ mergeable: 'conflicting' }))).toBe(false)
+    expect(isPullRequestReadyToMerge(makePr({ state: 'draft' }))).toBe(false)
+    expect(isPullRequestReadyToMerge(makePr({ review: 'review_required' }))).toBe(false)
+    expect(isPullRequestReadyToMerge(makePr({ review: 'changes_requested' }))).toBe(false)
   })
 })

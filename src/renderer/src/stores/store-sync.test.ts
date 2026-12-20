@@ -4125,8 +4125,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const secondFetch = deferred<{ items: ReturnType<typeof makeEntry>[]; hasMore: boolean }>()
       let queryCalls = 0
 
-      hostMock.mockImplementation((method: string) => {
-        if (method === 'memory.query') {
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'memory.query' && hostId === null) {
           queryCalls++
           if (queryCalls === 1) return firstFetch.promise
           if (queryCalls === 2) return secondFetch.promise
@@ -4176,6 +4176,43 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const custom = await botMem.refreshBotMemory('bot-1', customFetch)
       expect(customFetch).toHaveBeenCalledTimes(1)
       expect(custom.map((item) => item.id)).toEqual(['m-custom'])
+    })
+
+    it('never downgrades a host-scoped remote Bot memory query to local null (#6843)', async () => {
+      const botMem = await import('@renderer/features/bots/bot-memory-store')
+      const scopedBotId = 'kettu-host:host-remote-1:bot-alpha'
+      const routedHosts: Array<string | null> = []
+
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        if (method === 'memory.query') {
+          routedHosts.push(hostId)
+          return Promise.resolve({
+            items: [
+              {
+                id: `m-${routedHosts.length}`,
+                title: 'Remote memory',
+                description: 'Scoped',
+                body: 'Body',
+                createdAt: 1,
+                updatedAt: 1,
+                source: { agentId: null, sessionId: null },
+              },
+            ],
+            hasMore: true,
+          })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Even if a caller passes home: null, the embedded remote host must win.
+      await botMem.refreshBotMemory(scopedBotId, { home: null, force: true })
+      await botMem.loadMoreBotMemory(scopedBotId, null)
+
+      expect(routedHosts).toEqual(['host-remote-1', 'host-remote-1'])
+      expect(botMem.useBotMemoryStore.getState().fetchedVersion[scopedBotId]).toEqual({
+        hostKey: 'host-remote-1',
+        version: 0,
+      })
     })
   })
 

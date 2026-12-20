@@ -2,7 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ProxySettings } from '@shared/settings'
 import type { Logger } from '../log'
+import { detectUnsupportedSocksProxyAuth } from '../proxy'
 import type { IdentityCipher } from '../remote-identity'
 import { Account, NotSignedIn } from './index'
 import { AccountApi, type AccountFetch } from './service'
@@ -563,6 +565,103 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       { timeout: 5_000 },
     )
     expect((await account.currentToken())?.token).toBe('access-recovered')
+  })
+
+  it('关闭全局代理（mode=off）时忽略环境变量带账密 SOCKS，不劫持断网/超时/5xx 账号刷新归因 (#7690)', async () => {
+    const envWithSocksCreds: NodeJS.ProcessEnv = {
+      ALL_PROXY: 'socks5://user:pass@127.0.0.1:1080',
+      HTTPS_PROXY: 'socks5h://user:pass@127.0.0.1:1081',
+    }
+    let proxy: ProxySettings = { mode: 'off' }
+    let failureMode: 'offline' | 'timeout' | 'http-503' | 'proxy-error' = 'offline'
+
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      if (failureMode === 'offline') {
+        throw new Error('net::ERR_INTERNET_DISCONNECTED')
+      }
+      if (failureMode === 'timeout') {
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        })
+      }
+      if (failureMode === 'http-503') {
+        return json({ error: 'temporarily_unavailable' }, 503)
+      }
+      throw new Error('net::ERR_PROXY_CONNECTION_FAILED')
+    })
+
+    const account = await loadAccount(fetchMock, {
+      refreshRetryDelaysMs: [],
+      refreshCooldownMs: [10_000],
+      proxyWarning: () =>
+        detectUnsupportedSocksProxyAuth(proxy, envWithSocksCreds, 'linux')
+          ? 'socks-proxy-auth'
+          : null,
+    })
+
+    // 1. proxy.mode === 'off' 下遇到断网、超时、503，均不得被环境变量 SOCKS 劫持为 socks-proxy-auth。
+    for (const mode of ['offline', 'timeout', 'http-503'] as const) {
+      failureMode = mode
+      now += 20_000
+      expect(await account.currentToken()).toBeNull()
+      const current = account.status()
+      expect(current.state).toBe('signed-in')
+      if (current.state === 'signed-in') {
+        expect(current.refreshProblem).toBeUndefined()
+      }
+    }
+
+    // 2. proxy.mode === 'off' 下若底层确实报出代理连接错误，归因为 proxy 而非 socks-proxy-auth。
+    failureMode = 'proxy-error'
+    now += 20_000
+    expect(await account.currentToken()).toBeNull()
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      refreshProblem: 'proxy',
+    })
+
+    // 3. 切回 environment 模式（跟随环境变量）时，仍正常检测并归因为 socks-proxy-auth。
+    proxy = { mode: 'environment' }
+    failureMode = 'offline'
+    account.onProxyChanged()
+    await vi.waitFor(
+      () => {
+        expect(account.status()).toMatchObject({
+          state: 'signed-in',
+          refreshProblem: 'socks-proxy-auth',
+        })
+      },
+      { timeout: 5_000 },
+    )
+
+    // 4. 从 environment 切为 off 后再遇普通断网，旧的 socks-proxy-auth 故障会被清除。
+    proxy = { mode: 'off' }
+    failureMode = 'offline'
+    account.onProxyChanged()
+    await vi.waitFor(
+      () => {
+        const current = account.status()
+        expect(current.state).toBe('signed-in')
+        if (current.state === 'signed-in') {
+          expect(current.refreshProblem).toBeUndefined()
+        }
+      },
+      { timeout: 5_000 },
+    )
+
+    // 5. custom 模式配置带账密 SOCKS 代理时，仍正常报告 socks-proxy-auth。
+    proxy = { mode: 'custom', url: 'socks5://user:pass@127.0.0.1:1080', noProxy: '' }
+    failureMode = 'offline'
+    account.onProxyChanged()
+    await vi.waitFor(
+      () => {
+        expect(account.status()).toMatchObject({
+          state: 'signed-in',
+          refreshProblem: 'socks-proxy-auth',
+        })
+      },
+      { timeout: 5_000 },
+    )
   })
 
   it('re-reads a refresh token rotated on disk before refreshing or retrying after a timeout (#6041)', async () => {

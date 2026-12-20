@@ -119,6 +119,8 @@ export class UsageManager {
   private sharedWith = new Map<AgentId, AgentId>()
   /** Last canonical location keys per active reader, used to detect folder moves. */
   private canonicalKeys = new Map<AgentId, string[]>()
+  /** Agents whose next scan must ignore saved cursors to re-attribute rows after ownership changes. */
+  private readonly pendingFullScan = new Set<AgentId>()
   /** Monotonic guard so an older async deduplication never overwrites a newer one. */
   private dedupeGen = 0
   /** Antigravity subagent usage collector (records `source = 'kettu'` rows idempotently). */
@@ -186,6 +188,7 @@ export class UsageManager {
       delete this.envs[id]
       this.sharedWith.delete(id)
       this.canonicalKeys.delete(id)
+      this.pendingFullScan.delete(id)
     }
     return { added, removed }
   }
@@ -258,6 +261,7 @@ export class UsageManager {
     if (!disabledChanged && !customChanged) return
 
     const toScan = new Set<AgentId>()
+    const reenabled: AgentId[] = []
     for (const reader of this.activeReaders) {
       const id = reader.agentId
       const wasDisabled = prevDisabled.has(id)
@@ -265,11 +269,21 @@ export class UsageManager {
       const pathsChanged =
         JSON.stringify(prevCustom[id] ?? []) !== JSON.stringify(nextCustom[id] ?? [])
       if (!isDisabled && (wasDisabled || pathsChanged)) toScan.add(id)
+      if (!isDisabled && wasDisabled) reenabled.push(id)
     }
 
     this.disabledLogAgents = nextDisabled
     this.customLogPaths = nextCustom
     const diff = await this.recomputeDeduplication()
+    for (const id of reenabled) {
+      const harness = harnessOf(id)
+      if (
+        !this.sharedWith.has(id) &&
+        this.activeReaders.some((r) => r.agentId !== id && harnessOf(r.agentId) === harness)
+      ) {
+        this.pendingFullScan.add(id)
+      }
+    }
     for (const id of [...diff.changedLocations, ...diff.unshared]) {
       if (!nextDisabled.has(id)) toScan.add(id)
     }
@@ -421,7 +435,9 @@ export class UsageManager {
     }
     const toScan = new Set<AgentId>()
     for (const id of [...added, ...refreshAgentIds, ...diff.changedLocations, ...diff.unshared]) {
-      if (this.readerById.has(id) && !this.sharedWith.has(id)) toScan.add(id)
+      if (this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id)) {
+        toScan.add(id)
+      }
     }
     if (this.fromComputer && toScan.size > 0) await this.scan([...toScan])
   }
@@ -437,7 +453,9 @@ export class UsageManager {
     if (diff.sharedChanged) this.deps.changed()
     const scannable = new Set<AgentId>()
     for (const id of [...targets, ...diff.changedLocations, ...diff.unshared]) {
-      if (this.readerById.has(id) && !this.sharedWith.has(id)) scannable.add(id)
+      if (this.readerById.has(id) && !this.sharedWith.has(id) && !this.disabledLogAgents.has(id)) {
+        scannable.add(id)
+      }
     }
     if (this.fromComputer && scannable.size > 0) void this.scan([...scannable])
   }
@@ -477,13 +495,21 @@ export class UsageManager {
           const custom = this.customLogPaths[id]
           if (custom && custom.length > 0) extraPaths[id] = custom
         }
+        const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
+        const scanDedupeGen = this.dedupeGen
         const outcome = await store.scan({
           agents: scanned,
           envs,
           extraPaths,
+          ...(ignoreCursors.length > 0 ? { ignoreCursors } : {}),
           home: this.deps.home,
           platform: this.deps.platform,
         })
+        if (!outcome.cancelled && this.dedupeGen === scanDedupeGen) {
+          for (const result of outcome.results) {
+            if (result.error === null) this.pendingFullScan.delete(result.agentId)
+          }
+        }
         this.applyResults(outcome.results)
         await this.refreshStats()
         return null
@@ -526,15 +552,18 @@ export class UsageManager {
 
   private async recomputeDeduplication(): Promise<DedupeDiff> {
     const gen = ++this.dedupeGen
-    const entries = this.activeReaders.map((reader) => ({
-      agentId: reader.agentId,
-      locations: reader.locations(
-        this.envs[reader.agentId] ?? {},
-        this.deps.home,
-        this.deps.platform,
-        this.customLogPaths[reader.agentId],
-      ),
-    }))
+    // Exclude disabled instances so they never claim a shared folder and block enabled siblings.
+    const entries = this.activeReaders
+      .filter((reader) => !this.disabledLogAgents.has(reader.agentId))
+      .map((reader) => ({
+        agentId: reader.agentId,
+        locations: reader.locations(
+          this.envs[reader.agentId] ?? {},
+          this.deps.home,
+          this.deps.platform,
+          this.customLogPaths[reader.agentId],
+        ),
+      }))
     const result = await deduplicateReaderLocations(
       entries,
       this.deps.home,
@@ -547,14 +576,30 @@ export class UsageManager {
 
     const changedLocations: AgentId[] = []
     const unshared: AgentId[] = []
+    const resetLogs = new Set<AgentId>(result.sharedWith.keys())
     for (const reader of this.activeReaders) {
       const id = reader.agentId
       const prevKeys = this.canonicalKeys.get(id)
-      const nextKeys = result.canonicalKeys.get(id) ?? []
+      const nextKeys = result.canonicalKeys.get(id)
       const wasShared = this.sharedWith.has(id)
       const isShared = result.sharedWith.has(id)
-      if (wasShared && !isShared) unshared.push(id)
-      else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
+      if (nextKeys === undefined) {
+        this.pendingFullScan.delete(id)
+        if (wasShared || prevKeys !== undefined) resetLogs.add(id)
+        continue
+      }
+      if (wasShared && !isShared) {
+        unshared.push(id)
+        this.pendingFullScan.add(id)
+      } else if (!wasShared && isShared) {
+        const owner = result.sharedWith.get(id)
+        if (
+          owner &&
+          (prevKeys !== undefined || this.stats.some((s) => s.agentId === id && s.source === 'log'))
+        ) {
+          this.pendingFullScan.add(owner)
+        }
+      } else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
         changedLocations.push(id)
       }
     }
@@ -562,7 +607,7 @@ export class UsageManager {
     this.sharedWith = result.sharedWith
     this.canonicalKeys = result.canonicalKeys
 
-    for (const id of [...result.sharedWith.keys(), ...changedLocations, ...unshared]) {
+    for (const id of [...resetLogs, ...changedLocations, ...unshared]) {
       if (this.logs.has(id)) this.logs.set(id, { found: null, syncedAt: null, error: null })
     }
     return { changedLocations, unshared, sharedChanged }
@@ -571,7 +616,13 @@ export class UsageManager {
   private applyResults(results: ScanResult[]): void {
     const at = this.now()
     for (const result of results) {
-      if (!this.logs.has(result.agentId) || this.sharedWith.has(result.agentId)) continue
+      if (
+        !this.logs.has(result.agentId) ||
+        this.sharedWith.has(result.agentId) ||
+        this.disabledLogAgents.has(result.agentId)
+      ) {
+        continue
+      }
       this.logs.set(result.agentId, { found: result.found, syncedAt: at, error: result.error })
     }
   }

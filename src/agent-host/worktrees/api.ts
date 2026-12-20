@@ -23,6 +23,8 @@ export interface WorktreeRequest {
   repositories?: string[]
   /** All Git repository roots belonging to the project (root, discovered, and added). */
   projectRepositories?: string[]
+  /** Relative repository paths explicitly ignored by the project. */
+  ignoreRepositories?: string[]
   /** Project default repository selection setting (`'all'` or explicit repository paths). */
   defaultRepositories?: 'all' | string[]
   template: string
