@@ -24,7 +24,13 @@ import {
   type SyncRemoteStatus,
   type SyncStorageBackend,
 } from '@shared/config-sync'
-import type { HostConfigSyncBridge, SyncUnavailableScope } from '@shared/config-sync-bridge'
+import {
+  type HostConfigSyncBridge,
+  type HostSyncApplyItemOutcome,
+  type HostSyncApplyRequest,
+  type HostSyncMemoryEntry,
+  type SyncUnavailableScope,
+} from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -60,7 +66,7 @@ import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from 
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
-import { ConfigSyncManager, type SyncApplyBatch } from './manager'
+import { ConfigSyncManager, SyncRollbackError, type SyncApplyBatch } from './manager'
 import type { ExportedSyncItems } from './provider'
 import { ConfigSyncService } from './service'
 
@@ -6489,5 +6495,737 @@ describe('DesktopLocalSyncAdapter restoreBackupState unavailableScopes protectio
     expect(settingsB.get().remote.allowLanForwards).toBe(false)
     expect(removeHostAliasB).not.toHaveBeenCalled()
     expect(hostAliasesB.get('dev')).toEqual({ displayName: 'Laptop' })
+  })
+})
+
+describe('DesktopLocalSyncAdapter restoreBackupState outcome propagation and retry (#7569)', () => {
+  function emptyExportedState(overrides: Partial<ExportedSyncItems> = {}): ExportedSyncItems {
+    return {
+      settings: {},
+      themes: {},
+      skills: {},
+      mcp: {},
+      workflows: {},
+      'commands-roles': {},
+      plugins: {},
+      optional: {},
+      memory: {},
+      secrets: {},
+      'hosts-network': {},
+      'tasks-board': {},
+      'client-prefs': {},
+      warnings: [],
+      ...overrides,
+    }
+  }
+
+  function makeMemoryEntry(
+    overrides: Partial<HostSyncMemoryEntry> & Pick<HostSyncMemoryEntry, 'id' | 'layer'>,
+  ): HostSyncMemoryEntry {
+    return {
+      kind: 'memory',
+      title: `Title ${overrides.id}`,
+      description: `Description ${overrides.id}`,
+      body: `Body ${overrides.id}`,
+      source: { agentId: null, sessionId: null },
+      updatedAt: 100,
+      ...overrides,
+    }
+  }
+
+  function memoryKey(
+    entry: Pick<HostSyncMemoryEntry, 'layer' | 'id' | 'projectKey' | 'botId'>,
+  ): string {
+    if (entry.layer === 'global') return `global:${entry.id}`
+    if (entry.layer === 'project') return `project:${entry.projectKey ?? 'default'}:${entry.id}`
+    return `bot:${entry.botId ?? 'default'}:${entry.id}`
+  }
+
+  it('rejects with SyncRollbackError on a fully failed memory batch (mocked apply and unavailable agentHost)', async () => {
+    const dir = path.join(root, 'rollback-7569-fully-failed')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+    })
+
+    const itemM = makeMemoryEntry({ layer: 'global', id: 'm' })
+    const snapshot = emptyExportedState({
+      memory: {
+        'global:m': itemM,
+      },
+    })
+
+    // 1. Real unavailable agentHost branch (no agentHost bridge).
+    let realErr: unknown = null
+    try {
+      await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+    } catch (error) {
+      realErr = error
+    }
+    expect(realErr).toBeInstanceOf(SyncRollbackError)
+    const realRollbackErr = realErr as SyncRollbackError
+    expect(realRollbackErr.code).toBe('sync_rollback_failed')
+    expect(realRollbackErr.status).toBe('failed')
+    expect(realRollbackErr.appliedCount).toBe(0)
+    expect(realRollbackErr.applied).toEqual([])
+    expect(realRollbackErr.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:m',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+    expect(realRollbackErr.deferred).toEqual([])
+    expect(realRollbackErr.retryItems).toEqual(realRollbackErr.failed)
+
+    // 2. Controlled adapter-level reproduction with mocked applyRemoteChanges outcome.
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockResolvedValueOnce({
+      upserts: [
+        {
+          domain: 'memory',
+          itemId: 'global:m',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ],
+    })
+    try {
+      let mockedErr: unknown = null
+      try {
+        await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+      } catch (error) {
+        mockedErr = error
+      }
+      expect(mockedErr).toBeInstanceOf(SyncRollbackError)
+      const rollbackErr = mockedErr as SyncRollbackError
+      expect(rollbackErr.code).toBe('sync_rollback_failed')
+      expect(rollbackErr.status).toBe('failed')
+      expect(rollbackErr.appliedCount).toBe(0)
+      expect(rollbackErr.failed).toEqual([
+        {
+          operation: 'upsert',
+          domain: 'memory',
+          itemId: 'global:m',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ])
+      expect(rollbackErr.retryItems).toEqual(rollbackErr.failed)
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('rejects with deferred status when every rollback operation reports deferred', async () => {
+    const dir = path.join(root, 'rollback-7569-fully-deferred')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const projItem = makeMemoryEntry({
+      layer: 'project',
+      projectKey: 'proj-unmapped',
+      id: 'note-1',
+    })
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => ({
+        appliedCustomSkills: [],
+        warnings: [],
+        outcomes: {
+          memoryUpserts: (request.memoryUpserts ?? []).map(() => ({
+            status: 'deferred' as const,
+            reason: 'unmapped_project',
+          })),
+        },
+      }),
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+
+    const snapshot = emptyExportedState({
+      memory: {
+        'project:proj-unmapped:note-1': projItem,
+      },
+    })
+
+    let caught: unknown = null
+    try {
+      await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(SyncRollbackError)
+    const err = caught as SyncRollbackError
+    expect(err.code).toBe('sync_rollback_deferred')
+    expect(err.status).toBe('deferred')
+    expect(err.appliedCount).toBe(0)
+    expect(err.applied).toEqual([])
+    expect(err.failed).toEqual([])
+    expect(err.deferred).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'project:proj-unmapped:note-1',
+        status: 'deferred',
+        reason: 'unmapped_project',
+      },
+    ])
+    expect(err.retryItems).toEqual(err.deferred)
+  })
+
+  it('distinguishes partial completion on a mixed batch and retries only failed/deferred items without reapplying applied ones', async () => {
+    const dir = path.join(root, 'rollback-7569-mixed-retry-items')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const itemOk = makeMemoryEntry({ layer: 'global', id: 'ok' })
+    const itemFail = makeMemoryEntry({ layer: 'global', id: 'fail' })
+    const itemDeferred = makeMemoryEntry({
+      layer: 'project',
+      projectKey: 'proj-1',
+      id: 'deferred',
+    })
+    const extraDeleteOk = makeMemoryEntry({ layer: 'global', id: 'extra-ok' })
+    const extraDeleteDeferred = makeMemoryEntry({ layer: 'global', id: 'extra-deferred' })
+
+    const localMemories = new Map<string, HostSyncMemoryEntry>([
+      [memoryKey(extraDeleteOk), extraDeleteOk],
+      [memoryKey(extraDeleteDeferred), extraDeleteDeferred],
+    ])
+    const applyCalls: HostSyncApplyRequest[] = []
+    let failMode = true
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [...localMemories.values()],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        applyCalls.push(structuredClone(request))
+        const memoryUpsertOutcomes: HostSyncApplyItemOutcome[] = []
+        for (const entry of request.memoryUpserts ?? []) {
+          const key = memoryKey(entry)
+          if (failMode && key === 'global:fail') {
+            memoryUpsertOutcomes.push({ status: 'failed', reason: 'disk_error' })
+          } else if (failMode && key === 'project:proj-1:deferred') {
+            memoryUpsertOutcomes.push({ status: 'deferred', reason: 'unmapped_project' })
+          } else {
+            localMemories.set(key, structuredClone(entry))
+            memoryUpsertOutcomes.push({ status: 'applied' })
+          }
+        }
+        const memoryDeleteOutcomes: HostSyncApplyItemOutcome[] = []
+        for (const del of request.memoryDeletes ?? []) {
+          const key = memoryKey(del)
+          if (failMode && key === 'global:extra-deferred') {
+            memoryDeleteOutcomes.push({ status: 'deferred', reason: 'external_memory_backend' })
+          } else {
+            localMemories.delete(key)
+            memoryDeleteOutcomes.push({ status: 'applied' })
+          }
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: {
+            ...(memoryUpsertOutcomes.length > 0 ? { memoryUpserts: memoryUpsertOutcomes } : {}),
+            ...(memoryDeleteOutcomes.length > 0 ? { memoryDeletes: memoryDeleteOutcomes } : {}),
+          },
+        }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+
+    const snapshot = emptyExportedState({
+      memory: {
+        'global:ok': itemOk,
+        'global:fail': itemFail,
+        'project:proj-1:deferred': itemDeferred,
+      },
+    })
+
+    // Attempt 1: mixed outcomes (2 applied, 1 failed upsert, 1 deferred upsert, 1 deferred delete).
+    let attempt1Err: unknown = null
+    try {
+      await adapter.restoreBackupState(snapshot, { domains: ['memory'] })
+    } catch (error) {
+      attempt1Err = error
+    }
+    expect(attempt1Err).toBeInstanceOf(SyncRollbackError)
+    const partial = attempt1Err as SyncRollbackError
+    expect(partial.code).toBe('sync_rollback_partial')
+    expect(partial.status).toBe('partial')
+    expect(partial.appliedCount).toBe(2)
+    expect(partial.applied).toEqual([
+      { operation: 'upsert', domain: 'memory', itemId: 'global:ok' },
+      { operation: 'delete', domain: 'memory', itemId: 'global:extra-ok' },
+    ])
+    expect(partial.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:fail',
+        status: 'failed',
+        reason: 'disk_error',
+      },
+    ])
+    expect(partial.deferred).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'project:proj-1:deferred',
+        status: 'deferred',
+        reason: 'unmapped_project',
+      },
+      {
+        operation: 'delete',
+        domain: 'memory',
+        itemId: 'global:extra-deferred',
+        status: 'deferred',
+        reason: 'external_memory_backend',
+      },
+    ])
+    expect(partial.retryItems).toEqual([...partial.failed, ...partial.deferred])
+
+    // Attempt 2: retry explicitly via retryItems once transient failure/deferrals clear.
+    failMode = false
+    await adapter.restoreBackupState(snapshot, {
+      domains: ['memory'],
+      retryItems: partial.retryItems,
+    })
+
+    expect(applyCalls).toHaveLength(2)
+    const retryReq = applyCalls[1]!
+    expect((retryReq.memoryUpserts ?? []).map((entry) => memoryKey(entry))).toEqual([
+      'global:fail',
+      'project:proj-1:deferred',
+    ])
+    expect((retryReq.memoryDeletes ?? []).map((entry) => memoryKey(entry))).toEqual([
+      'global:extra-deferred',
+    ])
+    expect([...localMemories.keys()].sort()).toEqual([
+      'global:fail',
+      'global:ok',
+      'project:proj-1:deferred',
+    ])
+  })
+
+  it('skips already-applied items and settings on plain re-invocation after partial cross-domain rollback', async () => {
+    const dir = path.join(root, 'rollback-7569-plain-retry')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({ appearance: { theme: 'dark' } })
+
+    const itemOk = makeMemoryEntry({ layer: 'global', id: 'ok' })
+    const itemFail = makeMemoryEntry({ layer: 'global', id: 'fail' })
+    const localMemories = new Map<string, HostSyncMemoryEntry>()
+    let failSecond = true
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [...localMemories.values()],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        const memoryUpserts: HostSyncApplyItemOutcome[] = []
+        for (const entry of request.memoryUpserts ?? []) {
+          const key = memoryKey(entry)
+          if (failSecond && key === 'global:fail') {
+            memoryUpserts.push({ status: 'failed', reason: 'agent_host_unavailable' })
+          } else {
+            localMemories.set(key, structuredClone(entry))
+            memoryUpserts.push({ status: 'applied' })
+          }
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: { memoryUpserts },
+        }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const snapshot = emptyExportedState({
+        settings: { 'appearance.theme': 'light' },
+        'commands-roles': {
+          'command:deploy': {
+            kind: 'command',
+            id: 'deploy',
+            name: 'deploy',
+            content: '# Deploy\n',
+          },
+        },
+        memory: {
+          'global:ok': itemOk,
+          'global:fail': itemFail,
+        },
+      })
+
+      // Attempt 1: settings, implicit-outcome command upsert, and global:ok apply; global:fail fails.
+      let attempt1Err: unknown = null
+      try {
+        await adapter.restoreBackupState(snapshot, {
+          domains: ['settings', 'commands-roles', 'memory'],
+        })
+      } catch (error) {
+        attempt1Err = error
+      }
+      expect(attempt1Err).toBeInstanceOf(SyncRollbackError)
+      const partial = attempt1Err as SyncRollbackError
+      expect(partial.status).toBe('partial')
+      // 1 setting key + 1 commands-roles upsert + 1 memory upsert = 3 applied.
+      expect(partial.appliedCount).toBe(3)
+      expect(partial.applied).toEqual([
+        { operation: 'upsert', domain: 'commands-roles', itemId: 'command:deploy' },
+        { operation: 'upsert', domain: 'memory', itemId: 'global:ok' },
+      ])
+      expect(partial.failed).toEqual([
+        {
+          operation: 'upsert',
+          domain: 'memory',
+          itemId: 'global:fail',
+          status: 'failed',
+          reason: 'agent_host_unavailable',
+        },
+      ])
+
+      // Attempt 2: plain retry without retryItems skips already-matching settings, command, and global:ok.
+      failSecond = false
+      await adapter.restoreBackupState(snapshot, {
+        domains: ['settings', 'commands-roles', 'memory'],
+      })
+
+      expect(capturedBatches).toHaveLength(2)
+      expect(capturedBatches[1]!.settings).toEqual({})
+      expect(capturedBatches[1]!.deletes).toEqual([])
+      expect(capturedBatches[1]!.upserts.map((u) => `${u.domain}/${u.itemId}`)).toEqual([
+        'memory/global:fail',
+      ])
+      expect(settings.get().appearance.theme).toBe('light')
+      expect([...localMemories.keys()].sort()).toEqual(['global:fail', 'global:ok'])
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('re-attempts explicit retry deletes and keeps failing if the host is still unavailable', async () => {
+    const dir = path.join(root, 'rollback-7569-retry-delete-unavailable')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const extraItem = makeMemoryEntry({ layer: 'global', id: 'extra' })
+    const localMemories = new Map<string, HostSyncMemoryEntry>([[memoryKey(extraItem), extraItem]])
+    let readAvailable = true
+    let applyAvailable = false
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () =>
+        readAvailable
+          ? {
+              plugins: [],
+              customSkills: [],
+              botPersonas: [],
+              routines: [],
+              modelProviders: [],
+              memories: [...localMemories.values()],
+              projectMetas: [],
+              unavailableScopes: [],
+              warnings: [],
+            }
+          : null,
+      applyChanges: async (request) => {
+        if (!applyAvailable) return null
+        const memoryDeletes: HostSyncApplyItemOutcome[] = []
+        for (const del of request.memoryDeletes ?? []) {
+          localMemories.delete(memoryKey(del))
+          memoryDeletes.push({ status: 'applied' })
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: { memoryDeletes },
+        }
+      },
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+    })
+    const emptySnapshot = emptyExportedState({ memory: {} })
+
+    // Attempt 1: read succeeds, delete fails because applyChanges returns null.
+    let err1: unknown = null
+    try {
+      await adapter.restoreBackupState(emptySnapshot, { domains: ['memory'] })
+    } catch (error) {
+      err1 = error
+    }
+    expect(err1).toBeInstanceOf(SyncRollbackError)
+    const firstFailure = err1 as SyncRollbackError
+    expect(firstFailure.status).toBe('failed')
+    expect(firstFailure.retryItems).toEqual([
+      {
+        operation: 'delete',
+        domain: 'memory',
+        itemId: 'global:extra',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+
+    // Attempt 2: both readSnapshot and applyChanges are now unavailable; retrying must still fail.
+    readAvailable = false
+    let err2: unknown = null
+    try {
+      await adapter.restoreBackupState(emptySnapshot, {
+        domains: ['memory'],
+        retryItems: firstFailure.retryItems,
+      })
+    } catch (error) {
+      err2 = error
+    }
+    expect(err2).toBeInstanceOf(SyncRollbackError)
+    expect((err2 as SyncRollbackError).status).toBe('failed')
+    expect((err2 as SyncRollbackError).failed).toEqual(firstFailure.retryItems)
+
+    // Attempt 3: host recovers and explicit retry deletes global:extra cleanly.
+    readAvailable = true
+    applyAvailable = true
+    await adapter.restoreBackupState(emptySnapshot, {
+      domains: ['memory'],
+      retryItems: firstFailure.retryItems,
+    })
+    expect(localMemories.size).toBe(0)
+  })
+
+  it('end-to-end via ConfigSyncManager: rollback rejects on partial failure with snapshot metadata and retries without reapplying applied items', async () => {
+    const dirA = path.join(root, 'e2e-7569-a')
+    const dirB = path.join(root, 'e2e-7569-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const vault = new FakeSyncVaultServer()
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+
+    const memOkV1 = makeMemoryEntry({ layer: 'global', id: 'ok', body: 'ok-v1', updatedAt: 100 })
+    const memRetryV1 = makeMemoryEntry({
+      layer: 'global',
+      id: 'retry',
+      body: 'retry-v1',
+      updatedAt: 100,
+    })
+    const memOkV2 = makeMemoryEntry({ layer: 'global', id: 'ok', body: 'ok-v2', updatedAt: 200 })
+    const memRetryV2 = makeMemoryEntry({
+      layer: 'global',
+      id: 'retry',
+      body: 'retry-v2',
+      updatedAt: 200,
+    })
+
+    const memoriesA = new Map<string, HostSyncMemoryEntry>([
+      ['global:ok', structuredClone(memOkV1)],
+      ['global:retry', structuredClone(memRetryV1)],
+    ])
+    const memoriesB = new Map<string, HostSyncMemoryEntry>()
+    const bApplyRequests: HostSyncApplyRequest[] = []
+    let failRetryItemOnB = false
+
+    const makeMemoryHost = (
+      store: Map<string, HostSyncMemoryEntry>,
+      opts?: { record?: HostSyncApplyRequest[]; shouldFailRetry?: () => boolean },
+    ): HostConfigSyncBridge => ({
+      readSnapshot: async () => ({
+        plugins: [],
+        customSkills: [],
+        botPersonas: [],
+        routines: [],
+        modelProviders: [],
+        memories: [...store.values()],
+        projectMetas: [],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async (request) => {
+        opts?.record?.push(structuredClone(request))
+        const memoryUpserts: HostSyncApplyItemOutcome[] = []
+        for (const entry of request.memoryUpserts ?? []) {
+          const key = memoryKey(entry)
+          if (opts?.shouldFailRetry?.() && key === 'global:retry') {
+            memoryUpserts.push({ status: 'failed', reason: 'agent_host_unavailable' })
+          } else {
+            store.set(key, structuredClone(entry))
+            memoryUpserts.push({ status: 'applied' })
+          }
+        }
+        const memoryDeletes: HostSyncApplyItemOutcome[] = []
+        for (const del of request.memoryDeletes ?? []) {
+          store.delete(memoryKey(del))
+          memoryDeletes.push({ status: 'applied' })
+        }
+        return {
+          appliedCustomSkills: [],
+          warnings: [],
+          outcomes: {
+            ...(memoryUpserts.length > 0 ? { memoryUpserts } : {}),
+            ...(memoryDeletes.length > 0 ? { memoryDeletes } : {}),
+          },
+        }
+      },
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7569',
+      deviceId: 'desktop-a-7569',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirA,
+        settings: settingsA,
+        agentHost: makeMemoryHost(memoriesA),
+      }),
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-e2e-7569',
+      deviceId: 'desktop-b-7569',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        agentHost: makeMemoryHost(memoriesB, {
+          record: bApplyRequests,
+          shouldFailRetry: () => failRetryItemOnB,
+        }),
+      }),
+      enabledDomains: ['memory'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Baseline sync: both devices hold ok-v1 and retry-v1.
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
+
+    // Device A updates both memories to v2; Device B pulls and creates a v1 pre-sync backup.
+    memoriesA.set('global:ok', structuredClone(memOkV2))
+    memoriesA.set('global:retry', structuredClone(memRetryV2))
+    expect((await managerA.sync()).status).toBe('ok')
+    const pullV2 = await managerB.sync()
+    expect(pullV2.status).toBe('ok')
+    expect(pullV2.backupCreated).not.toBeNull()
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v2')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v2')
+
+    const snapshotId = pullV2.backupCreated!.id
+    bApplyRequests.length = 0
+
+    // Rollback Attempt 1: global:ok reverts to v1, global:retry fails -> rejects with SyncRollbackError.
+    failRetryItemOnB = true
+    let rollbackErr: unknown = null
+    try {
+      await managerB.rollback(snapshotId)
+    } catch (error) {
+      rollbackErr = error
+    }
+    expect(rollbackErr).toBeInstanceOf(SyncRollbackError)
+    const partial = rollbackErr as SyncRollbackError
+    expect(partial.status).toBe('partial')
+    expect(partial.snapshot?.id).toBe(snapshotId)
+    expect(partial.appliedCount).toBe(1)
+    expect(partial.applied).toEqual([
+      { operation: 'upsert', domain: 'memory', itemId: 'global:ok' },
+    ])
+    expect(partial.failed).toEqual([
+      {
+        operation: 'upsert',
+        domain: 'memory',
+        itemId: 'global:retry',
+        status: 'failed',
+        reason: 'agent_host_unavailable',
+      },
+    ])
+    expect(partial.retryItems).toEqual(partial.failed)
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v2')
+
+    // Rollback Attempt 2: retry only failed items via managerB.rollback(snapshotId, { retryItems }).
+    failRetryItemOnB = false
+    const rolledSnapshot = await managerB.rollback(snapshotId, { retryItems: partial.retryItems })
+    expect(rolledSnapshot.id).toBe(snapshotId)
+    expect(bApplyRequests).toHaveLength(2)
+    expect((bApplyRequests[1]!.memoryUpserts ?? []).map((entry) => memoryKey(entry))).toEqual([
+      'global:retry',
+    ])
+    expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
+    expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
   })
 })
