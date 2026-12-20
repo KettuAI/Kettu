@@ -151,7 +151,10 @@
     "sessionNotFound": "That session could not be found in Kettu.",
     "projectNotFound": "That project is not registered in Kettu.",
     "projectArchived": "That project is archived in Kettu.",
-    "projectAmbiguous": "Multiple registered projects match that name; use the project path instead."
+    "projectAmbiguous": "Multiple registered projects match that name; use the project path instead.",
+    "hostUnavailable": "That paired host is offline or unavailable.",
+    "loadFailed": "Could not load data to open that link.",
+    "timedOut": "Timed out waiting for Kettu data to load."
   },
   "unsaved": {
     "title": "Save changes to “{{name}}”?",
