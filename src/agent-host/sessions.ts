@@ -23112,11 +23112,14 @@ export class SessionManager {
 
   /**
    * Resolves the effective inheritance scope and ceiling rank for a verified caller session:
-   * - Top-level user sessions inherit up to their current effective rank (or Full access when unranked and not planning).
+   * - Top-level user sessions, regular user sessions during a direct human user turn (including
+   *   adopted child/derived user sessions), and personal Bot main chats inherit up to their
+   *   current effective rank (or Full access when unranked and not planning).
    * - Workflow step sessions (`task`), routines with `allowSubsessions` + explicit `permissionMode`,
    *   and owner-initiated `bot_work` sessions with an explicit `permissionPolicy` inherit up to
    *   their policy ceiling (never exceeding their live effective mode).
-   * - Everything else (plugins, external Bot threads, scope-gated routines) stays `cross-scope`.
+   * - Everything else (plugins, external Bot threads, scope-gated routines, and derived user
+   *   sessions outside a direct human user turn) stays `cross-scope`.
    */
   private resolveStarterGrant(starterRecord: SessionRecord | undefined): {
     scope: StartedScope
@@ -23130,9 +23133,11 @@ export class SessionManager {
       starterRecord.origin === 'user' &&
       starterRecord.startedBy === undefined &&
       starterRecord.remoteStartedBy === undefined
+    const isDirectUserTurn =
+      starterRecord.origin === 'user' && this.isDirectUserSessionTurn(starterRecord.id)
     const isPersonalBotMain =
       starterRecord.origin === 'bot_main' && starterRecord.bot?.sourceKind !== 'channel'
-    if (isTopUser || isPersonalBotMain) {
+    if (isTopUser || isDirectUserTurn || isPersonalBotMain) {
       return {
         scope: 'same-scope',
         starter: this.starterRank(starterRecord.id),
@@ -45291,8 +45296,10 @@ export class SessionManager {
 
   /**
    * Server-authoritative inheritance scope between `callerId` and a target project/host.
-   * Only a verified user-started session on this host targeting the same host and project returns
-   * `'same-scope'`; anything else fails closed to `'cross-scope'`.
+   * Returns `'same-scope'` only when `resolveStarterGrant` authorizes same-scope inheritance
+   * (top-level user sessions, direct human turns in regular user sessions, personal Bot main
+   * chats, or policy-backed task/routine/bot_work sessions); anything else fails closed to
+   * `'cross-scope'`.
    */
   inheritanceScope(
     callerId: string,
@@ -45363,6 +45370,14 @@ export class SessionManager {
     if (policy?.level && (record.origin === 'routine' || record.origin === 'bot_work')) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
+    }
+    if (
+      liveRank === null &&
+      policy?.level &&
+      record.origin === 'user' &&
+      (record.startedBy !== undefined || record.remoteStartedBy !== undefined)
+    ) {
+      return workflowPermissionRank(policy.level)
     }
     return liveRank
   }
