@@ -37,6 +37,8 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+const routineHosts = new Map<string, string>()
+const ownRoutines = new Set<string>()
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -101,10 +103,21 @@ vi.mock('@renderer/lib/host', () => ({
       : undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   isWindowRevokedError: () => false,
+  artifactHost: () => null,
+  learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
-  routineHost: () => null,
-  learnRoutineHost: () => true,
+  routineHost: (id: string) => routineHosts.get(id) ?? null,
+  learnRoutineHost: (id: string, hostId: string | null) => {
+    if (hostId === null) {
+      ownRoutines.add(id)
+      routineHosts.delete(id)
+      return true
+    }
+    if (ownRoutines.has(id)) return false
+    routineHosts.set(id, hostId)
+    return true
+  },
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
@@ -301,6 +314,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    routineHosts.clear()
+    ownRoutines.clear()
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -18612,6 +18627,531 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
       } finally {
         warnSpy.mockRestore()
+      }
+    })
+  })
+
+  describe('PanoramaView remote routine stop routing (#7149)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function installReactHarnessMocks(): void {
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) inst.needsRerender = true
+              else runHookRender(inst)
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+    })
+
+    const makeRunningRoutine = (
+      id: string,
+      name: string,
+      runId: string,
+      projectPath: string | null,
+      status: 'starting' | 'running' = 'starting',
+    ): RoutineView => ({
+      id,
+      name,
+      enabled: true,
+      prompt: 'Check status',
+      projectPath,
+      agentId: 'claude-code',
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1000 } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 30,
+      keptRunSessions: 10,
+      createdAt: 1000,
+      updatedAt: 2000,
+      checkedThrough: 1500,
+      state: 'on',
+      nextRunAt: null,
+      pause: null,
+      activeRun: {
+        id: runId,
+        routineId: id,
+        trigger: 'manual',
+        scheduledFor: null,
+        count: 1,
+        status,
+        reason: null,
+        sessionId: null,
+        startedAt: 2000,
+        endedAt: null,
+        workingMs: 0,
+        stopReason: null,
+        error: null,
+        output: null,
+        usage: null,
+        changedFiles: [],
+        seen: false,
+      },
+      lastRun: null,
+      unseen: { failed: 0, ended: 0 },
+      runs: 1,
+      sessions: 0,
+    })
+
+    it('routes routine stop requests from PanoramaView to the routine owning host and matches cancelRun', async () => {
+      installReactHarnessMocks()
+      Object.assign(window, {
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      })
+
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const hostsMod = await import('./hosts')
+      const routinesMod = await import('./routines')
+      const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
+      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
+
+      const remoteHostId = 'b'.repeat(32)
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: {
+            id: 'self',
+            deviceId: 'dev-self',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.88',
+          },
+          hosts: [
+            {
+              id: remoteHostId,
+              name: 'Linux Worker',
+              platform: 'linux',
+              version: '0.1.88',
+              features: [],
+              connection: { state: 'online', relay: 'self' },
+            },
+          ],
+        } as never,
+      })
+
+      hostMock.mockResolvedValue(undefined)
+      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'host.load.watch') {
+          return {
+            load: {
+              at: Date.now(),
+              cpu: { percent: 12 },
+              memory: { used: 100, total: 1000 },
+            },
+          }
+        }
+        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
+        return undefined
+      })
+
+      const remoteRoutine = makeRunningRoutine(
+        'r-remote-proj',
+        'Remote Nightly Check',
+        'run-remote-starting',
+        onHost(remoteHostId, '/work/remote-repo'),
+        'starting',
+      )
+      const remoteScratchRoutine = makeRunningRoutine(
+        'r-remote-scratch',
+        'Remote Scratch Job',
+        'run-remote-scratch',
+        null,
+        'running',
+      )
+      const localRoutine = makeRunningRoutine(
+        'r-local-proj',
+        'Local Health Check',
+        'run-local-running',
+        '/work/local-repo',
+        'running',
+      )
+
+      routinesMod.useRoutinesStore.getState().receive(remoteRoutine, remoteHostId)
+      routinesMod.useRoutinesStore.getState().receive(remoteScratchRoutine, remoteHostId)
+      routinesMod.useRoutinesStore.getState().receive(localRoutine, null)
+
+      const jobsHook = mountComponent(() => usePanoramaLiveJobs(null))
+      const liveJobs = jobsHook.current
+      const jobByRoutine = new Map(liveJobs.map((j) => [j.targetId, j]))
+      expect(jobByRoutine.get('r-remote-proj')).toMatchObject({
+        kind: 'routine',
+        targetId: 'r-remote-proj',
+        runId: 'run-remote-starting',
+        hostId: remoteHostId,
+        canStop: true,
+      })
+      expect(jobByRoutine.get('r-remote-scratch')).toMatchObject({
+        kind: 'routine',
+        targetId: 'r-remote-scratch',
+        runId: 'run-remote-scratch',
+        hostId: remoteHostId,
+        canStop: true,
+      })
+      expect(jobByRoutine.get('r-local-proj')).toMatchObject({
+        kind: 'routine',
+        targetId: 'r-local-proj',
+        runId: 'run-local-running',
+        hostId: null,
+        canStop: true,
+      })
+
+      const view = mountComponent(() =>
+        PanoramaView({
+          hostFilter: null,
+          loading: false,
+          reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
+          liveJobs,
+          onGoToReview: () => {},
+        }),
+      )
+
+      const findStopButtonFor = (jobId: string): ReactEl => {
+        const rows = collectElements(
+          view.current,
+          (el) => el.type === 'div' && el.props.className === 'k-ov-live-row' && el.key === jobId,
+        )
+        expect(rows).toHaveLength(1)
+        const buttons = collectElements(
+          rows[0]!,
+          (el) => el.props.children === 'workbench.panorama.live.stop',
+        )
+        expect(buttons).toHaveLength(1)
+        return buttons[0]!
+      }
+
+      try {
+        hostMock.mockClear()
+        hostAtMock.mockClear()
+
+        // 1. Stopping a remote project routine routes routines.cancelRun to remoteHostId.
+        const remoteStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id)
+        ;(remoteStopBtn.props.onClick as () => void)()
+        await flushMicrotasks()
+
+        const cancelCallsAfterRemote = hostAtMock.mock.calls.filter(
+          (call) => call[1] === 'routines.cancelRun',
+        )
+        expect(cancelCallsAfterRemote).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'routines.cancelRun')).toHaveLength(
+          0,
+        )
+
+        // 2. Stopping a remote scratch routine (projectPath: null) also routes to remoteHostId.
+        hostAtMock.mockClear()
+        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-scratch')!.id)
+        ;(remoteScratchStopBtn.props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-scratch' }],
+        ])
+
+        // 3. Stopping a local routine routes routines.cancelRun to null (this computer).
+        hostAtMock.mockClear()
+        const localStopBtn = findStopButtonFor(jobByRoutine.get('r-local-proj')!.id)
+        ;(localStopBtn.props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [null, 'routines.cancelRun', { runId: 'run-local-running' }],
+        ])
+
+        // 4. Matches RoutinePage's store entry point for the same remote run.
+        hostAtMock.mockClear()
+        await routinesMod.useRoutinesStore
+          .getState()
+          .cancelRun(remoteRoutine.id, remoteRoutine.activeRun!.id)
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+
+        // 5. Remote cancel failures surface via toast and release busy state for retry.
+        hostAtMock.mockImplementationOnce(async (_hostId: string | null, method: string) => {
+          if (method === 'routines.cancelRun') throw new Error('Remote host busy')
+          return undefined
+        })
+        toastMock.mockClear()
+        hostAtMock.mockClear()
+        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(toastMock).toHaveBeenCalledWith('Remote host busy')
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+
+        hostAtMock.mockClear()
+        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        await flushMicrotasks()
+
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
+          [remoteHostId, 'routines.cancelRun', { runId: 'run-remote-starting' }],
+        ])
+      } finally {
+        view.unmount()
+        jobsHook.unmount()
       }
     })
   })
