@@ -289,7 +289,15 @@ export type AppCommand =
   /** Kettu was started again to debug, while this run is a normal one. */
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
-  | { kind: 'open-session'; sessionId: string; entryId?: string }
+  | {
+      kind: 'open-session'
+      sessionId: string
+      entryId?: string
+      hostId?: string
+      fromDeepLink?: boolean
+    }
+  /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
+  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }

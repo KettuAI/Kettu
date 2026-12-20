@@ -6,6 +6,7 @@ import {
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
 } from './remote-desktop'
+import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
@@ -397,6 +398,8 @@ export interface SettingsFile {
       disabledTools?: string[]
     }
   }
+  /** Local CLI opt-in settings (independent of external MCP; off by default). */
+  cli: CliSettings
   // What the Marketplace installed that Kettu keeps and hands to agents; keys live apart.
   // disabledBuiltinSkills 记录用户主动关闭的内置 kettu-* 技能名，关闭后不注入 Agent。
   marketplace: { mcp: MarketServer[]; skills: MarketSkill[]; disabledBuiltinSkills?: string[] }
@@ -1175,6 +1178,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     autoFixMaxFailures: AUTOFIX_MAX_FAILURES,
   },
   mcp: { kettu: { off: [], external: { ...DEFAULT_EXTERNAL_MCP_SETTINGS } } },
+  cli: { agents: { ...DEFAULT_CLI_SETTINGS.agents } },
   marketplace: { mcp: [], skills: [] },
   startModes: {},
   idleSessions: { release: 'auto', outOfView: 5, inView: 30, limit: null },
@@ -1314,6 +1318,9 @@ export interface SettingsPatch {
       disabledTools?: string[]
     }
   } // off / disabledGroups / disabledTools 按需替换，external 按字段合并，未传入的字段保留现有值
+  cli?: {
+    agents?: Partial<CliAgentsSettings>
+  }
   // Each list is replaced whole, then its edit is applied; an edit is for a client that must not
   // overwrite what another changed meanwhile.
   marketplace?: {
@@ -1399,6 +1406,7 @@ export interface HostSettings {
   agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
   mcp: SettingsFile['mcp']
+  cli?: CliSettings
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']

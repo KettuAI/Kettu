@@ -3,6 +3,7 @@
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
+import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
 import { PortRequestError } from '../port-rpc'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
@@ -152,6 +153,7 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled', 'marketplaceCatalog'],
+  cli: ['agents'],
   computerUse: ['allowRemoteAgentAutomation'],
   remote: [
     'enabled',
@@ -317,6 +319,8 @@ export interface HostSettingsPart {
   remoteDesktop?: SettingsFile['remoteDesktop']
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
   notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
+  /** Local CLI opt-in settings; read-only for paired devices, off by default. */
+  cli?: CliSettings
 }
 
 type Keys = 'all' | readonly string[]
@@ -348,7 +352,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     ...Object.entries(HOST_SETTING_KEYS),
     ...Object.entries(READ_ONLY_HOST_SETTING_KEYS),
   ] as [keyof SettingsFile, Keys][]) {
-    const value = file[section]
+    const rawValue = file[section]
+    const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
+    if (value === undefined) continue
     if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
@@ -717,6 +723,9 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     next[section] = { ...own, ...(value as object) }
   }
   next.cloud = cloudOf(part.cloud)
+  if (part.cli !== undefined) {
+    next.cli = resolveCliSettings(part.cli)
+  }
   return next as unknown as SettingsFile
 }
 

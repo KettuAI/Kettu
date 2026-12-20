@@ -144,6 +144,12 @@
     "keepBuiltin": "保持内置主题",
     "restoreTheme": "恢复原主题"
   },
+  "deepLink": {
+    "sessionNotFound": "未在 Kettu 中找到该会话。",
+    "projectNotFound": "该项目尚未在 Kettu 中注册。",
+    "projectArchived": "该项目已在 Kettu 中归档。",
+    "projectAmbiguous": "匹配到多个已注册项目，请改用完整项目路径。"
+  },
   "unsaved": {
     "title": "要保存对「{{name}}」的更改吗？",
     "description": "不保存的话，你的更改会丢失。",

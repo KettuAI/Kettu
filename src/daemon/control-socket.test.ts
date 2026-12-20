@@ -107,6 +107,8 @@ function statusHandlers(pid: number, dataPath: string): ControlHandlers {
     'mcp.external.get': stub,
     'mcp.external.set': stub,
     'mcp.external.rotateToken': stub,
+    'agents.cli.get': stub,
+    'agents.cli.set': stub,
     'sync.status': stub,
     'sync.init': stub,
     'sync.restore': stub,

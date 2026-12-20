@@ -567,12 +567,14 @@ import {
   readExternalMcpToken,
   rotateExternalMcpToken,
 } from './external-mcp-token'
+import { resolveCliAgentsSettings } from '@shared/cli-agents'
 import {
   EXTERNAL_MCP_SERVER_NAME,
   isExternalStarter,
   resolveExternalMcpSettings,
   type ExternalMcpStatus,
 } from '@shared/external-mcp'
+import type { CliSessionEvent } from './cli-agents'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import {
@@ -1020,6 +1022,8 @@ export class AgentHost {
   private externalMcpToken: string | null = null
   /** 串行追踪最新一次外部 MCP 配置同步，确保状态查询总能读到落稳结果。 */
   private externalMcpSyncChain: Promise<void> = Promise.resolve()
+  /** Active event-driven listeners for local `kettu agents wait` requests. */
+  private readonly cliSessionListeners = new Set<(event: CliSessionEvent) => void>()
   private appsSeen: { at: number; apps: Promise<McpTerminalApp[]> } | null = null
   private backupKey: Buffer | null = null
   private readonly mcpBackupKeyCalls = new Map<number, (error: string | null) => void>()
@@ -2782,6 +2786,18 @@ export class AgentHost {
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
       builtinFilter: () => this.settings.mcp.kettu,
       disabledBuiltinSkills: () => this.settings.marketplace.disabledBuiltinSkills,
+      cliAgents: {
+        permissionCount: (sessionId) => this.sessions.permissionCount(sessionId),
+        pendingCount: (sessionId) => this.sessions.pendingInterSessionOf(sessionId).length,
+        subscribeSessionEvents: (listener) => {
+          this.cliSessionListeners.add(listener)
+          const unsubscribeRemote = this.dispatcher.subscribeSessionEvents(listener)
+          return () => {
+            this.cliSessionListeners.delete(listener)
+            unsubscribeRemote()
+          }
+        },
+      },
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
@@ -3531,6 +3547,7 @@ export class AgentHost {
         memoryDisabled: () => this.artifactService.isMemoryGroupDisabled(),
         memoryTools: (sessionId) => this.artifactService.memoryAccessFor(sessionId),
         turnEnded: (sessionId) => {
+          this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'turn_ended' })
           this.artifacts.stopUsing(sessionId)
           this.computer?.turnEnded(sessionId)
           this.computerRouter.turnEnded(sessionId)
@@ -3831,6 +3848,7 @@ export class AgentHost {
             return
           }
           this.hub.broadcast(event)
+          this.emitCliSessionEvent({ hostId: null, sessionId: summary.id, kind: 'update' })
           if (summary.scratch || summary.worktree) this.sendFolders()
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
@@ -3867,6 +3885,7 @@ export class AgentHost {
           void this.bots.onMainSessionRemoved(sessionId)
           void this.bots.onLocalSessionRemoved(sessionId)
           this.hub.broadcast(event)
+          this.emitCliSessionEvent({ hostId: null, sessionId, kind: 'removed' })
           this.sendFolders()
           this.scheduleActivity()
         },
@@ -4989,6 +5008,7 @@ export class AgentHost {
     }
     host.artifacts.start()
     host.idleRelease.start()
+    host.syncCliAgents()
     await host.syncExternalMcp()
     host.sendServicePorts()
     await host.writeConnect()
@@ -5592,6 +5612,12 @@ export class AgentHost {
       JSON.stringify(resolveExternalMcpSettings(next.mcp.kettu.external))
     ) {
       await this.syncExternalMcp()
+    }
+    if (
+      resolveCliAgentsSettings(previous.cli?.agents).enabled !==
+      resolveCliAgentsSettings(next.cli?.agents).enabled
+    ) {
+      this.syncCliAgents()
     }
     if (previous.workflow.enabled !== next.workflow.enabled) {
       void this.ownSkillsChanged()
@@ -6758,6 +6784,20 @@ export class AgentHost {
       port: this.artifactService.listeningPort,
       externalPort: this.artifactService.externalListeningPort,
     })
+  }
+
+  private emitCliSessionEvent(event: CliSessionEvent): void {
+    for (const listener of [...this.cliSessionListeners]) {
+      try {
+        listener(event)
+      } catch {
+        // Keep session broadcasts resilient to listener errors.
+      }
+    }
+  }
+
+  private syncCliAgents(): void {
+    this.artifactService.configureCliAgents(resolveCliAgentsSettings(this.settings.cli?.agents))
   }
 
   /** 将 `mcp.kettu.external` 设置同步到 `ArtifactService`（必要时生成 0600 令牌并启停独立 HTTP 服务）。 */

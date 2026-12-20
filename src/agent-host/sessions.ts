@@ -43227,6 +43227,12 @@ export class SessionManager {
     }
   }
 
+  /** Live unanswered permission request count for a session (0 when closed or none pending). */
+  permissionCount(sessionId: string): number {
+    if (!this.live.has(sessionId)) return 0
+    return this.summary(sessionId).permissionCount
+  }
+
   /** The sessions in the index or in memory that the given session's agent started. */
   startedBy(callerId: string): ToolSession[] {
     const ids = this.childrenByStarter.get(callerId)
