@@ -2,8 +2,13 @@ import { create } from 'zustand'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type { AgentId } from '@shared/agents'
+import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
   isDirectoryReadError,
+  isRelativePathWithin,
+  pruneClipboardPathsForRemoval,
+  remapMovedRelativePath,
+  syncClipboardPathsForMoves,
   type FileContent,
   type FolderList,
   type ProjectPathStat,
@@ -17,14 +22,14 @@ import {
   lookupReplyPathCheck,
   type ReplyPathCheck,
 } from '@shared/reply-file-link'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
-import { collectKnownFolders, insideAny, isWithin, movedPath } from '@renderer/features/files/paths'
-import { resolveRootFileRef } from '@renderer/features/files/multi-root'
+import { collectKnownFolders, insideAny } from '@renderer/features/files/paths'
+import { resolveRootFileRef, rootFileTabId } from '@renderer/features/files/multi-root'
 import {
   FOCUS_MEDIA_INVALIDATE_COOLDOWN_MS,
   invalidateAllMedia,
@@ -36,10 +41,13 @@ import {
   openFileOnBotPage,
   revealFolderOnBotPage,
 } from '@renderer/features/bots/bot-open-targets'
+import { followFileReviewMoves, pruneRemovedFileReviews } from './file-reviews'
 import { useGitStore } from './git'
-import { isPathWithinRepo } from './project-repos'
+import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
+import { isPathWithinRepo, sameRepoPath } from './project-repos'
 import { useProjectsStore } from './projects'
 import { useSessionsStore } from './sessions'
+import { useWebHostStore } from './web-host'
 import {
   changeDocs,
   closeDoc,
@@ -1548,52 +1556,291 @@ export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: '
   void readOpenFile(projectPath, tab.id)
 }
 
-/**
- * The tabs of files that moved follow them, with their edits, undo history and place: each move
- * takes a file or a folder from `from` to `to`, and what was in a folder with it.
- */
-export function followMoves(projectPath: string, moves: readonly { from: string; to: string }[]) {
-  const files = filesOf(projectPath)
-  if (moves.length === 0) return
-  const moved = (path: string) => {
-    const move = moves.find(({ from }) => isWithin(path, from))
-    return move ? movedPath(path, move.from, move.to) : path
+const WINDOWS_ROOT_PATH = /^(?:[a-z]:(?:[\\/]|$)|\\\\)/i
+const DRAFT_NO_PROJECT_PREFIX = `${DRAFT_BROWSER_PREFIX}no-project:`
+
+type ResolvedClipboardHost = { ok: true; hostId: string | null } | { ok: false }
+
+function normalizeClipboardHostId(hostId: unknown): ResolvedClipboardHost {
+  if (hostId === null) return { ok: true, hostId: null }
+  if (typeof hostId !== 'string') return { ok: false }
+  const trimmed = hostId.trim()
+  return trimmed.length > 0 ? { ok: true, hostId: trimmed } : { ok: false }
+}
+
+/** Resolves the host owning `projectPath` for file clipboard scoping. */
+export function resolveClipboardHost(
+  projectPath: string,
+  explicitHostId?: string | null,
+): ResolvedClipboardHost {
+  const fromPath = hostOfPath(projectPath)
+  if (fromPath !== null) {
+    if (explicitHostId !== undefined) {
+      const explicit = normalizeClipboardHostId(explicitHostId)
+      if (!explicit.ok || explicit.hostId !== fromPath) return { ok: false }
+    }
+    return { ok: true, hostId: fromPath }
   }
-  for (const panel of panelsOf(projectPath)) {
-    changeDocs(panel, (tab) =>
-      tab.kind === 'file' && !tab.agent && moved(tab.id) !== tab.id
-        ? { ...tab, id: moved(tab.id) }
-        : tab,
+  if (explicitHostId !== undefined) return normalizeClipboardHostId(explicitHostId)
+  const fromBotWorkspace = botWorkspaceHost(projectPath)
+  if (fromBotWorkspace !== null) return { ok: true, hostId: fromBotWorkspace }
+  if (isWebClient()) {
+    const webHost = useWebHostStore.getState?.().host
+    if (!webHost) return { ok: true, hostId: null }
+    return normalizeClipboardHostId(webHost.id)
+  }
+  return { ok: true, hostId: null }
+}
+
+/**
+ * Whether `clipboard` belongs to the same host and project as `projectPath`. Cross-host entries
+ * never match even when their host-native paths collide.
+ */
+export function clipboardMatchesProject(
+  clipboard: FileClipboard | null,
+  projectPath: string,
+  hostId?: string | null,
+): clipboard is FileClipboard {
+  if (!clipboard) return false
+  const source = normalizeClipboardHostId(clipboard.hostId)
+  if (!source.ok) return false
+  const sourcePathHost = hostOfPath(clipboard.projectPath)
+  if (sourcePathHost !== null && sourcePathHost !== source.hostId) return false
+  const target = resolveClipboardHost(projectPath, hostId)
+  if (!target.ok) return false
+  if (source.hostId !== target.hostId) return false
+  return sameRepoPath(hostPath(clipboard.projectPath), hostPath(projectPath))
+}
+
+function inferPlatformFromPath(projectPath: string): Platform | undefined {
+  return WINDOWS_ROOT_PATH.test(hostPath(projectPath)) ? 'win32' : undefined
+}
+
+function runtimePlatform(): Platform | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as { kettu?: { platform?: Platform } }).kettu?.platform
+}
+
+function resolveFileTargetPlatform(
+  projectPath: string,
+  explicitHostId?: string | null,
+): Platform | undefined {
+  const routedHostId = hostOfPath(projectPath) ?? botWorkspaceHost(projectPath)
+  const webHost = useWebHostStore.getState?.().host ?? null
+  const web = isWebClient()
+  const localPlatform = runtimePlatform()
+
+  if (routedHostId !== null) {
+    if (webHost && webHost.id === routedHostId && webHost.platform) {
+      return webHost.platform
+    }
+    return (
+      hostPlatformById(useHostPlatformsStore.getState(), routedHostId) ??
+      inferPlatformFromPath(projectPath)
     )
   }
-  if (!files.some((file) => moved(file.path) !== file.path)) return
-  for (const file of files) {
-    const to = moved(file.path)
-    if (to === file.path) continue
-    clearFileReadGen(projectPath, file.path)
-    bumpFileReadGen(projectPath, to)
-    const buffer = getBuffer(projectPath, file.path)
-    if (!buffer) continue
-    // The same buffer, which its editor state's listener writes to, under its new path.
-    dropBuffer(projectPath, file.path)
-    buffer.path = to
-    putBuffer(projectPath, buffer)
+
+  if (explicitHostId !== undefined) {
+    const normalized = normalizeClipboardHostId(explicitHostId)
+    if (normalized.ok && normalized.hostId !== null) {
+      if (webHost && webHost.id === normalized.hostId) {
+        return (
+          webHost.platform ??
+          inferPlatformFromPath(projectPath) ??
+          (web ? localPlatform : undefined)
+        )
+      }
+      return (
+        hostPlatformById(useHostPlatformsStore.getState(), normalized.hostId) ??
+        inferPlatformFromPath(projectPath)
+      )
+    }
   }
-  setFiles(
-    projectPath,
-    files.map((file) => {
-      const path = moved(file.path)
-      if (path === file.path) return file
-      return { ...file, path, content: file.content && { ...file.content, path } }
-    }),
-  )
+
+  if (web) {
+    return webHost?.platform ?? inferPlatformFromPath(projectPath) ?? localPlatform
+  }
+
+  return inferPlatformFromPath(projectPath) ?? localPlatform
+}
+
+function resolvePanelProject(panel: string): string | undefined {
+  const noted = panelProjects.get(panel)
+  if (noted) return noted
+  const summary = useSessionsStore.getState().byId[panel]
+  if (summary) {
+    const folder = sessionFolder(summary)
+    if (folder) return folder
+  }
+  if (panel.startsWith(DRAFT_BROWSER_PREFIX) && !panel.startsWith(DRAFT_NO_PROJECT_PREFIX)) {
+    const path = panel.slice(DRAFT_BROWSER_PREFIX.length)
+    if (path) return path
+  }
+  return undefined
+}
+
+export interface FilePathSyncOptions {
+  hostId?: string | null
+  platform?: Platform
+}
+
+function movedFileTab(
+  ownerProject: string,
+  targetProject: string,
+  tab: Extract<DocTab, { kind: 'file' }>,
+  moved: (path: string) => string,
+): Extract<DocTab, { kind: 'file' }> {
+  if (tab.agent) return tab
+  const resolved = resolveRootFileRef(ownerProject, tab.filePath ?? tab.id, tab.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  if (!sameRepoPath(itemRoot, targetProject)) return tab
+  const nextRel = moved(resolved.path)
+  if (nextRel === resolved.path) return tab
+  const nextId = resolved.root ? rootFileTabId(ownerProject, resolved.root, nextRel) : nextRel
+  return {
+    ...tab,
+    id: nextId,
+    ...(resolved.root ? { root: resolved.root, filePath: nextRel } : {}),
+  }
+}
+
+function movedOpenFileTarget(
+  ownerProject: string,
+  targetProject: string,
+  file: OpenFile,
+  moved: (path: string) => string,
+): { nextPath: string; nextRel: string } | null {
+  if (file.agent) return null
+  const resolved = resolveRootFileRef(ownerProject, file.relativePath ?? file.path, file.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  if (!sameRepoPath(itemRoot, targetProject)) return null
+  const nextRel = moved(resolved.path)
+  if (nextRel === resolved.path) return null
+  const nextPath = resolved.root ? rootFileTabId(ownerProject, resolved.root, nextRel) : nextRel
+  return { nextPath, nextRel }
+}
+
+function isFileTabRemoved(
+  ownerProject: string,
+  targetProject: string,
+  tab: Extract<DocTab, { kind: 'file' }>,
+  gone: (path: string) => boolean,
+): boolean {
+  if (tab.agent) return false
+  const resolved = resolveRootFileRef(ownerProject, tab.filePath ?? tab.id, tab.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  return sameRepoPath(itemRoot, targetProject) && gone(resolved.path)
+}
+
+function isOpenFileRemoved(
+  ownerProject: string,
+  targetProject: string,
+  file: OpenFile,
+  gone: (path: string) => boolean,
+): boolean {
+  if (file.agent) return false
+  const resolved = resolveRootFileRef(ownerProject, file.relativePath ?? file.path, file.root)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  return sameRepoPath(itemRoot, targetProject) && gone(resolved.path)
+}
+
+function remapPendingClose(
+  item: PendingClose,
+  targetProject: string,
+  moved: (path: string) => string,
+): PendingClose {
+  const resolved = resolveRootFileRef(item.projectPath, item.path)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  if (!sameRepoPath(itemRoot, targetProject)) return item
+  const nextRel = moved(resolved.path)
+  if (nextRel === resolved.path) return item
+  const nextPath = resolved.root ? rootFileTabId(item.projectPath, resolved.root, nextRel) : nextRel
+  return { ...item, path: nextPath }
+}
+
+function isPendingCloseRemoved(
+  item: PendingClose,
+  targetProject: string,
+  gone: (path: string) => boolean,
+): boolean {
+  const resolved = resolveRootFileRef(item.projectPath, item.path)
+  const itemRoot = resolved.root ?? resolved.projectPath
+  return sameRepoPath(itemRoot, targetProject) && gone(resolved.path)
+}
+
+/**
+ * The tabs, clipboard entries, pending reviews, and inline comment drafts of files that moved
+ * follow them, with their edits, undo history and place: each move takes a file or a folder from
+ * `from` to `to`, and what was in a folder with it.
+ */
+export function followMoves(
+  projectPath: string,
+  moves: readonly { from: string; to: string }[],
+  options: FilePathSyncOptions = {},
+): void {
+  if (moves.length === 0) return
+  const platform = options.platform ?? resolveFileTargetPlatform(projectPath, options.hostId)
+  const moved = (path: string) => remapMovedRelativePath(path, moves, platform)
+
+  const clipboard = useFilesStore.getState().clipboard
+  if (clipboardMatchesProject(clipboard, projectPath, options.hostId)) {
+    const nextPaths = syncClipboardPathsForMoves(clipboard.paths, moves, platform)
+    if (!samePaths(clipboard.paths, nextPaths)) {
+      useFilesStore.setState({
+        clipboard: nextPaths.length > 0 ? { ...clipboard, paths: nextPaths } : null,
+      })
+    }
+  }
+
+  followFileReviewMoves(projectPath, moves, { platform, resolvePanelProject })
+
+  const panelOwners = new Map<string, string>(panelProjects)
+  for (const panel of Object.keys(useViewStore.getState().sideDocs)) {
+    if (panelOwners.has(panel)) continue
+    const owner = resolvePanelProject(panel)
+    if (owner) panelOwners.set(panel, owner)
+  }
+  for (const [panel, owner] of panelOwners) {
+    changeDocs(panel, (tab) =>
+      tab.kind === 'file' ? movedFileTab(owner, projectPath, tab, moved) : tab,
+    )
+  }
+
+  for (const [owner, files] of Object.entries(useFilesStore.getState().open)) {
+    const targets = files.map((file) => movedOpenFileTarget(owner, projectPath, file, moved))
+    if (!targets.some(Boolean)) continue
+    for (let i = 0; i < files.length; i++) {
+      const target = targets[i]
+      if (!target) continue
+      const file = files[i]!
+      clearFileReadGen(owner, file.path)
+      bumpFileReadGen(owner, target.nextPath)
+      const buffer = getBuffer(owner, file.path)
+      if (!buffer) continue
+      // The same buffer, which its editor state's listener writes to, under its new path.
+      dropBuffer(owner, file.path)
+      buffer.path = target.nextPath
+      putBuffer(owner, buffer)
+    }
+    setFiles(
+      owner,
+      files.map((file, i) => {
+        const target = targets[i]
+        if (!target) return file
+        return {
+          ...file,
+          path: target.nextPath,
+          ...(file.root && { relativePath: target.nextRel }),
+          content: file.content && { ...file.content, path: target.nextRel },
+        }
+      }),
+    )
+  }
+
   const { pending, pendingQueue } = useFilesStore.getState()
-  const nextPending =
-    pending?.projectPath === projectPath ? { ...pending, path: moved(pending.path) } : pending
-  const nextQueue = pendingQueue.map((item) =>
-    item.projectPath === projectPath ? { ...item, path: moved(item.path) } : item,
-  )
-  const queueChanged = nextQueue.some((item, index) => item.path !== pendingQueue[index]!.path)
+  const nextPending = pending ? remapPendingClose(pending, projectPath, moved) : pending
+  const nextQueue = pendingQueue.map((item) => remapPendingClose(item, projectPath, moved))
+  const queueChanged = nextQueue.some((item, index) => item !== pendingQueue[index])
   if (nextPending !== pending || queueChanged) {
     useFilesStore.setState({
       pending: nextPending,
@@ -1604,38 +1851,77 @@ export function followMoves(projectPath: string, moves: readonly { from: string;
 
 /** The open files at or under `paths` that hold unsaved edits. */
 export function unsavedUnder(projectPath: string, paths: readonly string[]): string[] {
+  const platform = resolveFileTargetPlatform(projectPath)
   return filesOf(projectPath)
-    .filter((file) => file.dirty && paths.some((path) => isWithin(file.path, path)))
+    .filter(
+      (file) => file.dirty && paths.some((path) => isRelativePathWithin(file.path, path, platform)),
+    )
     .map((file) => file.path)
 }
 
-/** Closes the tabs of files that were deleted, or were in a deleted folder, edits and all. */
-export function closeRemoved(projectPath: string, paths: readonly string[]): void {
-  const gone = (path: string) => paths.some((removed) => isWithin(path, removed))
+/**
+ * Closes the tabs of files that were deleted, or were in a deleted folder, edits and all, and
+ * clears matching clipboard entries, pending reviews, and inline comment drafts.
+ */
+export function closeRemoved(
+  projectPath: string,
+  paths: readonly string[],
+  options: FilePathSyncOptions = {},
+): void {
+  if (paths.length === 0) return
+  const platform = options.platform ?? resolveFileTargetPlatform(projectPath, options.hostId)
+  const gone = (path: string) =>
+    paths.some((removed) => isRelativePathWithin(path, removed, platform))
+
+  const clipboard = useFilesStore.getState().clipboard
+  if (clipboardMatchesProject(clipboard, projectPath, options.hostId)) {
+    const remaining = pruneClipboardPathsForRemoval(clipboard.paths, paths, platform)
+    if (!samePaths(clipboard.paths, remaining)) {
+      useFilesStore.setState({
+        clipboard: remaining.length > 0 ? { ...clipboard, paths: remaining } : null,
+      })
+    }
+  }
+
+  pruneRemovedFileReviews(projectPath, paths, { platform, resolvePanelProject })
+
   const { sideDocs } = useViewStore.getState()
-  for (const panel of panelsOf(projectPath)) {
+  const panelOwners = new Map<string, string>(panelProjects)
+  for (const panel of Object.keys(sideDocs)) {
+    if (panelOwners.has(panel)) continue
+    const owner = resolvePanelProject(panel)
+    if (owner) panelOwners.set(panel, owner)
+  }
+  for (const [panel, owner] of panelOwners) {
     for (const tab of sideDocs[panel] ?? []) {
-      if (tab.kind === 'file' && !tab.agent && gone(tab.id)) {
+      if (tab.kind === 'file' && isFileTabRemoved(owner, projectPath, tab, gone)) {
         closeFileTabInView(panel, docKey(tab))
       }
     }
   }
-  const files = filesOf(projectPath)
-  for (const file of files) {
-    if (!file.agent && gone(file.path)) {
-      clearFileReadGen(projectPath, file.path)
-      dropBuffer(projectPath, file.path)
+
+  for (const [owner, files] of Object.entries(useFilesStore.getState().open)) {
+    let anyRemoved = false
+    for (const file of files) {
+      if (isOpenFileRemoved(owner, projectPath, file, gone)) {
+        anyRemoved = true
+        clearFileReadGen(owner, file.path)
+        dropBuffer(owner, file.path)
+      }
+    }
+    if (anyRemoved) {
+      setFiles(
+        owner,
+        files.filter((file) => !isOpenFileRemoved(owner, projectPath, file, gone)),
+      )
     }
   }
-  setFiles(
-    projectPath,
-    files.filter((file) => file.agent || !gone(file.path)),
-  )
+
   const { pending, pendingQueue } = useFilesStore.getState()
-  const removePending = pending?.projectPath === projectPath && gone(pending.path)
+  const removePending = pending !== null && isPendingCloseRemoved(pending, projectPath, gone)
   const nextQueue = removePending
     ? []
-    : pendingQueue.filter((item) => item.projectPath !== projectPath || !gone(item.path))
+    : pendingQueue.filter((item) => !isPendingCloseRemoved(item, projectPath, gone))
   if (removePending || nextQueue.length !== pendingQueue.length) {
     pendingGen += 1
     useFilesStore.setState({
