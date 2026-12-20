@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { guardKettuFetch } from '@shared/kettu-hosts'
 import type { PublishManifest } from '@shared/market-publish'
 import {
   MarketApi,
@@ -910,5 +911,85 @@ describe('marketCallOf', () => {
     for (const cursor of ['a?b', 'a&b=c', 'a#b', 'a%2F', 'a b', '..', '../x', 'x'.repeat(257)]) {
       expect(marketCallOf({ kind: 'directory', cursor })).toBeNull()
     }
+  })
+
+  it('routes Local-mode public calls through anonymousFetch without credentials and blocks private calls', async () => {
+    let catalogOn = false
+    const authSent: Array<{ url: string; method: string; headers: Headers }> = []
+    const anonSent: Array<{ url: string; method: string; headers: Headers }> = []
+    const authFetch = guardKettuFetch(
+      async (url, init) => {
+        authSent.push({ url, method: init.method ?? 'GET', headers: new Headers(init.headers) })
+        return json(200, {})
+      },
+      () => false,
+      [BASE],
+    )
+    const anonFetch = guardKettuFetch(
+      async (url, init) => {
+        anonSent.push({ url, method: init.method ?? 'GET', headers: new Headers(init.headers) })
+        if (url.includes('/directory')) return json(200, { items: [], next: null })
+        if (url.endsWith('/standings')) return json(200, { standings: {} })
+        if (url.endsWith('/versions/1.0.0')) return json(200, { files: [] })
+        if (url.includes('/files/') || url.endsWith('/icon'))
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        return json(200, {
+          listing: {
+            ...LISTING,
+            version: '1.0.0',
+            versions: ['1.0.0'],
+            installs: 3,
+          },
+        })
+      },
+      () => false,
+      [BASE],
+      { publicMarketplace: () => catalogOn },
+    )
+    const run = (call: Parameters<typeof runMarketCall>[0]) =>
+      runMarketCall(call, {
+        base: BASE,
+        fetch: authFetch,
+        anonymousFetch: anonFetch,
+        withToken: () => Promise.reject(new Error('not-signed-in')),
+        signedOut: (error) => (error as Error).message === 'not-signed-in',
+        allowAnonymous: () => catalogOn,
+      })
+
+    // Local mode with catalog off blocks public calls before touching the network.
+    expect(await run({ kind: 'directory' })).toMatchObject({ error: { code: 'signed_out' } })
+    expect(authSent).toHaveLength(0)
+    expect(anonSent).toHaveLength(0)
+
+    // Local mode with catalog on permits the 6 anonymous public calls via anonymousFetch.
+    catalogOn = true
+    expect('result' in (await run({ kind: 'directory' }))).toBe(true)
+    expect('result' in (await run({ kind: 'listing', id: 'abcdefgh23' }))).toBe(true)
+    expect('result' in (await run({ kind: 'standings', ids: ['abcdefgh23'] }))).toBe(true)
+    expect('result' in (await run({ kind: 'version', id: 'abcdefgh23', version: '1.0.0' }))).toBe(
+      true,
+    )
+    expect(
+      'result' in
+        (await run({ kind: 'file', id: 'abcdefgh23', version: '1.0.0', path: 'SKILL.md' })),
+    ).toBe(true)
+    expect('result' in (await run({ kind: 'icon', url: ICON_PATH }))).toBe(true)
+    expect(authSent).toHaveLength(0)
+    expect(anonSent).toHaveLength(6)
+    for (const req of anonSent) {
+      expect(req.headers.get('authorization')).toBeNull()
+    }
+
+    // Account/write calls stay blocked in Local mode even with catalog on.
+    for (const call of [
+      { kind: 'mine' as const },
+      { kind: 'publisher' as const },
+      { kind: 'install' as const, id: 'abcdefgh23', version: '1.0.0', reason: 'install' as const },
+      { kind: 'report' as const, id: 'abcdefgh23', message: 'spam' },
+    ]) {
+      expect(await run(call)).toMatchObject({ error: { code: 'signed_out' } })
+    }
+    expect(authSent).toHaveLength(0)
+    expect(anonSent).toHaveLength(6)
   })
 })

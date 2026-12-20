@@ -151,7 +151,7 @@ export const HOST_SETTING_KEYS = {
  * change over the channel; only the host itself switches them.
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
-  cloud: ['enabled'],
+  cloud: ['enabled', 'marketplaceCatalog'],
   computerUse: ['allowRemoteAgentAutomation'],
   remote: [
     'enabled',
@@ -303,10 +303,12 @@ export interface HostSettingsPart {
     inbox?: SettingsFile['remote']['inbox']
   }
   /**
-   * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
-   * as on. Read-only for paired devices.
+   * Whether Kettu's cloud services and the Local-mode public Marketplace catalog switch are on for
+   * the host; absent from older hosts, which are treated as cloud on and catalog switch off.
+   * Read-only for paired devices.
    */
-  cloud?: Pick<SettingsFile['cloud'], 'enabled'>
+  cloud?: Pick<SettingsFile['cloud'], 'enabled'> &
+    Partial<Pick<SettingsFile['cloud'], 'marketplaceCatalog'>>
   /**
    * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
@@ -492,7 +494,13 @@ function remoteOf(
 /** The host's cloud section as a client keeps it, from a host of any version. */
 function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['cloud'] {
   return typeof part?.enabled === 'boolean'
-    ? { enabled: part.enabled }
+    ? {
+        enabled: part.enabled,
+        marketplaceCatalog:
+          typeof part.marketplaceCatalog === 'boolean'
+            ? part.marketplaceCatalog
+            : DEFAULT_SETTINGS.cloud.marketplaceCatalog,
+      }
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 

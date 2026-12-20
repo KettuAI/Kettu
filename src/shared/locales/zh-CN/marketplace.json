@@ -1112,7 +1112,6 @@
   "community": {
     "skillNote": "Kettu 从 Kettu 市场下载它、逐个核对文件，存在这台电脑上，开会话时交给这些智能体。",
     "signedOut": "登录 Kettu 后能看到社区发布的。",
-    "servicesOff": "打开 Kettu 的服务后能看到社区发布的。",
     "signIn": "登录",
     "openAgain": "再次打开",
     "openAccount": "账号设置",
@@ -2690,7 +2689,7 @@
     "customizeMix": "混搭与管理",
     "viewListing": "查看详情",
     "openPlugin": "打开插件",
-    "installFromFile": "从文件安装…",
+    "installFromFile": "从文件安装",
     "installFileOption": "主题文件（.zip、.json）…",
     "installFolderOption": "主题文件夹…",
     "fromMarketplace": "市场",
@@ -2701,7 +2700,7 @@
       "dark": "仅深色"
     },
     "whatItIncludes": "包含内容",
-    "cloudOffNote": "已关闭 Kettu 云服务。已安装的主题仍可正常使用，你也可以从本地文件或文件夹安装主题。",
+    "cloudOffNote": "本地模式下已关闭 Kettu 目录。已安装的主题仍可正常使用，你也可以从本地文件或文件夹安装主题。",
     "loadFailedMarker": "主题加载失败",
     "loadFailedAttentionNote": "已回退到 Kettu 内置主题。请打开“主题”恢复或重新安装。",
     "installFailed": "无法安装 {{name}}：{{reason}}。",
@@ -3114,7 +3113,7 @@
     "checking": "正在检查…",
     "check": "检查更新",
     "checkUpdates": "检查更新",
-    "cloudOff": "已在设置中关闭云服务。",
+    "cloudOff": "本地模式下已关闭 Kettu 目录。",
     "notFromMarketplace": "本地安装条目不通过 Kettu 市场检查更新。",
     "upToDate": "「{{name}}」已是最新版本",
     "found": "发现「{{name}}」的新版本",
@@ -4048,8 +4047,6 @@
     "searchPlaceholder": "搜索",
     "openSections": "显示市场分区",
     "closeSections": "关闭市场分区",
-    "signInCardTitle": "分享你的作品",
-    "signInCardBody": "登录即可发布技能、插件、工作流和主题。",
     "discoverSubtitle": "安装一次，这台电脑上的每个智能体都能使用。",
     "clearKindFilter": "显示全部已安装项"
   },
@@ -4070,5 +4067,39 @@
     "onItsOwnWhen": "自动更新，{{when}}",
     "today": "今天",
     "yesterday": "昨天"
+  },
+  "localCatalog": {
+    "title": "本地模式下已关闭 Kettu 目录",
+    "body": "工作流、Bot 头像包以及发布到 Kettu 的其他项目来自 Kettu 目录。",
+    "bodyDiscover": "工作流、Bot 头像包以及发布到 Kettu 的其他项目来自 Kettu 目录。来自 GitHub 的技能与 MCP Registry 的服务器仍照常显示在下方。",
+    "privacy": "仅限只读。无需账号，也不发送任何能识别你或这台电脑的信息。",
+    "turnOn": "开启"
+  },
+  "yourListings": {
+    "signedOutSubtitle": "以你自己的名义分享技能、插件、工作流、主题或头像包。",
+    "accountCardTitle": "发布需要使用你的 Kettu 账号",
+    "accountCardBody": "与侧栏底部的是同一个账号。浏览和安装不需要登录。",
+    "signingInTitle": "请在浏览器中继续",
+    "signingInBody": "已在浏览器打开 kettu.sh。登录完成后，侧栏与此页面会同步更新。",
+    "howTitle": "发布流程",
+    "step1Title": "选择要分享的内容",
+    "step1Body": "文件夹、.zip 压缩包、GitHub 仓库，或你在这台电脑上制作的技能与主题。",
+    "step2Title": "Kettu 会先检查",
+    "step2Body": "在上传任何内容之前，你会先看到它包含什么以及需要哪些权限。",
+    "step3Title": "选择可见范围",
+    "step3Body": "经简短审核后向所有人公开，或仅限你自己在名下电脑上使用。",
+    "signedInJustNow": "刚刚登录",
+    "madeOnThisComputer": "在这台电脑上制作",
+    "notPublishedYet": "尚未发布",
+    "anythingElseNote": "其他内容：「发布」支持文件夹、.zip 压缩包或 GitHub 仓库。",
+    "kindSkill": "技能",
+    "kindTheme": "主题",
+    "kindWorkflow": "工作流",
+    "kindPlugin": "插件",
+    "youMadeIt": "你制作的",
+    "madeInThemeHome": "在主题工坊制作",
+    "usedAt": "于{{when}}使用过",
+    "todayLower": "今天",
+    "yesterdayLower": "昨天"
   }
 }

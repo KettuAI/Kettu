@@ -44,7 +44,10 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { IconAction, SettingSwitch } from '@renderer/features/settings/controls'
 import { PlaceAction } from '@renderer/features/settings/places'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { splitName } from '@renderer/features/session/composer/levels'
 import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
@@ -303,13 +306,15 @@ function WorkflowMenu({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [removing, setRemoving] = useState(false)
   const [checking, setChecking] = useState(false)
   // An older host's own workflows are neither removed nor updated.
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
   if (entry.origin?.kind === 'plugin') return <FromPluginOrigin origin={entry.origin} />
-  const canPublish = !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
+  const canPublish =
+    !isWeb && !cloudOff && Boolean(entry.file) && entry.origin?.kind !== 'community'
   const check = async () => {
     if (checking) return
     if (entry.origin?.kind === 'community') {
@@ -320,7 +325,7 @@ function WorkflowMenu({
           listingId: entry.origin.listingId,
           installedVersion: entry.origin.version,
           name,
-          cloudOff,
+          cloudOff: catalogOff,
         })
       } finally {
         setChecking(false)

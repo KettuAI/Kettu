@@ -1138,7 +1138,6 @@
   "community": {
     "skillNote": "Kettu downloads it from the Kettu Marketplace, checks every file, keeps it on this computer and hands it to these agents when a session starts.",
     "signedOut": "Sign in to Kettu to see what the community published.",
-    "servicesOff": "Turn on Kettu’s services to see what the community published.",
     "signIn": "Sign in",
     "openAgain": "Open again",
     "openAccount": "Account settings",
@@ -2743,7 +2742,7 @@
     "customizeMix": "Mix & manage",
     "viewListing": "View listing",
     "openPlugin": "Open plugin",
-    "installFromFile": "Install from file...",
+    "installFromFile": "Install from file",
     "installFileOption": "Theme file (.zip, .json)...",
     "installFolderOption": "Theme folder...",
     "fromMarketplace": "Marketplace",
@@ -2754,7 +2753,7 @@
       "dark": "Dark only"
     },
     "whatItIncludes": "What it includes",
-    "cloudOffNote": "Kettu cloud services are off. Installed themes keep working, and you can install themes from files or folders.",
+    "cloudOffNote": "Kettu’s catalog is off in Local mode. Installed themes keep working, and you can install themes from files or folders.",
     "loadFailedMarker": "Theme failed to load",
     "loadFailedAttentionNote": "Kettu switched to its built-in theme. Open Themes to recover or reinstall.",
     "installFailed": "Could not install {{name}}: {{reason}}.",
@@ -3170,7 +3169,7 @@
     "checking": "Checking…",
     "check": "Check for updates",
     "checkUpdates": "Check updates",
-    "cloudOff": "Cloud services are turned off in Settings.",
+    "cloudOff": "Kettu’s catalog is off in Local mode.",
     "notFromMarketplace": "Installed locally — updates are managed outside Kettu Marketplace.",
     "upToDate": "{{name}} is up to date.",
     "found": "An update is available for {{name}}.",
@@ -4135,8 +4134,6 @@
     "searchPlaceholder": "Search",
     "openSections": "Show Marketplace sections",
     "closeSections": "Close Marketplace sections",
-    "signInCardTitle": "Share what you make",
-    "signInCardBody": "Sign in to publish Skills, plugins, workflows and themes.",
     "discoverSubtitle": "Install once, and every agent on this computer can use it.",
     "clearKindFilter": "Show all installed items"
   },
@@ -4157,5 +4154,39 @@
     "onItsOwnWhen": "on its own, {{when}}",
     "today": "today",
     "yesterday": "yesterday"
+  },
+  "localCatalog": {
+    "title": "Kettu’s catalog is off in Local mode",
+    "body": "Workflows, Bot avatar packs and anything else published on Kettu come from Kettu’s catalog.",
+    "bodyDiscover": "Workflows, Bot avatar packs and anything else published on Kettu come from Kettu’s catalog. Skills from GitHub and MCP servers from the MCP Registry are below as usual.",
+    "privacy": "Read-only. It needs no account and sends nothing that identifies you or this computer.",
+    "turnOn": "Turn on"
+  },
+  "yourListings": {
+    "signedOutSubtitle": "Share a Skill, plugin, workflow, theme or avatar pack under your own name.",
+    "accountCardTitle": "Publishing uses your Kettu account",
+    "accountCardBody": "The same account as at the bottom of the sidebar. Browsing and installing never need it.",
+    "signingInTitle": "Continue in your browser",
+    "signingInBody": "kettu.sh is open there. When you’re signed in, the sidebar and this page update together.",
+    "howTitle": "How publishing works",
+    "step1Title": "Pick what to share",
+    "step1Body": "A folder, a .zip, a GitHub repo, or a Skill or theme you made on this computer.",
+    "step2Title": "Kettu checks it first",
+    "step2Body": "You see what it contains and what it asks for before anything uploads.",
+    "step3Title": "Choose who gets it",
+    "step3Body": "Everyone, after a short review, or only you, on your own computers.",
+    "signedInJustNow": "signed in just now",
+    "madeOnThisComputer": "Made on this computer",
+    "notPublishedYet": "Not published yet",
+    "anythingElseNote": "Anything else: Publish takes a folder, a .zip or a GitHub repo.",
+    "kindSkill": "Skill",
+    "kindTheme": "Theme",
+    "kindWorkflow": "Workflow",
+    "kindPlugin": "Plugin",
+    "youMadeIt": "you made it",
+    "madeInThemeHome": "made in Theme Home",
+    "usedAt": "used {{when}}",
+    "todayLower": "today",
+    "yesterdayLower": "yesterday"
   }
 }

@@ -114,7 +114,7 @@ import {
   HarnessPage,
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
-import { CloudSwitchRow, OtherConnections } from './cloud-section'
+import { CloudSwitchRow, MarketplaceCatalogRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { useGitHubOnly } from './use-github-only'
 import { FontFamily, FontsCard } from './font-family'
@@ -281,6 +281,7 @@ export function useGeneralSection(): SectionDef {
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
+  const cloudOn = useSettingsStore((s) => s.settings.cloud.enabled)
   const security = group('security', t('general.groups.security'))
   const webLockAvailable = useWebLockStore((s) => s.available)
   const webLockEnabled = useWebLockStore((s) => s.enabled)
@@ -448,6 +449,17 @@ export function useGeneralSection(): SectionDef {
         layout: 'custom',
         render: () => <CloudSwitchRow />,
       },
+      ...(!cloudOn
+        ? ([
+            {
+              id: 'marketplace-catalog',
+              setting: 'general.marketplace-catalog',
+              group: cloud,
+              layout: 'custom',
+              render: () => <MarketplaceCatalogRow />,
+            },
+          ] as const)
+        : []),
       {
         id: 'other-connections',
         setting: 'general.other-connections',

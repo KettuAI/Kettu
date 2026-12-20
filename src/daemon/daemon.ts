@@ -54,7 +54,12 @@ import {
   type OwnRelayInput,
   type UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
-import { orderedEnabledOwnRelays, type OwnRelayConfig } from '@shared/settings'
+import { guardKettuFetch } from '@shared/kettu-hosts'
+import {
+  marketplaceCatalogEnabled,
+  orderedEnabledOwnRelays,
+  type OwnRelayConfig,
+} from '@shared/settings'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
 import { OwnRelayAccessKeysStore } from '../main/remote-identity'
@@ -949,7 +954,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const signedIn = (): boolean => account?.status().state === 'signed-in'
     const marketAccount = (): MarketAccount | null => {
       const status = account?.status()
-      return status?.state === 'signed-in'
+      return settings.get().cloud.enabled && status?.state === 'signed-in'
         ? { name: status.account.name, email: status.account.email }
         : null
     }
@@ -1035,6 +1040,25 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return undefined
       }
     })()
+    const daemonCloudOn = (): boolean => settings.get().cloud.enabled
+    const daemonMarketCatalogOn = (): boolean => marketplaceCatalogEnabled(settings.get().cloud)
+    const daemonMarketRawFetch = proxiedFetch(
+      () => settings.get().proxy,
+      options.env,
+      () => ownRelayBypassUrls(settings.get()),
+    )
+    const daemonMarketOrigins = accountBase ? [accountBase] : []
+    const daemonMarketAuthFetch = guardKettuFetch(
+      daemonMarketRawFetch,
+      daemonCloudOn,
+      daemonMarketOrigins,
+    )
+    const daemonMarketPublicFetch = guardKettuFetch(
+      daemonMarketRawFetch,
+      daemonCloudOn,
+      daemonMarketOrigins,
+      { publicMarketplace: daemonMarketCatalogOn },
+    )
     const daemonMarketCall = (call: MarketCall) => {
       const signed = account
       if (!accountBase) {
@@ -1044,17 +1068,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
       return runMarketCall(call, {
         base: accountBase,
-        fetch: proxiedFetch(
-          () => settings.get().proxy,
-          options.env,
-          () => ownRelayBypassUrls(settings.get()),
-        ),
+        fetch: daemonMarketAuthFetch,
+        anonymousFetch: daemonMarketPublicFetch,
         withToken: (run) =>
-          signed
+          daemonCloudOn() && signed
             ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
             : Promise.reject(new NotSignedIn()),
         signedOut: (error) => error instanceof NotSignedIn,
-        allowAnonymous: () => settings.get().cloud.enabled,
+        allowAnonymous: daemonMarketCatalogOn,
       })
     }
     let themesRef: ThemeStore | null = null
@@ -1277,8 +1298,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         pluginFile: pluginThemesFile,
         market: {
           call: daemonMarketCall,
-          cloudEnabled: () => settings.get().cloud.enabled,
-          signedIn: () => account?.status().state === 'signed-in',
+          cloudEnabled: daemonMarketCatalogOn,
+          signedIn: () => daemonCloudOn() && account?.status().state === 'signed-in',
         },
         // The daemon has no window to show a theme in; each device shows the one it chose.
         select: () => {},

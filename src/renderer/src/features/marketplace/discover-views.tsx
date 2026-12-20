@@ -31,12 +31,14 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
+import { LocalCatalogOffCard } from './catalog-off-card'
 import {
   MCP_CATEGORY_ORDER,
   SKILL_SCENARIO_ORDER,
@@ -1898,6 +1900,7 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
 export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
   const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
 
@@ -1916,38 +1919,49 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.plugins')}
         subtitle={t('kindIntro.plugins')}
         showScope
-        end={<SortDropdown sort={sort} onChange={selectSort} />}
+        end={
+          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
+            <SortDropdown sort={sort} onChange={selectSort} />
+          )
+        }
       />
 
       {!model.pending && model.entries.length === 0 ? (
-        <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState
-            title={t('empty.pluginsTitle')}
-            text={t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')}
-          />
-        </div>
+        catalogOff ? (
+          <LocalCatalogOffCard />
+        ) : (
+          <div className="ui-as-rise ui-as-int-empty">
+            <EmptyState
+              title={t('empty.pluginsTitle')}
+              text={t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')}
+            />
+          </div>
+        )
       ) : (
-        <section className="mx-dsec" style={{ marginTop: 22 }}>
-          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="plugins" />
-          {(remaining > 0 || model.hasMorePages) && (
-            <div className="mx-loadmore">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  if (remaining > 0) {
-                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                  }
-                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                  }
-                }}
-              >
-                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-              </Button>
-            </div>
-          )}
-        </section>
+        <>
+          {catalogOff && <LocalCatalogOffCard />}
+          <section className="mx-dsec" style={{ marginTop: 22 }}>
+            <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="plugins" />
+            {(remaining > 0 || model.hasMorePages) && (
+              <div className="mx-loadmore">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    if (remaining > 0) {
+                      setVisibleCount((prev) => prev + KIND_PAGE_STEP)
+                    }
+                    if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
+                      void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                    }
+                  }}
+                >
+                  {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+                </Button>
+              </div>
+            )}
+          </section>
+        </>
       )}
     </>
   )
@@ -1957,6 +1971,7 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
 export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const [sort, setSort] = useState<CatalogSort>('popular')
   const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
 
@@ -1975,35 +1990,46 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.workflow')}
         subtitle={t('redesign.workflows.intro')}
         showScope
-        end={<SortDropdown sort={sort} onChange={selectSort} />}
+        end={
+          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
+            <SortDropdown sort={sort} onChange={selectSort} />
+          )
+        }
       />
 
       {!model.pending && model.entries.length === 0 ? (
-        <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState title={t('page.tabs.workflow')} text={t('workflow.communityEmpty')} />
-        </div>
+        catalogOff ? (
+          <LocalCatalogOffCard />
+        ) : (
+          <div className="ui-as-rise ui-as-int-empty">
+            <EmptyState title={t('page.tabs.workflow')} text={t('workflow.communityEmpty')} />
+          </div>
+        )
       ) : (
-        <section className="mx-dsec" style={{ marginTop: 22 }}>
-          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="workflow" />
-          {(remaining > 0 || model.hasMorePages) && (
-            <div className="mx-loadmore">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  if (remaining > 0) {
-                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                  }
-                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                  }
-                }}
-              >
-                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-              </Button>
-            </div>
-          )}
-        </section>
+        <>
+          {catalogOff && <LocalCatalogOffCard />}
+          <section className="mx-dsec" style={{ marginTop: 22 }}>
+            <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="workflow" />
+            {(remaining > 0 || model.hasMorePages) && (
+              <div className="mx-loadmore">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    if (remaining > 0) {
+                      setVisibleCount((prev) => prev + KIND_PAGE_STEP)
+                    }
+                    if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
+                      void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                    }
+                  }}
+                >
+                  {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+                </Button>
+              </div>
+            )}
+          </section>
+        </>
       )}
     </>
   )

@@ -721,6 +721,8 @@
     "selfHosted": "本地",
     "selfHostedLine": "{{system}} · 本地",
     "signingIn": "请在浏览器里完成登录",
+    "signingInShort": "正在登录",
+    "signedInToast": "已登录为 {{name}}",
     "editProfile": "编辑个人资料",
     "remote_zero": "远程访问",
     "remote_one": "远程访问：{{count}} 台设备",

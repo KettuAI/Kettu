@@ -4,11 +4,11 @@
 import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
-  ChartIncreaseIcon,
-  LockIcon,
+  CheckListIcon,
+  Folder01Icon,
+  Globe02Icon,
   MoreHorizontalIcon,
   RefreshIcon,
-  Upload04Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -16,12 +16,10 @@ import type { MineListing } from '@shared/market-publish'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { isWeb } from '@renderer/lib/platform'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { PublishedStoreHook } from '@renderer/stores/market-published'
-import { openSettingsRow } from '@renderer/stores/view'
 import { knownSession, openKnownSession, VISIBILITY_ICON } from './published-model'
 import { QuietNote } from './rows'
 import './published.css'
@@ -29,79 +27,85 @@ import './published.css'
 export function PublishedSignedOut() {
   const { t } = useTranslation(['marketplace', 'settings'])
   const { hostId } = useHostScope()
-  const cloudOff = useCloudOffHere()
   const status = useAccountStore((s) => s.status)
   const here = hostId === null && !isWeb
-  const cards = [
+  const signingIn = here && status?.state === 'signing-in'
+  const failure = here && status?.state === 'signed-out' ? status.failure : null
+  const steps = [
     {
-      icon: Upload04Icon,
-      title: t('marketplace:redesign.signedOut.card1Title'),
-      body: t('marketplace:redesign.signedOut.card1Body'),
+      icon: Folder01Icon,
+      title: t('marketplace:yourListings.step1Title'),
+      body: t('marketplace:yourListings.step1Body'),
     },
     {
-      icon: LockIcon,
-      title: t('marketplace:redesign.signedOut.card2Title'),
-      body: t('marketplace:redesign.signedOut.card2Body'),
+      icon: CheckListIcon,
+      title: t('marketplace:yourListings.step2Title'),
+      body: t('marketplace:yourListings.step2Body'),
     },
     {
-      icon: ChartIncreaseIcon,
-      title: t('marketplace:redesign.signedOut.card3Title'),
-      body: t('marketplace:redesign.signedOut.card3Body'),
+      icon: Globe02Icon,
+      title: t('marketplace:yourListings.step3Title'),
+      body: t('marketplace:yourListings.step3Body'),
     },
   ]
 
   return (
-    <div className="mx-empty mx-empty--signedout">
-      <span className="mx-av" data-size="lg" data-tone="plain" aria-hidden="true">
-        <Icon icon={UserIcon} size={26} />
-      </span>
-      <h2>{t('marketplace:redesign.signedOut.title')}</h2>
-      <p>
-        {cloudOff
-          ? t('marketplace:community.servicesOff')
-          : t('marketplace:redesign.signedOut.body')}
-      </p>
-      <div className="mx-empty__acts">
-        {cloudOff ? (
-          here && (
-            <Button
-              size="md"
-              variant="primary"
-              onClick={() => openSettingsRow('general', null, 'cloud')}
-            >
-              {t('marketplace:community.openSettings')}
-            </Button>
-          )
-        ) : here && status?.state === 'signing-in' ? (
-          <>
-            <Button size="md" variant="primary" onClick={() => void signIn()}>
-              {t('marketplace:community.openAgain')}
-            </Button>
-            <Button size="md" variant="secondary" onClick={() => void cancelSignIn()}>
-              {t('settings:account.cancel')}
-            </Button>
-          </>
-        ) : here ? (
-          <>
-            <Button size="md" variant="primary" onClick={() => void signIn()}>
-              {t('marketplace:redesign.account.signIn')}
-            </Button>
-            <Button size="md" variant="secondary" onClick={() => void signIn()}>
-              {t('marketplace:redesign.signedOut.createAccount')}
-            </Button>
-          </>
-        ) : null}
-      </div>
-      <div className="mx-signin">
-        {cards.map((card) => (
-          <div key={card.title}>
-            <Icon icon={card.icon} size={18} />
-            <b>{card.title}</b>
-            <small>{card.body}</small>
+    <>
+      <section className="mk4-acct-sec">
+        <div className="mk4-acct" data-signing={signingIn ? '' : undefined}>
+          <span className="mk4-acct__av" aria-hidden="true">
+            {signingIn ? <span className="mk4-spin" /> : <Icon icon={UserIcon} size={18} />}
+          </span>
+          <div className="mk4-acct__body">
+            <b>
+              {signingIn
+                ? t('marketplace:yourListings.signingInTitle')
+                : t('marketplace:yourListings.accountCardTitle')}
+            </b>
+            <small>
+              {signingIn
+                ? t('marketplace:yourListings.signingInBody')
+                : t('marketplace:yourListings.accountCardBody')}
+            </small>
           </div>
-        ))}
-      </div>
-    </div>
+          {here && (
+            <span className="mk4-acct__end">
+              {signingIn ? (
+                <Button size="md" variant="secondary" onClick={() => void cancelSignIn()}>
+                  {t('settings:account.cancel')}
+                </Button>
+              ) : (
+                <Button size="md" variant="primary" onClick={() => void signIn()}>
+                  {t('marketplace:redesign.account.signIn')}
+                </Button>
+              )}
+            </span>
+          )}
+        </div>
+        {failure && (
+          <p role="alert" className="mk4-acct-error">
+            {t(`settings:account.failures.${failure}`)}
+          </p>
+        )}
+      </section>
+
+      <section className="mk4-steps-sec">
+        <div className="mk4-gh">
+          <h2>{t('marketplace:yourListings.howTitle')}</h2>
+        </div>
+        <div className="mk4-steps">
+          {steps.map((step) => (
+            <div key={step.title} className="mk4-step">
+              <span className="mk4-step__ic" aria-hidden="true">
+                <Icon icon={step.icon} size={15} />
+              </span>
+              <b>{step.title}</b>
+              <p>{step.body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
   )
 }
 

@@ -919,6 +919,8 @@ export type WithToken = <T>(call: (token: string) => Promise<T>) => Promise<T>
 export interface MarketCallsDeps {
   base: string
   fetch: Fetch
+  /** Dedicated anonymous fetch used for public read-only catalog calls when signed out or in Local mode. */
+  anonymousFetch?: Fetch
   /** Throws when the account is signed out or Kettu's services are off. */
   withToken: WithToken
   /** Whether an error `withToken` threw means there is no sign-in to use. */
@@ -1035,7 +1037,11 @@ export async function runMarketCall(
       if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
         try {
           const result = await perform(
-            new MarketApi({ base: deps.base, token: null, fetch: deps.fetch }),
+            new MarketApi({
+              base: deps.base,
+              token: null,
+              fetch: deps.anonymousFetch ?? deps.fetch,
+            }),
             call,
           )
           return { result }

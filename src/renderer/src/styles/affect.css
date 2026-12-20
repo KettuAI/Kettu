@@ -7954,6 +7954,16 @@ li[data-row-exit='dust'] > * {
   background: var(--onboarding-snow-tint);
   box-shadow: inset 0 0 0 0.5px var(--onboarding-snow-line);
 }
+.k-catalog-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--segment-track);
+  color: var(--text-secondary);
+}
 /* The hosted web client adds a third button, which wraps on a narrow page instead of overflowing. */
 :is(.kettu-settings, .kettu-sd) .k-account > .ui-sg-control {
   flex: 0 1 auto;

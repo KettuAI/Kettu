@@ -90,12 +90,23 @@ describe('host-admin-cloud', () => {
       const initial = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in initial && (initial.result as HostSettingsPart).cloud).toEqual({
         enabled: true,
+        marketplaceCatalog: false,
       })
 
       settings.update({ cloud: { enabled: false } })
       const afterOff = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in afterOff && (afterOff.result as HostSettingsPart).cloud).toEqual({
         enabled: false,
+        marketplaceCatalog: false,
+      })
+
+      settings.update({ cloud: { marketplaceCatalog: true } })
+      const afterCatalogOn = await admin.answer(DEVICE_ID, 'settings.get', undefined)
+      expect(
+        'result' in afterCatalogOn && (afterCatalogOn.result as HostSettingsPart).cloud,
+      ).toEqual({
+        enabled: false,
+        marketplaceCatalog: true,
       })
     })
 
@@ -109,7 +120,10 @@ describe('host-admin-cloud', () => {
       expect(events[0]?.deviceId).toBeNull()
       expect(events[0]?.event.type).toBe('settings.changed')
       if (events[0]?.event.type === 'settings.changed') {
-        expect(events[0].event.settings.cloud).toEqual({ enabled: false })
+        expect(events[0].event.settings.cloud).toEqual({
+          enabled: false,
+          marketplaceCatalog: false,
+        })
       }
 
       // Re-notifying with the same state does not emit a duplicate broadcast.
@@ -119,7 +133,10 @@ describe('host-admin-cloud', () => {
       settings.update({ cloud: { enabled: true } })
       expect(events).toHaveLength(2)
       if (events[1]?.event.type === 'settings.changed') {
-        expect(events[1].event.settings.cloud).toEqual({ enabled: true })
+        expect(events[1].event.settings.cloud).toEqual({
+          enabled: true,
+          marketplaceCatalog: false,
+        })
       }
     })
 
@@ -138,6 +155,12 @@ describe('host-admin-cloud', () => {
       })
       expect(settings.get().cloud.enabled).toBe(true)
 
+      const catalogPatch = await admin.answer(DEVICE_ID, 'settings.update', {
+        patch: { cloud: { marketplaceCatalog: true } },
+      })
+      expect(catalogPatch).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().cloud.marketplaceCatalog).toBe(false)
+
       const mixed = await admin.answer(DEVICE_ID, 'settings.update', {
         patch: { git: { backgroundFetch: true }, cloud: { enabled: false } },
       })
@@ -154,6 +177,7 @@ describe('host-admin-cloud', () => {
       const answer = await admin.answer(DEVICE_ID, 'settings.get', undefined)
       expect('result' in answer && (answer.result as HostSettingsPart).cloud).toEqual({
         enabled: true,
+        marketplaceCatalog: false,
       })
 
       // Toggling the unused file key on a cloudAlwaysOn host does not flip what devices read.

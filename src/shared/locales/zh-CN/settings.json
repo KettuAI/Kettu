@@ -233,13 +233,18 @@
       "keywords": "Kettu 云服务 账号 登录 中继 推送 通知 网页版 分享 发布 问题报告 本地 自建 kettu cloud account relay push web sharing local self-hosted",
       "signedIn": "已登录 {{email}}。",
       "signedOut": "还没登录。",
-      "off": "已关闭：不连 Kettu 的服务器，设备经你自己的网络连这台电脑，产物发布到你自己的 Cloudflare。",
+      "off": "已关闭：除非在下方另行允许，否则不连 Kettu 的服务器。设备经你自己的网络连这台电脑，产物发布到你自己的 Cloudflare。",
       "offTitle": "关闭 Kettu 云服务？",
       "offBody": "这台电脑上的功能都照常。",
       "offSignOut": "会在这台电脑上退出 {{email}}。",
       "offDevices": "设备只能经你自己的网络连这台电脑：Wi-Fi、Tailscale 或 SSH。",
       "offSharing": "新的产物不再发布到 Kettu，已经发布的页面留在线上，到 kettu.sh 取消发布。",
       "offConfirm": "关闭"
+    },
+    "marketplaceCatalog": {
+      "name": "市场目录",
+      "description": "无需登录即可浏览和安装 Kettu 上发布的项目。请求不携带账号，也不包含这台电脑的任何标识。关闭后，市场仅显示 GitHub 和 MCP Registry。",
+      "keywords": "市场目录 本地模式 匿名 公开 只读 浏览 安装 工作流 主题 头像包 marketplace catalog"
     },
     "others": {
       "name": "其他连接",

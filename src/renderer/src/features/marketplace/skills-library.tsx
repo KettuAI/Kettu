@@ -29,6 +29,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -98,9 +99,11 @@ function ManagedSkillRow({
   const communityStanding = useCommunityLine(skill.id, skill.version)
   const updateInfo = scope.useMarketplaceStore((s) => s.skillUpdates[skill.id])
   const busy = useBusy(busyKey('skill', skill.id))
+  const cloudOff = useCloudOffHere()
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
-  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const canPublish =
+    !isWeb && !cloudOff && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
   const agents = skill.agents === 'all' ? allAgents.map((a) => a.id) : skill.agents
   const open = () => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' })
   const sourceLabel =

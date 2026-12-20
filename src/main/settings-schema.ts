@@ -70,6 +70,7 @@ import {
   readSidebarPages,
   readUsageIndicators,
   LIGHT_MODEL_CHARS,
+  marketplaceCatalogEnabled,
   MAX_LINK_SITES,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
@@ -913,7 +914,7 @@ const SECTION_FIELDS = {
     overrides: isShortcutOverrides,
     toggleWindow: isToggleWindowShortcut,
   },
-  cloud: { enabled: isBoolean },
+  cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
 } as const satisfies Record<string, Record<string, Check>>
 
@@ -3787,6 +3788,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
+    marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
   }
 }

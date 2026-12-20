@@ -44,7 +44,7 @@ import { SettingSelect } from '@renderer/features/settings/controls'
 import { themeColors, themeContrast } from '@renderer/features/settings/theme-colors'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
@@ -178,7 +178,7 @@ export function InstalledThemesSection({
 }) {
   const { t } = useTranslation(['marketplace', 'settings', 'common'])
   const scope = useHostScope()
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const themesState = useThemesStore((s) => s.state)
   const { installed, chosen, failed, failedPlugins } = themesState
   const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
@@ -225,7 +225,7 @@ export function InstalledThemesSection({
   const reinstallFailed = () => {
     if (!failed) return
     const listingId = failed.marketplace?.listingId
-    if (!listingId || cloudOff) {
+    if (!listingId || catalogOff) {
       installFile()
       return
     }
@@ -389,7 +389,7 @@ export function InstalledThemesSection({
         </ProtectedSurface>
       )}
 
-      {!compact && cloudOff && (
+      {!compact && catalogOff && (
         <div className="mx-hint" role="status">
           <span className="mx-hint__ic" aria-hidden="true">
             <Icon icon={InformationCircleIcon} size={15} />
@@ -421,7 +421,7 @@ export function InstalledThemesSection({
 
           {filtered.map((item) => {
             const updateVer =
-              item.marketplace && !cloudOff
+              item.marketplace && !catalogOff
                 ? updateFor(standings?.[item.marketplace.listingId], item.marketplace.version)
                 : null
             const effectiveTheme = resolveEffectiveTheme(themesState, item.id) ?? item.theme

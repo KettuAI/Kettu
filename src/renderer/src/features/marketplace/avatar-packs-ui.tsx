@@ -34,6 +34,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { BotFigureMark } from '@renderer/features/bots/bot-figure'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import {
@@ -44,6 +45,7 @@ import {
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openBotEditor, setMarketplaceTab } from '@renderer/stores/view'
+import { LocalCatalogOffCard } from './catalog-off-card'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
@@ -737,6 +739,7 @@ export function AppearanceDiscoverView({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const hKey = avatarPackHostKey(scope.hostId)
   const installedPacks = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
   const refresh = useAvatarPacksStore((s) => s.refresh)
@@ -844,28 +847,33 @@ export function AppearanceDiscoverView({
                 )
               })}
             </div>
-          ) : installedPacks.length > 0 ? (
-            <div className="mx-ap-grid">
-              {installedPacks.map((pack) => (
-                <InstalledAvatarPackCard
-                  key={pack.id}
-                  pack={pack}
-                  usedCount={0}
-                  hostId={scope.hostId}
-                  onOpenDetail={() => setDetailPack(pack)}
-                  onApply={() => {
-                    const first = pack.avatars[0]
-                    if (first) setApplyTarget({ pack, avatar: first })
-                  }}
-                  onRemove={() => setMarketplaceTab('installed', 'themes')}
-                />
-              ))}
-            </div>
           ) : (
-            <div className="mx-ap-note">
-              <Icon icon={InformationCircleIcon} size={14} />
-              <span>{t('appearance.emptyDiscover')}</span>
-            </div>
+            <>
+              {catalogOff && <LocalCatalogOffCard />}
+              {installedPacks.length > 0 ? (
+                <div className="mx-ap-grid" style={catalogOff ? { marginTop: 16 } : undefined}>
+                  {installedPacks.map((pack) => (
+                    <InstalledAvatarPackCard
+                      key={pack.id}
+                      pack={pack}
+                      usedCount={0}
+                      hostId={scope.hostId}
+                      onOpenDetail={() => setDetailPack(pack)}
+                      onApply={() => {
+                        const first = pack.avatars[0]
+                        if (first) setApplyTarget({ pack, avatar: first })
+                      }}
+                      onRemove={() => setMarketplaceTab('installed', 'themes')}
+                    />
+                  ))}
+                </div>
+              ) : !catalogOff ? (
+                <div className="mx-ap-note">
+                  <Icon icon={InformationCircleIcon} size={14} />
+                  <span>{t('appearance.emptyDiscover')}</span>
+                </div>
+              ) : null}
+            </>
           )}
         </section>
       )}

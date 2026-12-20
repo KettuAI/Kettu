@@ -173,6 +173,8 @@ export interface CommunityDeps {
   log: LogFn
   /** The host's Kettu account, while it is signed in with Kettu's services on. */
   account(): MarketAccount | null
+  /** Whether the public Kettu Marketplace catalog may be queried (defaults to true). */
+  catalogEnabled?(): boolean
   /** Makes an API call through main or the daemon; throws `MarketCallError`. */
   call<K extends MarketCall['kind']>(
     call: Extract<MarketCall, { kind: K }>,
@@ -347,6 +349,18 @@ export class MarketCommunityService {
     this.now = deps.now ?? Date.now
   }
 
+  private isCatalogEnabled(): boolean {
+    return this.deps.catalogEnabled ? this.deps.catalogEnabled() : true
+  }
+
+  /** Drops cached catalog pages, workflow summaries, and standings (e.g. when the catalog toggle changes). */
+  clearCache(): void {
+    this.directories.clear()
+    this.workflowCatalog = null
+    this.workflowSummaries.clear()
+    this.standings.clear()
+  }
+
   /**
    * A page of the public listings, and on the first one the account's own Only me listings, each
    * matching `q` and of `kind` when given; read again after five minutes or on `refresh`.
@@ -363,6 +377,9 @@ export class MarketCommunityService {
     },
     refresh = false,
   ): Promise<CommunityDirectory> {
+    if (!this.isCatalogEnabled()) {
+      return { signedIn: false, items: [], next: null, yours: [], error: null }
+    }
     const account = this.deps.account()
     const signedIn = account !== null
     // Legacy harness plugins (`plugin`) are never listed or installable.
@@ -532,6 +549,9 @@ export class MarketCommunityService {
 
   /** The whole public workflow catalog, with no search text or private listings. */
   async publicWorkflows(): Promise<WorkflowCatalog> {
+    if (!this.isCatalogEnabled()) {
+      return { status: 'signed_out', items: [] }
+    }
     const email = this.deps.account()?.email ?? ''
     let cached = this.workflowCatalog
     if (!cached || cached.email !== email || cached.expires <= this.now()) {
@@ -689,6 +709,9 @@ export class MarketCommunityService {
     version: string,
     options?: { anonymousNotFoundAsAuth?: boolean },
   ): Promise<string | null> {
+    if (!this.isCatalogEnabled()) {
+      throw new HostError('auth_required', t('marketCommunity.signedOut'))
+    }
     if (!LISTING_ID.test(id) || !VERSION.test(version)) {
       throw refuse(t('marketCommunity.notListing'))
     }
@@ -815,6 +838,7 @@ export class MarketCommunityService {
   /** Where each item installed from the Kettu Marketplace stands with its listing. */
   async installed(refresh = false): Promise<CommunityInstalled> {
     const standings: Record<string, CommunityStanding> = {}
+    if (!this.isCatalogEnabled()) return { plugins: [], standings }
     const themeIds = await readThemeMarketplaceIds(this.deps.userDataPath)
     const ids = [...new Set([...this.deps.kept(), ...themeIds])]
     if (ids.length === 0) return { plugins: [], standings }
@@ -922,6 +946,9 @@ export class MarketCommunityService {
     id: string,
     anonymousPrivateOrMissingAsAuth = false,
   ): Promise<{ state: 'listed'; listing: MarketListing } | { state: 'taken-down' | 'gone' }> {
+    if (!this.isCatalogEnabled()) {
+      throw new HostError('auth_required', t('marketCommunity.signedOut'))
+    }
     if (!LISTING_ID.test(id)) throw refuse(t('marketCommunity.notListing'))
     let listing: MarketListing
     try {

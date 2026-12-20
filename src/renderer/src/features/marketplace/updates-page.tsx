@@ -19,7 +19,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -152,7 +152,7 @@ function SingleHostUpdatesView() {
   const loadMcp = useMcpStore((s) => s.load)
   const locale = currentLocale()
   const themeReason = useReason()
-  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const localDesktop = scope.hostId === null && !isWeb
 
   useEffect(() => {
@@ -219,7 +219,7 @@ function SingleHostUpdatesView() {
         workflows: allWorkflows,
         workflowUpdateRisks,
         themes: installedThemes,
-        cloudOff,
+        cloudOff: catalogOff,
         themeReason,
       }),
     [
@@ -235,7 +235,7 @@ function SingleHostUpdatesView() {
       allWorkflows,
       workflowUpdateRisks,
       installedThemes,
-      cloudOff,
+      catalogOff,
       themeReason,
     ],
   )
@@ -433,7 +433,7 @@ function SingleHostUpdatesView() {
     }
 
     // Themes with community updates
-    if (!cloudOff) {
+    if (!catalogOff) {
       for (const theme of installedThemes) {
         const listingId = theme.marketplace?.listingId
         if (!listingId) continue
@@ -472,7 +472,7 @@ function SingleHostUpdatesView() {
     keptSkills,
     allWorkflows,
     installedThemes,
-    cloudOff,
+    catalogOff,
     standings,
     workflowUpdateRisks,
     candidateByKey,

@@ -788,6 +788,8 @@
     "selfHosted": "Local",
     "selfHostedLine": "{{system}} · Local",
     "signingIn": "Finish signing in in your browser",
+    "signingInShort": "Signing in",
+    "signedInToast": "Signed in as {{name}}",
     "editProfile": "Edit profile",
     "remote_zero": "Remote access",
     "remote_one": "Remote access: {{count}} device",

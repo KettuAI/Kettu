@@ -1,14 +1,17 @@
 // Marketplace directory content: Discover home shelves, kind pages (Plugins, Skills, MCP servers,
 // Workflows, Themes), unified Search results, and Installed view inside the rail layout.
 
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
+import {
+  useCloudOffHere,
+  useMarketplaceCatalogOffHere,
+} from '@renderer/features/settings/use-cloud-off-here'
 import { mediumAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
@@ -27,6 +30,7 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { AppearanceDiscoverView, type AppearanceFilter } from './avatar-packs-ui'
+import { LocalCatalogOffCard } from './catalog-off-card'
 import {
   buildDiscoverAllSections,
   buildSearchBuckets,
@@ -89,8 +93,11 @@ function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   return kind ? { kind } : {}
 }
 
+const EMPTY_COMMUNITY_PAGES: DiscoverSources['communityPages'] = {}
+
 function useDiscoverSources(): DiscoverSources {
   const { hostId, useMarketplaceStore } = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const catalog = useMarketplaceStore((s) => s.catalog)
   const catalogPending = useMarketplaceStore((s) => !s.catalog && !s.catalogError)
   const skills = useMarketplaceStore((s) => s.skills)
@@ -107,7 +114,8 @@ function useDiscoverSources(): DiscoverSources {
         : [],
     [hostId, nativeAll.plugins],
   )
-  const communityPages = useMarketplaceStore((s) => s.communityPages)
+  const rawCommunityPages = useMarketplaceStore((s) => s.communityPages)
+  const communityPages = catalogOff ? EMPTY_COMMUNITY_PAGES : rawCommunityPages
 
   return useMemo(
     () => ({
@@ -120,6 +128,7 @@ function useDiscoverSources(): DiscoverSources {
       nativePlugins,
       search,
       communityPages,
+      catalogOff,
     }),
     [
       catalog,
@@ -131,6 +140,7 @@ function useDiscoverSources(): DiscoverSources {
       nativePlugins,
       search,
       communityPages,
+      catalogOff,
     ],
   )
 }
@@ -213,23 +223,56 @@ export function Directory({
     void store.find(registry)
   }, [registry, useMarketplaceStore])
 
+  // Refresh community pages when account sign-in, cloud mode, or Local-mode catalog switch changes.
+  const accountState = useAccountStore((s) => s.status?.state ?? null)
+  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
+
   const communityKey = !isInstalledView
     ? communityScopeKey(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
     : null
   useEffect(() => {
     const store = useMarketplaceStore.getState()
     if (!activeSearchQuery) store.clearCommunitySearch()
+    if (catalogOff) {
+      if (Object.keys(store.communityPages).length > 0) {
+        useMarketplaceStore.setState({ communityPages: {} })
+      }
+      return
+    }
     if (communityKey !== null) {
       store.ensureCommunity(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
     }
     // communityKey tracks tab and activeSearchQuery together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [communityKey, useMarketplaceStore])
+  }, [communityKey, catalogOff, useMarketplaceStore])
 
-  // Refresh community pages when account sign-in or cloud toggle changes.
-  const accountState = useAccountStore((s) => s.status?.state ?? null)
-  const cloudOff = useCloudOffHere()
+  const prevCatalogOff = useRef(catalogOff)
   useEffect(() => {
+    const catalogToggled = prevCatalogOff.current !== catalogOff
+    prevCatalogOff.current = catalogOff
+    if (catalogOff) {
+      if (Object.keys(useMarketplaceStore.getState().communityPages).length > 0) {
+        useMarketplaceStore.setState({ communityPages: {} })
+      }
+      return
+    }
+    if (catalogToggled) {
+      const store = useMarketplaceStore.getState()
+      useMarketplaceStore.setState({ communityPages: {} })
+      void store.loadCommunity({}, true)
+      if (communityKey !== null && communityKey !== communityScopeKey({})) {
+        void store.loadCommunity(
+          communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
+          true,
+        )
+      }
+      if (tab === 'themes') {
+        void store.loadCommunity({ kind: 'avatar-pack' }, true)
+      }
+      void store.loadCommunityInstalled(true)
+      return
+    }
     if (scope.hostId !== null || accountState === null) return
     const expected = accountState === 'signed-in' && !cloudOff
     const store = useMarketplaceStore.getState()
@@ -247,7 +290,7 @@ export function Directory({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountState, cloudOff, scope.hostId, useMarketplaceStore])
+  }, [accountState, cloudOff, catalogOff, scope.hostId, useMarketplaceStore])
 
   const discoverSources = useDiscoverSources()
   const searchBuckets = useMemo(
@@ -301,7 +344,9 @@ export function Directory({
               onOpenImport={onOpenImport}
               onOpenAddMcp={onOpenAddMcp}
               onOpenDiscover={() => setMarketplaceTab('all')}
-              onPublishPath={(path) => openPublishFolder({ path, draftId: null })}
+              onPublishPath={
+                cloudOff ? undefined : (path) => openPublishFolder({ path, draftId: null })
+              }
               checkingUpdates={checkingUpdates}
               latestCheckedAt={latestCheckedAt}
               checkUpdatesDisabled={singleHostAway}
@@ -400,23 +445,25 @@ function DiscoverBody({
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
   const { useMarketplaceStore } = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const isSearching = query.length > 0
 
   useEffect(() => {
-    if (kind === 'themes') {
+    if (kind === 'themes' && !catalogOff) {
       void useMarketplaceStore.getState().loadCommunity({ kind: 'avatar-pack' })
     }
-  }, [kind, useMarketplaceStore])
+  }, [kind, catalogOff, useMarketplaceStore])
 
   const communityAvatarPacks = useMemo(() => {
+    if (catalogOff) return []
     const scopeKey = communityScopeKey({ kind: 'avatar-pack' })
     return src.communityPages[scopeKey]?.items ?? []
-  }, [src.communityPages])
+  }, [catalogOff, src.communityPages])
 
   const sections = useMemo(() => {
     if (isSearching || kind !== 'all') return []
-    return buildDiscoverAllSections(src, locale)
-  }, [isSearching, kind, src, locale])
+    return buildDiscoverAllSections(src, locale, { omitFeatured: catalogOff })
+  }, [isSearching, kind, src, locale, catalogOff])
 
   const expandedSection = expandedSectionId
     ? (sections.find((s) => s.id === expandedSectionId) ?? null)
@@ -487,6 +534,8 @@ function DiscoverBody({
             subtitle={t('rail.discoverSubtitle')}
             showScope
           />
+
+          {catalogOff && <LocalCatalogOffCard discover />}
 
           {sections.length === 0 ? (
             <div className="ui-as-rise ui-as-int-empty">

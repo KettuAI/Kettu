@@ -7,9 +7,11 @@ export const FOCUS_CHECK_COOLDOWN_MS = 10 * 60_000
 interface AccountStore {
   /** What main has; null until the first read. */
   status: AccountStatus | null
+  /** Timestamp when a browser sign-in flow completed in this window; cleared on sign-out. */
+  signedInAt: number | null
 }
 
-export const useAccountStore = create<AccountStore>()(() => ({ status: null }))
+export const useAccountStore = create<AccountStore>()(() => ({ status: null, signedInAt: null }))
 
 let lastCheckedAt = 0
 let inFlightCheck: Promise<void> | null = null
@@ -24,7 +26,14 @@ async function take(
 ): Promise<AccountStatus | null> {
   try {
     const status = await call()
-    useAccountStore.setState({ status })
+    const prev = useAccountStore.getState()
+    const signedInAt =
+      status.state === 'signed-in'
+        ? prev.status?.state === 'signing-in'
+          ? Date.now()
+          : prev.signedInAt
+        : null
+    useAccountStore.setState({ status, signedInAt })
     return status
   } catch (error) {
     console.error(`Could not ${what}`, error)
@@ -40,11 +49,18 @@ async function take(
  */
 export async function initAccount(): Promise<void> {
   window.kettu.account.onChanged((status) => {
-    const prev = useAccountStore.getState().status
+    const prevState = useAccountStore.getState()
+    const prev = prevState.status
     const prevId = prev?.state === 'signed-in' ? prev.account.id : null
     const nextId = status.state === 'signed-in' ? status.account.id : null
     if (prevId !== nextId) lastCheckedAt = 0
-    useAccountStore.setState({ status })
+    const signedInAt =
+      status.state === 'signed-in'
+        ? prev?.state === 'signing-in'
+          ? Date.now()
+          : prevState.signedInAt
+        : null
+    useAccountStore.setState({ status, signedInAt })
   })
   window.addEventListener('focus', () => {
     if (Date.now() - lastCheckedAt < FOCUS_CHECK_COOLDOWN_MS) return
