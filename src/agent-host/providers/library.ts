@@ -1788,25 +1788,33 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   async applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider> {
-    const current = this.entries.get(input.providerId)
-    if (!current) throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
+    const updated = await this.runSerializedWrite(async () => {
+      const current = this.entries.get(input.providerId)
+      if (!current)
+        throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
 
-    const removeSet = new Set(input.remove ?? [])
-    const nextModels = current.models.filter((model) => !removeSet.has(model.id))
-    const existingIds = new Set(nextModels.map((model) => model.id))
+      const removeSet = new Set(input.remove ?? [])
+      const nextModels = current.models.filter((model) => !removeSet.has(model.id))
+      const existingIds = new Set(nextModels.map((model) => model.id))
 
-    for (const model of input.add ?? []) {
-      if (!existingIds.has(model.id)) {
-        nextModels.push(structuredClone(model))
-        existingIds.add(model.id)
+      for (const model of input.add ?? []) {
+        if (!existingIds.has(model.id)) {
+          nextModels.push(structuredClone(model))
+          existingIds.add(model.id)
+        }
       }
-    }
 
-    current.models = nextModels
-    current.updatedAt = this.now()
-    await this.persist()
+      const nextEntry: StoredProvider = {
+        ...cloneProvider(current),
+        models: nextModels,
+        updatedAt: this.now(),
+      }
+      await this.writeEntriesSnapshot(this.withEntry(input.providerId, nextEntry))
+      this.entries.set(input.providerId, nextEntry)
+      return nextEntry
+    })
     this.notify()
-    return this.toPublicView(current)
+    return this.toPublicView(updated)
   }
 
   /**
