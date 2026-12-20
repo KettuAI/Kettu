@@ -903,11 +903,21 @@ export async function writeConverted(base: string, files: readonly PackageFile[]
   throw refused(t('plugins.convert.noFolder', { path: base }))
 }
 
+export interface ConvertFolderOptions {
+  /** Custom destination writer (e.g. managed publish staging). Defaults to writing `<source>-kettu`. */
+  write?: (files: readonly PackageFile[]) => Promise<string>
+}
+
 /**
  * Converts the Claude Code or Codex plugin in a folder into a Kettu plugin written next to it, in
- * a new folder named for it with `-kettu` added. The plugin's own folder is only read.
+ * a new folder named for it with `-kettu` added (or to `options.write` when supplied). The
+ * plugin's own folder is only read.
  */
-export async function convertFolder(source: string, appVersion: string): Promise<PluginConverted> {
+export async function convertFolder(
+  source: string,
+  appVersion: string,
+  options?: ConvertFolderOptions,
+): Promise<PluginConverted> {
   const root = path.resolve(source)
   const files = (await readPackageFolder(root)).filter(
     (file) => baseName(file.path) !== '.DS_Store',
@@ -915,6 +925,8 @@ export async function convertFolder(source: string, appVersion: string): Promise
   const from = harnessOf(files)
   if (!from) throw refused(t('plugins.convert.notHarness', { path: root }))
   const made = convertHarnessPlugin(files, from, path.basename(root), appVersion)
-  const dir = await writeConverted(`${root}-kettu`, made.files)
+  const dir = options?.write
+    ? await options.write(made.files)
+    : await writeConverted(`${root}-kettu`, made.files)
   return { path: dir, name: made.name, conversion: made.conversion }
 }

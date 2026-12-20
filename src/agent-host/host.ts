@@ -1583,6 +1583,7 @@ export class AgentHost {
       appVersion: options.appVersion,
       folder: path.join(options.userDataPath, 'plugin-conversions'),
       platform: options.platform,
+      staging: this.publishStaging,
     })
     const marketIcons = new MarketIcons({
       dir: path.join(options.userDataPath, 'marketplace-icons'),

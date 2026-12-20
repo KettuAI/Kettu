@@ -290,17 +290,19 @@ export function pickPublishFlowCandidate<TPlan = PublishPlan>(
 
 /**
  * Updates a flow after `market.convertFolder` writes a converted Kettu plugin. When conversion ran
- * on a subpackage inside a staged archive, the output still lives inside `stagingRoot`, so staging
- * ownership is preserved instead of discarding the newly converted directory.
+ * on a staged source, the host writes the converted package into managed staging (`convertedStaged`
+ * is true, or inside the existing `stagingRoot`), so `staged: true`, `stagingRoot`, and the
+ * human-readable `label` are preserved and any superseded staging root is discarded.
  */
 export function adoptConvertedPublishFlow<TPlan = PublishPlan>(
   flows: PublishFlowMap<TPlan>,
   id: string,
   convertedPath: string,
   localLabel: string,
+  convertedStaged = false,
 ): PublishFlowPlanAdoptResult<TPlan> {
   const flow = flows[id]
-  if (!flow) return { flows, discardFolder: null }
+  if (!flow) return { flows, discardFolder: convertedStaged ? convertedPath : null }
   const stagingRoot = flow.staged ? (flow.stagingRoot ?? flow.folder) : null
   if (stagingRoot && isInsideRoot(stagingRoot, convertedPath)) {
     return {
@@ -315,6 +317,21 @@ export function adoptConvertedPublishFlow<TPlan = PublishPlan>(
         },
       },
       discardFolder: null,
+    }
+  }
+  if (convertedStaged) {
+    return {
+      flows: {
+        ...flows,
+        [id]: {
+          ...flow,
+          folder: convertedPath,
+          staged: true,
+          stagingRoot: convertedPath,
+          plan: null,
+        },
+      },
+      discardFolder: stagingRoot,
     }
   }
   return {
