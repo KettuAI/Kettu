@@ -249,6 +249,7 @@ export function McpDiscoverCard({
   const needsDialog = Boolean(oauthFlow(server.spec) || asksFirst(server.spec))
 
   const open = () => {
+    scope.useMarketplaceStore.getState().rememberServer(server)
     if (matched && matched.id !== server.id) {
       openMarketplace({ item: keptItemKey('mcp', matched.id), tab })
     } else {
@@ -257,6 +258,7 @@ export function McpDiscoverCard({
   }
 
   const installHere = () => {
+    scope.useMarketplaceStore.getState().rememberServer(server)
     if (needsDialog) {
       setDialogOpen(true)
       return

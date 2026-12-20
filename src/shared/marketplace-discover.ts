@@ -1,7 +1,17 @@
 // Pure Marketplace Discover logic: publisher display names, skill scenario mapping,
 // relevance-ranked search scoring, and case-insensitive match highlighting.
 
-import type { SkillCategory } from './marketplace'
+import type { CatalogServer, MarketCatalog, MarketSearch, SkillCategory } from './marketplace'
+
+export type DiscoverSearchKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
+
+export const DISCOVER_SEARCH_KINDS: readonly Exclude<DiscoverSearchKind, 'all'>[] = [
+  'plugins',
+  'skills',
+  'mcp',
+  'workflow',
+  'themes',
+]
 
 export type SkillScenario = 'docs' | 'frontend' | 'backend' | 'mobile' | 'dev' | 'security'
 
@@ -468,4 +478,153 @@ export function splitHighlightSegments(text: string, query: string): HighlightSe
     segments.push({ text: text.slice(lastIndex), match: false })
   }
   return segments.length > 0 ? segments : [{ text, match: false }]
+}
+
+export interface CommunityPagesLike {
+  items: readonly unknown[]
+  yours?: readonly unknown[]
+  next: string | null
+  total?: number | null
+  loading: boolean
+  moreError: string | null
+  at?: number
+}
+
+export interface CommunityPaginationMeta {
+  count: number
+  isOpen: boolean
+  loaded: number
+  hasMorePages: boolean
+  loadingMore: boolean
+  moreError: string | null
+}
+
+/** Extracts pagination status (loaded count, next-page cursor, loading and error) from a community page buffer. */
+export function communityPaginationMeta(
+  pages: CommunityPagesLike | undefined,
+): CommunityPaginationMeta {
+  if (!pages) {
+    return {
+      count: 0,
+      isOpen: false,
+      loaded: 0,
+      hasMorePages: false,
+      loadingMore: false,
+      moreError: null,
+    }
+  }
+  const loaded = pages.items.length
+  const hasMorePages = pages.next !== null
+  const reported =
+    typeof pages.total === 'number' && Number.isInteger(pages.total) && pages.total >= 0
+      ? pages.total
+      : null
+  const hadFirstPage = loaded > 0 || (pages.yours?.length ?? 0) > 0 || (pages.at ?? 0) > 0
+  return {
+    count: reported !== null ? Math.max(loaded, reported) : loaded,
+    isOpen: reported === null && hasMorePages,
+    loaded,
+    hasMorePages,
+    loadingMore: pages.loading && hadFirstPage,
+    moreError: pages.moreError,
+  }
+}
+
+export interface SearchKindChip {
+  kind: DiscoverSearchKind
+  count: number
+  /** True when further community pages exist and this chip's count is a lower bound (`N+`). */
+  open: boolean
+  selected: boolean
+}
+
+/**
+ * Builds the Marketplace search category filter chips. While further community search pages exist,
+ * every category chip stays visible and clickable even at 0 loaded matches so categories that only
+ * appear on later pages remain discoverable, and an empty selected category stays active.
+ */
+export function buildSearchKindChips(opts: {
+  counts: Record<DiscoverSearchKind, number>
+  installedCounts: Record<DiscoverSearchKind, number>
+  selectedKind: DiscoverSearchKind
+  hasMorePages: boolean
+}): {
+  effectiveKind: DiscoverSearchKind
+  chips: SearchKindChip[]
+} {
+  const countOf = (kind: DiscoverSearchKind): number =>
+    opts.counts[kind] > 0 ? opts.counts[kind] : opts.installedCounts[kind]
+
+  const effectiveKind = opts.selectedKind
+  const chips: SearchKindChip[] = [
+    {
+      kind: 'all',
+      count: countOf('all'),
+      open: opts.hasMorePages,
+      selected: effectiveKind === 'all',
+    },
+  ]
+  for (const kind of DISCOVER_SEARCH_KINDS) {
+    const count = countOf(kind)
+    if (count === 0 && effectiveKind !== kind && !opts.hasMorePages) continue
+    chips.push({
+      kind,
+      count,
+      open: opts.hasMorePages && count > 0,
+      selected: effectiveKind === kind,
+    })
+  }
+  return { effectiveKind, chips }
+}
+
+export const REMEMBERED_CATALOG_SERVERS = 32
+
+/** Records an opened or acted-on MCP server snapshot in a bounded LRU map keyed by server id. */
+export function rememberCatalogServer(
+  remembered: Readonly<Record<string, CatalogServer>>,
+  server: CatalogServer,
+  limit = REMEMBERED_CATALOG_SERVERS,
+): Record<string, CatalogServer> {
+  const keys = Object.keys(remembered)
+  if (remembered[server.id] === server && keys[keys.length - 1] === server.id) {
+    return remembered as Record<string, CatalogServer>
+  }
+  const next: Record<string, CatalogServer> = { ...remembered }
+  delete next[server.id]
+  next[server.id] = server
+  const nextKeys = Object.keys(next)
+  if (nextKeys.length > limit) {
+    for (const stale of nextKeys.slice(0, nextKeys.length - limit)) {
+      delete next[stale]
+    }
+  }
+  return next
+}
+
+/**
+ * Resolves an MCP server's catalog metadata by id from regular catalog sections, current search
+ * results, previous search results kept visible during an in-flight/failed search, or a snapshot
+ * captured when opening the server's card.
+ */
+export function resolveCatalogServerEntry(
+  state: {
+    catalog: MarketCatalog | null
+    search: {
+      result: MarketSearch | null
+      previousResult?: MarketSearch | null
+    } | null
+    rememberedServers?: Readonly<Record<string, CatalogServer>>
+  },
+  id: string,
+): CatalogServer | null {
+  for (const section of state.catalog?.sections ?? []) {
+    const found = section.items.find((item) => item.id === id)
+    if (found) return found
+  }
+  return (
+    state.search?.result?.items.find((item) => item.id === id) ??
+    state.search?.previousResult?.items.find((item) => item.id === id) ??
+    state.rememberedServers?.[id] ??
+    null
+  )
 }

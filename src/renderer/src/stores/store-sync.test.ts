@@ -20846,4 +20846,388 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(termsMod.useTerminalsStore.getState().focusing).toBe('T3')
     })
   })
+
+  describe('marketplace plugin notifications, community search paging, and stale MCP detail (#7156, #7157, #7158)', () => {
+    function makeDeferred<T>() {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    it('serializes rapid plugin channel toggles into marketplace store without overwriting the first choice (#7156)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const { createPluginChannelKindsPool } = await import('@shared/plugin-channels')
+      type PluginNoticeKind = import('@shared/plugin-channels').PluginNoticeKind
+      type InstalledKettuPlugin = import('@shared/plugins').InstalledKettuPlugin
+
+      const makePlugin = (kinds: PluginNoticeKind[]): InstalledKettuPlugin => ({
+        id: 'acme-notify',
+        source: { kind: 'local', path: '/tmp/acme-notify' },
+        development: false,
+        enabled: true,
+        installedAt: 1,
+        updatedAt: 1,
+        revision: 'rev-1',
+        origin: null,
+        kept: { skills: [], servers: [], workflows: [] },
+        previous: null,
+        held: null,
+        updateError: null,
+        contents: {
+          name: 'acme-notify',
+          title: 'Acme Notify',
+          description: 'Test notification plugin',
+          version: '1.0.0',
+          author: null,
+          homepage: null,
+          repository: null,
+          license: null,
+          titles: {},
+          descriptions: {},
+          kettu: null,
+          icon: null,
+          skills: [],
+          servers: [],
+          workflows: [],
+          themes: [],
+          commands: [],
+          roles: [],
+          templates: [],
+          script: null,
+          events: [],
+          settings: [],
+          permissions: [],
+          tools: [],
+          views: [],
+          mentions: [],
+          links: [],
+          channels: [{ id: 'alerts', title: { en: 'Alerts' } }],
+          hooks: false,
+          warnings: [],
+        },
+        values: {},
+        secretsSet: [],
+        channelKinds: kinds.length > 0 ? { alerts: [...kinds] } : {},
+      })
+
+      let hostKinds: PluginNoticeKind[] | undefined
+      const sent: PluginNoticeKind[][] = []
+      const gates: Array<ReturnType<typeof makeDeferred<InstalledKettuPlugin>>> = []
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'plugins.setChannelKinds') {
+          const { kinds } = params as { kinds: PluginNoticeKind[] }
+          sent.push([...kinds])
+          const gate = makeDeferred<InstalledKettuPlugin>()
+          gates.push(gate)
+          return gate.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      store.getState().putPlugin(makePlugin([]))
+
+      const pool = createPluginChannelKindsPool<InstalledKettuPlugin>({
+        onSaved: (plugin) => store.getState().putPlugin(plugin),
+      })
+      const queue = pool.get(
+        'acme-notify\0alerts',
+        (kinds) =>
+          request('plugins.setChannelKinds', {
+            pluginId: 'acme-notify',
+            channel: 'alerts',
+            kinds,
+          }) as Promise<InstalledKettuPlugin>,
+      )
+
+      const stored = () =>
+        store.getState().plugins?.find((p) => p.id === 'acme-notify')?.channelKinds?.alerts ?? []
+
+      const first = queue.toggle(stored(), 'turnEnded', true)
+      const second = queue.toggle(stored(), 'error', true)
+      expect(sent).toEqual([['turnEnded']])
+
+      // Host applies full-array replacement for request #1.
+      hostKinds = [...sent[0]!]
+      gates[0]!.resolve(makePlugin(hostKinds))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Request #2 merges both switches instead of replacing with ['error'] alone.
+      expect(sent).toEqual([['turnEnded'], ['turnEnded', 'error']])
+      hostKinds = [...sent[1]!]
+      gates[1]!.resolve(makePlugin(hostKinds))
+
+      expect(await first).toBeNull()
+      expect(await second).toBeNull()
+      expect(hostKinds).toEqual(['turnEnded', 'error'])
+      expect(stored()).toEqual(['turnEnded', 'error'])
+    })
+
+    it('paginates unified community search results with retry and exposes later-page categories (#7157)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+
+      const makeItem = (id: string, kind: 'skill' | 'theme'): CommunityItem => ({
+        id,
+        slug: id,
+        kind,
+        name: `Shared ${id}`,
+        description: `Shared ${kind} description`,
+        handle: 'kettu',
+        official: true,
+        installs: 10,
+        version: '1.0.0',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+        visibility: 'public',
+      })
+
+      const page1Skills = Array.from({ length: 24 }, (_, idx) =>
+        makeItem(`skill-${idx + 1}`, 'skill'),
+      )
+      const page2Theme = makeItem('theme-1', 'theme')
+      let page2Attempts = 0
+      const staleGate = makeDeferred<{
+        signedIn: boolean
+        items: CommunityItem[]
+        yours: CommunityItem[]
+        next: string | null
+        total: number | null
+        error: string | null
+      }>()
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.community') {
+          const { q, cursor } = (params ?? {}) as { q?: string; cursor?: string }
+          if (q === 'shared' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: page1Skills,
+              yours: [],
+              next: 'cursor-2',
+              total: null,
+              error: null,
+            })
+          }
+          if (q === 'shared' && cursor === 'cursor-2') {
+            page2Attempts++
+            if (page2Attempts === 1) {
+              return Promise.reject(new Error('temporary failure'))
+            }
+            return Promise.resolve({
+              signedIn: true,
+              items: [page2Theme],
+              yours: [],
+              next: null,
+              total: null,
+              error: null,
+            })
+          }
+          if (q === 'old-query' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('old-skill', 'skill')],
+              yours: [],
+              next: 'old-cursor',
+              total: null,
+              error: null,
+            })
+          }
+          if (q === 'old-query' && cursor === 'old-cursor') {
+            return staleGate.promise
+          }
+          if (q === 'new-query' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('new-skill', 'skill')],
+              yours: [],
+              next: null,
+              total: null,
+              error: null,
+            })
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const sources = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: null,
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: store.getState().search,
+        communityPages: store.getState().communityPages,
+      })
+
+      await store.getState().loadCommunity({ q: 'shared' })
+      const buckets1 = discoverMod.buildSearchBuckets(sources(), 'shared', 'shared', 'en')
+      expect(buckets1.counts.all).toBe(24)
+      expect(buckets1.counts.skills).toBe(24)
+      expect(buckets1.counts.themes).toBe(0)
+      expect(buckets1.hasMorePages).toBe(true)
+      expect(buckets1.moreError).toBeNull()
+      expect(buckets1.communityScope).toEqual({ q: 'shared' })
+
+      // First loadMore fails -> error is surfaced while keeping page 1 items and cursor intact for retry.
+      await store.getState().loadMoreCommunity(buckets1.communityScope!)
+      const bucketsFailed = discoverMod.buildSearchBuckets(sources(), 'shared', 'shared', 'en')
+      expect(bucketsFailed.counts.all).toBe(24)
+      expect(bucketsFailed.hasMorePages).toBe(true)
+      expect(bucketsFailed.moreError).toBe('temporary failure')
+
+      // Retrying loadMore succeeds -> page 2 theme appears and cursor closes.
+      await store.getState().loadMoreCommunity(bucketsFailed.communityScope!)
+      const buckets2 = discoverMod.buildSearchBuckets(sources(), 'shared', 'shared', 'en')
+      expect(buckets2.counts.all).toBe(25)
+      expect(buckets2.counts.skills).toBe(24)
+      expect(buckets2.counts.themes).toBe(1)
+      expect(buckets2.hasMorePages).toBe(false)
+      expect(buckets2.moreError).toBeNull()
+
+      // Stale loadMoreCommunity from an earlier query resolving after switching queries must not overwrite state.
+      await store.getState().loadCommunity({ q: 'old-query' })
+      const staleMore = store.getState().loadMoreCommunity({ q: 'old-query' })
+      await store.getState().loadCommunity({ q: 'new-query' })
+      staleGate.resolve({
+        signedIn: true,
+        items: [makeItem('late-item', 'theme')],
+        yours: [],
+        next: null,
+        total: null,
+        error: null,
+      })
+      await staleMore
+      const newKey = marketMod.communityScopeKey({ q: 'new-query' })
+      expect(store.getState().communityPages[newKey]?.items.map((item) => item.id)).toEqual([
+        'new-skill',
+      ])
+    })
+
+    it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      const modelMod = await import('@renderer/features/marketplace/model')
+      type CatalogServer = import('@shared/marketplace').CatalogServer
+
+      const alphaPapers: CatalogServer = {
+        id: 'io.example/alpha-papers',
+        title: 'Alpha Papers',
+        publisher: 'example',
+        official: false,
+        description: 'Search academic papers',
+        version: '1.0.0',
+        updated: null,
+        repository: null,
+        website: null,
+        brand: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://example.com/mcp',
+          headers: [],
+        },
+      }
+
+      const bravoGate = makeDeferred<{
+        query: string
+        items: CatalogServer[]
+        error: string | null
+      }>()
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.search') {
+          const { query } = params as { query: string }
+          if (query === 'alpha') {
+            return Promise.resolve({ query: 'alpha', items: [alphaPapers], error: null })
+          }
+          if (query === 'bravo') {
+            return bravoGate.promise
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      const scope = {
+        useMarketplaceStore: store,
+      } as unknown as import('@renderer/stores/host-scope').HostScope
+
+      // 1. Search "alpha" -> Alpha Papers appears and opens cleanly.
+      await store.getState().find('alpha')
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+      expect(modelMod.findListing(scope, alphaPapers.id, [])?.title).toBe('Alpha Papers')
+
+      // 2. Edit search to "bravo" -> while in flight, previousResult keeps Alpha Papers visible in the list.
+      const bravoPending = store.getState().find('bravo')
+      const pendingBuckets = discoverMod.buildSearchBuckets(
+        {
+          catalog: null,
+          catalogPending: false,
+          skills: null,
+          skillsPending: false,
+          workflows: [],
+          workflowsPending: false,
+          nativePlugins: [],
+          search: store.getState().search,
+          communityPages: {},
+        },
+        'bravo',
+        'bravo',
+        'en',
+      )
+      expect(pendingBuckets.byKind.mcp.map((entry) => entry.key)).toEqual([`mcp:${alphaPapers.id}`])
+
+      // Even before snapshotting, detail lookup resolves from previousResult while in flight.
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+      expect(modelMod.findListing(scope, alphaPapers.id, [])?.title).toBe('Alpha Papers')
+
+      // Clicking the visible card snapshots it in the store before opening the detail page.
+      store.getState().rememberServer(alphaPapers)
+
+      // 3. "bravo" resolves with an empty list -> Alpha Papers disappears from search results,
+      //    but the opened detail page still resolves its entry and listing cleanly.
+      bravoGate.resolve({ query: 'bravo', items: [], error: null })
+      await bravoPending
+      const settledBuckets = discoverMod.buildSearchBuckets(
+        {
+          catalog: null,
+          catalogPending: false,
+          skills: null,
+          skillsPending: false,
+          workflows: [],
+          workflowsPending: false,
+          nativePlugins: [],
+          search: store.getState().search,
+          communityPages: {},
+        },
+        'bravo',
+        'bravo',
+        'en',
+      )
+      expect(settledBuckets.byKind.mcp).toEqual([])
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+      expect(modelMod.findListing(scope, alphaPapers.id, [])?.title).toBe('Alpha Papers')
+
+      // 4. Clearing search still preserves the opened server snapshot.
+      store.getState().clearSearch()
+      expect(modelMod.catalogEntry(scope, alphaPapers.id)).toEqual(alphaPapers)
+    })
+  })
 })

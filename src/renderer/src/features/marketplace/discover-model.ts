@@ -17,6 +17,7 @@ import { displayTitle } from '@shared/marketplace'
 import {
   MCP_CATEGORY_ORDER,
   SKILL_SCENARIO_ORDER,
+  communityPaginationMeta,
   formatCatalogPublisher,
   inferMcpCategory,
   inferSkillScenario,
@@ -30,7 +31,7 @@ import {
   type ThemeModeFilter,
 } from '@shared/marketplace-discover'
 import type { CommunityPages, MarketSearchState } from '@renderer/stores/marketplace'
-import { communityScopeKey } from '@renderer/stores/marketplace'
+import { SEARCH_MAX, communityScopeKey } from '@renderer/stores/marketplace'
 import type { MarketplaceInstalledTab } from '@renderer/stores/view'
 import {
   catalogServers,
@@ -655,39 +656,7 @@ export interface KindPaginationMeta {
   loadedCommunityCount: number
 }
 
-function communityTotalOf(pages: CommunityPages | undefined): {
-  count: number
-  isOpen: boolean
-  loaded: number
-  hasMorePages: boolean
-  loadingMore: boolean
-  moreError: string | null
-} {
-  if (!pages) {
-    return {
-      count: 0,
-      isOpen: false,
-      loaded: 0,
-      hasMorePages: false,
-      loadingMore: false,
-      moreError: null,
-    }
-  }
-  const loaded = pages.items.length
-  const hasMorePages = pages.next !== null
-  const reported =
-    typeof pages.total === 'number' && Number.isInteger(pages.total) && pages.total >= 0
-      ? pages.total
-      : null
-  return {
-    count: reported !== null ? Math.max(loaded, reported) : loaded,
-    isOpen: reported === null && hasMorePages,
-    loaded,
-    hasMorePages,
-    loadingMore: pages.loading && loaded > 0,
-    moreError: pages.moreError,
-  }
-}
+const communityTotalOf = communityPaginationMeta
 
 export interface McpPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
@@ -1138,6 +1107,14 @@ export interface SearchBuckets {
   all: DiscoverEntry[]
   counts: Record<DiscoverKind, number>
   pending: boolean
+  /** True when the community search scope has a next cursor page on the host. */
+  hasMorePages: boolean
+  /** True while loading the next page of community search results. */
+  loadingMore: boolean
+  /** Error from the last failed next-page community search request, if any. */
+  moreError: string | null
+  /** Community search scope backing these results, or null when catalog is off / query is empty. */
+  communityScope: { q: string } | null
 }
 
 function entryScore(entry: DiscoverEntry, query: string, locale: string): number {
@@ -1234,9 +1211,12 @@ export function buildSearchBuckets(
   const installedWorkflows = installedWorkflowByListing(src.workflows)
   const enrich = (item: CommunityItem) =>
     withInstalledWorkflowLocales(item, installedWorkflows.get(item.id))
-  const allCommunitySearch = src.catalogOff
-    ? undefined
-    : src.communityPages[communityScopeKey({ q: query.slice(0, 100) })]
+  const communityQuery = query.trim().slice(0, SEARCH_MAX)
+  const communityScope = !src.catalogOff && communityQuery ? { q: communityQuery } : null
+  const allCommunitySearch = communityScope
+    ? src.communityPages[communityScopeKey(communityScope)]
+    : undefined
+  const comm = communityTotalOf(allCommunitySearch)
   const allCommunityItems = src.catalogOff
     ? []
     : allCommunitySearch
@@ -1379,6 +1359,10 @@ export function buildSearchBuckets(
       themes: themes.length,
     },
     pending,
+    hasMorePages: comm.hasMorePages,
+    loadingMore: comm.loadingMore,
+    moreError: comm.moreError,
+    communityScope,
   }
 }
 

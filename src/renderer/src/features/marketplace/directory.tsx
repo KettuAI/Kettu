@@ -493,7 +493,13 @@ function DiscoverBody({
 
   return (
     <>
-      <DiscoverNotes kind={kind} registry={registry} query={query} src={src} />
+      <DiscoverNotes
+        kind={kind}
+        registry={registry}
+        query={query}
+        communityScope={searchBuckets?.communityScope ?? undefined}
+        src={src}
+      />
 
       {isSearching && searchBuckets ? (
         <DiscoverSearchView
@@ -665,11 +671,13 @@ function DiscoverNotes({
   kind,
   registry,
   query,
+  communityScope,
   src,
 }: {
   kind: DiscoverKind
   registry: string | null
   query: string
+  communityScope?: CommunityScope
   src: DiscoverSources
 }) {
   const { t } = useTranslation('marketplace')
@@ -717,7 +725,7 @@ function DiscoverNotes({
       </QuietNote>,
     )
   }
-  const community = communityScopeFor(kind, query)
+  const community = communityScope ?? communityScopeFor(kind, query)
   const communityFailure = src.communityPages[communityScopeKey(community)]?.error ?? null
   if (communityFailure) {
     notes.push(
