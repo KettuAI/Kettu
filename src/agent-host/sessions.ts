@@ -929,6 +929,8 @@ const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
   'claude-code',
   'antigravity',
   'codebuddy',
+  'pi',
+  'deepseek',
 ])
 
 /** What a step may do without asking until it reports: edit and run commands in its folder. */
@@ -25764,8 +25766,10 @@ export class SessionManager {
 
   /**
    * When an idle session lets its agent go, and why; null while nothing ends it for idleness.
-   * Claude Code's follow the idle rule; per-session CLI harnesses also tighten under memory
-   * pressure, while the rest follow `timings`.
+   * When an `IdleRelease` policy is wired, every harness honors its rule (including `null` under
+   * `release === 'never'`); Claude Code additionally applies its prompt-cache guard and cache-TTL
+   * cap, while other harnesses extend past `due` to any explicit positive `usage.cache.ttl`.
+   * Without `IdleRelease`, all harnesses fall back to `timings`.
    */
   private releaseAt(live: Live, now: number): { due: number; why: string } | null {
     if (live.releaseAfterIdle !== null) {
@@ -25778,69 +25782,67 @@ export class SessionManager {
     const hiddenFrom = Math.max(idleSince, live.hiddenSince ?? now)
     const idle = this.deps.idleRelease
     const harness = harnessOf(live.record.agentId)
-    if (!idle || harness !== 'claude-code') {
-      const rule = idle?.rule()
-      const critical = rule?.now === true || idle?.memoryState() === 'critical'
+    if (!idle) {
       const expiry = explicitCacheExpiresAt(live)
-      if (harness === 'antigravity' || harness === 'codebuddy') {
-        if (critical) return { due: now, why: 'memory critical' }
-        const tight = idle?.memoryState() === 'tight' && rule
-        const shownMs = tight ? Math.min(releaseShownMs, rule.inView * MINUTE) : releaseShownMs
-        const hiddenMs = tight
-          ? Math.min(releaseHiddenMs, rule.outOfView * MINUTE)
-          : releaseHiddenMs
-        let due = front ? idleSince + shownMs : hiddenFrom + hiddenMs
-        let why = front
-          ? tight && shownMs < releaseShownMs
-            ? 'memory tight'
-            : 'idle in view'
-          : 'out of view'
-        // 非 critical 内存压力下，携带有效 usage.cache 时延后至缓存过期后再释放，避免切页提前击穿缓存。
-        if (expiry !== null && expiry > now && expiry > due) {
-          due = expiry
-          why = 'cache expired'
-        }
-        // Recycle a long-lived agy process once it has completed enough subagents and sits idle;
-        // the session stays open in the UI and resumes in a clean process on the next prompt.
-        if (
-          harness === 'antigravity' &&
-          live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents
-        ) {
-          const recycleDue = idleSince + this.timings.releaseAgySubagentMs
-          if (recycleDue < due) {
-            due = recycleDue
-            why = 'subagent recycle'
-          }
-        }
-        return { due, why }
-      }
       let due = front ? idleSince + releaseShownMs : hiddenFrom + releaseHiddenMs
       let why = front ? 'idle in view' : 'out of view'
-      // 非 critical 内存压力下，对所有携带有效 usage.cache 的 harness 统一等待缓存过期后再回收。
-      if (!critical && expiry !== null && expiry > now && expiry > due) {
+      if (expiry !== null && expiry > now && expiry > due) {
         due = expiry
         why = 'cache expired'
+      }
+      if (
+        harness === 'antigravity' &&
+        live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents
+      ) {
+        const recycleDue = idleSince + this.timings.releaseAgySubagentMs
+        if (recycleDue < due) {
+          due = recycleDue
+          why = 'subagent recycle'
+        }
       }
       return { due, why }
     }
     const rule = idle.rule()
     if (!rule) return null
     if (rule.now) return { due: now, why: 'memory critical' }
-    const expiry = cacheExpiresAt(live)
-    // Never sooner than the shortest wait, as when an attach sent nothing to renew the cache.
-    const floor = idleSince + releaseUnusedMs
-    // On a version whose resumes lost the cache, a released session would write it all again.
-    if (expiry !== null && this.cacheGuarded(live)) {
-      return { due: Math.max(expiry, floor), why: 'cache expired' }
+    if (harness === 'claude-code') {
+      const expiry = cacheExpiresAt(live)
+      // Never sooner than the shortest wait, as when an attach sent nothing to renew the cache.
+      const floor = idleSince + releaseUnusedMs
+      // On a version whose resumes lost the cache, a released session would write it all again.
+      if (expiry !== null && this.cacheGuarded(live)) {
+        return { due: Math.max(expiry, floor), why: 'cache expired' }
+      }
+      let due = front ? idleSince + rule.inView * MINUTE : hiddenFrom + rule.outOfView * MINUTE
+      let why = front ? 'idle in view' : 'out of view'
+      // Past it the next turn writes the whole context again anyway, and the process saves little.
+      if (expiry !== null && expiry < due) {
+        due = expiry
+        why = 'cache expired'
+      }
+      return { due: Math.max(due, floor), why }
     }
+    const expiry = explicitCacheExpiresAt(live)
     let due = front ? idleSince + rule.inView * MINUTE : hiddenFrom + rule.outOfView * MINUTE
     let why = front ? 'idle in view' : 'out of view'
-    // Past it the next turn writes the whole context again anyway, and the process saves little.
-    if (expiry !== null && expiry < due) {
+    // 非 critical 内存压力下，对携带有效显式 TTL 的会话延后至缓存过期后再释放，避免切页提前击穿缓存。
+    if (expiry !== null && expiry > now && expiry > due) {
       due = expiry
       why = 'cache expired'
     }
-    return { due: Math.max(due, floor), why }
+    // Recycle a long-lived agy process once it has completed enough subagents and sits idle;
+    // the session stays open in the UI and resumes in a clean process on the next prompt.
+    if (
+      harness === 'antigravity' &&
+      live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents
+    ) {
+      const recycleDue = idleSince + this.timings.releaseAgySubagentMs
+      if (recycleDue < due) {
+        due = recycleDue
+        why = 'subagent recycle'
+      }
+    }
+    return { due, why }
   }
 
   /** Its version lost the cache on resumes, so it keeps its agent until the cache expires. */
