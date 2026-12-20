@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -11,12 +19,14 @@ import {
 } from '@shared/release-notes-parser'
 import {
   compareReleaseVersions,
+  deriveUpdateDialogTiming,
+  isUpdateRestartError,
   releaseUrl,
-  restartWaitsFor,
   type ReleaseHighlightLang,
   type ReleaseHighlightTheme,
   type ReleaseNotes,
   type ReleaseNotesRange,
+  type UpdateDialogTimingState,
 } from '@shared/updates'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
@@ -29,8 +39,10 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import {
   getCachedReleaseNotesRange,
   openUpdateDialog,
@@ -39,6 +51,7 @@ import {
   setCachedReleaseNotesRange,
   useUpdatesStore,
 } from '@renderer/stores/updates'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
 import {
   releaseNotesViewFromItems,
@@ -55,8 +68,9 @@ const WORK_POLL_MS = 2000
 const RANGE_SKELETON_DELAY_MS = 120
 
 /** What a restart would stop, read again while `open`; null until the first answer. */
-function useRunningWork(open: boolean): RunningWork | null {
+function useRunningWork(open: boolean): { work: RunningWork | null; refresh: () => void } {
   const [work, setWork] = useState<RunningWork | null>(null)
+  const readRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!open) return
     let live = true
@@ -68,16 +82,21 @@ function useRunningWork(open: boolean): RunningWork | null {
           console.warn(`Could not read the running work: ${errorMessage(error)}`),
         )
     }
+    readRef.current = read
     read()
     const timer = setInterval(read, WORK_POLL_MS)
     return () => {
       live = false
+      readRef.current = null
       clearInterval(timer)
       // 下次打开弹窗前清空旧列表，避免残留上次快照。
       setWork(null)
     }
   }, [open])
-  return work
+  const refresh = useCallback(() => {
+    readRef.current?.()
+  }, [])
+  return { work, refresh }
 }
 
 function useNow(open: boolean): number {
@@ -169,6 +188,8 @@ interface ParsedReleaseEntry {
   parsed: ParsedReleaseNotes
 }
 
+export type UpdateDialogPendingAction = 'now' | 'whenIdle' | 'stopWaiting'
+
 export interface UpdateDialogViewProps {
   open: boolean
   version: string | null
@@ -185,6 +206,12 @@ export interface UpdateDialogViewProps {
   compactHeight?: boolean
   work: RunningWork | null
   waiting: boolean
+  /** Host-aware timing and confirmation state derived for Desktop or Web. */
+  timing?: UpdateDialogTimingState
+  /** In-flight action currently awaiting host confirmation/ack. */
+  pendingAction?: UpdateDialogPendingAction | null
+  /** Inline error surfaced when confirming or scheduling restart fails, preserving retry controls. */
+  actionError?: string | null
   now: number
   defaultButton: RefObject<HTMLButtonElement | null>
   onSelectVersion?: (version: string) => void
@@ -213,6 +240,9 @@ export function UpdateDialogView({
   compactHeight = false,
   work,
   waiting,
+  timing,
+  pendingAction = null,
+  actionError = null,
   now,
   defaultButton,
   onSelectVersion,
@@ -226,13 +256,23 @@ export function UpdateDialogView({
   const english = locale === 'en'
   const sessions = work?.sessions ?? []
   const terminals = work?.terminals ?? []
-  const hasBackgroundTerminals = terminals.some((terminal) => terminal.background)
-  const busy = sessions.length + terminals.length > 0
-  const waitable = !hasBackgroundTerminals && sessions.some(restartWaitsFor)
-  // Waiting covers turns and subagents; terminal commands and background tasks still stop.
-  const notWaited = terminals.length > 0 || sessions.some((s) => !restartWaitsFor(s))
-  const cgroupWarning =
-    work?.systemdCgroupKill && hasBackgroundTerminals ? t('dialog.cgroupKillWarning') : ''
+  const hasWorkList = sessions.length + terminals.length > 0
+  const resolvedTiming = useMemo(
+    () =>
+      timing ??
+      deriveUpdateDialogTiming({
+        isWeb: false,
+        work,
+        status: waiting ? { restartWhenIdle: { sessions: 1 } } : null,
+        hostSupportsConfirm: true,
+      }),
+    [timing, work, waiting],
+  )
+  const busy = resolvedTiming.busy
+  const waitable = resolvedTiming.waitable
+  const notWaited = resolvedTiming.notWaited
+  const cgroupWarning = resolvedTiming.hasCgroupKillWarning ? t('dialog.cgroupKillWarning') : ''
+  const actionPending = pendingAction !== null
 
   const normalizedVersion = version ? releaseNotesCacheKey(version) : null
   const normalizedFrom = useMemo(() => {
@@ -290,18 +330,49 @@ export function UpdateDialogView({
           ? t('dialog.readyDescFrom', { from: normalizedFrom })
           : t('dialog.readyDesc')
 
-  const close = () => onOpenChange(false)
+  const close = () => {
+    if (!actionPending) onOpenChange(false)
+  }
+  let timingNotice: { tone: 'info' | 'warn'; text: string } | null = null
+  if (resolvedTiming.waitUnavailableReason === 'host_unsupported') {
+    timingNotice = { tone: 'info', text: t('dialog.waitUnsupportedNote') }
+  } else if (resolvedTiming.waitUnavailableReason === 'unsaved_files') {
+    timingNotice = {
+      tone: 'warn',
+      text: t('dialog.unsavedFilesNote', { count: Math.max(1, resolvedTiming.unsavedFiles) }),
+    }
+  } else if (resolvedTiming.waitUnavailableReason === 'background_terminals') {
+    timingNotice = { tone: 'warn', text: t('dialog.backgroundTerminalsNote') }
+  } else if (resolvedTiming.waitUnavailableReason === 'probe_incomplete') {
+    timingNotice = { tone: 'warn', text: t('dialog.probeIncompleteNote') }
+  } else if (resolvedTiming.waitUnavailableReason === 'other_initiator') {
+    timingNotice = {
+      tone: 'warn',
+      text: resolvedTiming.otherInitiatorName
+        ? t('dialog.otherInitiatorNoteNamed', { device: resolvedTiming.otherInitiatorName })
+        : t('dialog.otherInitiatorNote'),
+    }
+  }
+
   let footerActions: ReactNode
   if (waiting) {
     footerActions = (
       <>
-        <Button variant="outline" size="md" className="sm:mr-auto" onClick={onRestartNow}>
+        <Button
+          variant="outline"
+          size="md"
+          className="sm:mr-auto"
+          disabled={actionPending}
+          onClick={onRestartNow}
+        >
+          {pendingAction === 'now' && <Spinner />}
           {t('dialog.restart')}
         </Button>
-        <Button variant="outline" size="md" onClick={onStopWaiting}>
+        <Button variant="outline" size="md" disabled={actionPending} onClick={onStopWaiting}>
+          {pendingAction === 'stopWaiting' && <Spinner />}
           {t('dialog.stopWaiting')}
         </Button>
-        <Button ref={defaultButton} size="md" onClick={close}>
+        <Button ref={defaultButton} size="md" disabled={actionPending} onClick={close}>
           {t('dialog.keepWaiting')}
         </Button>
       </>
@@ -309,13 +380,21 @@ export function UpdateDialogView({
   } else if (waitable) {
     footerActions = (
       <>
-        <Button variant="outline" size="md" className="sm:mr-auto" onClick={onRestartNow}>
+        <Button
+          variant="outline"
+          size="md"
+          className="sm:mr-auto"
+          disabled={actionPending}
+          onClick={onRestartNow}
+        >
+          {pendingAction === 'now' && <Spinner />}
           {t('dialog.restart')}
         </Button>
-        <Button variant="outline" size="md" onClick={close}>
+        <Button variant="outline" size="md" disabled={actionPending} onClick={close}>
           {t('dialog.later')}
         </Button>
-        <Button ref={defaultButton} size="md" onClick={onRestartWhenIdle}>
+        <Button ref={defaultButton} size="md" disabled={actionPending} onClick={onRestartWhenIdle}>
+          {pendingAction === 'whenIdle' && <Spinner />}
           {t('dialog.restartWhenIdle')}
         </Button>
       </>
@@ -323,18 +402,28 @@ export function UpdateDialogView({
   } else {
     footerActions = (
       <>
-        <Button variant="outline" size="md" onClick={close}>
+        <Button variant="outline" size="md" disabled={actionPending} onClick={close}>
           {t('dialog.later')}
         </Button>
-        <Button ref={defaultButton} size="md" onClick={onRestartNow}>
-          {t('dialog.restartSimple')}
+        <Button ref={defaultButton} size="md" disabled={actionPending} onClick={onRestartNow}>
+          {pendingAction === 'now' && <Spinner />}
+          {resolvedTiming.waitUnavailableReason !== null
+            ? t('dialog.restart')
+            : t('dialog.restartSimple')}
         </Button>
       </>
     )
   }
 
   return (
-    <AlertDialog surface="update" open={open} onOpenChange={onOpenChange}>
+    <AlertDialog
+      surface="update"
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && actionPending) return
+        onOpenChange(next)
+      }}
+    >
       <AlertDialogContent
         size="wide"
         initialFocus={defaultButton}
@@ -346,7 +435,7 @@ export function UpdateDialogView({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
 
-        {busy && (
+        {hasWorkList && (
           <RunningWorkList
             sessions={sessions}
             terminals={terminals}
@@ -415,9 +504,21 @@ export function UpdateDialogView({
           </div>
         )}
 
+        {timingNotice && (
+          <DialogNote tone={timingNotice.tone} data-slot="update-dialog-timing-note">
+            {timingNotice.text}
+          </DialogNote>
+        )}
+
         {busy && (
           <DialogNote tone="info" data-slot="update-dialog-restart">
             {t('dialog.note')}
+          </DialogNote>
+        )}
+
+        {actionError && (
+          <DialogNote tone="danger" data-slot="update-dialog-error">
+            {actionError}
           </DialogNote>
         )}
 
@@ -435,20 +536,39 @@ export function UpdateDialogView({
  * stop waiting. Restart on the update card opens it; it never opens itself.
  */
 export function UpdateDialog() {
-  const { i18n } = useTranslation('updates')
+  const { t, i18n } = useTranslation('updates')
   const dark = useDark()
   const locale = activeReleaseLocale(i18n.language)
   const highlightLang: ReleaseHighlightLang = locale === 'zh-CN' ? 'zh' : 'en'
   const highlightTheme: ReleaseHighlightTheme = dark ? 'dark' : 'light'
   const defaultButton = useRef<HTMLButtonElement>(null)
   const open = useUpdatesStore((s) => s.dialogOpen)
-  const current = useUpdatesStore((s) => s.status?.current ?? null)
-  const state = useUpdatesStore((s) => s.status?.state ?? null)
-  const waiting = useUpdatesStore((s) => s.status?.restartWhenIdle ?? null) !== null
+  const status = useUpdatesStore((s) => s.status)
+  const current = status?.current ?? null
+  const state = status?.state ?? null
   const ready = state?.kind === 'ready' ? state : null
   const shown = open && !!ready
-  const work = useRunningWork(shown)
+  const webHostInfo = useWebHostStore((s) => (isWeb ? s.info : null))
+  const selfDeviceId = useWebHostStore((s) => (isWeb ? (s.host?.device.id ?? null) : null))
+  const hostSupportsConfirm = isWeb
+    ? webHostInfo
+      ? webHostInfo.remoteUpdateFlow === true
+      : null
+    : true
+  const { work, refresh: refreshWork } = useRunningWork(shown)
   const now = useNow(shown)
+  const timing = useMemo(
+    () =>
+      deriveUpdateDialogTiming({
+        isWeb,
+        work,
+        status,
+        hostSupportsConfirm,
+        selfDeviceId,
+      }),
+    [work, status, hostSupportsConfirm, selfDeviceId],
+  )
+  const waiting = timing.waiting
   const { range, loading: rangeLoading } = useUpdateDialogRange(
     shown,
     ready?.version ?? null,
@@ -456,6 +576,18 @@ export function UpdateDialog() {
   )
   const compactHeight = useCompactDialogHeight(shown)
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null)
+  const [pendingAction, setPendingAction] = useState<UpdateDialogPendingAction | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const shownRef = useRef(shown)
+  useEffect(() => {
+    shownRef.current = shown
+    if (!shown) return
+    return () => {
+      setPendingAction(null)
+      setActionError(null)
+    }
+  }, [shown])
+
   const activeRelease =
     range?.releases.find((release) => release.version === selectedVersion) ??
     range?.releases[0] ??
@@ -475,21 +607,84 @@ export function UpdateDialog() {
   const notes = ready?.notes
   const highlights =
     (i18n.language.startsWith('zh') ? notes?.['zh-CN'] : undefined) ?? notes?.en ?? []
-  const busy = (work?.sessions.length ?? 0) + (work?.terminals.length ?? 0) > 0
+
+  const formatActionError = (error: unknown): string => {
+    if (isUpdateRestartError(error)) {
+      switch (error.code) {
+        case 'when_idle_unsupported':
+          return t('dialog.errorWhenIdleUnsupported')
+        case 'when_idle_disallowed':
+          return t('dialog.errorWhenIdleDisallowed')
+        case 'unsaved_files_confirmation_required':
+          return t('dialog.errorUnsavedFiles')
+        case 'confirmation_other_initiator':
+          return t('dialog.errorOtherInitiator')
+        case 'confirmation_timeout':
+          return t('dialog.errorConfirmationTimeout')
+        case 'confirmation_not_applied':
+          return t('dialog.errorConfirmationNotApplied')
+        case 'restart_failed':
+          return error.message || t('dialog.errorConfirmationNotApplied')
+        case 'confirmation_required':
+          return error.message
+      }
+    }
+    return errorMessage(error)
+  }
+
+  const runAction = async (
+    kind: UpdateDialogPendingAction,
+    what: string,
+    call: () => Promise<void>,
+  ): Promise<void> => {
+    if (pendingAction !== null) return
+    setActionError(null)
+    setPendingAction(kind)
+    try {
+      await call()
+      if (shownRef.current) openUpdateDialog(false)
+    } catch (error: unknown) {
+      if (!shownRef.current) return
+      if (isUpdateRestartError(error, 'confirmation_required')) {
+        refreshWork()
+        return
+      }
+      if (
+        isUpdateRestartError(error, 'when_idle_disallowed') ||
+        isUpdateRestartError(error, 'unsaved_files_confirmation_required')
+      ) {
+        refreshWork()
+      }
+      console.warn(`Could not ${what}: ${errorMessage(error)}`)
+      setActionError(formatActionError(error))
+    } finally {
+      if (shownRef.current) setPendingAction(null)
+    }
+  }
 
   const restartNow = () => {
-    openUpdateDialog(false)
-    // The work shown was confirmed here; with none shown, main still asks if some has started.
+    // The work shown was confirmed here; with none shown, main or host still asks if work started.
     const updates = window.kettu.updates
-    warnOnFailure(busy ? updates.restartConfirmed() : updates.restart(), 'restart to update')
+    void runAction('now', 'restart to update', () =>
+      timing.useConfirmedRestart ? updates.restartConfirmed() : updates.restart(),
+    )
   }
   const restartWhenIdle = () => {
-    openUpdateDialog(false)
-    warnOnFailure(window.kettu.updates.restartWhenIdle(), 'wait to restart to update')
+    void runAction('whenIdle', 'wait to restart to update', () =>
+      window.kettu.updates.restartWhenIdle(),
+    )
   }
   const stopWaiting = () => {
-    openUpdateDialog(false)
-    warnOnFailure(window.kettu.updates.cancelRestartWhenIdle(), 'stop waiting to restart')
+    void runAction('stopWaiting', 'stop waiting to restart', () =>
+      window.kettu.updates.cancelRestartWhenIdle(),
+    )
+  }
+  const handleOpenChange = (next: boolean) => {
+    if (!next && pendingAction !== null) return
+    if (!next && isWeb && timing.ownsConfirmation) {
+      warnOnFailure(window.kettu.updates.cancel(), 'cancel pending update confirmation')
+    }
+    openUpdateDialog(next)
   }
 
   return (
@@ -506,9 +701,12 @@ export function UpdateDialog() {
       onSelectVersion={setSelectedVersion}
       work={work}
       waiting={waiting}
+      timing={timing}
+      pendingAction={pendingAction}
+      actionError={actionError}
       now={now}
       defaultButton={defaultButton}
-      onOpenChange={(next) => openUpdateDialog(next)}
+      onOpenChange={handleOpenChange}
       onRestartNow={restartNow}
       onRestartWhenIdle={restartWhenIdle}
       onStopWaiting={stopWaiting}

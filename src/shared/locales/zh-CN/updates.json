@@ -147,7 +147,19 @@
     "waitableBody": "Kettu 可以等下面这些会话完成后自己重启；终端命令和后台任务不会等，重启时会停止。",
     "waitableBodyClean": "Kettu 可以等下面这些会话完成后自己重启。",
     "readyDescFrom": "已下载好，重启后从 {{from}} 换到这个版本，会话和草稿都会恢复。",
-    "readyDesc": "已下载好，重启后换到这个版本，会话和草稿都会恢复。"
+    "readyDesc": "已下载好，重启后换到这个版本，会话和草稿都会恢复。",
+    "waitUnsupportedNote": "当前宿主机版本暂不支持“完成后重启”。请等待会话结束后再重启，或直接立即重启。",
+    "unsavedFilesNote_other": "宿主机上有 {{count}} 个未保存的文件。请先在宿主机保存，或直接立即重启（未保存的更改会丢失）。",
+    "backgroundTerminalsNote": "宿主机上有正在运行的后台终端进程，暂不支持“完成后重启”。请先停止或直接立即重启。",
+    "probeIncompleteNote": "宿主机未能完整检测正在运行的任务，暂不支持“完成后重启”。请稍后重试或直接立即重启。",
+    "otherInitiatorNote": "另一台设备或宿主机本机正在确认这次更新。请在该端完成确认，或待其失效后再试。",
+    "otherInitiatorNoteNamed": "{{device}} 正在确认这次更新。请在该设备完成确认，或待其失效后再试。",
+    "errorWhenIdleUnsupported": "当前宿主机版本暂不支持“完成后重启”。",
+    "errorWhenIdleDisallowed": "宿主机当前不允许“完成后重启”。请查看上方提示，或选择“立即重启”。",
+    "errorUnsavedFiles": "宿主机存在未保存的文件。请确认上方提示后，如需放弃保存并继续，请再次点击“立即重启”。",
+    "errorOtherInitiator": "另一台设备或宿主机本机正在确认这次更新，当前设备无法直接确认。",
+    "errorConfirmationTimeout": "等待宿主机响应超时，请检查连接后重试。",
+    "errorConfirmationNotApplied": "宿主机未应用所选重启时机，请重试。"
   },
   "command": {
     "titleOne": "运行 {{name}} 的更新命令？",
