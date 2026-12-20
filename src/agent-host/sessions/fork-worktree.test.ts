@@ -4,8 +4,9 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { AgentConnection, PromptResult, SessionOptions } from '../connection'
+import type { AgentConnection, PromptResult, SessionOptions, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { HostError } from '../errors'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager, type SessionEvents } from '../sessions'
@@ -825,5 +826,423 @@ describe('worktree fork and copyBotWorkSession cwd and context (#7593)', () => {
     expect(h.forkCalls[0]!.cwd).toBe(srcRepoA)
     expect(h.forkCalls[0]!.options?.additionalDirectories).toEqual([srcRepoB])
     expect(h.forkCalls[0]!.options?.systemPromptAppend).toBe(frozenAppend)
+  })
+})
+
+describe('pre-takeover reply fork worktree handling (#7214)', () => {
+  async function createMultiAgentWorktreeHarness(options?: {
+    createWorktree?: (
+      projectPath: string,
+      request: Parameters<WorktreeManager['create']>[1],
+      seq: number,
+    ) => Promise<WorktreeRecord>
+    removeWorktree?: WorktreeManager['remove']
+    disabledAgents?: ReadonlySet<AgentId>
+  }) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-fork-takeover-wt-'))
+    tempDirs.push(dir)
+
+    const projectDir = path.join(dir, 'repo')
+    const sourceWtPath = path.join(dir, 'wt-source')
+    await Promise.all([
+      mkdir(projectDir, { recursive: true }),
+      mkdir(sourceWtPath, { recursive: true }),
+    ])
+
+    let acpSeq = 0
+    let msgSeq = 0
+    let createSeq = 0
+    const targets = new Map<string, SessionTarget>()
+    const newCalls: Array<{ agentId: AgentId; cwd: string }> = []
+    const forkCalls: Array<{ agentId: AgentId; sessionId: string; cwd: string }> = []
+    const createCalls: Array<{
+      projectPath: string
+      request: Parameters<WorktreeManager['create']>[1]
+    }> = []
+    const prepareCalls: WorktreeRecord[] = []
+    const removeCalls: WorktreeRecord[] = []
+
+    const makeRuntime = (agentId: AgentId, name: string) => {
+      const connection: Partial<AgentConnection> = {
+        isClosed: false,
+        systemPromptAppend: true,
+        newSession: async (cwd) => {
+          newCalls.push({ agentId, cwd })
+          return { sessionId: `acp-${agentId}-${++acpSeq}`, config: makeModeConfig() }
+        },
+        forkSession: async (sessionId, cwd) => {
+          forkCalls.push({ agentId, sessionId, cwd })
+          return { sessionId: `acp-${agentId}-fork-${++acpSeq}`, config: makeModeConfig() }
+        },
+        loadSession: async () => ({ config: makeModeConfig() }),
+        resumeSession: async () => ({ config: makeModeConfig() }),
+        setConfigOption: async () => makeModeConfig(),
+        prompt: async (acpId): Promise<PromptResult> => {
+          const seq = ++msgSeq
+          targets.get(acpId)?.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'agent',
+                  id: `m:reply-${seq}`,
+                  markdown: `Reply ${seq} from ${agentId}`,
+                  attachments: [],
+                  streaming: false,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+        },
+        cancel: async () => {},
+        register: (acpId, target) => {
+          targets.set(acpId, target)
+        },
+        unregister: (acpId) => {
+          targets.delete(acpId)
+        },
+        reopen: () => {},
+        closeSession: async () => {},
+      }
+      return {
+        agentId,
+        kettu: true,
+        init: {
+          name,
+          version: '1.0.0',
+          capabilities: {
+            loadSession: true,
+            resumeSession: true,
+            closeSession: true,
+            forkSession: true,
+            forkAtMessage: true,
+            mcpHttp: true,
+            additionalDirectories: true,
+          },
+        },
+        connection,
+      }
+    }
+
+    const runtimes = new Map<AgentId, ReturnType<typeof makeRuntime>>([
+      ['claude-code', makeRuntime('claude-code', 'Claude Code')],
+      ['codex', makeRuntime('codex', 'Codex')],
+    ])
+
+    const worktrees = {
+      settings: () => ({ waitForSetup: false }) as never,
+      prepare: vi.fn(
+        async (_project: string, record: WorktreeRecord, onState: (s: unknown) => void) => {
+          prepareCalls.push(record)
+          onState({ state: 'ready' })
+          return { state: 'ready' }
+        },
+      ),
+      stop: () => {},
+      inspect: vi.fn(async (_project: string, record: WorktreeRecord) => ({
+        exists: true,
+        branchExists: true,
+        head: record.baseOid,
+        uncommitted: 0,
+        unpushed: 0,
+        merged: false,
+      })),
+      remove: vi.fn(async (projectPath: string, record: WorktreeRecord, opts: never) => {
+        removeCalls.push(record)
+        if (options?.removeWorktree) return options.removeWorktree(projectPath, record, opts)
+        return { branchDeleted: true }
+      }),
+      create: vi.fn(
+        async (projectPath: string, request: Parameters<WorktreeManager['create']>[1]) => {
+          const seq = ++createSeq
+          createCalls.push({ projectPath, request: { ...request } })
+          if (options?.createWorktree) {
+            return options.createWorktree(projectPath, request, seq)
+          }
+          const wtPath = seq === 1 ? sourceWtPath : path.join(dir, `wt-fork-${seq}`)
+          await mkdir(wtPath, { recursive: true })
+          return {
+            path: wtPath,
+            branch: seq === 1 ? 'kettu/source' : `kettu/fork-${seq}`,
+            base: request.base ?? 'main',
+            baseOid: seq === 1 ? BASE_OID : FORK_OID,
+          }
+        },
+      ),
+    } as unknown as WorktreeManager
+
+    const store = sessionsFile(dir, () => {})
+    const disabled = options?.disabledAgents ?? new Set<AgentId>()
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents: {
+        has: (id: AgentId) => runtimes.has(id),
+        name: (id: AgentId) => runtimes.get(id)?.init.name ?? id,
+        isDisabled: (id: AgentId) => disabled.has(id),
+        assertEnabled: (id: AgentId) => {
+          if (disabled.has(id)) throw new HostError('agent_unavailable', `${id} is disabled`)
+        },
+        runningConfig: () => null,
+        sessionsChanged: () => {},
+        restoreConfig: (_agentId: string, config: unknown[]) => config,
+        offersFullAccess: () => true,
+        status: (id: AgentId) => ({
+          capabilities: runtimes.get(id)!.init.capabilities,
+          signIn: 'signed-in',
+        }),
+        whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+        runtime: (id: AgentId) => runtimes.get(id) ?? null,
+        ensureReady: async (id: AgentId) => runtimes.get(id)!,
+        authRequired: () => {},
+        signedIn: () => {},
+      } as unknown as AgentManager,
+      projects: {
+        list: () => [],
+        find: () => null,
+        findPrimary: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: {
+        contains: () => false,
+        create: async () => path.join(dir, 'scratch'),
+      } as unknown as ScratchFolders,
+      worktrees,
+      mcp: {
+        servers: () => [],
+        library: async () => [],
+        detached: () => {},
+        turnEnded: () => {},
+        guide: () => '<kettu-guide>user-guide</kettu-guide>',
+      },
+      folderDeclared: async () => ({
+        servers: [],
+        harnessServers: [],
+        harnessDigests: [],
+        turnsOff: false,
+        settings: null,
+        notice: null,
+      }),
+      projectMcp: {
+        load: async () => {},
+        flush: async () => {},
+        allowed: () => true,
+      } as never,
+      file: store,
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+      settings: () => ({ startModes: {}, promptSuggestions: false }) as never,
+    })
+    managers.push(sessions)
+    await sessions.load()
+
+    const source = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: projectDir,
+      prompt: [{ type: 'text', text: 'Turn 1' }],
+      worktree: { base: 'main' },
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(source.id)).session.status).toBe('ready')
+    })
+
+    await sessions.switchAgent({
+      sessionId: source.id,
+      agentId: 'codex',
+      content: [{ type: 'text', text: 'Turn 2' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(source.id)).session.status).toBe('ready')
+    })
+    await sessions.prompt(source.id, [{ type: 'text', text: 'Turn 3' }])
+    await vi.waitFor(async () => {
+      expect((await sessions.snapshot(source.id)).session.status).toBe('ready')
+    })
+
+    const snap = await sessions.snapshot(source.id)
+    const agentReplies = snap.entries.filter((entry) => entry.kind === 'agent')
+    expect(agentReplies).toHaveLength(3)
+    const [replyA, replyB, replyC] = agentReplies
+
+    // Reset creation/prepare logs so assertions only observe fork operations.
+    createCalls.length = 0
+    prepareCalls.length = 0
+    newCalls.length = 0
+    forkCalls.length = 0
+
+    return {
+      dir,
+      projectDir,
+      sourceWtPath,
+      sessions,
+      source,
+      replyA: replyA!,
+      replyB: replyB!,
+      replyC: replyC!,
+      createCalls,
+      prepareCalls,
+      removeCalls,
+      newCalls,
+      forkCalls,
+      worktrees,
+    }
+  }
+
+  it('creates a new worktree by default and for explicit "new", and shares only for "same", across pre- and post-takeover replies', async () => {
+    const h = await createMultiAgentWorktreeHarness()
+
+    // 1. Reply A (pre-takeover Claude Code): default worktree mode creates a new worktree.
+    const forkADefault = await h.sessions.fork(h.source.id, h.replyA.id)
+    expect(forkADefault.agentId).toBe('claude-code')
+    expect(h.createCalls).toHaveLength(1)
+    expect(h.createCalls[0]!.request.base).toBe('refs/heads/kettu/source')
+    expect(forkADefault.worktree?.path).toBeTruthy()
+    expect(forkADefault.worktree?.path).not.toBe(h.sourceWtPath)
+    expect(h.sessions.sessionFolder(forkADefault.id)).toBe(forkADefault.worktree?.path)
+    expect(h.prepareCalls).toHaveLength(1)
+    expect(h.prepareCalls[0]!.path).toBe(forkADefault.worktree?.path)
+
+    // Sending a prompt in the pre-takeover fork launches the earlier agent in the new worktree.
+    await h.sessions.prompt(forkADefault.id, [{ type: 'text', text: 'Continue in new worktree' }])
+    await vi.waitFor(async () => {
+      expect((await h.sessions.snapshot(forkADefault.id)).session.status).toBe('ready')
+    })
+    expect(h.newCalls).toHaveLength(1)
+    expect(h.newCalls[0]).toEqual({ agentId: 'claude-code', cwd: forkADefault.worktree!.path })
+
+    // 2. Reply A with explicit worktree: 'new' also creates an independent worktree.
+    h.createCalls.length = 0
+    h.prepareCalls.length = 0
+    const forkANew = await h.sessions.fork(h.source.id, h.replyA.id, 'new')
+    expect(h.createCalls).toHaveLength(1)
+    expect(forkANew.worktree?.path).toBeTruthy()
+    expect(forkANew.worktree?.path).not.toBe(h.sourceWtPath)
+    expect(forkANew.worktree?.path).not.toBe(forkADefault.worktree?.path)
+    expect(h.sessions.sessionFolder(forkANew.id)).toBe(forkANew.worktree?.path)
+    expect(h.prepareCalls).toHaveLength(1)
+
+    // 3. Reply A with explicit worktree: 'same' shares the source worktree without creating one.
+    h.createCalls.length = 0
+    h.prepareCalls.length = 0
+    const forkASame = await h.sessions.fork(h.source.id, h.replyA.id, 'same')
+    expect(h.createCalls).toHaveLength(0)
+    expect(h.prepareCalls).toHaveLength(0)
+    expect(forkASame.worktree?.path).toBe(h.sourceWtPath)
+    expect(h.sessions.sessionFolder(forkASame.id)).toBe(h.sourceWtPath)
+
+    // 4. Control checks for post-takeover replies B and C.
+    for (const reply of [h.replyB, h.replyC]) {
+      h.createCalls.length = 0
+      const forkedDefault = await h.sessions.fork(h.source.id, reply.id)
+      expect(h.createCalls).toHaveLength(1)
+      expect(forkedDefault.worktree?.path).not.toBe(h.sourceWtPath)
+
+      h.createCalls.length = 0
+      const forkedNew = await h.sessions.fork(h.source.id, reply.id, 'new')
+      expect(h.createCalls).toHaveLength(1)
+      expect(forkedNew.worktree?.path).not.toBe(h.sourceWtPath)
+
+      h.createCalls.length = 0
+      const forkedSame = await h.sessions.fork(h.source.id, reply.id, 'same')
+      expect(h.createCalls).toHaveLength(0)
+      expect(forkedSame.worktree?.path).toBe(h.sourceWtPath)
+    }
+  })
+
+  it('creates a new worktree when forking a same-agent reply written before a takeover boundary', async () => {
+    const h = await createMultiAgentWorktreeHarness()
+
+    // Switch back to Claude Code so replyA has writer === source.record.agentId but beforeBoundary.
+    await h.sessions.switchAgent({
+      sessionId: h.source.id,
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'Turn 4 back on Claude' }],
+    })
+    await vi.waitFor(async () => {
+      expect((await h.sessions.snapshot(h.source.id)).session.status).toBe('ready')
+    })
+
+    h.createCalls.length = 0
+    const forked = await h.sessions.fork(h.source.id, h.replyA.id)
+    expect(h.createCalls).toHaveLength(1)
+    expect(forked.worktree?.path).toBeTruthy()
+    expect(forked.worktree?.path).not.toBe(h.sourceWtPath)
+    expect(h.sessions.sessionFolder(forked.id)).toBe(forked.worktree?.path)
+  })
+
+  it('rejects instead of silently sharing source worktree when pre-takeover worktree creation fails', async () => {
+    let failForkCreate = false
+    const h = await createMultiAgentWorktreeHarness({
+      createWorktree: async (projectPath, request, seq) => {
+        if (failForkCreate) {
+          throw new HostError('git_error', 'git worktree add failed: branch conflict')
+        }
+        const wtPath = path.join(path.dirname(projectPath), `wt-src-${seq}`)
+        await mkdir(wtPath, { recursive: true })
+        return {
+          path: wtPath,
+          branch: 'kettu/source',
+          base: request.base ?? 'main',
+          baseOid: BASE_OID,
+        }
+      },
+    })
+
+    const countBefore = h.sessions.list().length
+    failForkCreate = true
+    await expect(h.sessions.fork(h.source.id, h.replyA.id)).rejects.toThrow(/branch conflict/)
+    await expect(h.sessions.fork(h.source.id, h.replyA.id, 'new')).rejects.toThrow(
+      /branch conflict/,
+    )
+    expect(h.sessions.list()).toHaveLength(countBefore)
+  })
+
+  it('discards the created worktree if source becomes unstable while pre-takeover fork creates it', async () => {
+    let releaseCreate!: () => void
+    const createBlocked = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let createdForkWtPath = ''
+    let blockNextCreate = false
+    const h = await createMultiAgentWorktreeHarness({
+      createWorktree: async (projectPath, request, seq) => {
+        const wtPath = path.join(path.dirname(projectPath), `wt-race-${seq}`)
+        await mkdir(wtPath, { recursive: true })
+        if (blockNextCreate) {
+          createdForkWtPath = wtPath
+          await createBlocked
+        }
+        return {
+          path: wtPath,
+          branch: seq === 1 ? 'kettu/source' : `kettu/fork-${seq}`,
+          base: request.base ?? 'main',
+          baseOid: seq === 1 ? BASE_OID : FORK_OID,
+        }
+      },
+    })
+
+    blockNextCreate = true
+    const forking = h.sessions.fork(h.source.id, h.replyA.id)
+    await vi.waitFor(() => expect(createdForkWtPath).not.toBe(''))
+
+    // Mutate source (switch agent) while fork worktree creation is in flight.
+    await h.sessions.switchAgent({
+      sessionId: h.source.id,
+      agentId: 'claude-code',
+      content: [{ type: 'text', text: 'Switch during fork' }],
+    })
+    releaseCreate()
+
+    await expect(forking).rejects.toThrow()
+    await vi.waitFor(() => {
+      expect(h.removeCalls.some((wt) => wt.path === createdForkWtPath)).toBe(true)
+    })
   })
 })
