@@ -156,10 +156,12 @@ import {
 } from './file-transfer'
 import {
   ZipArchiveError,
+  buildZipInputTargets,
   collectZipEntries,
+  isZipLimitError,
   isZipPermissionError,
   streamZipEntries,
-  type ZipInputTarget,
+  type ArchiveTargetSource,
 } from './zip-stream'
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
@@ -2508,7 +2510,7 @@ class DeviceSession {
       return fail({ code: 'invalid_params', message: 'paths must be a non-empty array' })
     }
     const projectPath = typeof record.projectPath === 'string' ? record.projectPath : undefined
-    const targets: ZipInputTarget[] = []
+    const targetSources: ArchiveTargetSource[] = []
     for (const raw of record.paths) {
       if (typeof raw !== 'string') {
         return fail({ code: 'invalid_params', message: 'Every path must be a string' })
@@ -2524,8 +2526,9 @@ class DeviceSession {
         }
         continue
       }
-      targets.push({ fsPath: scoped.fsPath, archiveName: path.basename(resolved) })
+      targetSources.push({ fsPath: scoped.fsPath, resolvedPath: resolved })
     }
+    const targets = buildZipInputTargets(targetSources)
     if (this.fileReads >= MAX_FILE_STREAMS) {
       const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
@@ -2568,7 +2571,11 @@ class DeviceSession {
     } catch (error) {
       if (error instanceof ZipArchiveError) {
         fail({
-          code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+          code: isZipPermissionError(error)
+            ? 'forbidden'
+            : isZipLimitError(error)
+              ? 'invalid_params'
+              : 'internal',
           message: error.message,
           data: { archivePath: error.archivePath, errno: error.code },
         })
