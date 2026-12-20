@@ -83,7 +83,7 @@ import type {
   ArtifactWritingPlace,
   VersionSummary,
 } from './artifacts'
-import type { CommentAnchor, CommentThread } from './artifact-comments'
+import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
 import type { CanvasEvent, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
 import type { ParamValue } from './artifact-params'
@@ -3599,6 +3599,8 @@ export interface HostContract {
       content: UserContent[]
       comments?: QueuedComments
       language?: string
+      /** Optional client-generated idempotency key; retries with the same key return the prior result without enqueueing twice. */
+      requestId?: string
     }
     result: { itemId: string | null } // null when it was sent at once
   }
@@ -4113,7 +4115,13 @@ export interface HostContract {
   }
   // The user sent the threads to a session.
   'artifacts.markSent': {
-    params: { id: string; threadIds: string[]; sessionId: string }
+    params: {
+      id: string
+      threadIds: string[]
+      sessionId: string
+      /** Exact unsent user comments included in the sent prompt, so concurrent newer replies stay unsent. */
+      sentComments?: SentThreadScope[]
+    }
     result: void
   }
   // The canvas page this client shows the artifact at, for the others' faces and agents' reads.

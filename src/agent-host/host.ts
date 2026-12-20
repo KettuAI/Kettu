@@ -11058,16 +11058,26 @@ export class AgentHost {
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
+      'sessions.queue': (
+        { sessionId, content, comments, language, requestId },
+        { portId, device },
+      ) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
+        const queueOptions =
+          language !== undefined || requestId !== undefined
+            ? {
+                ...(language !== undefined ? { language } : {}),
+                ...(requestId !== undefined ? { requestId } : {}),
+              }
+            : undefined
         return sessions.queue(
           sessionId,
           content,
           portId,
           fromDevice(device),
           comments,
-          language === undefined ? undefined : { language },
+          queueOptions,
         )
       },
       'sessions.runCommand': (params, { portId, device }) => {
@@ -12030,8 +12040,8 @@ export class AgentHost {
       'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
         artifacts.deleteComment(id, threadId, commentN),
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
-      'artifacts.markSent': ({ id, threadIds, sessionId }) =>
-        artifacts.markSent(id, threadIds, sessionId),
+      'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
+        artifacts.markSent(id, threadIds, sessionId, sentComments),
       'artifacts.editElement': ({ id, baseVersion, path, offset, style, text }) =>
         artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),

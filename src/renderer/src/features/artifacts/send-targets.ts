@@ -73,6 +73,7 @@ export async function sendToSession(
   target: string,
   text: string,
   images: UserContent[] = [],
+  options?: { requestId?: string },
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
     const draftKey = newSessionDraftId({ projectPath: project })
@@ -83,7 +84,11 @@ export async function sendToSession(
     emitAppEvent({ kind: 'draft-written', draft: draftKey })
     return 'drafted'
   }
-  await host('sessions.queue', { sessionId: target, content: [{ type: 'text', text }, ...images] })
+  await host('sessions.queue', {
+    sessionId: target,
+    content: [{ type: 'text', text }, ...images],
+    ...(options?.requestId ? { requestId: options.requestId } : {}),
+  })
   return 'sent'
 }
 
