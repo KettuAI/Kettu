@@ -298,6 +298,7 @@ import {
   deliveryFromReport,
   deliveryMerged,
   deliveryNextText,
+  deliveryPassed,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
   type BotDeliveryReport,
@@ -2789,13 +2790,93 @@ export class BotManager {
     return this.syncDefaultChat(next, { dropEmptyMain: wasDefault })
   }
 
-  /** Resets unattended report limits when a real user submits a message in a Bot's chat. */
+  /**
+   * Resets unattended report limits and settles waiting delivery cards in `sessionId` when a real
+   * user submits a message in a Bot's chat (or directly inside a visible Bot work session).
+   */
   onMainUserMessage(sessionId: string): void {
     const botId = this.botIdOfChat(sessionId)
-    if (!botId) return
-    this.resetUnattendedRounds(botId, 'zero')
-    this.unattendedLimitNoticed.delete(botId)
-    this.recordBotWork(botId)
+    if (botId) {
+      this.resetUnattendedRounds(botId, 'zero')
+      this.unattendedLimitNoticed.delete(botId)
+      this.recordBotWork(botId)
+      void this.settleWaitingDeliveriesInChat(botId, sessionId).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not settle waiting deliveries for chat ${sessionId}: ${String(error)}`,
+        )
+      })
+      return
+    }
+    const workReq = this.workRequestOf(sessionId)
+    if (
+      workReq &&
+      workReq.archivedAt === null &&
+      !workReq.supersededBy &&
+      workReq.delivery &&
+      botDeliveryWaits(workReq.delivery)
+    ) {
+      void this.settleWaitingDeliveryRequest(workReq.id).catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not settle waiting delivery for work session ${sessionId}: ${String(error)}`,
+        )
+      })
+    }
+  }
+
+  /**
+   * Marks waiting delivery cards belonging to `chatSessionId` as continued in chat so they stop
+   * showing the waiting ring and sidebar attention dot once the user replies via prompt.
+   */
+  private async settleWaitingDeliveriesInChat(botId: string, chatSessionId: string): Promise<void> {
+    if (this.disposed) return
+    const bot = this.bots.get(botId)
+    if (!bot) return
+    const now = this.now()
+    const settled: BotRequest[] = []
+    for (const req of this.requests.values()) {
+      if (req.botId !== botId || req.archivedAt !== null || req.supersededBy) continue
+      if (!req.delivery || !botDeliveryWaits(req.delivery)) continue
+      if (this.chatSessionOfRequest(bot, req) !== chatSessionId) continue
+      if (req.delivery.reportedAt > now) continue
+      const next = deliveryPassed(req.delivery, now)
+      if (next === req.delivery) continue
+      req.delivery = next
+      req.updatedAt = now
+      settled.push(req)
+    }
+    if (settled.length === 0) return
+    await this.persistRequests()
+    if (this.disposed) return
+    const latestBot = this.bots.get(botId) ?? bot
+    for (const req of settled) {
+      this.syncDeliveryCard(latestBot, req)
+      this.emitRequest(req)
+      void this.syncRemoteDelivery(req).catch(() => {})
+    }
+    await this.emitBotChanged(this.bots.get(botId) ?? latestBot)
+  }
+
+  /** Marks a single work request's waiting delivery card as continued outside the card. */
+  private async settleWaitingDeliveryRequest(requestId: string): Promise<void> {
+    if (this.disposed) return
+    const req = this.requests.get(requestId)
+    if (!req || req.archivedAt !== null || req.supersededBy) return
+    if (!req.delivery || !botDeliveryWaits(req.delivery)) return
+    const now = this.now()
+    if (req.delivery.reportedAt > now) return
+    const next = deliveryPassed(req.delivery, now)
+    if (next === req.delivery) return
+    req.delivery = next
+    req.updatedAt = now
+    await this.persistRequests()
+    if (this.disposed) return
+    const bot = this.bots.get(req.botId)
+    if (bot) this.syncDeliveryCard(bot, req)
+    this.emitRequest(req)
+    if (bot) await this.emitBotChanged(this.bots.get(req.botId) ?? bot)
+    void this.syncRemoteDelivery(req).catch(() => {})
   }
 
   /**
@@ -14227,13 +14308,18 @@ export class BotManager {
     if (request.waitingTitle !== undefined) request.waitingTitle = null
     if (request.escalatedEntryId !== undefined) request.escalatedEntryId = null
     if (request.escalatedSessionId !== undefined) request.escalatedSessionId = null
-    // 重新开始运行的回合不再处于停滞交付状态，清除 delivery.stoppedAt。
-    if (request.delivery?.stoppedAt !== undefined) {
-      const delivery = { ...request.delivery }
-      delete delivery.stoppedAt
-      request.delivery = delivery
-    }
     const rearmedUpdatedAt = this.now()
+    // 重新开始运行的回合不再处于停滞或等待卡片选择状态，清除 stoppedAt 并标记已由后续指令接管。
+    if (request.delivery) {
+      let nextDelivery = request.delivery
+      if (botDeliveryWaits(nextDelivery)) {
+        nextDelivery = deliveryPassed(nextDelivery, rearmedUpdatedAt)
+      } else if (nextDelivery.stoppedAt !== undefined) {
+        nextDelivery = { ...nextDelivery }
+        delete nextDelivery.stoppedAt
+      }
+      request.delivery = nextDelivery
+    }
     request.updatedAt = rearmedUpdatedAt
     snapshot.rearmedUpdatedAt = rearmedUpdatedAt
     snapshot.rearmedDelivery = request.delivery
@@ -14339,6 +14425,9 @@ export class BotManager {
     const snapshot = this.applyReworkRearm(request, { clearArchived: true })
     if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
     await this.persistRequests()
+    if (request.delivery !== snapshot.delivery) {
+      await this.syncRemoteDelivery(request).catch(() => {})
+    }
     let titleRollback: BotChatTitleRollback | undefined
     if (!this.disposed) {
       const latestBot = this.bots.get(request.botId)
@@ -14362,6 +14451,9 @@ export class BotManager {
         this.restoreReworkRearm(request, snapshot)
         if (targetHostId === null) this.deps.sessions.refreshRelease?.(sessionId)
         await this.persistRequests()
+        if (snapshot.delivery !== snapshot.rearmedDelivery) {
+          await this.syncRemoteDelivery(request).catch(() => {})
+        }
         const restoredBot = await this.restoreChatTitleFromTask(titleRollback)
         if (this.disposed) return
         const latestBot = this.bots.get(request.botId) ?? restoredBot ?? undefined
@@ -14450,6 +14542,9 @@ export class BotManager {
     if (request.status === 'running') {
       request.updatedAt = this.now()
       await this.persistRequests()
+      if (request.delivery !== snapshot.delivery) {
+        await this.syncRemoteDelivery(request).catch(() => {})
+      }
       if (titledBot) this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
       if (titledBot) await this.emitBotChanged(this.bots.get(request.botId) ?? titledBot)
@@ -19382,13 +19477,16 @@ export class BotManager {
     const previous = latest.delivery
     if (previous?.choice === 'discard' || previous?.cleanedAt !== undefined) return
     const waited = this.deliveryStuckWaits(latest)
-    // Whether it is held, the user's choice and its cleanup stay as this computer has them.
+    // Whether it is held, the user's choice, pass state, and cleanup stay as this computer has them.
     const reported = { ...remote }
     delete reported.held
     delete reported.choice
     delete reported.cleanedAt
+    delete reported.passedAt
     // A newer report starts the steps afresh; this computer marks a turn that stopped short.
     delete reported.stoppedAt
+    const keepPassed =
+      previous?.passedAt !== undefined && reported.reportedAt <= previous.reportedAt
     const fallbackBase = normalizeWorktreeBaseBranch(latest.worktreeBase ?? latest.baseBranch)
     const resolvedBase =
       normalizeWorktreeBaseBranch(reported.base) ??
@@ -19400,6 +19498,7 @@ export class BotManager {
       base: resolvedBase,
       ...(previous?.held ? { held: true as const } : {}),
       ...(previous?.choice ? { choice: previous.choice } : {}),
+      ...(keepPassed ? { passedAt: previous.passedAt } : {}),
     }
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
     latest.updatedAt = this.now()

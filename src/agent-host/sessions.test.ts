@@ -12287,15 +12287,21 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(secondReply).toMatch(/leave the change committed in its worktree/i)
     expect(secondReply).not.toMatch(/Now deliver as the rule says/i)
 
-    // Same rollback guarantee for `push_pr`, `held`, and `cleanedAt`.
+    // Same rollback guarantee for `push_pr`, `held`, `cleanedAt`, and `passedAt`.
     await sessions.botWorkDelivery(
       'remote-work-delivery',
       {
         op: 'sync',
-        delivery: { ...initial, choice: 'push_pr', held: true, cleanedAt: 9999 },
+        delivery: { ...initial, choice: 'push_pr', held: true, cleanedAt: 9999, passedAt: 8888 },
       },
       'home-host',
     )
+    const syncedPassed = (await sessions.botWorkDelivery(
+      'remote-work-delivery',
+      { op: 'read' },
+      'home-host',
+    )) as { delivery: NonNullable<SessionRecord['botDelivery']> }
+    expect(syncedPassed.delivery.passedAt).toBe(8888)
     await sessions.botWorkDelivery(
       'remote-work-delivery',
       { op: 'sync', delivery: initial },
@@ -12309,6 +12315,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(afterAllCleared.delivery.choice).toBeUndefined()
     expect(afterAllCleared.delivery.held).toBeUndefined()
     expect(afterAllCleared.delivery.cleanedAt).toBeUndefined()
+    expect(afterAllCleared.delivery.passedAt).toBeUndefined()
   })
 
   it('marks a live bot_main as non-empty once a message or dispatch arrives and removes it cleanly when Bot is deleted', async () => {
