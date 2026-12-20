@@ -200,6 +200,26 @@
   --bot-figure-paper-2: #efe5da;
   --bot-figure-spout: #8fb5ff;
   --bot-figure-beak: #f5b000;
+  /* Declarative Bot avatar rig facial paints (features/bots/bot-rig.tsx). */
+  --bot-rig-white: #ffffff;
+  --bot-rig-screen-ink: #f8fafc;
+  --bot-rig-screen-mouth: #e2e8f0;
+  --bot-rig-ink: #1c2230;
+  --bot-rig-clay-ink: #1e2433;
+  --bot-rig-visor-bg: #1e293b;
+  --bot-rig-scanline: #3b4966;
+  --bot-rig-cyan: #38bdf8;
+  --bot-rig-cyan-deep: #0ea5e9;
+  --bot-rig-green: #4ade80;
+  --bot-rig-green-deep: #16a34a;
+  --bot-rig-orange: #fa5615;
+  --bot-rig-blush: #fb7185;
+  --bot-rig-felt-0: #fffdf6;
+  --bot-rig-felt-1: #f4ecd8;
+  --bot-rig-felt-2: #dfcfaf;
+  --bot-rig-felt-3: #c8b28e;
+  --bot-rig-felt-rim: rgb(255 253 246 / 48%);
+  --bot-rig-felt-shadow: rgb(12 34 30 / 30%);
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */

@@ -1673,6 +1673,8 @@ function sanitizeAvatarForInspect(avatar: BotAvatar): BotAvatar {
       ...(avatar.palette ? { palette: avatar.palette } : {}),
       file: avatar.file,
       ...(avatar.stateFiles ? { stateFiles: { ...avatar.stateFiles } } : {}),
+      ...(avatar.rigFile ? { rigFile: avatar.rigFile } : {}),
+      ...(avatar.rigAssets ? { rigAssets: [...avatar.rigAssets] } : {}),
     }
   }
   return {

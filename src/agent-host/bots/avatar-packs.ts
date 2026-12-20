@@ -20,6 +20,7 @@ import {
   type AvatarPackState,
   type InstalledAvatarPack,
 } from '@shared/avatar-packs'
+import { collectAvatarRigAssets, type AvatarRig } from '@shared/avatar-rig'
 
 const SOURCE_META_FILE = '.kettu-source.json'
 const STAGING_PREFIX = '.staging-'
@@ -45,6 +46,8 @@ export interface ReadPackAvatarResult {
   packId: string
   avatar: AvatarPackAvatar
   files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>
+  rig?: AvatarRig
+  rigAssetFiles?: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }>
 }
 
 async function readFolderFiles(rootDir: string): Promise<AvatarPackFileEntry[]> {
@@ -262,7 +265,29 @@ export class AvatarPackStore {
       files[st] = { mime, bytes }
     }
     if (!files.idle) return null
-    return { packId: pack.id, avatar, files }
+    let rigAssetFiles: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }> | undefined
+    if (avatar.rig) {
+      const refs = collectAvatarRigAssets(avatar.rig)
+      if (refs.length > 0) {
+        rigAssetFiles = {}
+        for (const rel of refs) {
+          const norm = normalizeAvatarAssetPath(rel)
+          if (!norm) continue
+          const ext = path.extname(norm).toLowerCase()
+          const mime = MIME_BY_EXT[ext]
+          if (!mime) continue
+          const bytes = new Uint8Array(await readFile(path.join(dir, norm)))
+          rigAssetFiles[norm] = { mime, bytes }
+        }
+      }
+    }
+    return {
+      packId: pack.id,
+      avatar,
+      files,
+      ...(avatar.rig ? { rig: avatar.rig } : {}),
+      ...(rigAssetFiles ? { rigAssetFiles } : {}),
+    }
   }
 
   private async readInstalledPack(

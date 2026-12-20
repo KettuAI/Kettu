@@ -21,6 +21,7 @@ import {
   type InstalledAvatarPack,
   type MarketAvatarPackSample,
 } from '@shared/avatar-packs'
+import { collectAvatarRigAssets } from '@shared/avatar-rig'
 import type { BotAvatarPalette } from '@shared/bots'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -38,6 +39,7 @@ import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { BotFigureMark } from '@renderer/features/bots/bot-figure'
+import { BotRig } from '@renderer/features/bots/bot-rig'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -57,14 +59,46 @@ import { matchesText } from './model'
 import './avatar-packs.css'
 
 const TINTED_STYLE: Record<BotAvatarPalette, CSSProperties> = {
-  fox: { backgroundColor: 'var(--bot-avatar-fox-bg)', color: 'var(--bot-avatar-fox-fg)' },
-  slate: { backgroundColor: 'var(--bot-avatar-slate-bg)', color: 'var(--bot-avatar-slate-fg)' },
-  sage: { backgroundColor: 'var(--bot-avatar-sage-bg)', color: 'var(--bot-avatar-sage-fg)' },
-  indigo: { backgroundColor: 'var(--bot-avatar-indigo-bg)', color: 'var(--bot-avatar-indigo-fg)' },
-  amber: { backgroundColor: 'var(--bot-avatar-amber-bg)', color: 'var(--bot-avatar-amber-fg)' },
-  rose: { backgroundColor: 'var(--bot-avatar-rose-bg)', color: 'var(--bot-avatar-rose-fg)' },
-  cyan: { backgroundColor: 'var(--bot-avatar-cyan-bg)', color: 'var(--bot-avatar-cyan-fg)' },
-  plum: { backgroundColor: 'var(--bot-avatar-plum-bg)', color: 'var(--bot-avatar-plum-fg)' },
+  fox: {
+    backgroundColor: 'var(--bot-avatar-fox-bg)',
+    color: 'var(--bot-avatar-fox-fg)',
+    '--c': 'var(--bot-avatar-fox-paper)',
+  } as CSSProperties,
+  slate: {
+    backgroundColor: 'var(--bot-avatar-slate-bg)',
+    color: 'var(--bot-avatar-slate-fg)',
+    '--c': 'var(--bot-avatar-slate-paper)',
+  } as CSSProperties,
+  sage: {
+    backgroundColor: 'var(--bot-avatar-sage-bg)',
+    color: 'var(--bot-avatar-sage-fg)',
+    '--c': 'var(--bot-avatar-sage-paper)',
+  } as CSSProperties,
+  indigo: {
+    backgroundColor: 'var(--bot-avatar-indigo-bg)',
+    color: 'var(--bot-avatar-indigo-fg)',
+    '--c': 'var(--bot-avatar-indigo-paper)',
+  } as CSSProperties,
+  amber: {
+    backgroundColor: 'var(--bot-avatar-amber-bg)',
+    color: 'var(--bot-avatar-amber-fg)',
+    '--c': 'var(--bot-avatar-amber-paper)',
+  } as CSSProperties,
+  rose: {
+    backgroundColor: 'var(--bot-avatar-rose-bg)',
+    color: 'var(--bot-avatar-rose-fg)',
+    '--c': 'var(--bot-avatar-rose-paper)',
+  } as CSSProperties,
+  cyan: {
+    backgroundColor: 'var(--bot-avatar-cyan-bg)',
+    color: 'var(--bot-avatar-cyan-fg)',
+    '--c': 'var(--bot-avatar-cyan-paper)',
+  } as CSSProperties,
+  plum: {
+    backgroundColor: 'var(--bot-avatar-plum-bg)',
+    color: 'var(--bot-avatar-plum-fg)',
+    '--c': 'var(--bot-avatar-plum-paper)',
+  } as CSSProperties,
 }
 
 function PackAvatarThumb({
@@ -85,13 +119,47 @@ function PackAvatarThumb({
   const hKey = avatarPackHostKey(hostId)
   const targetRel = avatar.states[state] ?? avatar.states.idle
   const cacheKey = `${hKey}:${pack.id}:${targetRel}`
-  const cached = useAvatarPacksStore((s) => s.assets[cacheKey])
+  const rigAssetPaths = useMemo(
+    () => (avatar.rig ? collectAvatarRigAssets(avatar.rig) : []),
+    [avatar.rig],
+  )
+  const allAssets = useAvatarPacksStore((s) => s.assets)
+  const cached = allAssets[cacheKey]
   const ensureAsset = useAvatarPacksStore((s) => s.ensureAsset)
 
   useEffect(() => {
-    if (state === 'idle' && pack.previews?.[avatar.id]) return
-    if (!cached) void ensureAsset(pack.id, targetRel, hostId)
-  }, [state, pack.id, pack.previews, avatar.id, targetRel, cached, ensureAsset, hostId])
+    if (state !== 'idle' || !pack.previews?.[avatar.id]) {
+      if (!cached) void ensureAsset(pack.id, targetRel, hostId)
+    }
+    for (const rel of rigAssetPaths) {
+      if (!allAssets[`${hKey}:${pack.id}:${rel}`]) {
+        void ensureAsset(pack.id, rel, hostId)
+      }
+    }
+  }, [
+    state,
+    pack.id,
+    pack.previews,
+    avatar.id,
+    targetRel,
+    cached,
+    rigAssetPaths,
+    allAssets,
+    hKey,
+    ensureAsset,
+    hostId,
+  ])
+
+  const rigAssets = useMemo(() => {
+    if (rigAssetPaths.length === 0) return undefined
+    const map: Record<string, string> = {}
+    for (const rel of rigAssetPaths) {
+      const url = allAssets[`${hKey}:${pack.id}:${rel}`]
+      if (url) map[rel] = url
+    }
+    return map
+  }, [rigAssetPaths, allAssets, hKey, pack.id])
+  const rigReady = Boolean(avatar.rig) && rigAssetPaths.every((rel) => Boolean(rigAssets?.[rel]))
 
   const src = (state === 'idle' ? pack.previews?.[avatar.id] : cached) ?? pack.previews?.[avatar.id]
   const style: CSSProperties = {
@@ -100,6 +168,7 @@ function PackAvatarThumb({
       : TINTED_STYLE.slate),
     ['--ap-sz' as string]: `${size}px`,
   }
+  const animate = size >= 32
 
   return (
     <span
@@ -107,7 +176,13 @@ function PackAvatarThumb({
       style={style}
       data-paused={state === 'paused' ? 'true' : undefined}
     >
-      {src ? <img src={src} alt={avatar.name} draggable={false} /> : null}
+      {rigReady && avatar.rig ? (
+        <BotRig rig={avatar.rig} state={state} animate={animate} assets={rigAssets} />
+      ) : src ? (
+        <span className="kba-pack-live" data-state={state} data-live={animate ? '' : undefined}>
+          <img src={src} alt={avatar.name} draggable={false} className="kba-pack-live__img" />
+        </span>
+      ) : null}
       {showMark && size >= 28 && state !== 'idle' && (
         <span className="kbf" data-state={state} data-marks="">
           <BotFigureMark state={state} />
@@ -191,7 +266,9 @@ function CommunitySampleThumb({
       data-paused={state === 'paused' ? 'true' : undefined}
     >
       {src ? (
-        <img src={src} alt={sample.name} draggable={false} />
+        <span className="kba-pack-live" data-state={state} data-live={size >= 32 ? '' : undefined}>
+          <img src={src} alt={sample.name} draggable={false} className="kba-pack-live__img" />
+        </span>
       ) : (
         <span className="text-caption font-semibold uppercase">{sample.name.slice(0, 2)}</span>
       )}

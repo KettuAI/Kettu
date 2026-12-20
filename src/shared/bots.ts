@@ -111,6 +111,10 @@ export type BotAvatar =
       file: string
       /** Optional per-state image files copied inside the Bot folder. */
       stateFiles?: Partial<Record<BotAvatarExpressionState, string>>
+      /** Optional self-contained declarative motion rig JSON copied inside the Bot folder. */
+      rigFile?: string
+      /** Optional sprite image files copied inside the Bot folder for `rigFile` layers. */
+      rigAssets?: string[]
     }
 
 /** Bot status ordered by visual priority: needs_you > running > paused > idle. */
@@ -2907,6 +2911,17 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
       for (const [key, val] of Object.entries(o.stateFiles as Record<string, unknown>)) {
         if (!(BOT_AVATAR_STATES as readonly string[]).includes(key)) return false
         if (typeof val !== 'string' || !/^[a-z0-9._-]+$/i.test(val)) return false
+      }
+    }
+    if (o.rigFile !== undefined) {
+      if (typeof o.rigFile !== 'string' || !/^[a-z0-9._-]+\.json$/i.test(o.rigFile)) return false
+    }
+    if (o.rigAssets !== undefined) {
+      if (!Array.isArray(o.rigAssets) || o.rigAssets.length > 16) return false
+      for (const item of o.rigAssets) {
+        if (typeof item !== 'string' || !/^[a-z0-9._-]+\.(?:png|webp|svg)$/i.test(item)) {
+          return false
+        }
       }
     }
     return true
