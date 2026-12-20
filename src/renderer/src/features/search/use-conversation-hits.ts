@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import type { ConversationHit, SearchIndexing } from '@shared/agent-host'
 import {
   HostSearchController,
+  isHostSearchResultsStale,
   projectHostSearchSnapshot,
   type HostSearchFailure,
 } from '@shared/global-search'
@@ -20,6 +21,8 @@ const WAITING_MS = 1_500
 export interface ConversationHits {
   /** The latest answers; those of the query before stay until a host answers the new one. */
   hits: ConversationHit[]
+  /** Retained `hits` do not yet belong to the active query/filter context. */
+  stale: boolean
   /** The query is too short to ask for. */
   short: boolean
   /** Some host has not answered the query yet. */
@@ -110,6 +113,7 @@ export function useConversationHits(query: string, includeArchived = false): Con
 
   return {
     hits: ready ? hits : [],
+    stale: isHostSearchResultsStale(view),
     short: query.trim() !== '' && !ready,
     searching: view.searching,
     slow: view.slow,

@@ -80,9 +80,13 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import {
+  GLOBAL_SCOPE_KIND,
+  isSearchEntryStale,
+  isSearchGroupStale,
   resolveGroupMoreAction,
   resolveSearchFeedbackState,
   type HostSearchFailure,
+  type SearchStaleness,
 } from '@shared/global-search'
 import { ROLE_EDITOR_ITEM_NEW } from '@renderer/features/settings/roles/role-templates'
 import {
@@ -353,7 +357,13 @@ function SearchPalette() {
     !includeArchived && showArchivedToggle && trimmed !== '' && feedback.emptyMode === 'no-results',
   )
 
+  const stale = useMemo<SearchStaleness>(
+    () => ({ conversations: conversations.stale }),
+    [conversations.stale],
+  )
+
   const groups: CommandGroup[] = results.groups.map((group) => {
+    const groupStale = isSearchGroupStale(group.key, stale)
     const label = group.plugin
       ? group.plugin.title
       : scope === 'all'
@@ -377,13 +387,22 @@ function SearchPalette() {
                 : `${EXPAND}${moreAction.expandKey}`,
             label: t('search.showAll', { count: group.total }),
             icon: <Icon icon={ArrowRight01Icon} size={16} />,
+            ...(groupStale ? { disabled: true } : {}),
           },
         ]
       : []
     const logo = group.plugin && (
       <PluginTile name={group.plugin.name} icon={group.plugin.icon} size={14} />
     )
-    return { id: group.key, label, logo, commands: [...group.items.map(commandOf), ...more] }
+    return {
+      id: group.key,
+      label,
+      logo,
+      commands: [
+        ...group.items.map((entry) => commandOf(entry, isSearchEntryStale(entry, stale))),
+        ...more,
+      ],
+    }
   })
 
   const scopes = SCOPES.map((id) => ({
@@ -669,16 +688,19 @@ function SearchPalette() {
       onRun={(id) => {
         if (id.startsWith(SHOW_ALL)) {
           const nextScope = id.slice(SHOW_ALL.length) as Exclude<SearchScope, 'all'>
+          if (isSearchGroupStale(GLOBAL_SCOPE_KIND[nextScope], stale)) return
           setScope(nextScope)
           expandKey(scopeExpandKey(nextScope))
           return
         }
         if (id.startsWith(EXPAND)) {
-          expandKey(id.slice(EXPAND.length))
+          const key = id.slice(EXPAND.length)
+          if (key === scopeExpandKey('conversations') && stale.conversations) return
+          expandKey(key)
           return
         }
         const entry = byKey.get(id)
-        if (!entry) return
+        if (!entry || isSearchEntryStale(entry, stale)) return
         showSearch(false)
         openEntry(entry)
       }}
@@ -714,12 +736,13 @@ const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {
 }
 
 /** One result as the menu's row: its mark, its name, a line about it and when, and its keys. */
-function commandOf(entry: SearchEntry): Command {
+function commandOf(entry: SearchEntry, disabled = false): Command {
   const base = {
     id: entry.key,
     label: entry.title,
     hint: entry.meta ?? undefined,
     trail: entry.trailing ?? undefined,
+    ...(disabled ? { disabled: true } : {}),
   }
   switch (entry.kind) {
     case 'session':

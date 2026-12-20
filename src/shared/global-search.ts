@@ -491,6 +491,12 @@ export interface HostSearchRequest<TResult, TMeta = undefined> {
 export interface HostSearchSnapshot<TResult, TMeta = undefined> {
   active: boolean
   contextKey: string
+  /**
+   * The `contextKey` that produced `results`, or `null` when no round has settled results yet.
+   * When `active` is true and `resultsContextKey !== contextKey`, `results` are retained from an
+   * earlier context to avoid flicker and must not be activated as matches for the current query.
+   */
+  resultsContextKey: string | null
   searching: boolean
   slow: boolean
   waiting: (string | null)[]
@@ -516,6 +522,7 @@ function inactiveSnapshot<TResult, TMeta>(): HostSearchSnapshot<TResult, TMeta> 
   return {
     active: false,
     contextKey: '',
+    resultsContextKey: null,
     searching: false,
     slow: false,
     waiting: [],
@@ -821,16 +828,21 @@ export class HostSearchController<TResult, TMeta = undefined> {
     const searching = !hasCurrentRound || pendingHosts.length > 0
 
     let results: TResult[]
+    let resultsContextKey: string | null
     if (fresh) {
       results = []
       for (const hostId of hosts) {
         const key = searchHostKey(hostId)
         if (key in fresh.byHost) results.push(fresh.byHost[key]!)
       }
+      resultsContextKey = fresh.contextKey
     } else if (searching) {
       results = Object.values(this.answers.byHost)
+      resultsContextKey =
+        this.answers.roundId !== 0 && results.length > 0 ? this.answers.contextKey : null
     } else {
       results = []
+      resultsContextKey = null
     }
 
     const failures: HostSearchFailure[] = []
@@ -850,6 +862,7 @@ export class HostSearchController<TResult, TMeta = undefined> {
     return {
       active: true,
       contextKey: this.currentContextKey,
+      resultsContextKey,
       searching,
       slow: searching && hasCurrentRound && this.slowRoundId === this.dispatchedRoundId,
       waiting:
@@ -883,6 +896,7 @@ export function projectHostSearchSnapshot<TResult, TMeta>(
   return {
     active: true,
     contextKey: params.contextKey,
+    resultsContextKey: snapshot.active ? snapshot.resultsContextKey : null,
     searching: true,
     slow: false,
     waiting: [],
@@ -891,6 +905,37 @@ export function projectHostSearchSnapshot<TResult, TMeta>(
     meta: [],
     away: [],
   }
+}
+
+/**
+ * Whether `snapshot.results` do not yet belong to the active `snapshot.contextKey` (for example,
+ * previous-query results retained during debounce or an in-flight search).
+ */
+export function isHostSearchResultsStale(
+  snapshot: Pick<
+    HostSearchSnapshot<unknown, unknown>,
+    'active' | 'contextKey' | 'resultsContextKey'
+  >,
+): boolean {
+  return snapshot.active && snapshot.resultsContextKey !== snapshot.contextKey
+}
+
+export interface SearchStaleness {
+  /** Retained conversation hits belong to an earlier query or filter context. */
+  conversations: boolean
+}
+
+/** Whether a rendered search entry is stale for the current query and must not be activated. */
+export function isSearchEntryStale(
+  entry: Pick<SearchableEntry, 'kind'>,
+  stale: SearchStaleness,
+): boolean {
+  return entry.kind === 'conversation' && stale.conversations
+}
+
+/** Whether a result group's trailing "Show all N" action reflects stale async results. */
+export function isSearchGroupStale(groupKey: GlobalGroupKey, stale: SearchStaleness): boolean {
+  return groupKey === 'conversation' && stale.conversations
 }
 
 export type SearchEmptyMode =
