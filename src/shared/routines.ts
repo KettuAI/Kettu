@@ -96,6 +96,12 @@ export interface Routine {
    * When enabled, spawned sub-sessions are capped to this routine's permission ceiling.
    */
   allowSubsessions?: boolean
+  /**
+   * Controls whether completed runs of a Bot-bound routine wake the owning Bot's main session
+   * with a completion report (`'always'` by default, `'on_error'`, or `'never'`).
+   * Run history, outputs, and interactive permission prompts are always preserved.
+   */
+  reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
   enabled: boolean
@@ -106,6 +112,13 @@ export interface Routine {
 
 export const TIME_LIMITS = [15, 30, 60, 120, 240] as const
 export type TimeLimitMinutes = (typeof TIME_LIMITS)[number]
+
+/** When a Bot-bound routine run wakes the owning Bot's main chat upon completion. */
+export const ROUTINE_REPORT_POLICIES = ['always', 'on_error', 'never'] as const
+export type RoutineReportPolicy = (typeof ROUTINE_REPORT_POLICIES)[number]
+
+/** Default completion report policy for routines: always wake the Bot main chat. */
+export const DEFAULT_ROUTINE_REPORT_POLICY: RoutineReportPolicy = 'always'
 
 /** How many of a routine's latest runs keep their sessions, as the user may choose. */
 export const KEPT_RUN_SESSIONS = [10, 25, 50, 100, 200] as const
@@ -321,6 +334,17 @@ export function isTimeLimit(value: unknown): value is TimeLimitMinutes {
 
 export function isKeptRunSessions(value: unknown): value is KeptRunSessions {
   return (KEPT_RUN_SESSIONS as readonly unknown[]).includes(value)
+}
+
+export function isRoutineReportPolicy(value: unknown): value is RoutineReportPolicy {
+  return typeof value === 'string' && (ROUTINE_REPORT_POLICIES as readonly string[]).includes(value)
+}
+
+/** Effective completion report policy of a routine; omitted defaults to `'always'`. */
+export function effectiveRoutineReportPolicy(
+  policy: RoutineReportPolicy | undefined,
+): RoutineReportPolicy {
+  return policy ?? DEFAULT_ROUTINE_REPORT_POLICY
 }
 
 export function isRunStatus(value: unknown): value is RunStatus {

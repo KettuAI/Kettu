@@ -4231,6 +4231,7 @@ export class AgentHost {
           }
         }
       },
+      routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
       notify: ({ mainSessionId, title, body }) =>
         this.attend({
           type: 'host:attention',

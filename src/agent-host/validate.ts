@@ -214,6 +214,7 @@ import {
 import type { ClockRequest, ClockZone } from '@shared/usage'
 import {
   isPermissionScope,
+  isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
   isKeptRunSessions,
@@ -224,10 +225,12 @@ import {
   ROUTINE_OPTION_LIMIT,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
+  ROUTINE_REPORT_POLICIES,
   PROMPT_CHARS,
   type RoutineChanges,
   type RoutineDraft,
   type RoutineOption,
+  type RoutineReportPolicy,
 } from '@shared/routines'
 import {
   ATTACHMENT_BYTES,
@@ -1573,6 +1576,13 @@ function routineReadRoots(value: unknown, platform: Platform): string[] {
   })
 }
 
+function routineReportPolicy(value: unknown): RoutineReportPolicy {
+  if (!isRoutineReportPolicy(value)) {
+    throw invalidParams(`reportPolicy must be ${ROUTINE_REPORT_POLICIES.join(', ')}`)
+  }
+  return value
+}
+
 function routineDraft(value: unknown, platform: Platform): RoutineDraft {
   const o = fields(value)
   const name = o.name === undefined ? '' : o.name
@@ -1593,6 +1603,8 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const reportPolicy =
+    o.reportPolicy === undefined ? undefined : routineReportPolicy(o.reportPolicy)
   const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
@@ -1612,6 +1624,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     scope: routineScope(o.scope),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
+    ...(reportPolicy === undefined ? {} : { reportPolicy }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1637,6 +1650,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'scope',
     'permissionMode',
     'allowSubsessions',
+    'reportPolicy',
     'timeLimitMinutes',
     'keptRunSessions',
     'enabled',
@@ -1680,6 +1694,9 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   }
   if (o.allowSubsessions !== undefined) {
     changes.allowSubsessions = flag(o, 'allowSubsessions')
+  }
+  if (o.reportPolicy !== undefined) {
+    changes.reportPolicy = routineReportPolicy(o.reportPolicy)
   }
   if (o.timeLimitMinutes !== undefined)
     changes.timeLimitMinutes = routineTimeLimit(o.timeLimitMinutes)

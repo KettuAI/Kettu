@@ -1379,6 +1379,26 @@ describe('the host files', () => {
     expect(parseRoutinesFile({ routines: [{ ...routine, readRoots: '/not-array' }] })).toBe(
       'routine 0 is malformed',
     )
+
+    // Optional reportPolicy persists non-default values, normalizes 'always' to omitted, and rejects invalid values.
+    const withOnError = { ...routine, reportPolicy: 'on_error' as const }
+    store.save({ version: 1, routines: [withOnError] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [withOnError] })
+    const withNever = { ...routine, reportPolicy: 'never' as const }
+    store.save({ version: 1, routines: [withNever] })
+    await store.flush()
+    expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [withNever] })
+    expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: 'always' }] })).toEqual({
+      version: 1,
+      routines: [routine],
+    })
+    expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: 'silent' }] })).toBe(
+      'routine 0 is malformed',
+    )
+    expect(parseRoutinesFile({ routines: [{ ...routine, reportPolicy: null }] })).toBe(
+      'routine 0 is malformed',
+    )
   })
 
   it('validates projects', async () => {

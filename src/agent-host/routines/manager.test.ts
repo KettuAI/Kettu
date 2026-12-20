@@ -2008,4 +2008,86 @@ describe('RoutinesManager', () => {
     expect(attempt).toBe(2)
     expect((await hRetry.manager.list()).routines).toHaveLength(1)
   })
+
+  it('persists, updates, resolves, and syncs per-routine reportPolicy (#7835)', async () => {
+    const h = setup()
+
+    // 1. Default omitted reportPolicy resolves to 'always' and unknown IDs return null.
+    const defaultCreated = await h.manager.create({
+      name: 'Default report',
+      prompt: 'Check health',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+    })
+    expect(defaultCreated.reportPolicy).toBeUndefined()
+    expect(h.manager.reportPolicyOf(defaultCreated.id)).toBe('always')
+    expect(h.manager.reportPolicyOf('r-ffffffffffff')).toBeNull()
+
+    // 2. Non-default policies persist on create and update; resetting to 'always' clears stored field.
+    const silentCreated = await h.manager.create({
+      name: 'Silent report',
+      prompt: 'Update notes',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      reportPolicy: 'never',
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+    })
+    expect(silentCreated.reportPolicy).toBe('never')
+    expect(h.manager.reportPolicyOf(silentCreated.id)).toBe('never')
+
+    const onErrorUpdated = await h.manager.update(silentCreated.id, { reportPolicy: 'on_error' })
+    expect(onErrorUpdated.reportPolicy).toBe('on_error')
+    expect(h.manager.reportPolicyOf(silentCreated.id)).toBe('on_error')
+
+    const resetAlways = await h.manager.update(silentCreated.id, { reportPolicy: 'always' })
+    expect(resetAlways.reportPolicy).toBeUndefined()
+    expect(h.manager.reportPolicyOf(silentCreated.id)).toBe('always')
+
+    // 3. Config sync upsert preserves non-default reportPolicy and clears default 'always'.
+    const syncedId = 'r-1234567890ab'
+    await h.manager.syncUpsertTemplate({
+      kind: 'routine',
+      id: syncedId,
+      name: 'Synced quiet',
+      prompt: 'Write daily log',
+      agentId: 'claude-code',
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      reportPolicy: 'on_error',
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: false,
+    })
+    expect(h.manager.reportPolicyOf(syncedId)).toBe('on_error')
+
+    await h.manager.syncUpsertTemplate({
+      kind: 'routine',
+      id: syncedId,
+      name: 'Synced default',
+      prompt: 'Write daily log',
+      agentId: 'claude-code',
+      projectName: null,
+      options: [],
+      trigger: ROUTINE.trigger,
+      scope: ROUTINE.scope,
+      reportPolicy: 'always',
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: false,
+    })
+    expect(h.manager.reportPolicyOf(syncedId)).toBe('always')
+    const listed = (await h.manager.list()).routines.find((r) => r.id === syncedId)
+    expect(listed?.reportPolicy).toBeUndefined()
+  })
 })

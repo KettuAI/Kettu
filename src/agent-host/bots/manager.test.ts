@@ -12,8 +12,9 @@ import { botChatOfSession, botChats, botRequestChatSession, type BotRequest } fr
 import { botChannelKey } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromChannel, FromSession, UserContent } from '@shared/thread'
+import type { Routine, RoutineReportPolicy, RoutineRun } from '@shared/routines'
 import type { InstalledBotChannel } from '../plugins/service'
-import { SessionManager } from '../sessions'
+import { SessionManager, type BotWorkPermissionSnapshot } from '../sessions'
 import {
   BotManager,
   DELIVERY_CLEANUP_MAX_RETRIES,
@@ -2488,5 +2489,650 @@ describe('BotManager auto-archive finished Bot work (#7038)', () => {
       lastTurnReason: 'end_turn',
     })
     expect(archivedIds).not.toContain('routine-sess-1')
+  })
+})
+
+describe('BotManager per-routine reportPolicy completion filtering (#7835)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-routine-report-policy-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  function makeRoutineStub(id: string, name: string, reportPolicy?: RoutineReportPolicy): Routine {
+    return {
+      id,
+      name,
+      prompt: `Run ${name}`,
+      agentId: 'claude-code',
+      projectPath: '/Users/dev/app',
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: 1 } },
+      scope: { level: 'read', web: false },
+      ...(reportPolicy !== undefined ? { reportPolicy } : {}),
+      timeLimitMinutes: 60,
+      keptRunSessions: 100,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+      checkedThrough: 1,
+    }
+  }
+
+  function makeRunStub(id: string, routineId: string): RoutineRun {
+    return {
+      id,
+      routineId,
+      trigger: 'schedule',
+      scheduledFor: 1,
+      count: 1,
+      status: 'running',
+      reason: null,
+      sessionId: null,
+      startedAt: 1,
+      endedAt: null,
+      workingMs: 0,
+      stopReason: null,
+      error: null,
+      output: null,
+      usage: null,
+      changedFiles: [],
+      seen: false,
+    }
+  }
+
+  async function waitForDebounce(ms = 40): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  }
+
+  it('filters routine completion reports for always, on_error (success vs failure/expiry), and never while preserving run records', async () => {
+    let clock = 1_700_000_000_000
+    const livePolicies = new Map<string, RoutineReportPolicy>()
+    let nextReply = 'Routine note saved.'
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 10,
+      routineReportPolicy: (routineId) => livePolicies.get(routineId) ?? null,
+      sessions: {
+        ...h.bridge,
+        readLatestReply: vi.fn(async () => nextReply),
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Notes Bot',
+      handle: 'notes-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+
+    // 1. Default omitted policy ('always') reports succeeded runs to main chat.
+    const defaultRoutine = makeRoutineStub('r-000000000001', 'Default Sync')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: defaultRoutine,
+      run: makeRunStub('run-default-ok', defaultRoutine.id),
+      sessionId: 'sess-default-ok',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-default-ok',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => {
+      expect(h.sentMessages).toHaveLength(1)
+    })
+    expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
+    expect(h.sentMessages[0]!.text).toContain('[Bot work report')
+    expect(h.sentMessages[0]!.text).toContain('Default Sync')
+    h.sentMessages.length = 0
+
+    // 2. 'on_error' suppresses successful completion reports while preserving run record & summary.
+    const onErrorRoutine = makeRoutineStub('r-000000000002', 'OnError Sync', 'on_error')
+    livePolicies.set(onErrorRoutine.id, 'on_error')
+    nextReply = 'Wrote daily note cleanly.'
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: onErrorRoutine,
+      run: makeRunStub('run-onerror-ok', onErrorRoutine.id),
+      sessionId: 'sess-onerror-ok',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-onerror-ok',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await waitForDebounce()
+    expect(h.sentMessages).toHaveLength(0)
+    const onErrorOkReq = (await manager.workOf(bot.id)).find(
+      (r) => r.sessionId === 'sess-onerror-ok',
+    )
+    expect(onErrorOkReq?.status).toBe('delivered')
+    expect(onErrorOkReq?.summary).toBe('Wrote daily note cleanly.')
+
+    // 3. 'on_error' DOES report failed runs to main chat.
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: onErrorRoutine,
+      run: makeRunStub('run-onerror-fail', onErrorRoutine.id),
+      sessionId: 'sess-onerror-fail',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-onerror-fail',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Database unreachable',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: null,
+    })
+    await vi.waitFor(() => {
+      expect(h.sentMessages).toHaveLength(1)
+    })
+    expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
+    expect(h.sentMessages[0]!.text).toContain('OnError Sync')
+    expect(h.sentMessages[0]!.text).toContain('Database unreachable')
+    h.sentMessages.length = 0
+
+    // 4. 'never' suppresses both succeeded AND failed runs, while preserving history and errors.
+    const neverRoutine = makeRoutineStub('r-000000000003', 'Silent Note Job', 'never')
+    livePolicies.set(neverRoutine.id, 'never')
+    nextReply = 'Appended silent entry.'
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: neverRoutine,
+      run: makeRunStub('run-never-ok', neverRoutine.id),
+      sessionId: 'sess-never-ok',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-never-ok',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: neverRoutine,
+      run: makeRunStub('run-never-fail', neverRoutine.id),
+      sessionId: 'sess-never-fail',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-never-fail',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Silent job timeout',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: null,
+    })
+    await waitForDebounce()
+    expect(h.sentMessages).toHaveLength(0)
+
+    const work = await manager.workOf(bot.id)
+    const neverOkReq = work.find((r) => r.sessionId === 'sess-never-ok')
+    const neverFailReq = work.find((r) => r.sessionId === 'sess-never-fail')
+    expect(neverOkReq?.status).toBe('delivered')
+    expect(neverOkReq?.summary).toBe('Appended silent entry.')
+    expect(neverFailReq?.status).toBe('failed')
+    expect(neverFailReq?.error).toBe('Silent job timeout')
+  })
+
+  it('coalesces mixed batches with only tasks requiring reports and honors live policy updates before flush', async () => {
+    let clock = 1_700_000_000_000
+    const livePolicies = new Map<string, RoutineReportPolicy>()
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 30,
+      routineReportPolicy: (routineId) => livePolicies.get(routineId) ?? null,
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Batch Bot',
+      handle: 'batch-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+
+    // Prepare 4 routine runs + 1 regular main-chat task finishing within the same debounce window.
+    const rNever = makeRoutineStub('r-000000000010', 'Quiet Never', 'never')
+    const rOnErrorOk = makeRoutineStub('r-000000000011', 'Quiet OnError OK', 'on_error')
+    const rOnErrorFail = makeRoutineStub('r-000000000012', 'Loud OnError Fail', 'on_error')
+    const rAlways = makeRoutineStub('r-000000000013', 'Loud Always', 'always')
+    livePolicies.set(rNever.id, 'never')
+    livePolicies.set(rOnErrorOk.id, 'on_error')
+    livePolicies.set(rOnErrorFail.id, 'on_error')
+    livePolicies.set(rAlways.id, 'always')
+
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: rNever,
+      run: makeRunStub('run-b1', rNever.id),
+      sessionId: 'sess-b1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: rOnErrorOk,
+      run: makeRunStub('run-b2', rOnErrorOk.id),
+      sessionId: 'sess-b2',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: rOnErrorFail,
+      run: makeRunStub('run-b3', rOnErrorFail.id),
+      sessionId: 'sess-b3',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: rAlways,
+      run: makeRunStub('run-b4', rAlways.id),
+      sessionId: 'sess-b4',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    const regularWork = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Regular Main Task',
+      prompt: 'Do regular work',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+
+    // Finish all five near-simultaneously.
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-b1',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-b2',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-b3',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'API 503',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: null,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-b4',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: regularWork.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+
+    await vi.waitFor(() => {
+      expect(h.sentMessages).toHaveLength(1)
+    })
+    const batchText = h.sentMessages[0]!.text
+    expect(batchText).toContain('[Bot work report — 3 items finished]')
+    expect(batchText).toContain('Loud OnError Fail')
+    expect(batchText).toContain('Loud Always')
+    expect(batchText).toContain('Regular Main Task')
+    expect(batchText).not.toContain('Quiet Never')
+    expect(batchText).not.toContain('Quiet OnError OK')
+    h.sentMessages.length = 0
+
+    // Live policy switch to 'never' while already queued in debounce window suppresses flush completely.
+    const rDynamic = makeRoutineStub('r-000000000014', 'Dynamic Quiet')
+    livePolicies.set(rDynamic.id, 'always')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: rDynamic,
+      run: makeRunStub('run-dyn', rDynamic.id),
+      sessionId: 'sess-dyn',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-dyn',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Policy updated to 'never' before the 30ms debounce fires.
+    livePolicies.set(rDynamic.id, 'never')
+    await waitForDebounce(80)
+    expect(h.sentMessages).toHaveLength(0)
+  })
+
+  it('preserves interactive permission prompts and escalations for silent routines without waking main chat on completion', async () => {
+    let clock = 1_700_000_000_000
+    const escalatedCards: Array<{ mainSessionId: string; requestId: string; title: string }> = []
+    const settledCards: Array<{ mainSessionId: string; requestId: string }> = []
+    const answeredPermissions: Array<{ workSessionId: string; requestId: string }> = []
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 10,
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(async (mainSessionId, entry) => {
+          escalatedCards.push({
+            mainSessionId,
+            requestId: entry.permission?.requestId ?? '',
+            title: entry.workSessionTitle,
+          })
+          return `esc-entry-${escalatedCards.length}`
+        }),
+        settleBotWorkRequestEntry: vi.fn((mainSessionId, requestId) => {
+          settledCards.push({ mainSessionId, requestId })
+          return true
+        }),
+        respondWorkPermission: vi.fn(async (workSessionId, requestId) => {
+          answeredPermissions.push({ workSessionId, requestId })
+          return { optionId: 'allow', kind: 'allow_once' as const }
+        }),
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Guarded Bot',
+      handle: 'guarded-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+    h.workReports.length = 0
+
+    const silentRoutine = makeRoutineStub('r-000000000020', 'Silent Guarded Routine', 'never')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: silentRoutine,
+      run: makeRunStub('run-perm-1', silentRoutine.id),
+      sessionId: 'sess-perm-1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+
+    // 1. Permission request from the silent routine still wakes/escalates normally.
+    const snapshot: BotWorkPermissionSnapshot = {
+      workSessionId: 'sess-perm-1',
+      botId: bot.id,
+      requestId: 'perm-req-1',
+      toolEntryId: 'tool-1',
+      toolTitle: 'Write notes.md',
+      toolKind: 'edit',
+      agentId: 'claude-code',
+      hostId: null,
+      hostName: 'Test Mac',
+      projectPath: '/Users/dev/app',
+      locations: [],
+      permission: {
+        requestId: 'perm-req-1',
+        options: [
+          { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      reason: 'outside_scope',
+      requiresUser: true,
+    }
+    await manager.onWorkPermissionRequested(snapshot)
+    expect(h.workReports).toHaveLength(1)
+    expect(h.workReports[0]!.sessionId).toBe(mainSessionId)
+
+    const escalated = await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'sess-perm-1',
+      requestId: 'perm-req-1',
+      reason: 'Needs user confirmation to write notes',
+    })
+    expect(escalated.entryId).toBe('esc-entry-1')
+    expect(escalatedCards).toEqual([
+      { mainSessionId, requestId: 'perm-req-1', title: 'Silent Guarded Routine' },
+    ])
+    const waitingReq = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-perm-1')
+    expect(waitingReq?.status).toBe('waiting_user')
+    expect(waitingReq?.escalatedEntryId).toBe('esc-entry-1')
+
+    // 2. User answers the escalated card -> permission settles and routine finishes silently.
+    await manager.answerEscalatedWorkRequest(mainSessionId, 'perm-req-1', { optionId: 'allow' })
+    expect(answeredPermissions).toEqual([{ workSessionId: 'sess-perm-1', requestId: 'perm-req-1' }])
+    expect(settledCards).toEqual([{ mainSessionId, requestId: 'perm-req-1' }])
+
+    await manager.onLocalSessionUpdate({
+      sessionId: 'sess-perm-1',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await waitForDebounce()
+
+    // Completion report is still suppressed while the finished request record stays intact.
+    expect(h.sentMessages).toHaveLength(0)
+    const finishedReq = (await manager.workOf(bot.id)).find((r) => r.sessionId === 'sess-perm-1')
+    expect(finishedReq?.status).toBe('delivered')
+    expect(finishedReq?.summary).toBe('Completed work cleanly.')
+  })
+
+  it('persists valid source.reportPolicy in BotStorage and strips malformed values on reload', async () => {
+    const storage = new BotStorage(tmpDir, () => {})
+    const baseReq: BotRequest = {
+      id: 'req-rp-1',
+      botId: 'bot-abc12345',
+      title: 'Silent Job',
+      prompt: 'Write note',
+      source: {
+        kind: 'routine',
+        routineId: 'r-000000000030',
+        runId: 'run-rp-1',
+        reportPolicy: 'never',
+      },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'read', web: false },
+      worktree: false,
+      branch: null,
+      sessionId: 'sess-rp-1',
+      status: 'delivered',
+      summary: 'Saved',
+      error: null,
+      dedupKey: 'routine:run-rp-1',
+      createdAt: 1,
+      updatedAt: 2,
+      startedAt: 1,
+      endedAt: 2,
+      archivedAt: null,
+    }
+    const malformedReq = {
+      ...baseReq,
+      id: 'req-rp-2',
+      source: {
+        kind: 'routine',
+        routineId: 'r-000000000031',
+        runId: 'run-rp-2',
+        reportPolicy: 'invalid_value',
+      },
+    } as unknown as BotRequest
+    await storage.saveRequests([baseReq, malformedReq])
+    const loaded = await storage.loadRequests()
+    expect(loaded.find((r) => r.id === 'req-rp-1')?.source.reportPolicy).toBe('never')
+    expect(loaded.find((r) => r.id === 'req-rp-2')?.source.reportPolicy).toBeUndefined()
+  })
+
+  it('reports expired on_error routine runs and drops persisted silent pendingReports on reload', async () => {
+    const manager = h.makeManager({
+      reportDebounceMs: 10,
+      approvalReleaseMs: 10,
+      approvalExpireMs: 25,
+      sessions: {
+        ...h.bridge,
+        addBotWorkRequestEntry: vi.fn(async () => 'esc-exp-1'),
+        settleBotWorkRequestEntry: vi.fn(() => true),
+        stopSession: vi.fn(async () => {}),
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Expiry Bot',
+      handle: 'expiry-bot-7835',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+    h.sentMessages.length = 0
+
+    // 1. An 'on_error' routine whose escalated approval expires reports the expiry to main chat.
+    const onErrorRoutine = makeRoutineStub('r-000000000040', 'OnError Expiring', 'on_error')
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine: onErrorRoutine,
+      run: makeRunStub('run-exp-1', onErrorRoutine.id),
+      sessionId: 'sess-exp-1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.onWorkPermissionRequested({
+      workSessionId: 'sess-exp-1',
+      botId: bot.id,
+      requestId: 'perm-exp-1',
+      toolEntryId: 'tool-exp-1',
+      toolTitle: 'Run migration',
+      toolKind: 'execute',
+      agentId: 'claude-code',
+      hostId: null,
+      hostName: 'Test Mac',
+      projectPath: '/Users/dev/app',
+      locations: [],
+      permission: {
+        requestId: 'perm-exp-1',
+        options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+      },
+      reason: 'outside_scope',
+      requiresUser: true,
+    })
+    await manager.escalateWorkRequestFromBot({
+      botId: bot.id,
+      workSessionId: 'sess-exp-1',
+      requestId: 'perm-exp-1',
+      reason: 'Need owner decision',
+    })
+    await vi.waitFor(
+      () => {
+        expect(h.sentMessages).toHaveLength(1)
+      },
+      { timeout: 1000 },
+    )
+    expect(h.sentMessages[0]!.sessionId).toBe(mainSessionId)
+    expect(h.sentMessages[0]!.text).toContain('OnError Expiring')
+    expect(h.sentMessages[0]!.text).toContain('No one answered within 24 hours')
+    await manager.dispose()
+
+    // 2. Restarting with a persisted silent routine request in runtime pendingReports never wakes main chat.
+    const storage = new BotStorage(tmpDir, () => {})
+    const existingReqs = await storage.loadRequests()
+    const now = Date.now()
+    const silentReq: BotRequest = {
+      id: 'req-persisted-silent',
+      botId: bot.id,
+      title: 'Persisted Silent Routine',
+      prompt: 'Quietly write notes',
+      source: {
+        kind: 'routine',
+        routineId: 'r-000000000041',
+        runId: 'run-persisted-silent',
+        reportPolicy: 'never',
+      },
+      targetHostId: null,
+      targetHostName: 'Test Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/Users/dev/app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'read', web: false },
+      worktree: false,
+      branch: null,
+      sessionId: 'sess-persisted-silent',
+      status: 'delivered',
+      summary: 'Quietly done.',
+      error: null,
+      dedupKey: 'routine:run-persisted-silent',
+      createdAt: now,
+      updatedAt: now,
+      startedAt: now,
+      endedAt: now,
+      archivedAt: null,
+    }
+    await storage.saveRequests([...existingReqs, silentReq])
+    const runtime = await storage.loadRuntime()
+    await storage.saveRuntime({
+      ...runtime,
+      pendingReports: { [bot.id]: [silentReq.id] },
+    })
+
+    h.sentMessages.length = 0
+    const reloaded = h.makeManager({
+      reportDebounceMs: 10,
+    })
+    await reloaded.load()
+    await waitForDebounce(60)
+    expect(h.sentMessages).toHaveLength(0)
   })
 })

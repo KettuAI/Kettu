@@ -540,6 +540,7 @@ export interface PortableRoutineItem {
   scope: PermissionScope
   permissionMode?: Routine['permissionMode']
   allowSubsessions?: boolean
+  reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
@@ -1625,6 +1626,7 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
     ...(routine.allowSubsessions !== undefined
       ? { allowSubsessions: Boolean(routine.allowSubsessions) }
       : {}),
+    ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
     enabled: false,

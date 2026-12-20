@@ -215,10 +215,13 @@ import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
+  DEFAULT_ROUTINE_REPORT_POLICY,
   DEFAULT_TIME_LIMIT,
   isPermissionScope,
+  isRoutineReportPolicy,
   type PermissionScope,
   type Routine,
+  type RoutineReportPolicy,
   type RoutineRun,
 } from '@shared/routines'
 import type { HostSettings } from '@shared/settings'
@@ -957,6 +960,8 @@ export interface BotManagerDeps {
   memoryDir?(botId: string): string
   /** Turns off the Routines that name a deleted Bot; they stay until the user picks another. */
   disableRoutines?(botId: string): Promise<void>
+  /** Resolves a Routine's current completion report policy, or null when it does not exist. */
+  routineReportPolicy?(routineId: string): RoutineReportPolicy | null
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: { botId: string; mainSessionId: string; title: string; body: string }): void
   webhooks?: BotWebhookDeps
@@ -2062,7 +2067,7 @@ export class BotManager {
       if (!this.bots.has(botId)) continue
       const items = ids
         .map((id) => this.requests.get(id))
-        .filter((r): r is BotRequest => r !== undefined)
+        .filter((r): r is BotRequest => r !== undefined && this.shouldScheduleRoutineReport(r))
       if (items.length > 0) this.pendingReports.set(botId, items)
     }
     this.unattendedRounds.clear()
@@ -14224,6 +14229,10 @@ export class BotManager {
         routineId: params.routine.id,
         runId: params.run.id,
         senderLabel: params.routine.name,
+        ...(params.routine.reportPolicy &&
+        params.routine.reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
+          ? { reportPolicy: params.routine.reportPolicy }
+          : {}),
       },
       targetHostId: null,
       targetHostName: this.deps.hostName().trim() || os.hostname(),
@@ -16455,7 +16464,8 @@ export class BotManager {
           item.archivedAt === null &&
           !item.supersededBy &&
           BOT_TERMINAL_STATUSES.has(item.status) &&
-          item.status !== 'cancelled'
+          item.status !== 'cancelled' &&
+          this.shouldScheduleRoutineReport(item)
         if (valid) {
           kept.push(item)
         } else if (bot) {
@@ -18785,10 +18795,40 @@ export class BotManager {
     }
   }
 
+  /**
+   * Resolves the effective completion report policy for a Routine-sourced BotRequest.
+   * Prefers the live Routine configuration when available, falling back to the snapshotted
+   * `source.reportPolicy` and finally `'always'`.
+   */
+  private routineReportPolicyOf(request: BotRequest): RoutineReportPolicy {
+    if (request.source.kind !== 'routine') return DEFAULT_ROUTINE_REPORT_POLICY
+    const live = request.source.routineId
+      ? this.deps.routineReportPolicy?.(request.source.routineId)
+      : undefined
+    if (isRoutineReportPolicy(live)) return live
+    if (isRoutineReportPolicy(request.source.reportPolicy)) return request.source.reportPolicy
+    return DEFAULT_ROUTINE_REPORT_POLICY
+  }
+
+  /**
+   * Whether a completed BotRequest should wake the Bot main chat with a completion report.
+   * Non-routine work always reports; routine runs follow their `reportPolicy`.
+   */
+  private shouldScheduleRoutineReport(request: BotRequest): boolean {
+    if (request.source.kind !== 'routine') return true
+    const policy = this.routineReportPolicyOf(request)
+    if (policy === 'never') return false
+    if (policy === 'on_error') {
+      return request.status === 'failed' || request.status === 'expired'
+    }
+    return true
+  }
+
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
   private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
     // A job another session handed over reports to that session through its hand-off.
     if (finished.source.kind === 'handoff') return false
+    if (!this.shouldScheduleRoutineReport(finished)) return false
     if (!this.chatSessionOfRequest(bot, finished) || bot.paused) return false
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
@@ -18838,7 +18878,8 @@ export class BotManager {
       if (
         !BOT_TERMINAL_STATUSES.has(item.status) ||
         item.status === 'cancelled' ||
-        item.archivedAt !== null
+        item.archivedAt !== null ||
+        !this.shouldScheduleRoutineReport(item)
       ) {
         continue
       }
