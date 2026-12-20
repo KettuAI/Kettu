@@ -151,7 +151,7 @@ function linkRow(
           name={text.name}
           onOpen={() => openSettingsItem(page, target.id)}
         >
-          {text.description && <ItemLine>{text.description}</ItemLine>}
+          {text.description && <ItemLine wrap>{text.description}</ItemLine>}
         </ItemRow>
       )
     },
