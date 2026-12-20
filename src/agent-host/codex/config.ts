@@ -4,6 +4,7 @@
 
 import { hasUsableEffortLevels } from '@shared/agent-providers'
 import { carriedEffort, loweredEffort } from '@shared/effort'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type {
@@ -92,18 +93,124 @@ export function sandboxPolicyFor(
   }
 }
 
-/** The mode a thread's policy matches, as codex-acp read it back on a resume; else the default. */
+/**
+ * Augments Codex's resolved `workspaceWrite` sandbox with `additionalDirectories` when Kettu is
+ * following Codex's local config. Preserves `networkAccess`, `excludeTmpdirEnvVar`,
+ * `excludeSlashTmp`, and any existing `writableRoots`. Returns `null` when no override is needed.
+ */
+export function sandboxPolicyWithAdditionalDirs(
+  sandbox: SandboxPolicy,
+  additionalDirectories?: readonly string[],
+): SandboxPolicy | null {
+  if (sandbox.type !== 'workspaceWrite') return null
+  const extra = additionalDirectories?.filter((dir) => dir.length > 0) ?? []
+  if (extra.length === 0) return null
+  const existing = sandbox.writableRoots ?? []
+  const merged = [...new Set([...existing, ...extra])]
+  if (merged.length === existing.length) return null
+  return {
+    ...sandbox,
+    writableRoots: merged,
+  }
+}
+
+const CODEX_MODE_RANK: Readonly<Record<ModeId, number>> = {
+  'read-only': 1,
+  'workspace-write': 2,
+  agent: 3,
+  'agent-full-access': 4,
+}
+
+/** Maps a Kettu workflow/enforced permission tier to Codex's corresponding mode (fail-closed to `read-only`). */
+export function codexModeForWorkflowPermission(mode: WorkflowPermissionMode | undefined): ModeId {
+  switch (mode) {
+    case 'full-access':
+      return 'agent-full-access'
+    case 'auto':
+      return 'agent'
+    case 'accept-edits':
+      return 'workspace-write'
+    case 'ask':
+    default:
+      return 'read-only'
+  }
+}
+
+/** Clamps `wanted` so it never exceeds `ceiling`. */
+export function clampCodexMode(wanted: ModeId, ceiling: ModeId): ModeId {
+  return CODEX_MODE_RANK[wanted] <= CODEX_MODE_RANK[ceiling] ? wanted : ceiling
+}
+
+/** The mode a thread's policy matches, as Codex resolved it from local config or overrides. */
 export function modeFromPolicy(
   settings: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'>,
 ): ModeId {
   const sandbox = settings.sandbox?.type
-  if (settings.approvalPolicy === 'never' && sandbox === 'dangerFullAccess') {
-    return 'agent-full-access'
+  if (sandbox === 'dangerFullAccess' || sandbox === 'externalSandbox') {
+    if (settings.approvalPolicy === 'never') return 'agent-full-access'
+    return settings.approvalsReviewer === 'user' ? 'workspace-write' : 'agent'
   }
-  if (settings.approvalPolicy !== 'on-request') return DEFAULT_MODE
   if (sandbox === 'readOnly') return 'read-only'
   if (sandbox === 'workspaceWrite') {
+    if (settings.approvalPolicy === 'never') return 'agent'
     return settings.approvalsReviewer === 'user' ? 'workspace-write' : 'agent'
+  }
+  return DEFAULT_MODE
+}
+
+function normalizedConfigString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed === '' ? null : trimmed
+}
+
+function activeCodexConfigTable(config: Record<string, unknown>): Record<string, unknown> {
+  const profileName =
+    typeof config.profile === 'string' && config.profile.trim() !== ''
+      ? config.profile.trim()
+      : null
+  const profiles =
+    typeof config.profiles === 'object' &&
+    config.profiles !== null &&
+    !Array.isArray(config.profiles)
+      ? (config.profiles as Record<string, unknown>)
+      : null
+  const activeProfile =
+    profileName &&
+    profiles &&
+    typeof profiles[profileName] === 'object' &&
+    profiles[profileName] !== null &&
+    !Array.isArray(profiles[profileName])
+      ? (profiles[profileName] as Record<string, unknown>)
+      : null
+  return activeProfile ? { ...config, ...activeProfile } : config
+}
+
+/**
+ * Maps a parsed Codex `config.toml` (honoring any active `profile`) or `config/read` effective
+ * config object to Kettu's closest Codex permission mode id.
+ */
+export function modeFromCodexConfig(config: Record<string, unknown> | null | undefined): ModeId {
+  if (!config) return DEFAULT_MODE
+  const effective = activeCodexConfigTable(config)
+  const sandbox =
+    normalizedConfigString(effective.sandbox_mode) ?? normalizedConfigString(effective.sandboxMode)
+  const rawApproval =
+    effective.approval_policy !== undefined ? effective.approval_policy : effective.approvalPolicy
+  const approvalPolicy = normalizedConfigString(rawApproval)
+  const approvalsReviewer =
+    normalizedConfigString(effective.approvals_reviewer) ??
+    normalizedConfigString(effective.approvalsReviewer)
+
+  if (sandbox === 'danger-full-access') {
+    if (approvalPolicy === 'never') return 'agent-full-access'
+    return approvalsReviewer === 'user' ? 'workspace-write' : 'agent'
+  }
+  if (sandbox === 'read-only') return 'read-only'
+  if (sandbox === 'workspace-write' || sandbox === null) {
+    if (approvalPolicy === 'never') return 'agent'
+    if (approvalsReviewer === 'user') return 'workspace-write'
+    return DEFAULT_MODE
   }
   return DEFAULT_MODE
 }

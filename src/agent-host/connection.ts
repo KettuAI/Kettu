@@ -697,6 +697,13 @@ export interface SessionOptions {
    * agy's flag, which would otherwise cost a restart right after `session/new`.
    */
   fullAccess?: boolean
+  /**
+   * Explicit permission mode override chosen by Kettu (for example from Settings > Agents,
+   * an explicit user/session pick, or a restricted routine/Bot/sub-session ceiling). When
+   * omitted on a non-enforced session, harnesses such as Codex follow their own local
+   * configuration instead of overriding it with a hardcoded default.
+   */
+  initialMode?: string
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */

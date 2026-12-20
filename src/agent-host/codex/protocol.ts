@@ -601,6 +601,10 @@ export interface ConfigLayer {
   name?: { type?: string } | null
   disabledReason?: string | null
   config?: {
+    approval_policy?: AskForApproval | null
+    approvals_reviewer?: ApprovalsReviewer | null
+    sandbox_mode?: SandboxMode | null
+    service_tier?: string | null
     mcp_servers?: Record<string, JsonValue> | null
     plugins?: Record<string, JsonValue> | null
   } | null
@@ -608,6 +612,10 @@ export interface ConfigLayer {
 
 export interface ConfigReadResponse {
   config?: {
+    approval_policy?: AskForApproval | null
+    approvals_reviewer?: ApprovalsReviewer | null
+    sandbox_mode?: SandboxMode | null
+    service_tier?: string | null
     mcp_servers?: Record<string, JsonValue> | null
     plugins?: Record<string, JsonValue> | null
   } | null
