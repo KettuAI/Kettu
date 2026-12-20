@@ -1885,6 +1885,34 @@ describe('routine requests', () => {
       changes: { inheritBotAgent: false },
     })
     rejects(() => posix['routines.update']({ routineId, changes: { inheritBotAgent: 1 } }))
+
+    expect(posix['routines.create'](draft)).not.toHaveProperty('reportPolicy')
+    expect(posix['routines.create']({ ...draft, reportPolicy: 'always' })).toMatchObject({
+      reportPolicy: 'always',
+    })
+    expect(posix['routines.create']({ ...draft, reportPolicy: 'on_error' })).toMatchObject({
+      reportPolicy: 'on_error',
+    })
+    expect(posix['routines.create']({ ...draft, reportPolicy: 'never' })).toMatchObject({
+      reportPolicy: 'never',
+    })
+    rejects(() => posix['routines.create']({ ...draft, reportPolicy: 'silent' }))
+    rejects(() => posix['routines.create']({ ...draft, reportPolicy: null }))
+    rejects(() => posix['routines.create']({ ...draft, reportPolicy: false }))
+    expect(posix['routines.update']({ routineId, changes: { reportPolicy: 'on_error' } })).toEqual({
+      routineId,
+      changes: { reportPolicy: 'on_error' },
+    })
+    expect(posix['routines.update']({ routineId, changes: { reportPolicy: 'never' } })).toEqual({
+      routineId,
+      changes: { reportPolicy: 'never' },
+    })
+    expect(posix['routines.update']({ routineId, changes: { reportPolicy: 'always' } })).toEqual({
+      routineId,
+      changes: { reportPolicy: 'always' },
+    })
+    rejects(() => posix['routines.update']({ routineId, changes: { reportPolicy: 'invalid' } }))
+    rejects(() => posix['routines.update']({ routineId, changes: { reportPolicy: null } }))
   })
 
   it('validates optional schedule.timeZone on routine create and update (#5979)', () => {

@@ -30,6 +30,7 @@ import {
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
+  type RoutineReportPolicy,
   type TimeLimitMinutes,
 } from './routines'
 import type {
@@ -1836,6 +1837,8 @@ export interface BotRequestSource {
   /** Linked Routine and run IDs when triggered from a scheduled Routine. */
   routineId?: string
   runId?: string
+  /** Completion report policy snapshot for a Routine run (`'always'` when omitted). */
+  reportPolicy?: RoutineReportPolicy
   /** What someone outside asked, or a webhook's instruction, for the notice in the main chat. */
   asked?: string
   /** Optional external link (e.g. issue, PR, or chat thread URL). */

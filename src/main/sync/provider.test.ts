@@ -500,6 +500,7 @@ describe('sync provider whitelist & sanitization', () => {
       options: [],
       trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 9 * * *' } },
       scope: { level: 'read', web: false },
+      reportPolicy: 'on_error',
       timeLimitMinutes: 30,
       keptRunSessions: 25,
       enabled: true,
@@ -637,6 +638,7 @@ describe('sync provider whitelist & sanitization', () => {
       expect(exportedRoutine.enabled).toBe(false)
       expect(exportedRoutine.projectName).toBe('kettu')
       expect(exportedRoutine.agentId).toBe('claude-code')
+      expect(exportedRoutine.reportPolicy).toBe('on_error')
       // 即使远端篡改 enabled=true，跨机应用时依然强制暂停
       const applied = prepareRoutineForApply(
         { ...exportedRoutine, enabled: true },

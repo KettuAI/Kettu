@@ -93,7 +93,7 @@ import { parseBotDelivery } from '@shared/bot-delivery'
 import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import { isPermissionScope } from '@shared/routines'
+import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -1339,10 +1339,19 @@ function parseRequest(raw: unknown): BotRequest | null {
   ) {
     return null
   }
-  const source =
-    typeof o.source === 'object' && o.source !== null
+  let source: BotRequest['source'] =
+    typeof o.source === 'object' && o.source !== null && !Array.isArray(o.source)
       ? (o.source as BotRequest['source'])
       : { kind: 'main' as const }
+  if (
+    'reportPolicy' in source &&
+    source.reportPolicy !== undefined &&
+    !isRoutineReportPolicy(source.reportPolicy)
+  ) {
+    const rest = { ...source }
+    delete rest.reportPolicy
+    source = rest
+  }
   const platform =
     o.targetPlatform === 'darwin' || o.targetPlatform === 'win32' || o.targetPlatform === 'linux'
       ? o.targetPlatform

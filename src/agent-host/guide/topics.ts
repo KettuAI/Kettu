@@ -669,6 +669,7 @@ A Routine is a prompt Kettu sends to an agent on a schedule, each run a new sess
    - \`readRoots\`: optional list of extra existing folders outside the project that runs may read and search without asking (ignored for Bot-bound Routines, which stay governed by Bot grants); pass \`[]\` to clear.
    - \`scope\`: read (read and search the project), edit (also change files inside it) or commands (also run commands), and \`web\` for fetching pages and searching the web. Without them, read only and no web. Pick the narrowest that does the job: a run asks the user for anything beyond it and waits.
    - \`allowSubsessions\`: optional boolean (false by default). When true on a Bot-bound Routine running in the Bot's workspace (\`project: null\`), the run can call \`list_targets\` and \`start_session\` with the Bot's identity, \`ROLE.md\`, memory and \`grants\` to dispatch isolated project worktree sub-sessions.
+   - \`reportPolicy\`: optional completion report policy for Bot-bound Routines (\`always\` by default, \`on_error\`, or \`never\`). Suppressing reports keeps run history, outputs, and interactive permission prompts intact without waking the Bot main session.
    - \`timeLimitMinutes\`: 15, 30, 60, 120 or 240; 60 without it (for Bot-bound Routines, capped by the Bot's own \`timeLimitMinutes\` guardrail if stricter).
 3. An invalid schedule, an agent that cannot run Routines or is not on this computer, an unknown Bot, or a folder that is not a project fails at once with the reason, and nothing is done.
 
@@ -940,7 +941,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       '`timeLimitMinutes`), stay capped by the Bot’s `grants`, and with `project: null` run inside ' +
       'the Bot’s own workspace without creating a project worktree—enabling `allowSubsessions` lets ' +
       'that scheduled coordinator call `list_targets` and `start_session` to dispatch isolated ' +
-      'worktree sub-sessions.\n' +
+      'worktree sub-sessions, and `reportPolicy` (`always` | `on_error` | `never`) controls ' +
+      'whether completed runs wake the Bot main chat.\n' +
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +

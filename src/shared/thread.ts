@@ -96,12 +96,14 @@ import type { PluginConversion } from './plugin-convert'
 import type { ProjectConfigSkippedView } from './project-config-consent'
 import {
   isPermissionScope,
+  isRoutineReportPolicy,
   isSchedule,
   isTimeLimit,
   ROUTINE_PATH_CHARS,
   ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
   type RoutineRef,
+  type RoutineReportPolicy,
   type Schedule,
   type TimeLimitMinutes,
 } from './routines'
@@ -2134,6 +2136,7 @@ export interface RoutineCardFields {
   scope: PermissionScope
   permissionMode?: WorkflowPermissionMode | null
   allowSubsessions?: boolean
+  reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   enabled: boolean
 }
@@ -5177,6 +5180,7 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
       value.permissionMode === 'auto' ||
       value.permissionMode === 'full-access') &&
     (value.allowSubsessions === undefined || typeof value.allowSubsessions === 'boolean') &&
+    (value.reportPolicy === undefined || isRoutineReportPolicy(value.reportPolicy)) &&
     isTimeLimit(value.timeLimitMinutes) &&
     typeof value.enabled === 'boolean'
   )

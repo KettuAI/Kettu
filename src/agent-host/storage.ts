@@ -62,11 +62,13 @@ import {
 } from '@shared/thread'
 import {
   isPermissionScope,
+  isRoutineReportPolicy,
   isRunTrigger,
   isSchedule,
   isTimeLimit,
   isKeptRunSessions,
   DEFAULT_KEPT_RUN_SESSIONS,
+  DEFAULT_ROUTINE_REPORT_POLICY,
   ROUTINE_ID,
   ROUTINE_NAME_CHARS,
   ROUTINE_OPTION_CHARS,
@@ -911,6 +913,9 @@ function routineOf(value: unknown): Routine | null {
   if (value.allowSubsessions !== undefined && typeof value.allowSubsessions !== 'boolean') {
     return null
   }
+  if (value.reportPolicy !== undefined && !isRoutineReportPolicy(value.reportPolicy)) {
+    return null
+  }
   let readRoots: string[] | undefined
   if (value.readRoots !== undefined) {
     if (
@@ -947,6 +952,9 @@ function routineOf(value: unknown): Routine | null {
     scope: value.scope,
     ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
     ...(value.allowSubsessions !== undefined ? { allowSubsessions: value.allowSubsessions } : {}),
+    ...(value.reportPolicy !== undefined && value.reportPolicy !== DEFAULT_ROUTINE_REPORT_POLICY
+      ? { reportPolicy: value.reportPolicy }
+      : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
     enabled: value.enabled,
