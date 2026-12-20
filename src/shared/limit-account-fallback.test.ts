@@ -1249,6 +1249,145 @@ describe('selectLimitBackupAccount', () => {
     })
     expect(selected?.agentId).toBe('antigravity~ready')
   })
+
+  it('ranks verified available-quota personal accounts ahead of unknown-quota Workspace Team accounts and falls back to Team when verified accounts are exhausted (#7411)', () => {
+    const geminiOnlyModels: NonNullable<ConfigOption['choices']> = [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },
+    ]
+    const allModels: NonNullable<ConfigOption['choices']> = [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },
+      { value: 'claude-opus-4-6', name: 'Claude Opus 4.6', modelId: 'claude-opus-4-6' },
+    ]
+
+    const teamEmptyLimits = candidate({
+      id: 'antigravity~team-std',
+      name: 'Gemini Teams Standard',
+      config: [modelOption('gemini-4-neon', geminiOnlyModels)],
+      limits: [],
+    })
+    const teamUnknownPercent = candidate({
+      id: 'antigravity~team-info',
+      name: 'Gemini Teams Info',
+      config: [modelOption('gemini-4-neon', geminiOnlyModels)],
+      limits: [
+        planLimit({
+          window: 'gemini_models_usage',
+          label: 'Usage · Gemini Models',
+          usedPercent: null,
+          resetsAt: null,
+          state: 'ok',
+        }),
+      ],
+    })
+    const personalUltra99 = candidate({
+      id: 'antigravity~ultra',
+      name: 'Google AI Ultra',
+      config: [modelOption('gemini-4-neon', allModels)],
+      limits: [
+        planLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 1,
+          resetsAt: NOW + 4 * HOUR,
+        }),
+        planLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 1,
+          resetsAt: NOW + 5 * DAY,
+        }),
+      ],
+    })
+    const personalPro5hOnly = candidate({
+      id: 'antigravity~pro-5h',
+      name: 'Google AI Pro 5h',
+      config: [modelOption('gemini-4-neon', allModels)],
+      limits: [
+        planLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 10,
+          resetsAt: NOW + 3 * HOUR,
+        }),
+      ],
+    })
+    const personalProLow = candidate({
+      id: 'antigravity~pro-low',
+      name: 'Google AI Pro Low',
+      config: [modelOption('gemini-4-neon', allModels)],
+      limits: [
+        planLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 92,
+          resetsAt: NOW + HOUR,
+        }),
+      ],
+    })
+    const personalExhausted = candidate({
+      id: 'antigravity~pro-exhausted',
+      name: 'Google AI Pro Exhausted',
+      config: [modelOption('gemini-4-neon', allModels)],
+      limits: [
+        planLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 2 * HOUR,
+        }),
+      ],
+    })
+
+    // 1. Even when Workspace Team accounts appear first, verified Ultra (99%) wins.
+    const vsUltra = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', allModels)],
+      now: NOW,
+      candidates: [teamEmptyLimits, teamUnknownPercent, personalUltra99],
+    })
+    expect(vsUltra?.agentId).toBe('antigravity~ultra')
+    expect(vsUltra?.remainingPercent).toBe(99)
+
+    // 2. Verified healthy 5h-only account (90%) also beats unknown-quota Workspace Team accounts.
+    const vsPro5h = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', allModels)],
+      now: NOW,
+      candidates: [teamEmptyLimits, teamUnknownPercent, personalPro5hOnly],
+    })
+    expect(vsPro5h?.agentId).toBe('antigravity~pro-5h')
+    expect(vsPro5h?.remainingPercent).toBe(90)
+
+    // 3. Even a low-remaining verified account (8%) beats unknown-quota Workspace Team accounts.
+    const vsProLow = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', allModels)],
+      now: NOW,
+      candidates: [teamEmptyLimits, teamUnknownPercent, personalProLow],
+    })
+    expect(vsProLow?.agentId).toBe('antigravity~pro-low')
+    expect(vsProLow?.remainingPercent).toBe(8)
+
+    // 4. When all verified accounts are exhausted, fallback still selects the Workspace Team account.
+    const fallbackToTeam = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', allModels)],
+      now: NOW,
+      candidates: [personalExhausted, teamEmptyLimits],
+    })
+    expect(fallbackToTeam?.agentId).toBe('antigravity~team-std')
+    expect(fallbackToTeam?.remainingPercent).toBeNull()
+
+    // 5. Team Standard without Third-Party models is never selected as a backup for Claude models.
+    const thirdPartyFallback = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('claude-opus-4-6', allModels)],
+      now: NOW,
+      candidates: [teamEmptyLimits],
+    })
+    expect(thirdPartyFallback).toBeNull()
+  })
 })
 
 describe('evaluatePreSendAccountSwitch (#7359)', () => {

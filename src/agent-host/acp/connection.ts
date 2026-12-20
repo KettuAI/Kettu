@@ -4779,6 +4779,8 @@ export class AcpConnection implements AgentConnection {
         }
         if (parsed.usage.limits.length > 0) {
           this.hooks.limitsObserved?.(parsed.usage.limits, observedAt)
+        } else if (parsed.adminManaged) {
+          this.hooks.limitsAdminManaged?.(observedAt)
         }
         const target = this.targets.get(sessionId)
         if (parsed.context && target) {
@@ -5729,7 +5731,11 @@ export class AcpConnection implements AgentConnection {
             this.hooks.balances?.(parsed.usage.balances)
           }
           if (parsed.usage.limits.length === 0) {
-            if (parsed.usage.balances.length > 0 || parsed.adminManaged) return []
+            if (parsed.adminManaged) {
+              this.hooks.limitsAdminManaged?.(now)
+              return []
+            }
+            if (parsed.usage.balances.length > 0) return []
             return parsed.hasQuotaSection ? null : []
           }
           return parsed.usage.limits

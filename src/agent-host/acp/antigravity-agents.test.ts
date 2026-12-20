@@ -1425,4 +1425,72 @@ describe('an added Google Antigravity agent', () => {
 
     await agents.stopAll()
   })
+
+  it('prunes legacy persisted fabricated 0% Workspace Team limits during restore so startup clears them immediately (#7411)', async () => {
+    const dir = await tempFolder('kettu-agy-team-restore-')
+    const program = path.join(dir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const folder = await tempFolder('kettu-agy-team-restore-home-')
+
+    const { agents } = await manager(program, folder, { version: '1.6.0' })
+    const now = Date.now()
+    agents.restore({
+      version: 1,
+      agents: {
+        'antigravity~work': {
+          account: {
+            kind: 'account',
+            label: 'Gemini Teams Standard',
+            email: 'dev@company.com',
+          },
+          limits: [
+            {
+              window: 'gemini_models_usage',
+              label: 'Usage · Gemini Models',
+              usedPercent: 0,
+              resetsAt: null,
+              state: 'ok',
+              observedAt: now,
+            },
+            {
+              window: 'third_party_models_usage',
+              label: 'Usage · Third-Party Models',
+              usedPercent: 0,
+              resetsAt: null,
+              state: 'ok',
+              observedAt: now,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+        antigravity: {
+          account: {
+            kind: 'account',
+            label: 'Google AI Pro',
+            email: 'personal@example.com',
+          },
+          limits: [
+            {
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini Models',
+              usedPercent: 0,
+              resetsAt: null,
+              state: 'ok',
+              observedAt: now,
+            },
+          ],
+          signIn: 'oauth-personal',
+        },
+      },
+    })
+
+    expect(agents.status('antigravity~work').limits).toEqual([])
+    expect(agents.cachedUsageLimits('antigravity~work')[0]?.limitsReadAt).toBeNull()
+    // Timed consumer 0% buckets remain untouched across restarts.
+    expect(agents.status('antigravity').limits).toHaveLength(1)
+    expect(agents.status('antigravity').limits[0]?.window).toBe('five_hour_gemini_models')
+
+    await agents.stopAll()
+  })
 })

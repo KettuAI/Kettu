@@ -290,10 +290,12 @@ export function replyError(reply: unknown): string | null {
 
 const QUOTA_UNAVAILABLE_RE =
   /unavailable|unable to retrieve|no (?:account )?quota summary is available/i
+const QUOTA_NOT_INCLUDED_RE =
+  /\b(?:not\s+included\s+in\s+(?:base\s+)?quota|contact\s+your\s+(?:workspace\s+)?admin(?:istrator)?\s+for\s+access)\b/i
 const GENERIC_BUCKET_LABEL_RE = /^(?:remaining|balance|limit|quota|available|usage)$/i
 const KNOWN_SUMMARY_TITLE_RE = /^(Gemini Teams Quota|Workspace AI Credits)\b/i
 const ADMIN_MANAGED_QUOTA_RE =
-  /\b(?:managed\s+by\s+your\s+(?:workspace\s+)?administrator|contact\s+your\s+(?:workspace\s+)?administrator\s+for\s+usage|organization'?s\s+(?:shared\s+quota|pay-as-you-go\s+ai\s+credits)|prepaid\s+ai\s+credits)\b/i
+  /\b(?:managed\s+by\s+your\s+(?:workspace\s+)?admin(?:istrator)?|contact\s+your\s+(?:workspace\s+)?admin(?:istrator)?\s+for\s+(?:usage|quota)|organization'?s\s+(?:shared\s+quota|pay-as-you-go\s+ai\s+credits)|prepaid\s+ai\s+credits)\b/i
 
 function stripModelsLine(description: string): string {
   return description
@@ -305,7 +307,9 @@ function stripModelsLine(description: string): string {
 
 function isAdminManagedSummaryText(title: string, description: string): boolean {
   const summary = stripModelsLine(description)
-  if (!summary || QUOTA_UNAVAILABLE_RE.test(summary)) return false
+  if (!summary || QUOTA_UNAVAILABLE_RE.test(summary) || QUOTA_NOT_INCLUDED_RE.test(summary)) {
+    return false
+  }
   return ADMIN_MANAGED_QUOTA_RE.test(summary) || KNOWN_SUMMARY_TITLE_RE.test(title)
 }
 
@@ -361,6 +365,8 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
     const group = object(value)
     if (!group) continue
     const name = typeof group.name === 'string' ? group.name.trim() : ''
+    const description = typeof group.description === 'string' ? group.description.trim() : ''
+    const notIncludedGroup = QUOTA_NOT_INCLUDED_RE.test(stripModelsLine(description))
     const models = groupModels(group)
     const rawBuckets = Array.isArray(group.buckets) ? group.buckets : []
 
@@ -374,10 +380,13 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
       const resetsAt = parsedReset !== null && parsedReset > 0 ? parsedReset : null
       const kind = inferBucketWindow(bucket, resetsAt, now)
       const bucketName = typeof bucket.name === 'string' ? bucket.name.trim() : ''
+      const bucketDesc = typeof bucket.description === 'string' ? bucket.description.trim() : ''
 
       const rawLeft = bucket.remaining_fraction
       let left = number(rawLeft)
       const amount = number(bucket.remaining_amount)
+      const notIncludedBucket = notIncludedGroup || QUOTA_NOT_INCLUDED_RE.test(bucketDesc)
+      if (notIncludedBucket && left === null && amount === null) continue
 
       if (kind) {
         // Proto3 JSON omits zero-valued defaults; treat an explicitly disabled bucket or an omitted
@@ -837,13 +846,16 @@ export function parseAntigravityAcpUsage(
 
     // Bucketless informational group formatted by agy's ACP `/usage` as `- **Name**: Description`
     // (for example Workspace "Gemini Teams Quota" or "Workspace AI Credits"). Only emit a limit or
-    // balance when numeric figures are actually present; prose-only admin notices stay empty.
+    // balance when numeric figures are actually present; prose-only admin notices stay empty, and
+    // unenabled / not-included groups are always ignored.
     const groupSummaryMatch = ACP_GROUP_SUMMARY_RE.exec(trimmed)
     if (groupSummaryMatch) {
       currentGroup = null
       const name = groupSummaryMatch[1]!.trim()
       const detail = groupSummaryMatch[2]!.trim()
-      if (!detail || QUOTA_UNAVAILABLE_RE.test(detail)) continue
+      if (!detail || QUOTA_UNAVAILABLE_RE.test(detail) || QUOTA_NOT_INCLUDED_RE.test(detail)) {
+        continue
+      }
       const amountMatch = ACP_PLAIN_AMOUNT_RE.exec(detail)
       const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(detail)
       if (!pctMatch && amountMatch) {
@@ -877,7 +889,7 @@ export function parseAntigravityAcpUsage(
     if (currentGroup && bucketMatch) {
       const labelPart = bucketMatch[1]!.trim()
       const detailPart = bucketMatch[2]!.trim()
-      if (QUOTA_UNAVAILABLE_RE.test(detailPart)) continue
+      if (QUOTA_UNAVAILABLE_RE.test(detailPart) || QUOTA_NOT_INCLUDED_RE.test(detailPart)) continue
 
       const resetMatch = ACP_RESET_RE.exec(detailPart)
       const parsedReset = resetMatch?.[1]
@@ -903,7 +915,15 @@ export function parseAntigravityAcpUsage(
           }
         }
       }
-      if (remainingPercent === null) continue
+      if (remainingPercent === null) {
+        if (
+          isAdminManagedSummaryText(currentGroup, detailPart) ||
+          isAdminManagedSummaryText(labelPart, detailPart)
+        ) {
+          sawAdminManaged = true
+        }
+        continue
+      }
 
       if (!kind) {
         const untimed = untimedBucketWindowFor(currentGroup, labelPart, usedWindows)
@@ -948,17 +968,28 @@ export function parseAntigravityAcpUsage(
       continue
     }
 
+    if (currentGroup && isIndented) {
+      const bullet = ACP_PLAIN_BULLET_RE.exec(trimmed)
+      const text = (bullet ? bullet[1]! : trimmed).trim()
+      if (text && !QUOTA_UNAVAILABLE_RE.test(text) && !QUOTA_NOT_INCLUDED_RE.test(text)) {
+        if (isAdminManagedSummaryText(currentGroup, text)) sawAdminManaged = true
+      }
+      continue
+    }
+
     if (!isIndented) {
       currentGroup = null
       const bullet = ACP_PLAIN_BULLET_RE.exec(trimmed)
       if (bullet) {
         const text = bullet[1]!.trim()
-        if (!text || QUOTA_UNAVAILABLE_RE.test(text)) continue
+        if (!text || QUOTA_UNAVAILABLE_RE.test(text) || QUOTA_NOT_INCLUDED_RE.test(text)) continue
         const pair = /^([^:]+):\s*(.+)$/.exec(text)
         if (pair) {
           const labelPart = pair[1]!.trim()
           const detailPart = pair[2]!.trim()
-          if (QUOTA_UNAVAILABLE_RE.test(detailPart)) continue
+          if (QUOTA_UNAVAILABLE_RE.test(detailPart) || QUOTA_NOT_INCLUDED_RE.test(detailPart)) {
+            continue
+          }
           const amountMatch = ACP_PLAIN_AMOUNT_RE.exec(detailPart)
           const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(detailPart)
           if (!pctMatch && amountMatch) {
@@ -1101,4 +1132,23 @@ export function antigravityQuotaGroupsShrank(
  */
 export function antigravityLimitsExpectMultipleModels(limits: readonly PlanLimit[]): boolean {
   return antigravityQuotaGroupKeys(limits).length >= 2 || antigravityQuotaModels(limits).length >= 2
+}
+
+function isFabricatedAntigravityUsageLimit(limit: PlanLimit): boolean {
+  if (limit.resetsAt !== null) return false
+  if (limit.state !== 'ok' || limit.usedPercent !== 0) return false
+  if (limit.amount !== undefined) return false
+  if (limit.window !== 'usage' && !limit.window.endsWith('_usage')) return false
+  if (limit.window === 'third_party_models_usage') return true
+  return !limit.models || limit.models.length === 0
+}
+
+/**
+ * Drops synthetic `0%` untimed `*_usage` limits persisted by older versions for bucketless Google
+ * Workspace Team / PAYG summaries (such as `gemini_models_usage` and `third_party_models_usage`)
+ * so upgrading clears fabricated `0%` entries immediately rather than keeping them cached through
+ * cooldown or ranking them as 100% remaining in auto-switch.
+ */
+export function pruneFabricatedAntigravityLimits(limits: readonly PlanLimit[]): PlanLimit[] {
+  return limits.filter((limit) => !isFabricatedAntigravityUsageLimit(limit))
 }
