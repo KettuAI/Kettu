@@ -3442,3 +3442,57 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
     expect(h.sentMessages).toHaveLength(0)
   })
 })
+
+describe('BotManager ZCode usability checks (#8132)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-zcode-usable-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('accepts ZCode as a Bot main agent when mcpHttp is supported and rejects older CLI versions with mcpHttp: false', async () => {
+    const makeStatus = (mcpHttp: boolean): AgentStatus =>
+      ({
+        id: 'zcode',
+        name: 'ZCode',
+        harnessId: 'zcode',
+        installed: true,
+        registered: true,
+        disabled: false,
+        capabilities: { mcpHttp },
+      }) as unknown as AgentStatus
+
+    let currentStatus = makeStatus(true)
+    const manager = h.makeManager({
+      agents: () => [currentStatus],
+    })
+    await manager.load()
+
+    const created = await manager.create({
+      name: 'ZCode Bot',
+      handle: 'zcode-bot',
+      agentId: 'zcode',
+      description: 'Assist with repository tasks.',
+    })
+    expect(created.agentId).toBe('zcode')
+
+    currentStatus = makeStatus(false)
+    await expect(
+      manager.create({
+        name: 'Legacy ZCode Bot',
+        handle: 'legacy-zcode-bot',
+        agentId: 'zcode',
+        description: 'Should be rejected when mcpHttp is false.',
+      }),
+    ).rejects.toMatchObject({
+      data: { reason: 'agent_unusable' },
+    })
+  })
+})

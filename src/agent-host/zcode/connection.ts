@@ -16,6 +16,7 @@ import {
   type AgentInit,
   type CollectOptions,
   type ListedSession,
+  type McpServer,
   type OpenedSession,
   type PromptBlock,
   type PromptResult,
@@ -46,9 +47,25 @@ import {
   zcodeCredentialsFile,
   zcodeDataBaseDir,
   ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
+  ZCODE_DATA_BASE_DIR_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
 } from './credentials'
 import { ZCodeTurnMapper } from './mapper'
+import {
+  buildZCodeSessionConfig,
+  createZCodeSessionConfigDir,
+  readZCodeUserConfig,
+  sanitizeZCodeMcpName,
+  supportsZCodeMcp,
+  zcodeAutoAllowedMcpTools,
+  type ZCodePermissionHookSpec,
+  type ZCodeSessionConfigDir,
+} from './mcp-config'
+import {
+  evaluateZCodePreToolUse,
+  startZCodePermissionBridge,
+  type ZCodePermissionBridge,
+} from './permission-bridge'
 import {
   redactSecret,
   renderZCodeProviderFile,
@@ -75,6 +92,7 @@ interface SessionState {
   cwd: string
   mode: ZCodeMode
   activeTurn: AbortController | null
+  activeMapper: ZCodeTurnMapper | null
   hidden: boolean
   /** True once `deleteSession` or `removeHidden` ran so an in-flight turn never re-persists it. */
   deleted: boolean
@@ -83,6 +101,13 @@ interface SessionState {
    * folder of the session's own, which every turn's process is pointed at.
    */
   provider: ProviderRun | null
+  mcpServers: readonly McpServer[]
+  projectServers: readonly string[]
+  skillRoots: readonly string[]
+  alwaysAllowedTools: Set<string>
+  sessionConfig: ZCodeSessionConfigDir | null
+  permissionBridge: ZCodePermissionBridge | null
+  permissionHook: ZCodePermissionHookSpec | null
 }
 
 interface ProviderRun {
@@ -94,6 +119,32 @@ interface ProviderRun {
 
 function isZCodeMode(value: string): value is ZCodeMode {
   return (ZCODE_MODES as readonly string[]).includes(value)
+}
+
+function resolveInitialMode(options?: SessionOptions): ZCodeMode {
+  if (options?.initialMode && isZCodeMode(options.initialMode)) return options.initialMode
+  return options?.fullAccess ? 'yolo' : 'build'
+}
+
+/** Strips sensitive provider keys and MCP Bearer/header secrets from surfaced error text. */
+function redactSessionSecrets(text: string, session: SessionState): string {
+  let out = text
+  if (session.provider) {
+    out = redactSecret(out, session.provider.payload.apiKey)
+  }
+  for (const server of session.mcpServers) {
+    if (!server.secret) continue
+    if (server.type === 'stdio') {
+      for (const item of server.env) out = redactSecret(out, item.value)
+    } else {
+      for (const item of server.headers) {
+        out = redactSecret(out, item.value)
+        const bearerMatch = /^Bearer\s+(.+)$/i.exec(item.value.trim())
+        if (bearerMatch?.[1]) out = redactSecret(out, bearerMatch[1])
+      }
+    }
+  }
+  return out
 }
 
 function modeConfigOption(current: ZCodeMode): ConfigOption {
@@ -292,12 +343,129 @@ export class ZCodeConnection implements AgentConnection {
     for (const session of this.sessions.values()) {
       session.activeTurn?.abort()
       session.activeTurn = null
-      void session.provider?.run.remove().catch(() => {})
-      session.provider = null
+      session.activeMapper = null
+      void this.teardownSessionResources(session)
     }
     this.sessions.clear()
     this.targets.clear()
     this.resolveClosed()
+  }
+
+  private get supportsMcp(): boolean {
+    return supportsZCodeMcp(this.context.cliVersion)
+  }
+
+  private async teardownSessionResources(session: SessionState): Promise<void> {
+    const bridge = session.permissionBridge
+    const configDir = session.sessionConfig
+    const providerRun = session.provider?.run ?? null
+    session.permissionBridge = null
+    session.permissionHook = null
+    session.sessionConfig = null
+    session.provider = null
+    await Promise.all([
+      bridge?.close().catch(() => {}),
+      configDir?.remove().catch(() => {}),
+      providerRun?.remove().catch(() => {}),
+    ])
+  }
+
+  private async teardownSessionConfig(session: SessionState): Promise<void> {
+    const bridge = session.permissionBridge
+    const configDir = session.sessionConfig
+    session.permissionBridge = null
+    session.permissionHook = null
+    session.sessionConfig = null
+    await Promise.all([bridge?.close().catch(() => {}), configDir?.remove().catch(() => {})])
+  }
+
+  /**
+   * Prepares or refreshes the session's isolated `config.json` (MCP servers with Bearer/custom
+   * headers, `permission.allowedTools`, and optional `PreToolUse` permission bridge hook).
+   */
+  private async syncSessionConfig(session: SessionState): Promise<void> {
+    const hasMcp =
+      this.supportsMcp && (session.mcpServers.length > 0 || session.projectServers.length > 0)
+    const wantsBridge = this.supportsMcp && !session.hidden && Boolean(this.context.nodeRuntime)
+    if (!hasMcp && !wantsBridge) {
+      await this.teardownSessionConfig(session)
+      return
+    }
+    if (!session.sessionConfig) {
+      const parentDir = this.context.kettuDir
+        ? path.join(this.context.kettuDir, 'session-configs')
+        : null
+      session.sessionConfig = await createZCodeSessionConfigDir({
+        parentDir,
+        realHome: this.home,
+        platform: this.platform,
+      })
+      if (this._isClosed || session.deleted || this.sessions.get(session.id) !== session) {
+        await this.teardownSessionConfig(session)
+        return
+      }
+    }
+    if (wantsBridge && !session.permissionBridge && this.context.nodeRuntime) {
+      const bridge = await startZCodePermissionBridge(async (hookInput, hookSignal) => {
+        if (!session.activeMapper) return {}
+        const turnSignal = session.activeTurn?.signal
+        const signal = turnSignal ? AbortSignal.any([hookSignal, turnSignal]) : hookSignal
+        const autoAllowedTools = new Set(zcodeAutoAllowedMcpTools(session.mcpServers))
+        const serverNames = new Map<string, string>()
+        for (const server of session.mcpServers) {
+          serverNames.set(sanitizeZCodeMcpName(server.name), server.name)
+        }
+        return evaluateZCodePreToolUse(hookInput, {
+          target: this.targets.get(session.id) ?? null,
+          announceTool: (toolCallId, toolName, rawInput, ctx) =>
+            session.activeMapper?.announceTool(toolCallId, toolName, rawInput, ctx) ?? null,
+          autoAllowedTools,
+          alwaysAllowedTools: session.alwaysAllowedTools,
+          serverNames,
+          signal,
+        })
+      })
+      if (
+        this._isClosed ||
+        session.deleted ||
+        this.sessions.get(session.id) !== session ||
+        !session.sessionConfig
+      ) {
+        await bridge.close().catch(() => {})
+        await this.teardownSessionConfig(session)
+        return
+      }
+      const configDir = session.sessionConfig
+      session.permissionBridge = bridge
+      session.permissionHook = await bridge.installHook({
+        nodeRuntime: this.context.nodeRuntime,
+        platform: this.platform,
+        comspec: getEnv(this.context.env, 'COMSPEC', this.platform),
+        writePrivateFile: (relativePath, content, mode) =>
+          configDir.writePrivateFile(relativePath, content, mode),
+      })
+    }
+    const baseConfig = await readZCodeUserConfig(this.home, this.platform)
+    if (
+      this._isClosed ||
+      session.deleted ||
+      this.sessions.get(session.id) !== session ||
+      !session.sessionConfig
+    ) {
+      await this.teardownSessionConfig(session)
+      return
+    }
+    const rendered = buildZCodeSessionConfig({
+      baseConfig,
+      realHome: this.home,
+      platform: this.platform,
+      env: this.launchEnv(),
+      mcpServers: session.mcpServers,
+      projectServers: session.projectServers,
+      skillRoots: session.skillRoots,
+      permissionHook: session.permissionHook,
+    })
+    await session.sessionConfig.writeConfig(rendered)
   }
 
   private async resolveProgram(): Promise<{ command: string; baseArgs: readonly string[] }> {
@@ -333,6 +501,21 @@ export class ZCodeConnection implements AgentConnection {
     if (file) {
       deleteEnv(env, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)
       env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = file
+    }
+    // Point HOME / USERPROFILE at the session's private config dir so ZCode reads the isolated
+    // `.zcode/cli/config.json`, while pinning `ZCODE_DATA_BASE_DIR` to the real data root so
+    // credentials and provider configs never move into the disposable session directory.
+    if (session?.sessionConfig) {
+      const realBaseDir = zcodeDataBaseDir(env, this.home, this.platform)
+      deleteEnv(env, ZCODE_DATA_BASE_DIR_VAR, this.platform)
+      env[ZCODE_DATA_BASE_DIR_VAR] = realBaseDir
+      if (this.platform === 'win32') {
+        deleteEnv(env, 'USERPROFILE', this.platform)
+        env.USERPROFILE = session.sessionConfig.dir
+      } else {
+        deleteEnv(env, 'HOME', this.platform)
+        env.HOME = session.sessionConfig.dir
+      }
     }
     return env
   }
@@ -403,6 +586,7 @@ export class ZCodeConnection implements AgentConnection {
       this.sessionStore.load(),
     ])
     await this.readAuthStatus()
+    const mcp = this.supportsMcp
     return {
       name: 'ZCode',
       version: this.context.cliVersion ?? null,
@@ -418,9 +602,9 @@ export class ZCodeConnection implements AgentConnection {
         logout: true,
         authStatus: true,
         steering: false,
-        mcpHttp: false,
-        mcpSse: false,
-        mcpStdio: false,
+        mcpHttp: mcp,
+        mcpSse: mcp,
+        mcpStdio: mcp,
         prompt: { image: true, audio: false, embeddedContext: true },
       },
       authMethods: zcodeAuthMethods(),
@@ -486,25 +670,34 @@ export class ZCodeConnection implements AgentConnection {
   async newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession> {
     this.assertOpen()
     const id = `zcode-${randomUUID()}`
-    const mode: ZCodeMode = options?.fullAccess ? 'yolo' : 'build'
+    const mode: ZCodeMode = resolveInitialMode(options)
     const session: SessionState = {
       id,
       remoteSessionId: null,
       cwd,
       mode,
       activeTurn: null,
+      activeMapper: null,
       hidden: options?.hidden !== undefined,
       deleted: false,
       provider: null,
+      mcpServers: options?.mcpServers ? [...options.mcpServers] : [],
+      projectServers: options?.projectServers ? [...options.projectServers] : [],
+      skillRoots: options?.skillRoots ? [...options.skillRoots] : [],
+      alwaysAllowedTools: new Set<string>(),
+      sessionConfig: null,
+      permissionBridge: null,
+      permissionHook: null,
     }
     this.sessions.set(id, session)
     let config: ConfigOption[]
     try {
       await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
+      await this.syncSessionConfig(session)
       config = await this.buildConfig(mode, session)
     } catch (error) {
       this.sessions.delete(id)
-      await session.provider?.run.remove().catch(() => {})
+      await this.teardownSessionResources(session)
       throw error
     }
     return {
@@ -532,28 +725,47 @@ export class ZCodeConnection implements AgentConnection {
     const persistedRemoteId = existing ? null : await this.sessionStore.get(sessionId)
     this.assertOpen()
     existing = this.sessions.get(sessionId)
-    const mode: ZCodeMode = existing?.mode ?? (options?.fullAccess ? 'yolo' : 'build')
+    const mode: ZCodeMode = existing?.mode ?? resolveInitialMode(options)
     const session: SessionState = existing ?? {
       id: sessionId,
       remoteSessionId: persistedRemoteId ?? (sessionId.startsWith('zcode-') ? null : sessionId),
       cwd,
       mode,
       activeTurn: null,
+      activeMapper: null,
       hidden: options?.hidden !== undefined,
       deleted: false,
       provider: null,
+      mcpServers: options?.mcpServers ? [...options.mcpServers] : [],
+      projectServers: options?.projectServers ? [...options.projectServers] : [],
+      skillRoots: options?.skillRoots ? [...options.skillRoots] : [],
+      alwaysAllowedTools: new Set<string>(),
+      sessionConfig: null,
+      permissionBridge: null,
+      permissionHook: null,
     }
     session.cwd = cwd
+    if (options?.mcpServers !== undefined) session.mcpServers = [...options.mcpServers]
+    if (options?.projectServers !== undefined) session.projectServers = [...options.projectServers]
+    if (options?.skillRoots !== undefined) session.skillRoots = [...options.skillRoots]
     if (!existing) this.sessions.set(sessionId, session)
     try {
       // A session attached again keeps the model API it is on until its launch names another.
       if (options?.providerLaunch || !existing) {
         await this.useProvider(session, options?.providerLaunch?.zcodeProvider ?? null)
       }
+      if (
+        !existing ||
+        options?.mcpServers !== undefined ||
+        options?.projectServers !== undefined ||
+        options?.skillRoots !== undefined
+      ) {
+        await this.syncSessionConfig(session)
+      }
     } catch (error) {
       if (!existing) {
         this.sessions.delete(sessionId)
-        await session.provider?.run.remove().catch(() => {})
+        await this.teardownSessionResources(session)
       }
       throw error
     }
@@ -573,9 +785,9 @@ export class ZCodeConnection implements AgentConnection {
     if (session) {
       session.activeTurn?.abort()
       session.activeTurn = null
+      session.activeMapper = null
       this.sessions.delete(sessionId)
-      await session.provider?.run.remove().catch(() => {})
-      session.provider = null
+      await this.teardownSessionResources(session)
     }
     this.targets.delete(sessionId)
   }
@@ -700,6 +912,7 @@ export class ZCodeConnection implements AgentConnection {
       }
 
       const mapper = new ZCodeTurnMapper()
+      session.activeMapper = mapper
       const target = this.targets.get(sessionId)
       let stdoutBuffer = ''
       let nonJsonStdout = ''
@@ -790,13 +1003,14 @@ export class ZCodeConnection implements AgentConnection {
             `zcode exited with code ${exitCode ?? 'unknown'}`
           : null)
       if (failureText) {
+        const sanitized = redactSessionSecrets(failureText, session)
         // A refusal of the model API's key says nothing of the user's own ZCode sign-in.
-        if (session.provider) throw providerFailure(failureText, session.provider)
-        if (isZCodeAuthError(failureText)) {
+        if (session.provider) throw providerFailure(sanitized, session.provider)
+        if (isZCodeAuthError(sanitized)) {
           this.context.hooks.authState?.('unauthenticated')
-          throw new AgentRequestError('auth_required', formatZCodeError(failureText))
+          throw new AgentRequestError('auth_required', formatZCodeError(sanitized))
         }
-        throw new AgentRequestError('agent_error', formatZCodeError(failureText))
+        throw new AgentRequestError('agent_error', formatZCodeError(sanitized))
       }
 
       const tokens = mapper.finalTokens
@@ -812,7 +1026,10 @@ export class ZCodeConnection implements AgentConnection {
       }
       throw error
     } finally {
-      if (session.activeTurn === abort) session.activeTurn = null
+      if (session.activeTurn === abort) {
+        session.activeTurn = null
+        session.activeMapper = null
+      }
       if (
         observedRemoteSessionId &&
         this.shouldPersistRemoteSessionId(session, observedRemoteSessionId)
@@ -873,8 +1090,10 @@ export class ZCodeConnection implements AgentConnection {
             resolve()
             return
           }
-          const detail =
-            stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`
+          const detail = redactSessionSecrets(
+            stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`,
+            session,
+          )
           if (session.provider) {
             reject(providerFailure(detail, session.provider))
             return

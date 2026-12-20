@@ -2441,7 +2441,8 @@
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
         "piExtensionRequired": "通过 Kettu 的 Pi 扩展接入（需 Pi 1.0 及以上）",
-        "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答"
+        "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答",
+        "zcodeMcpMinVersion": "需要 ZCode CLI 0.16.9 或更高版本"
       }
     }
   },
