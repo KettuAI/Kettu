@@ -228,6 +228,19 @@ export class ZCodeTurnMapper {
     return out.patches.length > 0 || out.effects.length > 0 ? out : null
   }
 
+  /** Creates or updates a tool entry before prompting for permission so cards bind to the live row. */
+  announceTool(
+    toolCallId: string,
+    toolName: string,
+    rawInput: unknown,
+    ctx: MapperContext,
+  ): { toolEntryId: string; output: MapperOutput } {
+    const status = this.tools.get(toolCallId)?.entry.status ?? 'pending'
+    const output = this.ensureTool(toolCallId, toolName, rawInput, status, ctx)
+    const entryId = this.tools.get(toolCallId)!.entryId
+    return { toolEntryId: entryId, output }
+  }
+
   private mapModelStreaming(
     payload: Record<string, unknown>,
     ctx: MapperContext,

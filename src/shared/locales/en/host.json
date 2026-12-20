@@ -1474,6 +1474,10 @@
     "model": {
       "name": "Model"
     },
+    "permission": {
+      "allowAlways": "Always allow in this session",
+      "reject": "Deny"
+    },
     "provider": {
       "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",
       "modelFixed": "ZCode keeps the model a conversation began on. Start a new session to use another model."

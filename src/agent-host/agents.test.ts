@@ -7003,3 +7003,59 @@ describe('Claude Code CLAUDE_CODE_OAUTH_TOKEN profile isolation (#8060)', () => 
     }
   })
 })
+
+describe('ZCode MCP capability resolution (#8132)', () => {
+  it('resolves ZCode mcpHttp from CLI version and heals stale cached mcpHttp: false (#8132)', async () => {
+    const makeZCodeManager = async (version: string) =>
+      createManager({
+        catalog: [ZCODE],
+        settings: () => makeSettings({ agents: { zcode: { enabled: true } } }),
+        detect: async () => ({
+          state: 'available',
+          spec: {
+            command: '/usr/local/bin/zcode',
+            args: [],
+            env: {},
+            shell: false,
+            display: { command: '/usr/local/bin/zcode', args: [], env: {} },
+          },
+          adapter: null,
+          cli: { path: '/usr/local/bin/zcode', version, variable: null, problem: null },
+        }),
+        probeCli: async () => ({ version }),
+      })
+
+    const modern = await makeZCodeManager('0.18.4')
+    try {
+      // Simulate upgrading from Kettu 0.1.86 where initRecord cached mcpHttp: false for ZCode 0.18.4.
+      modern.agents.restore({
+        version: 1,
+        agents: {
+          zcode: {
+            account: null,
+            limits: [],
+            init: {
+              version: '0.18.4',
+              capabilities: { mcpHttp: false, resumeSession: true, closeSession: true },
+            },
+          },
+        },
+      })
+      // Even before detectAll runs, stale cached mcpHttp: false for 0.18.4 is healed immediately.
+      expect(modern.agents.status('zcode').capabilities.mcpHttp).toBe(true)
+
+      await modern.agents.detectAll()
+      expect(modern.agents.status('zcode').capabilities.mcpHttp).toBe(true)
+    } finally {
+      await modern.agents.stopAll()
+    }
+
+    const legacy = await makeZCodeManager('0.15.0')
+    try {
+      await legacy.agents.detectAll()
+      expect(legacy.agents.status('zcode').capabilities.mcpHttp).toBe(false)
+    } finally {
+      await legacy.agents.stopAll()
+    }
+  })
+})

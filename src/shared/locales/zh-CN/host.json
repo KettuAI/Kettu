@@ -1464,6 +1464,10 @@
     "model": {
       "name": "模型"
     },
+    "permission": {
+      "allowAlways": "本会话始终允许",
+      "reject": "拒绝"
+    },
     "provider": {
       "noBuiltIn": "ZCode 需要 ZCode 桌面端自带的内置供应商文件才能使用模型 API。请安装 ZCode 桌面端，或在「设置 › Harness」中选择它自带的 CLI。",
       "modelFixed": "ZCode 会沿用对话开始时的模型。要换模型，请新建会话。"

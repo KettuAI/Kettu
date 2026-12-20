@@ -2455,7 +2455,8 @@
         "limitsVendorDisallows": "Vendor does not allow third-party apps to read plan usage",
         "noSilentSessionDelete": "Harness cannot delete temporary side-chat sessions silently",
         "piExtensionRequired": "Wired through Kettu's Pi extension (requires Pi 1.0+)",
-        "sideChatHiddenCopyOnly": "Answers in a hidden session with a copied conversation summary"
+        "sideChatHiddenCopyOnly": "Answers in a hidden session with a copied conversation summary",
+        "zcodeMcpMinVersion": "Requires ZCode CLI 0.16.9 or newer"
       }
     }
   },

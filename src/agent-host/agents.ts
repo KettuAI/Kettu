@@ -237,6 +237,7 @@ import {
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
 import { buildZCodeConfigOptions } from './zcode/connection'
+import { supportsZCodeMcp } from './zcode/mcp-config'
 import { PI_SIGN_IN_METHOD } from './pi/connection'
 import { readAccountBalance, type AccountBalance } from './dsh/balance'
 import {
@@ -13462,7 +13463,11 @@ export class AgentManager {
           slot.def.id === 'opencode' ||
           (slot.def.reportsAccount ?? false) ||
           (capabilities?.authStatus ?? false),
-        mcpHttp: capabilities?.mcpHttp ?? null,
+        mcpHttp:
+          init?.capabilities.mcpHttp ??
+          (slot.def.id === 'zcode' && (resolvedVersion ?? slot.initRecord?.version ?? null) !== null
+            ? supportsZCodeMcp(resolvedVersion ?? slot.initRecord?.version ?? null)
+            : (capabilities?.mcpHttp ?? null)),
         prompt: capabilities?.prompt ?? null,
       },
     }
