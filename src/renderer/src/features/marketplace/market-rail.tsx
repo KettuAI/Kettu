@@ -10,7 +10,6 @@ import {
   FileImportIcon,
   Folder01Icon,
   Github01Icon,
-  Layers01Icon,
   Menu01Icon,
   PackageIcon,
   PaintBoardIcon,
@@ -34,13 +33,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@renderer/components/ui/tooltip'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
-import { useHostScope } from '@renderer/stores/host-scope'
 import { useViewStore, type MarketplaceTab } from '@renderer/stores/view'
-import { useComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { useMarketRailContext } from './market-rail-context'
+import { RailComputerFoot } from './rail-computer-picker'
 
 const RAIL_GLIDE: GlideFillOptions = {
   resolve: (target) => {
@@ -79,44 +76,15 @@ export function MarketRailToggleButton() {
   )
 }
 
-/** Beside the title: which computers the Marketplace acts on, unless it is just this one. */
-export function ScopeChip() {
-  const { t } = useTranslation('marketplace')
-  const { isMultiHost } = useMarketplaceScopeInfo()
-  const { hostId } = useHostScope()
-  const computers = useComputerFacts()
-  if (isMultiHost) {
-    return (
-      <span className="mx-where">
-        <Icon icon={Layers01Icon} size={14} />
-        {t('computers.title.all')}
-        <small>
-          · {t('computers.title.online', { count: computers.filter((c) => c.online).length })}
-        </small>
-      </span>
-    )
-  }
-  const computer = computers.find((candidate) => candidate.id === hostId)
-  if (hostId === null || !computer) return null
-  return (
-    <span className="mx-where">
-      <HostIcon platform={computer.platform} className="size-[14px]" />
-      {t('computers.title.on', { name: computer.name })}
-    </span>
-  )
-}
-
 /** Shared top header for each Marketplace rail page: title, subtitle line, and right-side actions. */
 export function MarketPageHead({
   title,
   subtitle,
   end,
-  showScope = false,
 }: {
   title: ReactNode
   subtitle?: ReactNode
   end?: ReactNode
-  showScope?: boolean
 }) {
   return (
     <header className="mk4-head">
@@ -124,7 +92,6 @@ export function MarketPageHead({
         <div className="mk4-head__title-row">
           <MarketRailToggleButton />
           <h1 className="ui-as-page-title">{title}</h1>
-          {showScope && <ScopeChip />}
         </div>
         {subtitle && <p className="ui-as-page-sub">{subtitle}</p>}
       </div>
@@ -428,6 +395,7 @@ export interface MarketRailProps {
   onAddLocal: () => void
   onAddMcp: () => void
   onImportAgents: () => void
+  onAddComputer: () => void
   onPrefetchInstalled?: () => void
   onPrefetchListings?: () => void
   /** Renders inside the < 900 px overlay drawer at full 224 px width. */
@@ -457,6 +425,7 @@ export function MarketRail({
   onAddLocal,
   onAddMcp,
   onImportAgents,
+  onAddComputer,
   onPrefetchInstalled,
   onPrefetchListings,
   overlay = false,
@@ -756,6 +725,12 @@ export function MarketRail({
           )}
         </div>
       </div>
+
+      <RailComputerFoot
+        compact={compact}
+        onAddComputer={onAddComputer}
+        onCloseOverlay={onCloseOverlay}
+      />
     </nav>
   )
 

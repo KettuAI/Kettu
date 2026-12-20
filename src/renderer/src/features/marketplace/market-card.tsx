@@ -15,18 +15,19 @@ import {
 import type { PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/marketplace'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
-import { aggregateMarketplaceHostStatus } from '@shared/marketplace-multi-host'
 import type { WireWorkflowEntry } from '@shared/workflow'
-import { thingKey } from '@shared/marketplace-computers'
+import { canRunOn } from '@shared/marketplace-computers'
+import { platformName } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
-import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
-import { installServer, installSkill } from './actions'
+import { useHostAway } from '@renderer/stores/window-host'
+import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
 import {
   entryDescription,
   formatCatalogPublisher,
@@ -42,32 +43,18 @@ import {
   useMatchedServer,
 } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
-import {
-  runBatchHostInstall,
-  useMarketplaceScopeInfo,
-  useMultiHostMcpStatus,
-  useMultiHostPluginStatus,
-  useMultiHostSkillStatus,
-  useMultiHostWorkflowStatus,
-} from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
+import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { requestQuickAgents } from './quick-agents'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import { NativePluginIcon } from './native-plugin-icon'
 import { nativePluginItemKey } from './native-plugin-hooks'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
-import {
-  installOnComputers,
-  usePluginInstall,
-  usePluginOfListing,
-  useSourceReading,
-} from './plugin-hooks'
+import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
 import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ThemeDiscoverCard, type ThemeCardVariant } from './theme-cards'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
-import { updateCommunitySkill, updateManagedSkill } from './actions'
 import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
 import { WorkflowUpdateButton } from './workflows'
 import {
@@ -252,67 +239,37 @@ export function McpDiscoverCard({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const matched = useMatchedServer(server.id, server.spec)
   const busy = useInstalling(server.id)
   const flow = useConnectFlow(server.id)
-  const multi = useMultiHostMcpStatus(server.id, server.spec, isMultiHost)
-  const [dialogTarget, setDialogTarget] = useState<{
-    open: boolean
-    hostIds: (string | null)[]
-  }>({ open: false, hostIds: [] })
+  const [dialogOpen, setDialogOpen] = useState(false)
 
   const installed = Boolean(matched && !flow?.fresh)
   const needsDialog = Boolean(oauthFlow(server.spec) || asksFirst(server.spec))
 
   const open = () => {
-    if (!isMultiHost && matched && matched.id !== server.id) {
+    if (matched && matched.id !== server.id) {
       openMarketplace({ item: keptItemKey('mcp', matched.id), tab })
     } else {
       openMarketplace({ item: itemKey({ kind: 'mcp', id: server.id }), tab })
     }
   }
 
-  const installOn = (targetHostId: string | null) => {
+  const installHere = () => {
     if (needsDialog) {
-      setDialogTarget({ open: true, hostIds: [targetHostId] })
+      setDialogOpen(true)
       return
     }
-    const targetScope = scopeOfHost(targetHostId)
     void installServer(
-      targetScope,
+      scope,
       server,
       'all',
       {},
       {
         changeAgents: () =>
-          requestQuickAgents({ kind: 'mcp', id: server.id, hostId: targetHostId }),
+          requestQuickAgents({ kind: 'mcp', id: server.id, hostId: scope.hostId }),
       },
-    )
-  }
-
-  const installAllOnline = (hostIds: (string | null)[]) => {
-    if (needsDialog) {
-      setDialogTarget({ open: true, hostIds })
-      return
-    }
-    void runBatchHostInstall(
-      server.title,
-      targetHosts,
-      hostIds,
-      (targetScope, _host, fail) =>
-        installServer(
-          targetScope,
-          server,
-          'all',
-          {},
-          {
-            silentToast: true,
-            silentError: true,
-            onError: fail,
-          },
-        ),
-      { key: thingKey('mcp', server.id), kind: 'mcp' },
     )
   }
 
@@ -327,24 +284,16 @@ export function McpDiscoverCard({
         description={server.description || null}
         onOpen={open}
         action={
-          isMultiHost ? (
-            <MultiHostInstallAction
-              itemName={server.title}
-              summary={multi.summary}
-              busy={multi.busy}
-              onInstallHost={installOn}
-              onInstallAllOnline={installAllOnline}
-              onOpen={open}
-            />
-          ) : installed ? (
+          installed ? (
             <CardInstalled />
           ) : (
             <Button
               size="sm"
               variant="secondary"
+              disabled={offline}
               loading={busy || Boolean(flow && flow.phase !== 'failed')}
               aria-label={t('row.action', { action: t('row.install'), name: server.title })}
-              onClick={() => installOn(scope.hostId)}
+              onClick={installHere}
             >
               {t('row.install')}
             </Button>
@@ -352,12 +301,7 @@ export function McpDiscoverCard({
         }
       />
       {needsDialog && (
-        <McpInstallDialog
-          server={server}
-          initialHostIds={dialogTarget.hostIds}
-          open={dialogTarget.open}
-          onOpenChange={(openNext) => setDialogTarget((prev) => ({ ...prev, open: openNext }))}
-        />
+        <McpInstallDialog server={server} open={dialogOpen} onOpenChange={setDialogOpen} />
       )}
     </>
   )
@@ -374,7 +318,7 @@ export function SkillDiscoverCard({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const kept = useKeptSkill(skill.id)
   const keptRecord = scope.useSettingsStore((s) =>
     s.settings.marketplace.skills.find((x) => x.id === skill.id),
@@ -386,7 +330,6 @@ export function SkillDiscoverCard({
   const sameName = scope.useSettingsStore((s) =>
     s.settings.marketplace.skills.some((x) => x.name === skill.name && x.id !== skill.id),
   )
-  const multi = useMultiHostSkillStatus(skill.id, skill.name, isMultiHost)
 
   const title = displayTitle(skill.name)
   const verified = skill.official || skill.trust === 'official' || skill.trust === 'verified'
@@ -403,29 +346,6 @@ export function SkillDiscoverCard({
     })
   }
 
-  const handleMultiInstallHost = (targetHostId: string | null) => {
-    const targetScope = scopeOfHost(targetHostId)
-    void installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-      changeAgents: (installedId) =>
-        requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
-    })
-  }
-
-  const handleMultiInstallAll = (hostIds: (string | null)[]) => {
-    void runBatchHostInstall(
-      title,
-      targetHosts,
-      hostIds,
-      (targetScope, _host, fail) =>
-        installSkill(targetScope, { kind: 'catalog', id: skill.id }, 'all', skill.id, {
-          silentToast: true,
-          silentError: true,
-          onError: fail,
-        }),
-      { key: thingKey('skills', skill.id), kind: 'skills' },
-    )
-  }
-
   return (
     <MarketCardFrame
       tile={<ItemTile subject={skillSubject(skill.name)} />}
@@ -436,24 +356,12 @@ export function SkillDiscoverCard({
       description={skill.description || null}
       onOpen={open}
       action={
-        isMultiHost ? (
-          <MultiHostInstallAction
-            itemName={title}
-            summary={multi.summary}
-            busy={multi.busy}
-            hostReason={(hostId) => {
-              const clash = multi.conflictNameForHost(hostId)
-              return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
-            }}
-            onInstallHost={handleMultiInstallHost}
-            onInstallAllOnline={handleMultiInstallAll}
-            onOpen={open}
-          />
-        ) : kept ? (
+        kept ? (
           hasSkillUpdate && keptRecord ? (
             <Button
               size="sm"
               variant="secondary"
+              disabled={offline}
               loading={busy}
               aria-label={t('row.action', { action: t('workflow.update.button'), name: title })}
               onClick={() => void updateManagedSkill(scope, keptRecord)}
@@ -467,6 +375,7 @@ export function SkillDiscoverCard({
           <Button
             size="sm"
             variant="secondary"
+            disabled={offline}
             loading={busy}
             aria-label={t('row.action', { action: t('row.install'), name: title })}
             onClick={handleInstall}
@@ -489,23 +398,14 @@ function WorkflowDiscoverCard({
   hideKind?: boolean
 }) {
   const { t, i18n } = useTranslation('marketplace')
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const name = workflowName(entry, i18n.language)
   const kettu = kettuPublisher(entry)
-  const communityListingId = entry.origin?.kind === 'community' ? entry.origin.listingId : null
-  const multi = useMultiHostWorkflowStatus(
-    communityListingId,
-    isMultiHost && Boolean(communityListingId),
-  )
   const publisher = kettu
     ? 'Kettu'
     : entry.origin?.kind === 'community'
       ? formatPublisherLabel(entry.origin.handle, false)
       : t('workflow.by.you')
-  const open = () =>
-    isMultiHost && communityListingId
-      ? openMarketplace({ item: itemKey({ kind: 'community', id: communityListingId }), tab })
-      : openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
+  const open = () => openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
   const { update } = useWorkflowStanding(entry)
 
   return (
@@ -527,44 +427,7 @@ function WorkflowDiscoverCard({
       )}
       onOpen={open}
       action={
-        isMultiHost && communityListingId ? (
-          <MultiHostInstallAction
-            itemName={name}
-            summary={multi.summary}
-            busy={multi.busy}
-            onInstallHost={(targetHostId) =>
-              void addCommunityWorkflow(
-                scopeOfHost(targetHostId),
-                { id: communityListingId, name },
-                { tab, stay: true, approve: true },
-              )
-            }
-            onInstallAllOnline={(hostIds) =>
-              void runBatchHostInstall(
-                name,
-                targetHosts,
-                hostIds,
-                async (targetScope, _host, fail) => {
-                  const outcome = await addCommunityWorkflow(
-                    targetScope,
-                    { id: communityListingId, name },
-                    {
-                      tab,
-                      stay: true,
-                      approve: true,
-                      silentSuccess: true,
-                      silentError: true,
-                      onError: fail,
-                    },
-                  )
-                  return outcome === 'updated'
-                },
-                { key: thingKey('workflows', communityListingId), kind: 'workflows' },
-              )
-            }
-            onOpen={open}
-          />
-        ) : update ? (
+        update ? (
           <WorkflowUpdateButton entry={entry} name={name} tab={tab} size="sm" />
         ) : (
           <CardInstalled />
@@ -662,7 +525,7 @@ function CommunityCardAction({
   if (item.kind === 'workflow') return <CommunityWorkflowAction item={item} name={name} tab={tab} />
   if (item.kind === 'agent-plugin') return <CommunityPluginAction item={item} name={name} />
   if (item.kind === 'mcp-server') {
-    return <CommunityServerAction item={item} name={name} tab={tab} onOpen={onOpen} />
+    return <CommunityServerAction item={item} name={name} onOpen={onOpen} />
   }
   return null
 }
@@ -670,7 +533,7 @@ function CommunityCardAction({
 function CommunitySkillAction({ item, name }: { item: CommunityItem; name: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const id = kettuId(item.id)
   const kept = useKeptSkill(id)
   const keptRecord = scope.useSettingsStore((s) =>
@@ -679,37 +542,6 @@ function CommunitySkillAction({ item, name }: { item: CommunityItem; name: strin
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const nextVer = keptRecord ? updateFor(standing, keptRecord.version) : null
   const busy = useBusy(busyKey('skill', id))
-  const multi = useMultiHostSkillStatus(id, undefined, isMultiHost)
-
-  if (isMultiHost) {
-    return (
-      <MultiHostInstallAction
-        itemName={name}
-        summary={multi.summary}
-        busy={multi.busy}
-        onInstallHost={(targetHostId) =>
-          void installSkill(scopeOfHost(targetHostId), { kind: 'kettu', id: item.id }, 'all', id, {
-            changeAgents: (installedId) =>
-              requestQuickAgents({ kind: 'skill', id: installedId, hostId: targetHostId }),
-          })
-        }
-        onInstallAllOnline={(hostIds) =>
-          void runBatchHostInstall(
-            name,
-            targetHosts,
-            hostIds,
-            (targetScope, _host, fail) =>
-              installSkill(targetScope, { kind: 'kettu', id: item.id }, 'all', id, {
-                silentToast: true,
-                silentError: true,
-                onError: fail,
-              }),
-            { key: thingKey('skills', id), kind: 'skills' },
-          )
-        }
-      />
-    )
-  }
 
   if (kept) {
     if (nextVer && keptRecord) {
@@ -717,6 +549,7 @@ function CommunitySkillAction({ item, name }: { item: CommunityItem; name: strin
         <Button
           size="sm"
           variant="secondary"
+          disabled={offline}
           loading={busy}
           aria-label={t('row.action', { action: t('workflow.update.button'), name })}
           onClick={() => void updateCommunitySkill(scope, keptRecord)}
@@ -731,6 +564,7 @@ function CommunitySkillAction({ item, name }: { item: CommunityItem; name: strin
     <Button
       size="sm"
       variant="secondary"
+      disabled={offline}
       loading={busy}
       aria-label={t('row.action', { action: t('row.install'), name })}
       onClick={() =>
@@ -756,47 +590,10 @@ function CommunityWorkflowAction({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const added = useListingWorkflow(item.id)
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const busy = useBusy(busyKey('community', item.id))
-  const multi = useMultiHostWorkflowStatus(item.id, isMultiHost)
-
-  if (isMultiHost) {
-    return (
-      <MultiHostInstallAction
-        itemName={name}
-        summary={multi.summary}
-        busy={multi.busy}
-        onInstallHost={(targetHostId) =>
-          void addCommunityWorkflow(scopeOfHost(targetHostId), item, {
-            tab,
-            stay: true,
-            approve: true,
-          })
-        }
-        onInstallAllOnline={(hostIds) =>
-          void runBatchHostInstall(
-            name,
-            targetHosts,
-            hostIds,
-            async (targetScope, _host, fail) => {
-              const outcome = await addCommunityWorkflow(targetScope, item, {
-                tab,
-                stay: true,
-                approve: true,
-                silentSuccess: true,
-                silentError: true,
-                onError: fail,
-              })
-              return outcome === 'updated'
-            },
-            { key: thingKey('workflows', item.id), kind: 'workflows' },
-          )
-        }
-      />
-    )
-  }
 
   if (added) {
     const installedVer = added.origin?.kind === 'community' ? added.origin.version : null
@@ -810,6 +607,7 @@ function CommunityWorkflowAction({
     <Button
       size="sm"
       variant="secondary"
+      disabled={offline}
       loading={busy}
       aria-label={t('row.action', { action: t('row.install'), name })}
       onClick={() => void addCommunityWorkflow(scope, item, { tab, stay: true, approve: true })}
@@ -822,37 +620,21 @@ function CommunityWorkflowAction({
 function CommunityPluginAction({ item, name }: { item: CommunityItem; name: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const install = usePluginInstall()
   const plugin = usePluginOfListing(item.id)
   const [reviewOpen, setReviewOpen] = useState(false)
   const source = { kind: 'kettu', id: item.id } as const
   const reading = useSourceReading(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
-  const multi = useMultiHostPluginStatus(item.id, isMultiHost)
 
-  if (isMultiHost) {
+  if (hasMultipleComputers && item.runtimeTier === 3 && chosen.desktop === false) {
     return (
-      <>
-        <MultiHostInstallAction
-          itemName={name}
-          summary={multi.summary}
-          busy={multi.busy}
-          onInstallHost={(targetHostId) =>
-            void install.start(source, {
-              scope: scopeOfHost(targetHostId),
-              meta: { publisher: item.handle, official: item.official },
-            })
-          }
-          onInstallAllOnline={(hostIds) =>
-            installOnComputers(install, source, hostIds, {
-              publisher: item.handle,
-              official: item.official,
-            })
-          }
-        />
-        {install.dialogs}
-      </>
+      <span className="mk4-cant">
+        {t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
+      </span>
     )
   }
 
@@ -863,6 +645,7 @@ function CommunityPluginAction({ item, name }: { item: CommunityItem; name: stri
           <Button
             size="sm"
             variant="secondary"
+            disabled={offline}
             aria-label={t('row.action', { action: t('mcp.review'), name })}
             onClick={() => setReviewOpen(true)}
           >
@@ -880,6 +663,7 @@ function CommunityPluginAction({ item, name }: { item: CommunityItem; name: stri
           <Button
             size="sm"
             variant="secondary"
+            disabled={offline}
             loading={updating}
             aria-label={t('row.action', { action: t('workflow.update.button'), name })}
             onClick={() =>
@@ -901,6 +685,7 @@ function CommunityPluginAction({ item, name }: { item: CommunityItem; name: stri
       <Button
         size="sm"
         variant="secondary"
+        disabled={offline}
         loading={reading}
         aria-label={t('row.action', { action: t('row.install'), name })}
         onClick={() =>
@@ -917,17 +702,15 @@ function CommunityPluginAction({ item, name }: { item: CommunityItem; name: stri
 function CommunityServerAction({
   item,
   name,
-  tab,
   onOpen,
 }: {
   item: CommunityItem
   name: string
-  tab: MarketplaceTab
   onOpen: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
   const id = kettuId(item.id)
   const kept = useKept(id)
   const keptServer = scope.useSettingsStore((s) =>
@@ -936,26 +719,6 @@ function CommunityServerAction({
   const standing = scope.useMarketplaceStore((s) => s.communityInstalled?.standings[item.id])
   const nextVer = keptServer ? updateFor(standing, keptServer.version) : null
   const busy = useBusy(busyKey('mcp', id))
-  const multi = useMultiHostMcpStatus(id, null, isMultiHost)
-
-  if (isMultiHost) {
-    return (
-      <MultiHostInstallAction
-        itemName={name}
-        summary={multi.summary}
-        busy={multi.busy}
-        item={{ oneAtATime: true }}
-        onInstallHost={(targetHostId) =>
-          openMarketplace({
-            item: itemKey({ kind: 'community', id: item.id }),
-            tab,
-            hostId: targetHostId,
-          })
-        }
-        onOpen={onOpen}
-      />
-    )
-  }
 
   if (kept) {
     if (nextVer) {
@@ -963,6 +726,7 @@ function CommunityServerAction({
         <Button
           size="sm"
           variant="secondary"
+          disabled={offline}
           loading={busy}
           aria-label={t('row.action', { action: t('workflow.update.button'), name })}
           onClick={onOpen}
@@ -977,6 +741,7 @@ function CommunityServerAction({
     <Button
       size="sm"
       variant="secondary"
+      disabled={offline}
       loading={busy}
       aria-label={t('row.action', { action: t('row.install'), name })}
       onClick={onOpen}
@@ -997,30 +762,38 @@ function NativePluginDiscoverCard({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const [busy, setBusy] = useState(false)
   const [guardOpen, setGuardOpen] = useState(false)
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
   const text = nativePluginLocaleText(plugin.manifest, locale)
-  const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab, hostId: null })
-  const installed = plugin.installState === 'installed'
+  const open = () => openMarketplace({ item: nativePluginItemKey(plugin.id), tab })
+  const installed = chosen.thisComputer && plugin.installState === 'installed'
   const installing =
-    busy || plugin.installState === 'downloading' || plugin.installState === 'verifying'
+    chosen.thisComputer &&
+    (busy || plugin.installState === 'downloading' || plugin.installState === 'verifying')
   const hasUpdate = installed && Boolean(plugin.updateAvailable)
-  // A native plugin can only be put on the computer in front of you, so the picker of every
-  // computer has this one to choose and says why the others cannot be.
-  const hostSummary = aggregateMarketplaceHostStatus(
-    targetHosts,
-    (hostId) => hostId === null && installed,
-    (hostId) => hostId === null,
-  )
+  const runnableOnChosen = canRunOn(chosen, {
+    desktopOnly: !plugin.manifest.headless,
+    platforms: plugin.manifest.platforms,
+    remoteInstallable: false,
+  })
 
   const install = async () => {
     setBusy(true)
     try {
       await window.kettu.nativePlugins.install(plugin.id)
-      toast(t('nativePlugins.toast.installed', { name: text.title }), undefined, {
-        tone: 'success',
-      })
+      const undoAction = {
+        label: t('redesign.toast.undo'),
+        onClick: () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
+      }
+      toast(
+        hasMultipleComputers
+          ? t('multiHost.toast.pluginInstalledOn', { name: text.title, host: chosen.name })
+          : t('nativePlugins.toast.installed', { name: text.title }),
+        undoAction,
+        { tone: 'success' },
+      )
     } catch (err) {
       toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
         tone: 'warning',
@@ -1066,7 +839,13 @@ function NativePluginDiscoverCard({
         description={text.summary ?? text.description ?? null}
         onOpen={open}
         action={
-          installed && hasUpdate ? (
+          !chosen.thisComputer ? (
+            <span className="mk4-cant">
+              {runnableOnChosen
+                ? t('computers.otherNotHere.installItself', { name: chosen.name })
+                : t('computers.notOnPlatform', { system: platformName(chosen.platform) })}
+            </span>
+          ) : installed && hasUpdate ? (
             plugin.updateDeferred ? (
               <span className="mx-deferred-pill">{t('updates.afterDisconnectShort')}</span>
             ) : (
@@ -1090,19 +869,6 @@ function NativePluginDiscoverCard({
                   : t('workflow.update.button')}
               </Button>
             )
-          ) : isMultiHost ? (
-            <MultiHostInstallAction
-              itemName={text.title}
-              summary={hostSummary}
-              busy={installing}
-              item={{
-                desktopOnly: true,
-                platforms: plugin.manifest.platforms,
-                remoteInstallable: false,
-              }}
-              onInstallHost={() => void install()}
-              onOpen={open}
-            />
           ) : installed ? (
             <CardInstalled />
           ) : (

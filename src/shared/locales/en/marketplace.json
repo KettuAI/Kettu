@@ -3799,7 +3799,67 @@
       "heading": "Install {{name}} on",
       "allAgents": "All agents on each",
       "installOn_one": "Install on {{count}}",
-      "installOn_other": "Install on {{count}}"
+      "installOn_other": "Install on {{count}}",
+      "switchComputer": "Switch computer",
+      "findByName": "Find a computer by name",
+      "addComputer": "Add computer…",
+      "noMatch": "No computer matches “{{query}}”.",
+      "matchFootnote": "{{matched}} of {{total}} computers match “{{query}}”"
+    },
+    "offline": {
+      "bar": "{{name}} went offline. Install when it is back.",
+      "barSince": "{{name}} went offline · since {{time}}. Install when it is back."
+    },
+    "discover": {
+      "subtitle": "Installs on {{name}}. Every agent there can use it. Change the computer at the bottom left.",
+      "footerNote": "“Installed” shows what is on {{name}}. Switch computers at the bottom left."
+    },
+    "kind": {
+      "installsOn": "Installs on {{name}}"
+    },
+    "notOnPlatform": "Not on {{system}}",
+    "installedItemsCount_one": "{{count}} item",
+    "installedItemsCount_other": "{{count}} items",
+    "needYouCount_one": "{{count}} needs you",
+    "needYouCount_other": "{{count}} need you",
+    "onComputerHeading_one": "{{count}} item on {{name}}",
+    "onComputerHeading_other": "{{count}} items on {{name}}",
+    "otherNotHere": {
+      "heading": "On your other computers, not on {{name}}",
+      "sub": "Install puts it on {{name}} only",
+      "installAll": "Install all {{count}}",
+      "installItself": "Install on {{name}} itself",
+      "onCount_one": "On 1 other computer",
+      "onCount_other": "On {{count}} other computers",
+      "signInAfter": "Sign in once on {{name}} after installing",
+      "ownTokenAfter": "{{name}} needs its own bot token",
+      "desktopOnlyNote": "Desktop app · install on {{name}} itself",
+      "addedOnComputer": "Added by you on {{computer}}",
+      "showMore": "Show {{count}} more"
+    },
+    "search": {
+      "subtitle": "{{total}} in the Marketplace · {{installed}} installed on {{name}}",
+      "subtitleInstallTail": "Install puts it on {{name}}",
+      "installedOn": "Installed on {{name}}",
+      "installedSub": "Includes items you added that aren’t in the Marketplace",
+      "onYourComputers": "on {{count}} of your computers",
+      "otherOnlyOne": "1 more match on another computer: {{item}} on {{computer}}.",
+      "otherOnlyMany": "{{count}} more matches on other computers, including {{item}} on {{computer}}.",
+      "switchToSee": "Switch to {{computer}} to see it."
+    },
+    "compare": {
+      "button": "Compare",
+      "title": "Compare computers",
+      "subtitle": "Pick 2 to 4 computers to compare side by side. Starts with {{name}}, this computer, and the online computer with the most differences.",
+      "subtitleLocal": "Pick 2 to 4 computers to compare side by side. Starts with {{name}} and the online computers with the most differences.",
+      "label": "Comparing",
+      "addComputer": "Add computer",
+      "remove": "Remove {{name}} from comparison",
+      "onlyDifferences": "Only differences",
+      "diffSummary": "{{shown}} differences · {{hidden}} identical hidden",
+      "allSame_one": "The {{count}} item is identical on these computers.",
+      "allSame_other": "All {{count}} items are identical on these computers.",
+      "footerNote": "“—” means an item can’t run on that computer or must be installed there directly. Up to 4 computers at a time; switch computers at the bottom left to view another."
     },
     "picked": "{{count}} picked",
     "pickAllOnline": "Pick all online",

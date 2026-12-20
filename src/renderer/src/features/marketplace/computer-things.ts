@@ -353,7 +353,7 @@ const THINGS_CHANNELS: readonly MultiHostChannel[] = [
  * that is away shows what it had when it was last read, and nothing can be done to it.
  */
 export function useComputerThings(enabled = true): ComputerThings {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const computers = useComputerFacts()
   const { plugins: native } = useNativePlugins()
   const locale = currentLocale()
@@ -392,7 +392,7 @@ export function useComputerThings(enabled = true): ComputerThings {
       .join('|')
 
   const signal = useMultiHostSignal(
-    targetHosts as readonly MarketplaceTargetHost[],
+    allHosts as readonly MarketplaceTargetHost[],
     THINGS_CHANNELS,
     () => signature(readAll()),
     enabled,

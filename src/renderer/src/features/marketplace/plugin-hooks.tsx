@@ -31,8 +31,6 @@ interface Waiting {
   plan: PluginPlan
   meta: PluginMeta
   scope: HostScope
-  /** Other computers the same consent also installs on. */
-  others: readonly HostScope[]
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledKettuPlugin) => void
@@ -50,8 +48,7 @@ interface ActivePlanState {
 /**
  * Starts the install of a source: the host reads the package, then the consent card shows what it
  * holds. `dialogs` is the card, which the caller draws once. `start` answers whether the card
- * is showing, and says why on a toast when it is not. With `others`, the one consent covers the
- * package on those computers too, each of which reads it again before it installs.
+ * is showing, and says why on a toast when it is not.
  */
 export function usePluginInstall(): PluginInstall {
   const defaultScope = useHostScope()
@@ -88,7 +85,6 @@ export function usePluginInstall(): PluginInstall {
     source: PluginSource,
     options: {
       scope?: HostScope
-      others?: readonly HostScope[]
       meta?: PluginMeta
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
@@ -124,7 +120,6 @@ export function usePluginInstall(): PluginInstall {
           plan,
           meta: options.meta ?? {},
           scope: targetScope,
-          others: options.others ?? [],
           stay: options.stay,
           onInstalled: options.onInstalled,
         })
@@ -150,7 +145,6 @@ export function usePluginInstall(): PluginInstall {
           key={`${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`}
           plan={waiting.plan}
           meta={waiting.meta}
-          others={waiting.others}
           stay={waiting.stay}
           onInstalled={waiting.onInstalled}
           onSettled={() => {
@@ -187,9 +181,6 @@ export function usePluginRetryHost(): ReactNode {
       registerPluginRetryHost((retry) =>
         startRef.current(retry.source, {
           scope: scopeOfHost(retry.targetHostId),
-          ...(retry.otherHostIds?.length
-            ? { others: retry.otherHostIds.map((id) => scopeOfHost(id)) }
-            : {}),
           meta: retry.meta,
           stay: retry.stay,
         }),
@@ -198,19 +189,6 @@ export function usePluginRetryHost(): ReactNode {
   )
   return install.dialogs
 }
-
-/** Starts one install, with one consent, on every computer given; the first is read first. */
-export function installOnComputers(
-  install: PluginInstall,
-  source: PluginSource,
-  hostIds: readonly (string | null)[],
-  meta?: PluginMeta,
-): void {
-  const [first, ...rest] = hostIds.map((id) => scopeOfHost(id))
-  if (!first) return
-  void install.start(source, { scope: first, others: rest, meta })
-}
-
 /** Whether a source's package is being read, for the control that asked. */
 export function useSourceReading(source: PluginSource): boolean {
   return useBusy(pluginBusy(sourceKey(source)))

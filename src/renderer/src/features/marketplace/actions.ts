@@ -34,7 +34,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
-import { resolveHostLabel } from '@renderer/stores/hosts'
+import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
 import {
   busyKey,
   setBusy,
@@ -124,6 +124,10 @@ function forWhom(scope: HostScope, agents: AgentChoice): string | null {
   )
 }
 
+function namesComputer(scope: HostScope): boolean {
+  return scope.hostId !== null || otherHosts(useHostsStore.getState()).length > 0
+}
+
 function readyToast(
   scope: HostScope,
   name: string,
@@ -136,7 +140,7 @@ function readyToast(
     tone: 'success' as const,
     ...(secondaryAction ? { secondaryAction } : {}),
   }
-  if (scope.hostId !== null) {
+  if (namesComputer(scope)) {
     const host = resolveHostLabel(scope.hostId)
     toast(
       who
@@ -853,7 +857,7 @@ export async function connectServer(
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
   if (!options.silentToast) {
     toast(
-      scope.hostId !== null
+      namesComputer(scope)
         ? t('multiHost.toast.connectedOn', {
             name: server.title,
             host: resolveHostLabel(scope.hostId),

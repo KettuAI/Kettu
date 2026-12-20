@@ -16,7 +16,6 @@ import { isWithinRecentUpdateWindow } from '@shared/skill-usage'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
@@ -27,21 +26,17 @@ import { isWeb } from '@renderer/lib/platform'
 import { loadHostThemes, useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, openSettings } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { rollBackSkill } from './actions'
-import { openThing, useComputerThings } from './computer-things'
 import { GetPill } from './discover-views'
 import { useKeptServers } from './hooks'
+import { HostInline } from './host-tile'
 import { cardKeyDown } from './installed-common'
 import { formatShortCalendarDate } from './installed-skills-model'
-import {
-  collectUpdateCandidates,
-  runUpdates,
-  useComputerUpdates,
-  type UpdateCandidate,
-} from './installed-updates'
+import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
 import { MarketPageHead } from './market-rail'
 import { itemKey, keptItemKey, updateFor } from './model'
-import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
+import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
@@ -51,7 +46,6 @@ import { rollBackPlugin } from './plugin-actions'
 import { PluginUpdateDialog } from './plugin-install'
 import { pluginTitle } from './plugin-model'
 import { useInstalledThemesForHost } from './theme-hooks'
-import { ThingTile } from './thing-parts'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog, WorkflowUpdateReviewDialog } from './update-dialogs'
@@ -69,7 +63,6 @@ interface ReadyUpdateRow {
   fromVersion: string | null
   toVersion: string | null
   kindLabel: string
-  computer?: { name: string; platform: string } | null
   asksForMore?: boolean
   summary?: string | null
   actionType: 'update' | 'review'
@@ -138,10 +131,11 @@ function UpdatesAutoNote() {
 }
 
 export function UpdatesPage() {
-  const { isMultiHost } = useMarketplaceScopeInfo()
   return (
     <div className="ui-as-integrations k-mkt mx">
-      <MarketAway>{isMultiHost ? <MultiHostUpdatesView /> : <SingleHostUpdatesView />}</MarketAway>
+      <MarketAway>
+        <SingleHostUpdatesView />
+      </MarketAway>
     </div>
   )
 }
@@ -149,6 +143,9 @@ export function UpdatesPage() {
 function SingleHostUpdatesView() {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
+  const offline = useHostAway(scope.hostId) !== null
   const { useMcpStore, useMarketplaceStore, useSettingsStore } = scope
   const loadMcp = useMcpStore((s) => s.load)
   const locale = currentLocale()
@@ -627,7 +624,7 @@ function SingleHostUpdatesView() {
     }
   }
 
-  const subtitle = (() => {
+  const subtitleText = (() => {
     if (rows.length > 0) {
       if (checkingUpdates) {
         return `${t('marketplace:updatesPage.readyCount', { count: rows.length })} · ${t('marketplace:updates.checking')}`
@@ -647,6 +644,15 @@ function SingleHostUpdatesView() {
     return t('marketplace:updatesPage.upToDateSubtitle')
   })()
 
+  const subtitle: ReactNode =
+    hasMultipleComputers && chosen ? (
+      <>
+        <HostInline facts={chosen} /> · {subtitleText}
+      </>
+    ) : (
+      subtitleText
+    )
+
   const updatePlugin = updatePluginId
     ? ((installedPlugins ?? []).find((plugin) => plugin.id === updatePluginId) ?? null)
     : null
@@ -659,13 +665,12 @@ function SingleHostUpdatesView() {
       <MarketPageHead
         title={t('marketplace:rail.updates')}
         subtitle={subtitle}
-        showScope
         end={
           <>
             <button
               type="button"
               className="mk4-iconbtn"
-              disabled={checkingUpdates}
+              disabled={checkingUpdates || offline}
               title={t('marketplace:installedView.checkNow')}
               aria-label={t('marketplace:installedView.checkNow')}
               onClick={handleCheck}
@@ -679,7 +684,7 @@ function SingleHostUpdatesView() {
                 size="md"
                 variant="primary"
                 loading={updatingAll}
-                disabled={updatingAll}
+                disabled={updatingAll || offline}
                 onClick={() => void handleUpdateAll()}
               >
                 {t('marketplace:redesign.installed.updateAll')}
@@ -741,12 +746,13 @@ function SingleHostUpdatesView() {
                     onKeyDown={(event) => event.stopPropagation()}
                   >
                     {row.actionType === 'review' ? (
-                      <Button size="sm" variant="primary" onClick={row.onReview}>
+                      <Button size="sm" variant="primary" disabled={offline} onClick={row.onReview}>
                         {t('marketplace:mcp.review')}
                       </Button>
                     ) : (
                       <GetPill
                         state={busy ? 'busy' : 'update'}
+                        disabled={offline}
                         label={
                           busy
                             ? t('marketplace:row.updating')
@@ -817,7 +823,7 @@ function SingleHostUpdatesView() {
                       size="sm"
                       variant="ghost"
                       loading={busy}
-                      disabled={busy}
+                      disabled={busy || offline}
                       onClick={() => void runRollBack(row)}
                     >
                       {t('marketplace:updatesPage.rollBack')}
@@ -859,219 +865,6 @@ function SingleHostUpdatesView() {
           }}
         />
       )}
-    </>
-  )
-}
-
-function MultiHostUpdatesView() {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const { computers, reads, things } = useComputerThings()
-  const { candidates, update } = useComputerUpdates(computers, things)
-  const multiCheck = useMultiHostUpdateCheck()
-  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
-  const [updatingAll, setUpdatingAll] = useState(false)
-
-  const runnable = useMemo(() => [...candidates.values()].flat(), [candidates])
-
-  const rows = useMemo(() => {
-    const list: {
-      key: string
-      hostId: string | null
-      computerName: string
-      platform: string
-      name: string
-      kindLabel: string
-      needsReview: boolean
-      read: ReturnType<typeof reads.get> extends readonly (infer T)[] | undefined ? T : never
-    }[] = []
-    for (const computer of computers) {
-      if (!computer.online || !computer.owned) continue
-      for (const read of reads.get(computer.id) ?? []) {
-        if (read.thing.state !== 'update' && read.thing.state !== 'review') continue
-        const kindKey =
-          read.thing.kind === 'plugins'
-            ? 'marketplace:kind.plugin'
-            : read.thing.kind === 'skills'
-              ? 'marketplace:kind.skill'
-              : read.thing.kind === 'mcp'
-                ? 'marketplace:kind.mcp'
-                : 'marketplace:kind.workflow'
-        list.push({
-          key: `${computer.id ?? 'local'}|${read.thing.key}`,
-          hostId: computer.id,
-          computerName: computer.name,
-          platform: computer.platform,
-          name: read.thing.name,
-          kindLabel: t(kindKey),
-          needsReview: read.thing.state === 'review',
-          read,
-        })
-      }
-    }
-    return list
-  }, [computers, reads, t])
-
-  const handleUpdateAll = async () => {
-    if (updatingAll || runnable.length === 0) return
-    setUpdatingAll(true)
-    try {
-      await runUpdates(runnable, t)
-    } finally {
-      setUpdatingAll(false)
-    }
-  }
-
-  const subtitle = (() => {
-    if (rows.length > 0) {
-      if (multiCheck.checkingUpdates) {
-        return `${t('marketplace:updatesPage.readyCount', { count: rows.length })} · ${t('marketplace:updates.checking')}`
-      }
-      if (multiCheck.latestCheckedAt) {
-        return t('marketplace:updatesPage.readyAndChecked', {
-          count: rows.length,
-          time: mediumAgo(multiCheck.latestCheckedAt),
-        })
-      }
-      return t('marketplace:updatesPage.readyCount', { count: rows.length })
-    }
-    if (multiCheck.checkingUpdates) return t('marketplace:updates.checking')
-    if (multiCheck.latestCheckedAt) {
-      return t('marketplace:updatesPage.upToDateChecked', {
-        time: mediumAgo(multiCheck.latestCheckedAt),
-      })
-    }
-    return t('marketplace:updatesPage.upToDateSubtitle')
-  })()
-
-  return (
-    <>
-      <MarketPageHead
-        title={t('marketplace:rail.updates')}
-        subtitle={subtitle}
-        showScope
-        end={
-          <>
-            <button
-              type="button"
-              className="mk4-iconbtn"
-              disabled={multiCheck.checkingUpdates}
-              title={t('marketplace:installedView.checkNow')}
-              aria-label={t('marketplace:installedView.checkNow')}
-              onClick={multiCheck.checkAllOnline}
-            >
-              <span className={multiCheck.checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
-                <Icon icon={RefreshIcon} size={16} />
-              </span>
-            </button>
-            {runnable.length > 0 && (
-              <Button
-                size="md"
-                variant="primary"
-                loading={updatingAll}
-                disabled={updatingAll}
-                onClick={() => void handleUpdateAll()}
-              >
-                {t('marketplace:redesign.installed.updateAll')}
-              </Button>
-            )}
-          </>
-        }
-      />
-
-      {rows.length === 0 ? (
-        <section style={{ marginTop: 22 }}>
-          <div className="mk4-card">
-            <div className="mk4-updates-empty">
-              <span className="mk4-updates-empty__ic" aria-hidden="true">
-                <Icon icon={Tick02Icon} size={18} />
-              </span>
-              <b>{t('marketplace:updatesPage.upToDateTitle')}</b>
-              <p>{t('marketplace:updatesPage.upToDateSubtitle')}</p>
-            </div>
-          </div>
-        </section>
-      ) : (
-        <section style={{ marginTop: 22 }}>
-          <div className="mk4-gh">
-            <h2>{t('marketplace:updatesPage.readyHeading')}</h2>
-            <span className="mk4-gh__n">{rows.length}</span>
-          </div>
-          <div className="mk4-card">
-            {rows.map((row) => {
-              const busy = updatingAll || busyKeys.has(row.key)
-              const open = () => openThing(row.read)
-              return (
-                <div
-                  key={row.key}
-                  className="mk4-r"
-                  role="link"
-                  tabIndex={0}
-                  onClick={open}
-                  onKeyDown={cardKeyDown(open)}
-                >
-                  <ThingTile read={row.read} />
-                  <div className="mk4-r__body">
-                    <div className="mk4-r__n">{row.name}</div>
-                    <div className="mk4-r__s">
-                      <span className="mx-oncomp">
-                        <HostIcon platform={row.platform} />
-                        {row.computerName}
-                      </span>
-                      <span>· {row.kindLabel}</span>
-                      {row.needsReview && (
-                        <span className="mk4-r__warn">
-                          <Icon icon={Alert02Icon} size={13} />
-                          <span>{t('marketplace:updatesPage.asksForMore')}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div
-                    className="mk4-r__end"
-                    onClick={(event) => event.stopPropagation()}
-                    onKeyDown={(event) => event.stopPropagation()}
-                  >
-                    {row.needsReview ? (
-                      <Button size="sm" variant="primary" onClick={open}>
-                        {t('marketplace:mcp.review')}
-                      </Button>
-                    ) : (
-                      <GetPill
-                        state={busy ? 'busy' : 'update'}
-                        label={
-                          busy
-                            ? t('marketplace:row.updating')
-                            : t('marketplace:workflow.update.button')
-                        }
-                        ariaLabel={t('marketplace:row.action', {
-                          action: t('marketplace:workflow.update.button'),
-                          name: row.name,
-                        })}
-                        onClick={() => {
-                          setBusyKeys((prev) => new Set(prev).add(row.key))
-                          void update(row.read, row.hostId)
-                            .then((ran) => {
-                              if (!ran) open()
-                            })
-                            .finally(() =>
-                              setBusyKeys((prev) => {
-                                const next = new Set(prev)
-                                next.delete(row.key)
-                                return next
-                              }),
-                            )
-                        }}
-                      />
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      <UpdatesAutoNote />
     </>
   )
 }
