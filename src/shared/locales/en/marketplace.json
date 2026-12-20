@@ -3906,9 +3906,22 @@
       "notInstalled": "Not installed",
       "notInstalledShort": "not installed",
       "installedShort": "installed",
-      "openOn": "Open on {{computer}}",
+      "manageOn": "Manage on {{computer}}",
+      "removeFrom": "Remove from {{computer}}…",
+      "uninstallFrom": "Uninstall from {{computer}}…",
+      "deleteFrom": "Delete from {{computer}}…",
       "more": "More for {{computer}}",
-      "retry": "Try installing on {{computer}} again"
+      "retry": "Try installing on {{computer}} again",
+      "confirm": {
+        "removeTitle": "Remove {{name}} from {{computer}}?",
+        "uninstallTitle": "Uninstall {{name}} from {{computer}}?",
+        "deleteTitle": "Delete {{name}} from {{computer}}?",
+        "skillBody": "Agents on {{computer}} will no longer use this skill. You can install it again anytime.",
+        "mcpBody": "New sessions on {{computer}} will stop using it, and any keys saved for it on {{computer}} will be removed.",
+        "mcpOauthBody": "New sessions on {{computer}} will stop using it, and Kettu will sign it out on {{computer}} and delete its token.",
+        "pluginBody": "Everything it added on {{computer}} will be removed with it: skills, MCP servers, commands, roles, and workflows.",
+        "workflowBody": "Removes it from {{computer}}’s workflow library; running tasks are not affected."
+      }
     },
     "fact": {
       "signInEach": "Once per computer"
