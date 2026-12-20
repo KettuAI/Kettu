@@ -185,12 +185,14 @@
         "empty": "当前没有正在运行的作业",
         "emptyFiltered": "当前分类下没有正在运行的作业",
         "newSession": "新建会话",
-        "pause": "暂停",
+        "cancel": "取消",
+        "cancelWorkflowAria": "取消工作流「{{name}}」",
         "stop": "停止",
         "takeover": "接管",
         "resume": "恢复",
         "open": "打开",
-        "stoppedToast": "已停止「{{name}}」"
+        "stoppedToast": "已停止「{{name}}」",
+        "cancelledToast": "已取消「{{name}}」"
       },
       "delivery": {
         "title": "近期交付",

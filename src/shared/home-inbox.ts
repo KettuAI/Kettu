@@ -575,6 +575,7 @@ export interface RunningNowTaskItem {
   total: number
   state: RunningNowState
   updatedAt: number
+  canCancel: boolean
   canPause: boolean
   canResume: boolean
 }
@@ -665,7 +666,8 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       total,
       state,
       updatedAt: task.updatedAt,
-      canPause: state === 'running',
+      canCancel: state === 'running',
+      canPause: false,
       canResume: false,
     })
   }
@@ -750,6 +752,7 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
       total: 0,
       state,
       updatedAt: summary.updatedAt,
+      canCancel: false,
       canPause: running,
       canResume: paused,
     })
@@ -779,6 +782,7 @@ export function buildRunningNowTasks(input: RunningNowProjectionInput): RunningN
         total: 0,
         state: 'running',
         updatedAt: Math.max(run.startedAt ?? 0, routine.updatedAt),
+        canCancel: false,
         canPause: true,
         canResume: false,
       })

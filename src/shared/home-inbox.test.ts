@@ -526,8 +526,117 @@ describe('Running Now projection & Task Panel status', () => {
     ])
     expect(list[0]?.done).toBe(1)
     expect(list[0]?.total).toBe(2)
+    expect(list[0]?.canPause).toBe(false)
+    expect(list[0]?.canCancel).toBe(false)
+    expect(list[2]?.canCancel).toBe(false)
     expect(list[3]?.canPause).toBe(true)
+    expect(list[3]?.canCancel).toBe(false)
     expect(list[4]?.canResume).toBe(true)
+  })
+
+  it('never marks workflow tasks as canPause and exposes canCancel only while running (#6463)', () => {
+    const runningTask = makeTask({
+      id: 'wf-running',
+      title: 'Deploy release',
+      status: 'running',
+      needsYou: false,
+      error: false,
+      updatedAt: 5_000,
+      steps: [
+        {
+          id: 's1',
+          name: 'Build',
+          state: 'running',
+          agentId: 'claude-code',
+          sessionId: 'step-run',
+          startedAt: 1_000,
+          endedAt: null,
+          rounds: 1,
+        },
+      ],
+    })
+    const waitingTask = makeTask({
+      id: 'wf-waiting',
+      title: 'Review spec',
+      status: 'running',
+      needsYou: true,
+      error: false,
+      updatedAt: 4_000,
+      steps: [
+        {
+          id: 's1',
+          name: 'Review',
+          state: 'needs_you',
+          agentId: 'claude-code',
+          sessionId: 'step-wait',
+          startedAt: 1_000,
+          endedAt: null,
+          rounds: 1,
+        },
+      ],
+    })
+    const erroredTask = makeTask({
+      id: 'wf-errored',
+      title: 'Migrate DB',
+      status: 'running',
+      needsYou: false,
+      error: true,
+      updatedAt: 3_000,
+      steps: [
+        {
+          id: 's1',
+          name: 'Migrate',
+          state: 'error',
+          agentId: 'claude-code',
+          sessionId: 'step-err',
+          startedAt: 1_000,
+          endedAt: null,
+          rounds: 1,
+        },
+      ],
+    })
+
+    const list = buildRunningNowTasks({
+      tasks: {
+        'wf-running': runningTask,
+        'wf-waiting': waitingTask,
+        'wf-errored': erroredTask,
+      },
+      sessionsById: {},
+      hostOfPath: () => null,
+      sessionTitleOf: (s) => s.title || s.id,
+      labels: {
+        waitingNeedsYou: 'Waiting on you',
+        runningStep: 'Working',
+        startingStep: 'Starting',
+        pausedStep: 'Paused',
+        waitingBgStep: 'Background',
+        untitledRoutine: 'Routine',
+      },
+    })
+
+    const byId = new Map(list.map((item) => [item.targetId, item]))
+    expect(byId.get('wf-running')).toMatchObject({
+      kind: 'task',
+      state: 'running',
+      canPause: false,
+      canCancel: true,
+      canResume: false,
+    })
+    expect(byId.get('wf-waiting')).toMatchObject({
+      kind: 'task',
+      state: 'needs-you',
+      canPause: false,
+      canCancel: false,
+      canResume: false,
+    })
+    expect(byId.get('wf-errored')).toMatchObject({
+      kind: 'task',
+      state: 'paused',
+      canPause: false,
+      canCancel: false,
+      canResume: false,
+    })
   })
 
   it('matches full-scan buildRunningNowTasks when given pre-filtered candidateSessions', () => {
@@ -1851,5 +1960,24 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(enTopbar.archiveReportsPartialHostToast_one.trim().length).toBeGreaterThan(0)
     expect(enTopbar.archiveReportsPartialHostsToast_one.trim().length).toBeGreaterThan(0)
     expect(enTopbar.archiveReportsFailedHostsToast_one.trim().length).toBeGreaterThan(0)
+  })
+
+  it('defines Panorama workflow cancel labels without misleading pause copy in en and zh-CN (#6463)', () => {
+    const enLive = enOverview.workbench.panorama.live as Record<string, unknown>
+    const zhLive = zhOverview.workbench.panorama.live as Record<string, unknown>
+
+    expect(enLive.pause).toBeUndefined()
+    expect(zhLive.pause).toBeUndefined()
+
+    for (const key of ['cancel', 'cancelWorkflowAria', 'cancelledToast'] as const) {
+      expect(typeof enLive[key]).toBe('string')
+      expect((enLive[key] as string).trim().length).toBeGreaterThan(0)
+      expect(typeof zhLive[key]).toBe('string')
+      expect((zhLive[key] as string).trim().length).toBeGreaterThan(0)
+    }
+    expect(enLive.cancelWorkflowAria).toContain('{{name}}')
+    expect(zhLive.cancelWorkflowAria).toContain('{{name}}')
+    expect(enLive.cancelledToast).toContain('{{name}}')
+    expect(zhLive.cancelledToast).toContain('{{name}}')
   })
 })
