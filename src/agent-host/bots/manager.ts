@@ -1831,6 +1831,8 @@ export class BotManager {
   /** Serializes `startWaitingFor(hostId)` per target host so concurrent online/list triggers never duplicate launches. */
   private readonly waitingHostFlushes = new Map<string, Promise<void>>()
   private readonly waitingHostFlushAgain = new Set<string>()
+  /** Last probe failure message logged per waiting_host request to avoid spamming logs across retries. */
+  private readonly lastWaitingProbeFailure = new Map<string, string>()
   /** Fires when the soonest work waiting for the user gives its slot up or expires. */
   private approvalTimer: ReturnType<typeof setTimeout> | null = null
   /** Clears what lay in the Bots' temporary folders too long. */
@@ -2359,6 +2361,7 @@ export class BotManager {
     this.ignoredRemoteSessions.clear()
     this.waitingHostFlushes.clear()
     this.waitingHostFlushAgain.clear()
+    this.lastWaitingProbeFailure.clear()
     if (this.approvalTimer) clearTimeout(this.approvalTimer)
     this.approvalTimer = null
     if (this.tempSweepTimer) clearInterval(this.tempSweepTimer)
@@ -13921,6 +13924,7 @@ export class BotManager {
     this.heldAnswers.delete(request.id)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
+    this.lastWaitingProbeFailure.delete(request.id)
     this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
@@ -14009,8 +14013,28 @@ export class BotManager {
       }
       return { kind: 'failed', message: res.message }
     }
+    if (res.data === null || res.data === undefined) return { kind: 'not_found' }
+    if (typeof res.data !== 'object') {
+      return {
+        kind: 'failed',
+        message: `Invalid request session lookup response from ${request.targetHostName}.`,
+      }
+    }
+    const rawSessionId = (res.data as { sessionId?: unknown }).sessionId
+    if (typeof rawSessionId !== 'string' || rawSessionId.trim().length === 0) {
+      return {
+        kind: 'failed',
+        message: `Invalid request session lookup response from ${request.targetHostName}.`,
+      }
+    }
+    if (excluded?.has(rawSessionId)) return { kind: 'not_found' }
     const match = this.parseRemoteRequestMatch(res.data, excluded)
-    return match ? { kind: 'found', match } : { kind: 'not_found' }
+    return match
+      ? { kind: 'found', match }
+      : {
+          kind: 'failed',
+          message: `Invalid request session lookup response from ${request.targetHostName}.`,
+        }
   }
 
   /** Applies a reconciled remote session state, settling terminal status before applying `archivedAt`. */
@@ -14088,6 +14112,7 @@ export class BotManager {
       extraFolder: request.extraFolder,
     })
     request.sessionId = match.sessionId
+    this.lastWaitingProbeFailure.delete(request.id)
     request.branch = typeof match.branch === 'string' ? match.branch : null
     request.worktree =
       useWorktree &&
@@ -14357,6 +14382,11 @@ export class BotManager {
                   deliveryAt: probe.match.deliveryAt,
                 }
               }
+            } else if (probe.kind === 'failed') {
+              this.deps.log(
+                'warn',
+                `Could not probe existing remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
+              )
             }
           }
           if (!adopted) {
@@ -14507,9 +14537,36 @@ export class BotManager {
       this.activeRequestStarts.add(request.id)
       try {
         const existing = await this.findExistingRemoteSession(request)
+        if (this.disposed) return request
         if (existing.kind === 'found') {
-          const adopted = await this.adoptRemoteSession(bot, request, existing.match)
-          if (adopted) return request
+          this.lastWaitingProbeFailure.delete(request.id)
+          await this.adoptRemoteSession(bot, request, existing.match)
+          return request
+        }
+        if (existing.kind === 'offline') {
+          this.lastWaitingProbeFailure.delete(request.id)
+          throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+        }
+        if (existing.kind === 'failed') {
+          const detail = existing.message.trim()
+          this.deps.log(
+            'warn',
+            `Could not probe existing remote Bot work ${request.id} on ${request.targetHostName}: ${existing.message}`,
+          )
+          throw new HostError(
+            'unavailable',
+            detail
+              ? `Could not check work session on ${request.targetHostName}: ${detail}`
+              : `Could not check work session on ${request.targetHostName}.`,
+          )
+        }
+        this.lastWaitingProbeFailure.delete(request.id)
+        if (
+          this.requests.get(request.id) !== request ||
+          request.status !== 'waiting_host' ||
+          request.sessionId !== null
+        ) {
+          return request
         }
         return await this.restartPendingInternal(bot, request, { keepWaiting: false })
       } finally {
@@ -15070,6 +15127,7 @@ export class BotManager {
       request.error = null
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
+      this.lastWaitingProbeFailure.delete(request.id)
       if (this.requestChildHandoffs.delete(request.id)) clearedChildOutcomes = true
       this.releaseStartupAutoResumeSlot(request.id)
       delete request.cutAt
@@ -15180,6 +15238,7 @@ export class BotManager {
     this.heldAnswers.delete(request.id)
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
+    this.lastWaitingProbeFailure.delete(request.id)
     this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
 
@@ -18731,9 +18790,42 @@ export class BotManager {
       if (request.targetHostId !== null && request.sessionId === null && this.deps.remote) {
         const probe = await this.findExistingRemoteSession(request)
         if (this.disposed) return
+        if (
+          this.requests.get(request.id) !== request ||
+          BOT_TERMINAL_STATUSES.has(request.status) ||
+          request.archivedAt !== null ||
+          request.sessionId !== null
+        ) {
+          continue
+        }
         if (probe.kind === 'found') {
           const adopted = await this.adoptRemoteSession(bot, request, probe.match)
           if (adopted) continue
+        }
+        if (probe.kind === 'offline' || probe.kind === 'failed') {
+          if (probe.kind === 'failed') {
+            this.deps.log(
+              'warn',
+              `Could not probe existing remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
+            )
+          }
+          delete request.cutAt
+          delete request.reconnectedAt
+          if (request.waitingSince === undefined) {
+            request.waitingSince =
+              Number.isFinite(request.updatedAt) && request.updatedAt > 0
+                ? request.updatedAt
+                : this.now()
+          }
+          this.holdForHost(request)
+          await this.persistRequests()
+          if (this.disposed) return
+          const latestBot = this.bots.get(bot.id) ?? bot
+          this.syncMainDispatchCard(latestBot, request)
+          this.emitRequest(request)
+          await this.emitBotChanged(latestBot)
+          await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+          continue
         }
       }
       const prevStatus = request.status
@@ -19838,11 +19930,33 @@ export class BotManager {
           const probe = await this.findExistingRemoteSession(request)
           if (this.disposed) return
           if (probe.kind === 'found') {
+            this.lastWaitingProbeFailure.delete(request.id)
             await this.adoptRemoteSession(bot, request, probe.match)
             continue
           }
           if (probe.kind === 'offline') {
+            this.lastWaitingProbeFailure.delete(request.id)
             break
+          }
+          if (probe.kind === 'failed') {
+            if (this.lastWaitingProbeFailure.get(request.id) !== probe.message) {
+              this.lastWaitingProbeFailure.set(request.id, probe.message)
+              this.deps.log(
+                'warn',
+                `Could not probe existing remote Bot work ${request.id} on ${request.targetHostName}: ${probe.message}`,
+              )
+            }
+            continue
+          }
+          this.lastWaitingProbeFailure.delete(request.id)
+          if (
+            this.requests.get(request.id) !== request ||
+            request.status !== 'waiting_host' ||
+            request.archivedAt !== null ||
+            request.supersededBy ||
+            request.sessionId !== null
+          ) {
+            continue
           }
         }
         const freshBot = this.bots.get(request.botId)
@@ -19943,6 +20057,7 @@ export class BotManager {
     if (wasTerminalOrArchived) {
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
+      this.lastWaitingProbeFailure.delete(request.id)
       delete request.cutAt
       delete request.reconnectedAt
       if (newlyArchived) {
@@ -20322,6 +20437,7 @@ export class BotManager {
     if (request.status === 'cancelled' && prevStatus !== 'cancelled') {
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
+      this.lastWaitingProbeFailure.delete(request.id)
       const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
       if (update.lastTurnEndedAt != null) {
         this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
@@ -20375,6 +20491,7 @@ export class BotManager {
     try {
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
+      this.lastWaitingProbeFailure.delete(request.id)
       const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
       this.releaseStartupAutoResumeSlot(request.id)
       this.recordBotWork(bot.id, request.endedAt ?? this.now())
