@@ -369,6 +369,20 @@
       "driveRoot": "Cannot use a drive or network share root directory (such as C:\\) as the no-project session folder. Choose a dedicated subfolder instead.",
       "homeRoot": "Cannot use your home directory root as the no-project session folder. Choose a subfolder instead.",
       "notDirectory": "The selected path is not a folder. Choose an existing or new folder path."
+    },
+    "loginItem": {
+      "enableFailed": "Could not turn on Open at login ({{reason}}).",
+      "enableRejected": "Could not turn on Open at login. The system did not apply the change.",
+      "disableFailed": "Could not turn off Open at login ({{reason}}).",
+      "disableStillActive": "Could not turn off Open at login; Kettu is still set to start at login ({{reason}}).",
+      "disableStillActiveRejected": "Could not turn off Open at login; Kettu is still set to start at login.",
+      "reasons": {
+        "permissionDenied": "permission denied",
+        "readOnly": "read-only file system",
+        "noSpace": "no space left on device",
+        "isDirectory": "path is a directory",
+        "notDirectory": "parent path is not a folder"
+      }
     }
   },
   "signIns": {

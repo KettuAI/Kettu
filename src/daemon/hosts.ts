@@ -259,7 +259,7 @@ export interface HostsOptions {
   /** Makes a Marketplace API call of the agent host's with the account's access token. */
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
   /** An agent's settings tool reads or changes the daemon's settings. */
-  settingsCall?(call: unknown): SettingsCallAnswer
+  settingsCall?(call: unknown): SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
   themeCall?(call: unknown): Promise<ThemeCallAnswer>
   /** The installed protocol converter's binary, downloaded first when missing. */
@@ -2803,12 +2803,21 @@ export class Hosts {
         break
       case 'host:settings-call':
         if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
           const run = this.options.settingsCall
-          this.agent.post({
-            type: 'settings-result',
-            callId: message.callId,
-            answer: run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
-          })
+          void Promise.resolve(
+            run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
+          )
+            .catch((error: unknown): SettingsCallAnswer => ({
+              error: error instanceof Error ? error.message : String(error),
+            }))
+            .then((answer) =>
+              this.agent.post({
+                type: 'settings-result',
+                callId,
+                answer,
+              }),
+            )
         }
         break
       case 'host:theme-call':

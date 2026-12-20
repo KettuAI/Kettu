@@ -174,7 +174,12 @@ import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
-import { isOpenedAtLogin, startMode, syncLoginItem } from './login-item'
+import {
+  applyLoginItemChange,
+  isOpenedAtLogin,
+  startMode,
+  syncLoginItemOnStartup,
+} from './login-item'
 import {
   configureThemeSoundResolver,
   notifyAttention,
@@ -246,7 +251,15 @@ import { rendererPage } from './renderer'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
-import { effectiveDirect, hostSettings, reachesHost, terminalSettings } from './settings-schema'
+import {
+  assertSafeScratchRootOnDisk,
+  effectiveDirect,
+  hostSettings,
+  mergeSettings,
+  reachesHost,
+  terminalSettings,
+  validateSettingsPatch,
+} from './settings-schema'
 import { hasPendingFrame, isRevoked, watchSubframes } from './subframes'
 import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
@@ -437,7 +450,6 @@ async function start(): Promise<void> {
       null,
     (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
   )
-  syncLoginItem(settings.get().general.openAtLogin)
   const start = startMode(
     process.platform,
     isOpenedAtLogin(process.platform, process.argv, wasOpenedAtLogin),
@@ -449,6 +461,7 @@ async function start(): Promise<void> {
   const localeOf = (file: SettingsFile): Locale =>
     resolveLocale(file.general.language, systemLocale)
   setLocale(localeOf(settings.get()))
+  void syncLoginItemOnStartup(settings)
   initAppIcon(appWindows, {
     onWindowTaskbarChanged: applyBadgeTo,
     initialPinnedAppId: appState.get().windowsPinnedAppId,
@@ -1680,6 +1693,16 @@ async function start(): Promise<void> {
         settings,
         desktop: true,
         facts: () => settingsFacts(),
+        beforeChange: async (patch, options) => {
+          const validated = validateSettingsPatch(patch)
+          mergeSettings(settings.get(), validated, options)
+          if (typeof validated.general?.scratchRoot === 'string') {
+            await assertSafeScratchRootOnDisk(validated.general.scratchRoot)
+          }
+          if (validated.general?.openAtLogin !== undefined) {
+            await applyLoginItemChange(validated.general.openAtLogin, settings)
+          }
+        },
         changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
       }),
     themeCall: (call) =>
@@ -3306,7 +3329,6 @@ async function start(): Promise<void> {
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) {
-      syncLoginItem(next.general.openAtLogin)
       tray.setVisible(next.general.trayIcon)
     }
     if (changed.has('proxy')) {

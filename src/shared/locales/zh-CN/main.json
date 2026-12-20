@@ -362,6 +362,20 @@
       "driveRoot": "不能将磁盘或共享根目录（如 C:\\）设为无项目会话默认目录，请选择专用子目录。",
       "homeRoot": "不能将用户主目录根路径设为无项目会话默认目录，请选择其下的子目录。",
       "notDirectory": "所选路径不是文件夹，请选择有效的目录路径。"
+    },
+    "loginItem": {
+      "enableFailed": "无法开启开机自启动（{{reason}}）。",
+      "enableRejected": "无法开启开机自启动，系统未应用此更改。",
+      "disableFailed": "无法关闭开机自启动（{{reason}}）。",
+      "disableStillActive": "无法关闭开机自启动，Kettu 仍会在下次登录时启动（{{reason}}）。",
+      "disableStillActiveRejected": "无法关闭开机自启动，Kettu 仍会在下次登录时启动。",
+      "reasons": {
+        "permissionDenied": "权限不足",
+        "readOnly": "文件系统为只读",
+        "noSpace": "磁盘空间不足",
+        "isDirectory": "目标路径是一个文件夹",
+        "notDirectory": "上级路径不是文件夹"
+      }
     }
   },
   "signIns": {

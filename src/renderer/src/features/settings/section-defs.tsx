@@ -285,7 +285,7 @@ export function useGeneralSection(): SectionDef {
   const security = group('security', t('general.groups.security'))
   const webLockAvailable = useWebLockStore((s) => s.available)
   const webLockEnabled = useWebLockStore((s) => s.enabled)
-  const loginItem = useLoginItemStatus()
+  const { status: loginItem, refresh: refreshLoginItem } = useLoginItemStatus()
   const openAtLoginDescription = loginItem
     ? !loginItem.available
       ? t('general.openAtLogin.unavailable')
@@ -432,8 +432,14 @@ export function useGeneralSection(): SectionDef {
         setting: 'general.open-at-login',
         description: openAtLoginDescription,
         group: startup,
-        render: () => (
-          <OpenAtLogin label={t('general.openAtLogin.name')} disabled={!loginItem?.available} />
+        layout: 'bare',
+        render: (text) => (
+          <OpenAtLogin
+            text={text}
+            label={t('general.openAtLogin.name')}
+            status={loginItem}
+            onRefresh={refreshLoginItem}
+          />
         ),
       },
       {

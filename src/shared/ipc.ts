@@ -231,11 +231,18 @@ export type SiteIconEvent =
   /** An icon loaded for a link's site, which that site has not been opened for. */
   | { kind: 'link'; origin: string; icon: string }
 
-/** Whether the app can register a login item, and whether macOS waits for the user's approval. */
+/** What the operating system reports for Kettu's login item right now. */
 export interface LoginItemStatus {
   /** A development build cannot register one. */
   available: boolean
+  /**
+   * Actual operating-system login item state when readable, or `null` when unavailable or
+   * unreadable. On macOS, `requires-approval` counts as enabled while awaiting approval.
+   */
+  enabled: boolean | null
   requiresApproval: boolean
+  /** Localized message from the most recent failed login-item sync attempt, if any. */
+  error?: string | null
 }
 
 /** A file the Files pane holds unsaved edits for, by its project and its path in it. */
