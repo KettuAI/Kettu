@@ -1644,6 +1644,8 @@ span[data-slot='spinner'] {
     padding-top: 2px;
     opacity: 0;
     pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition: opacity var(--duration-fast);
     & .block-frame-action {
       width: 24px;
@@ -1722,6 +1724,8 @@ span[data-slot='spinner'] {
     top: 4px;
     right: 4px;
     opacity: 0;
+    user-select: none;
+    -webkit-user-select: none;
     transition: opacity var(--duration-fast);
   }
   & [data-math-block]:is(:hover, :focus-within) .math-copy {
@@ -1799,6 +1803,8 @@ span[data-slot='spinner'] {
   background: var(--code-block-header-bg);
   color: var(--code-block-header-fg);
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-frame-tools {
   display: inline-flex;
@@ -1806,6 +1812,8 @@ span[data-slot='spinner'] {
   gap: calc(2px * var(--spacing-scale));
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--duration-fast);
 }
 .block-frame:hover .block-frame-tools,
@@ -1825,6 +1833,8 @@ span[data-slot='spinner'] {
   background: color-mix(in srgb, var(--bg-code-block) 88%, transparent);
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   /* Hidden, it drops its blur once faded out, so code blocks out of hover keep no backdrop layer. */
   transition:
     opacity var(--duration-fast),
@@ -1867,6 +1877,8 @@ span[data-slot='spinner'] {
   height: 26px;
   border-radius: var(--radius-tile);
   color: var(--text-tertiary);
+  user-select: none;
+  -webkit-user-select: none;
   & svg {
     width: 13px;
     height: 13px;
@@ -1878,6 +1890,8 @@ span[data-slot='spinner'] {
   display: flex;
   justify-content: center;
   padding: 4px 0 10px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-frame-fold[data-folded] {
   margin-top: -28px;
@@ -1899,6 +1913,8 @@ span[data-slot='spinner'] {
   font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--font-weight-medium);
   outline: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     color var(--duration-fast),
     background-color var(--duration-fast);
@@ -1931,6 +1947,8 @@ span[data-slot='spinner'] {
   font-family: var(--font-sans);
   font-size: calc(12.5px * var(--type-scale-small));
   line-height: 1.4;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-drawing [data-turn-dots],
 .block-frame-header [data-turn-dots] {
@@ -1952,6 +1970,8 @@ span[data-slot='spinner'] {
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   outline: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     background-color var(--duration-fast),
     color var(--duration-fast);
@@ -2015,6 +2035,8 @@ span[data-slot='spinner'] {
   justify-content: flex-end;
   min-height: 28px;
   padding: 4px 4px 2px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-picture[data-paper] .block-picture-bar {
   padding: 6px 8px 2px;
@@ -2217,6 +2239,8 @@ body > div[id^='dkettu-mermaid-'] {
   background: linear-gradient(to right, transparent, var(--bg-code-block) 24px);
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--duration-fast);
 }
 .command-bar:hover .command-bar-actions,
@@ -2292,6 +2316,7 @@ body > div[id^='dkettu-mermaid-'] {
   left: 14px;
   color: var(--text-disabled);
   user-select: none;
+  -webkit-user-select: none;
 }
 /* A transcript writes its own prompts. */
 .command-bar[data-transcript] [data-streamdown='code-block-body'] code > span {
@@ -2315,6 +2340,8 @@ body > div[id^='dkettu-mermaid-'] {
   border-radius: var(--button-radius-sm);
   background: var(--bg-raised);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--duration-fast) ease;
   & > button {
     display: inline-flex;
@@ -2325,6 +2352,8 @@ body > div[id^='dkettu-mermaid-'] {
     font-size: var(--text-small);
     font-weight: var(--font-weight-medium);
     outline: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition: background-color var(--duration-fast) ease;
     &:hover:not(:disabled),
     &[aria-expanded='true'] {
@@ -2385,6 +2414,8 @@ body > div[id^='dkettu-mermaid-'] {
   height: 34px;
   padding: 0 7px 0 14px;
   container-type: inline-size;
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* In a narrow column the state keeps its words and the actions keep only their icons. */
 @container (inline-size < 480px) {
@@ -2509,6 +2540,8 @@ body > div[id^='dkettu-mermaid-'] {
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   outline: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     color var(--duration-fast) ease,
     background-color var(--duration-fast) ease;
