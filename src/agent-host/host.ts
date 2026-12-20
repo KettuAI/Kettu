@@ -3039,6 +3039,9 @@ export class AgentHost {
           repositories: repositories
             .filter((repository) => repository.git && repository.missing !== true)
             .map((repository) => repository.path),
+          ...(record.ignoreRepositories && record.ignoreRepositories.length > 0
+            ? { ignoreRepositories: [...record.ignoreRepositories] }
+            : {}),
         }
       },
       env: async () => {
@@ -4067,6 +4070,7 @@ export class AgentHost {
           this.options.send({ type: 'host:media-revoke', sessionId })
         },
         isWorkSessionActive: (sessionId) => this.sessions.isWorkSessionActive(sessionId),
+        hasRunningWork: (sessionId) => this.sessions.runningWork([sessionId]).length > 0,
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
@@ -4150,6 +4154,7 @@ export class AgentHost {
             lastTurnReason: summary.lastTurn?.reason ?? null,
             workPending: summary.workPending === true,
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
           }
         },

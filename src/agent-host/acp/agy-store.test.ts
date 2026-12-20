@@ -28,6 +28,7 @@ import {
   resolveAgyAppDataDir,
   resolveAgyAppDataDirSync,
   SESSION_ARGS_META,
+  SESSION_ARGS_PENDING_META,
 } from './agy-store'
 
 const dirs: string[] = []
@@ -109,7 +110,11 @@ describe('agy-store safety and helpers', () => {
     expect(offersSessionArg({ [SESSION_ARGS_META]: ['--app-data-dir'] }, '--app-data-dir')).toBe(
       true,
     )
+    expect(
+      offersSessionArg({ [SESSION_ARGS_PENDING_META]: ['--app-data-dir'] }, '--app-data-dir'),
+    ).toBe(true)
     expect(offersSessionArg({ [SESSION_ARGS_META]: ['--other'] }, '--app-data-dir')).toBe(false)
+    expect(offersSessionArg({ [SESSION_ARGS_META]: [] }, '--app-data-dir')).toBe(false)
     expect(offersSessionArg(undefined, '--app-data-dir')).toBe(false)
   })
 })

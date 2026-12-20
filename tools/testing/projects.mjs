@@ -75,6 +75,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/app-icon.test.ts',
   'src/main/artifacts/files.test.ts',
   'src/main/browser/draft-transfer.test.ts',
+  'src/main/browser/extension-updates.test.ts',
   'src/main/browser/extension.test.ts',
   'src/main/browser/external.test.ts',
   'src/main/browser/overlay.test.ts',

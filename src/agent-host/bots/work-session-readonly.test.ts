@@ -1523,6 +1523,134 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       await botManager.dispose()
     }
   })
+
+  it('auto-archives finished real bot_work sessions in SessionManager when autoArchiveFinishedBotWork is enabled (#7038)', async () => {
+    const tmp = await mkdtemp(path.join(tmpdir(), 'kettu-bot-work-7038-'))
+    const proj = path.join(tmp, 'repo')
+    await mkdir(proj, { recursive: true })
+    const sentToMain: string[] = []
+    let botManagerRef: BotManager | null = null
+
+    const h = createSessionHarness({
+      onSummary: (summary) => {
+        void botManagerRef?.onLocalSessionUpdate({
+          sessionId: summary.id,
+          status: summary.status,
+          permissionCount: summary.permissionCount,
+          ...(summary.directPermissionCount !== undefined
+            ? { directPermissionCount: summary.directPermissionCount }
+            : {}),
+          error: summary.error ?? null,
+          branch: summary.branch,
+          archivedAt: summary.archivedAt,
+          origin: summary.origin,
+          workPending: summary.workPending === true,
+          lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+          lastTurnReason: summary.lastTurn?.reason ?? null,
+          interrupted: summary.interrupted ?? null,
+        })
+      },
+    })
+    await h.sessions.load()
+
+    const botManager = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      homeDir: tmp,
+      hostName: () => 'Test Mac',
+      settings: () => ({ ...makeSettings(), autoArchiveFinishedBotWork: true }),
+      projects: () => [{ path: proj, name: 'repo', missing: false, lastOpenedAt: 1 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      sessions: {
+        createMainSession: (params) => h.sessions.createBotMainSession(params),
+        createWorkSession: (params) => h.sessions.createBotWorkSession(params),
+        sendMessage: async (sid, content) => {
+          const text = content.map((part) => (part.type === 'text' ? part.text : '')).join('\n')
+          sentToMain.push(`${sid}:${text}`)
+        },
+        readLatestReply: (sid) => h.sessions.lastReply(sid),
+        archiveSession: (sid) => h.sessions.archive(sid, true),
+        deleteSession: (sid) => h.sessions.delete(sid),
+        botRefOf: (sid) => h.sessions.botRefOf(sid),
+        countBotWorkSessions: () => 0,
+        isSessionRunning: (sid) => h.sessions.isSessionWorking(sid),
+        isSessionWaiting: (sid) => h.sessions.isSessionWaiting(sid),
+        isWorkSessionActive: (sid) => h.sessions.isWorkSessionActive(sid),
+        hasRunningWork: (sid) => h.sessions.runningWork([sid]).length > 0,
+        sessionHoldReason: (sid) => h.sessions.sessionHoldReason(sid),
+        workState: (sid) => {
+          if (!h.sessions.has(sid)) return null
+          const summary = h.sessions.summary(sid)
+          return {
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            error: summary.error ?? null,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
+            workPending: summary.workPending === true,
+            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
+            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+          }
+        },
+        worktreeState: (sid) => h.sessions.worktreeState(sid),
+        refreshRelease: (sid) => h.sessions.refreshSessionRelease(sid),
+        upsertReceiptJob: () => {},
+        addHandoffEntry: () => null,
+        updateHandoffEntry: () => {},
+      },
+      emit: () => {},
+      log: () => {},
+      reportDebounceMs: 10,
+    })
+    botManagerRef = botManager
+
+    try {
+      await botManager.load()
+      const bot = await botManager.create({
+        name: 'Inspector',
+        handle: 'inspector-7038',
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: proj, level: 'read' }],
+      })
+      const mainSessionId = await botManager.ensureMainSession(bot.id)
+
+      const request = await botManager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: proj,
+        title: 'Inspect workspace',
+        prompt: 'Check files',
+        source: { kind: 'main', sessionId: mainSessionId },
+      })
+      const workId = request.sessionId!
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+
+      h.finishPrompt()
+
+      // Completion report reaches the Bot main chat, and SessionManager archives the finished bot_work session.
+      await vi.waitFor(() => {
+        expect(
+          sentToMain.some(
+            (msg) => msg.startsWith(`${mainSessionId}:`) && msg.includes('Inspect workspace'),
+          ),
+        ).toBe(true)
+        expect(h.sessions.summary(workId).archivedAt).not.toBeNull()
+      })
+      const ledger = await botManager.workOf(bot.id)
+      expect(ledger.find((r) => r.id === request.id)?.archivedAt).not.toBeNull()
+
+      // Manual unarchive restores the session without immediately re-archiving it.
+      await h.sessions.unarchive(workId)
+      expect(h.sessions.summary(workId).archivedAt).toBeNull()
+    } finally {
+      botManagerRef = null
+      await botManager.dispose()
+      h.sessions.shutdown()
+      await h.sessions.flush()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('BotManager work-request routing, escalation, and copyAsMySession (#3901)', () => {

@@ -3440,17 +3440,16 @@ export class ClaudeConnection implements AgentConnection {
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)
-          session.choices.effort = DEFAULT_EFFORT
-          if (carried !== null) {
-            try {
-              await this.applyFlags(session, { effortLevel: carried })
-              session.choices.effort = carried
-            } catch (error) {
-              this.context.hooks.log(
-                'warn',
-                `Could not carry effort ${effort}: ${errorText(error)}`,
-              )
-            }
+          try {
+            await this.applyFlags(session, { effortLevel: carried })
+            session.choices.effort = carried ?? DEFAULT_EFFORT
+          } catch (error) {
+            this.context.hooks.log(
+              'warn',
+              carried === null
+                ? `Could not clear effort ${effort}: ${errorText(error)}`
+                : `Could not carry effort ${effort}: ${errorText(error)}`,
+            )
           }
         }
         session.config = buildConfig(

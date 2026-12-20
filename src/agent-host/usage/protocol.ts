@@ -13,6 +13,8 @@ export interface ScanRequest {
   envs: Partial<Record<AgentId, Record<string, string | undefined>>>
   /** Optional extra user-configured local log paths per agent. */
   extraPaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Agents whose saved file cursors should be ignored on this scan (e.g. after ownership transfer). */
+  ignoreCursors?: readonly AgentId[]
   home: string
   platform: Platform
 }

@@ -418,7 +418,7 @@ import {
   planWindow,
 } from './session-updates'
 import { readSettings } from './settings-file'
-import { withHome, type EnvironmentService } from './shell-env'
+import { withHome, type EnvironmentService, type NodeProbe } from './shell-env'
 import type {
   AgentsFile,
   AgentUpdatesFile,
@@ -429,6 +429,10 @@ import type {
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
 import { neutralCodexCwd } from './codex/neutral-cwd'
 import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
+import {
+  resolveWindowsNvmProxyTarget,
+  type ResolveWindowsNvmProxyOptions,
+} from './windows-nvm-proxy'
 
 /** The process a process driver speaks over. */
 export interface LaunchedAgent extends AgentRun {
@@ -633,6 +637,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   probeCli?: CliProbe
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
+  /** Optional filesystem/registry overrides for Windows NVM 2.0 proxy resolution (used in tests). */
+  windowsNvmProxy?: Pick<ResolveWindowsNvmProxyOptions, 'fs' | 'readRegistry'>
   /** Where the versions of the user's CLIs are asked and kept; one of its own by default. */
   cliVersions?: CliVersions
   timings?: Partial<AgentTimings>
@@ -1810,7 +1816,7 @@ export class AgentManager {
               isExecutable,
             })
           : [],
-        this.cliMethod(h, detection, env),
+        this.cliMethod(h, detection, env, node),
       ])
       effective = detection
     }
@@ -1888,6 +1894,7 @@ export class AgentManager {
     h: Harness,
     detection: Detection,
     env: Env,
+    node: Pick<NodeProbe, 'nodePath' | 'nodeVersion'> | null = null,
   ): Promise<{
     method: ProgramMethod | null
     global: GlobalInstall | null
@@ -1929,9 +1936,27 @@ export class AgentManager {
       const fromShim = routeOf(target) ?? routeOf(await realpath(target).catch(() => target))
       if (fromShim) return fromShim
     }
-    const real = await realpath(found).catch(() => found)
+    const resolveReal =
+      platform === 'win32' && this.deps.windowsNvmProxy?.fs
+        ? this.deps.windowsNvmProxy.fs.realpath
+        : realpath
+    const real = await resolveReal(found).catch(() => found)
     const direct = routeOf(real)
     if (direct) return direct
+    if (platform === 'win32') {
+      const nvmProxyTarget = await resolveWindowsNvmProxyTarget(real, {
+        found,
+        env,
+        node: node ?? this.deps.env.nodeProbe(),
+        ...this.deps.windowsNvmProxy,
+      })
+      if (nvmProxyTarget) {
+        const fromNvmProxy =
+          routeOf(nvmProxyTarget) ??
+          routeOf(await resolveReal(nvmProxyTarget).catch(() => nvmProxyTarget))
+        if (fromNvmProxy) return fromNvmProxy
+      }
+    }
     const managedRoot =
       detection.state === 'available'
         ? detection.spec?.env?.CODEX_MANAGED_PACKAGE_ROOT?.trim() || null

@@ -85,7 +85,13 @@ import {
 } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
 import type { Platform } from '@shared/platform'
-import { HELD_MODE, mergePreservedConfig, offersFullAccess, SESSION_FLAG_META } from '../agy-access'
+import {
+  HELD_MODE,
+  mergePreservedConfig,
+  offersFullAccess,
+  ROUTER_CAPABILITIES_NOTIFICATION,
+  SESSION_FLAG_META,
+} from '../agy-access'
 import {
   agyModelOptionOf,
   hasEmptyAgyModelTable,
@@ -552,6 +558,11 @@ export class AcpV2Connection implements AgentConnection {
   private readonly modeOptionIds = new Map<string, string>()
   private codebuddyNoPersist = false
   private agyAppDataDirRouting = false
+  private initCapabilities: Pick<
+    AgentInit['capabilities'],
+    'closeSession' | 'deleteSession'
+  > | null = null
+  private routerCapabilitiesMeta: Record<string, unknown> | null = null
   readonly offersFullAccess?: () => boolean
   /** Mounted only on Antigravity connections: rewinds via native per-turn `session/fork`. */
   readonly canForkRewind?: (sessionId: string, cwd: string) => Promise<boolean>
@@ -823,6 +834,11 @@ export class AcpV2Connection implements AgentConnection {
         GOOSE_SESSION_UPDATE,
         (params: unknown) => params,
         (ctx) => this.countGooseCall(ctx.params),
+      )
+      .onNotification(
+        ROUTER_CAPABILITIES_NOTIFICATION,
+        (params: unknown) => params,
+        (ctx) => this.applyRouterCapabilities(ctx.params),
       )
       .onNotification('*', (ctx) => {
         if (!ctx.method.startsWith('$/')) hooks.ignored(null, `notification ${ctx.method}`)
@@ -1752,17 +1768,29 @@ export class AcpV2Connection implements AgentConnection {
     }
     this.version = result.version
     this.canCloseSession = result.capabilities.closeSession
-    this.fullAccess = this.agy && offersFullAccess(result.version, init._meta)
-    this.codebuddyNoPersist =
-      this.codebuddy && offersSessionFlag(init._meta, CODEBUDDY_NO_PERSIST_FLAG)
-    this.agyAppDataDirRouting = this.agy && offersSessionArg(init._meta, AGY_APP_DATA_DIR_FLAG)
-    this.removal = hiddenRemoval(
-      this.hooks.agentId,
-      result.capabilities,
-      result.version,
-      init._meta,
-    )
+    this.initCapabilities = {
+      closeSession: result.capabilities.closeSession,
+      deleteSession: result.capabilities.deleteSession,
+    }
+    this.applyRouterFlags(this.routerCapabilitiesMeta ?? init._meta)
     return result
+  }
+
+  private applyRouterCapabilities(params: unknown): void {
+    if (typeof params !== 'object' || params === null || Array.isArray(params)) return
+    const meta = params as Record<string, unknown>
+    this.routerCapabilitiesMeta = meta
+    if (this.initCapabilities === null) return
+    this.applyRouterFlags(meta)
+  }
+
+  private applyRouterFlags(meta: unknown): void {
+    this.fullAccess = this.agy && offersFullAccess(this.version, meta)
+    this.codebuddyNoPersist = this.codebuddy && offersSessionFlag(meta, CODEBUDDY_NO_PERSIST_FLAG)
+    this.agyAppDataDirRouting = this.agy && offersSessionArg(meta, AGY_APP_DATA_DIR_FLAG)
+    if (this.initCapabilities !== null) {
+      this.removal = hiddenRemoval(this.hooks.agentId, this.initCapabilities, this.version, meta)
+    }
   }
 
   /** 构造 Antigravity 旧版 CLI 不支持原生 `session/fork` 的降级提示错误。 */

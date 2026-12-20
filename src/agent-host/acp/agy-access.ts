@@ -21,11 +21,20 @@ export const HELD_MODE = 'default'
  * where a request asks it to start the session's process with it (`SESSION_FLAG_META` there).
  */
 export const SESSION_FLAG_META = 'sh.kettu/session-flag'
+/** Set in `initialize._meta` when the router's `--help` probe failed transiently and will retry. */
+export const SESSION_FLAG_PENDING_META = 'sh.kettu/session-flag-pending'
+/** Notification the session router sends once a deferred `--help` probe completes cleanly. */
+export const ROUTER_CAPABILITIES_NOTIFICATION = '_kettu/router_capabilities'
 
-/** Whether agy offers full access: a version it was checked on, behind a router that found the flag. */
+/**
+ * Whether agy offers full access: a version it was checked on, behind a router that either found
+ * the flag in `--help` or reported a transient `--help` timeout (so later probes can verify it
+ * instead of locking full access off for the entire connection).
+ */
 export function offersFullAccess(version: string | null, meta: unknown): boolean {
   if (version === null || compareVersions(version, FULL_ACCESS_VERSION) < 0) return false
-  const flag = (meta as Record<string, unknown> | null | undefined)?.[SESSION_FLAG_META]
+  const record = meta as Record<string, unknown> | null | undefined
+  const flag = record?.[SESSION_FLAG_META] ?? record?.[SESSION_FLAG_PENDING_META]
   return typeof flag === 'string' && flag !== ''
 }
 

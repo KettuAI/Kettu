@@ -121,6 +121,7 @@ function createHarness(options: {
   root: string
   home: string
   addedAgents?: readonly AgentId[]
+  disabledLogAgents?: readonly AgentId[]
   envMap: () => Partial<Record<AgentId, Record<string, string | undefined>>>
 }) {
   const readers = [claudeReader, codexReader]
@@ -137,6 +138,7 @@ function createHarness(options: {
     store,
     readers,
     ...(options.addedAgents ? { addedAgents: options.addedAgents } : {}),
+    ...(options.disabledLogAgents ? { disabledLogAgents: options.disabledLogAgents } : {}),
     fromComputer: true,
     platform: process.platform,
     home: options.home,
@@ -665,6 +667,285 @@ describe('dynamic add, edit, promotion, and removal of custom instances', () => 
         input: 3300,
         output: 400,
       })
+    } finally {
+      await manager.close()
+    }
+  })
+})
+
+describe('disabled instances excluded from directory deduplication (#7753)', () => {
+  it('lets the first enabled sibling own a shared directory when the default instance starts disabled', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+
+    const ts = '2026-12-10T13:00:00.000Z'
+    const at = Date.parse(ts)
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-disabled-default', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1400, output: 250 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      addedAgents: ['claude-code~work', 'claude-code~extra'],
+      disabledLogAgents: ['claude-code'],
+      envMap: () => ({
+        'claude-code': {},
+        'claude-code~work': {},
+        'claude-code~extra': {},
+      }),
+    })
+
+    try {
+      await store.ready
+      // A Kettu turn on the second enabled sibling must still follow the promoted owner
+      // (`claude-code~work`) instead of double-counting in computer scope.
+      await store.write([
+        {
+          key: 'ob:sess-disabled-default:turn-1:claude-sonnet-4-6',
+          source: 'kettu',
+          agentId: 'claude-code~extra',
+          sessionId: 'sess-disabled-default',
+          project: '/repo/demo',
+          model: 'claude-sonnet-4-6',
+          at,
+          input: 1400,
+          output: 250,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+
+      await manager.sync()
+
+      const status = manager.status()
+      const defaultLog = status.logs.find((item) => item.agentId === 'claude-code')
+      const workLog = status.logs.find((item) => item.agentId === 'claude-code~work')
+      const extraLog = status.logs.find((item) => item.agentId === 'claude-code~extra')
+
+      expect(defaultLog?.disabled).toBe(true)
+      expect(defaultLog?.sharedWith).toBeUndefined()
+      expect(workLog?.disabled).toBeUndefined()
+      expect(workLog?.sharedWith).toBeUndefined()
+      expect(workLog?.found).toBe(true)
+      expect(workLog?.rows).toBe(1)
+      expect(extraLog?.sharedWith).toBe('claude-code~work')
+      expect(extraLog?.rows).toBe(0)
+
+      expect(manager.sources('computer')).toMatchObject({
+        'claude-code': 'kettu',
+        'claude-code~work': 'log',
+        'claude-code~extra': 'log',
+      })
+
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      const byAgent = Object.fromEntries(summary.days.map((d) => [d.agentId, d]))
+      expect(Object.keys(byAgent)).toEqual(['claude-code~work'])
+      expect(byAgent['claude-code~work']).toMatchObject({ input: 1400, output: 250 })
+
+      // syncAgents on the secondary sibling routes to the enabled owner (`claude-code~work`).
+      writeClaudeLog(defaultClaude, 'sess-disabled-default-2', [
+        { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 600, output: 100 },
+      ])
+      await manager.syncAgents(['claude-code~extra'])
+      const afterSyncAgents = await manager.summary(
+        [dayStart, dayEnd],
+        dayStart,
+        dayEnd,
+        'computer',
+      )
+      expect(afterSyncAgents.days.find((d) => d.agentId === 'claude-code~work')).toMatchObject({
+        input: 2000,
+        output: 350,
+      })
+
+      // reimport on the promoted owner clears and re-imports the shared directory.
+      writeClaudeLog(defaultClaude, 'sess-disabled-default', [
+        { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1800, output: 300 },
+      ])
+      await manager.reimport('claude-code~work')
+      const afterReimport = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      expect(afterReimport.days.find((d) => d.agentId === 'claude-code~work')).toMatchObject({
+        input: 2400,
+        output: 400,
+      })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('promotes an enabled sibling when the default instance is disabled via setLogOptions and restores ownership when re-enabled', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const defaultCodex = path.join(home, '.codex')
+    const claudeLink = path.join(root, 'claude-work-link')
+
+    const ts = '2026-12-10T14:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-toggle', [
+      { id: 'msg_toggle_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 150 },
+    ])
+    writeCodexRollout(defaultCodex, '55555555-5555-5555-5555-555555555555', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 900,
+      output: 120,
+    })
+    symlinkSync(defaultClaude, claudeLink, 'dir')
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      addedAgents: ['claude-code~work', 'codex~work'],
+      envMap: () => ({
+        'claude-code': {},
+        'claude-code~work': { CLAUDE_CONFIG_DIR: claudeLink },
+        codex: {},
+        'codex~work': {},
+      }),
+    })
+
+    try {
+      await store.ready
+      await manager.sync()
+
+      expect(
+        manager.status().logs.find((item) => item.agentId === 'claude-code~work')?.sharedWith,
+      ).toBe('claude-code')
+      expect(manager.status().logs.find((item) => item.agentId === 'codex~work')?.sharedWith).toBe(
+        'codex',
+      )
+      const initialSummary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      expect(initialSummary.days.find((d) => d.agentId === 'claude-code')).toMatchObject({
+        input: 1000,
+        output: 150,
+      })
+      expect(initialSummary.days.find((d) => d.agentId === 'codex')).toMatchObject({
+        input: 900,
+        output: 120,
+      })
+
+      // Disabling default instances promotes siblings and migrates rows without doubling.
+      await manager.setLogOptions(['claude-code', 'codex'])
+
+      const afterDisableStatus = manager.status()
+      const defaultAfterDisable = afterDisableStatus.logs.find(
+        (item) => item.agentId === 'claude-code',
+      )
+      const workAfterDisable = afterDisableStatus.logs.find(
+        (item) => item.agentId === 'claude-code~work',
+      )
+      const codexWorkAfterDisable = afterDisableStatus.logs.find(
+        (item) => item.agentId === 'codex~work',
+      )
+      expect(defaultAfterDisable?.disabled).toBe(true)
+      expect(defaultAfterDisable?.sharedWith).toBeUndefined()
+      expect(workAfterDisable?.sharedWith).toBeUndefined()
+      expect(workAfterDisable?.found).toBe(true)
+      expect(workAfterDisable?.rows).toBe(1)
+      expect(codexWorkAfterDisable?.sharedWith).toBeUndefined()
+      expect(codexWorkAfterDisable?.found).toBe(true)
+      expect(codexWorkAfterDisable?.rows).toBe(1)
+      expect(manager.sources('computer')).toMatchObject({
+        'claude-code': 'kettu',
+        'claude-code~work': 'log',
+        codex: 'kettu',
+        'codex~work': 'log',
+      })
+
+      const afterDisableSummary = await manager.summary(
+        [dayStart, dayEnd],
+        dayStart,
+        dayEnd,
+        'computer',
+      )
+      const afterDisableByAgent = Object.fromEntries(
+        afterDisableSummary.days.map((d) => [d.agentId, d]),
+      )
+      expect(afterDisableByAgent['claude-code']).toBeUndefined()
+      expect(afterDisableByAgent['claude-code~work']).toMatchObject({ input: 1000, output: 150 })
+      expect(afterDisableByAgent.codex).toBeUndefined()
+      expect(afterDisableByAgent['codex~work']).toMatchObject({ input: 900, output: 120 })
+
+      // Re-enabling default instances restores default ownership and re-deduplicates siblings.
+      await manager.setLogOptions([])
+
+      const afterReenableStatus = manager.status()
+      const defaultAfterReenable = afterReenableStatus.logs.find(
+        (item) => item.agentId === 'claude-code',
+      )
+      const workAfterReenable = afterReenableStatus.logs.find(
+        (item) => item.agentId === 'claude-code~work',
+      )
+      const codexAfterReenable = afterReenableStatus.logs.find((item) => item.agentId === 'codex')
+      const codexWorkAfterReenable = afterReenableStatus.logs.find(
+        (item) => item.agentId === 'codex~work',
+      )
+      expect(defaultAfterReenable?.disabled).toBeUndefined()
+      expect(defaultAfterReenable?.found).toBe(true)
+      expect(defaultAfterReenable?.rows).toBe(1)
+      expect(workAfterReenable?.sharedWith).toBe('claude-code')
+      expect(workAfterReenable?.rows).toBe(0)
+      expect(codexAfterReenable?.disabled).toBeUndefined()
+      expect(codexAfterReenable?.found).toBe(true)
+      expect(codexAfterReenable?.rows).toBe(1)
+      expect(codexWorkAfterReenable?.sharedWith).toBe('codex')
+      expect(codexWorkAfterReenable?.rows).toBe(0)
+
+      const afterReenableSummary = await manager.summary(
+        [dayStart, dayEnd],
+        dayStart,
+        dayEnd,
+        'computer',
+      )
+      const afterReenableByAgent = Object.fromEntries(
+        afterReenableSummary.days.map((d) => [d.agentId, d]),
+      )
+      expect(afterReenableByAgent['claude-code']).toMatchObject({ input: 1000, output: 150 })
+      expect(afterReenableByAgent['claude-code~work']).toBeUndefined()
+      expect(afterReenableByAgent.codex).toMatchObject({ input: 900, output: 120 })
+      expect(afterReenableByAgent['codex~work']).toBeUndefined()
+
+      // Disabling a second time still re-attributes rows even though siblings already have cursors.
+      await manager.setLogOptions(['claude-code', 'codex'])
+      const afterSecondDisable = await manager.summary(
+        [dayStart, dayEnd],
+        dayStart,
+        dayEnd,
+        'computer',
+      )
+      const afterSecondByAgent = Object.fromEntries(
+        afterSecondDisable.days.map((d) => [d.agentId, d]),
+      )
+      expect(afterSecondByAgent['claude-code']).toBeUndefined()
+      expect(afterSecondByAgent['claude-code~work']).toMatchObject({ input: 1000, output: 150 })
+      expect(afterSecondByAgent.codex).toBeUndefined()
+      expect(afterSecondByAgent['codex~work']).toMatchObject({ input: 900, output: 120 })
+
+      // Disabling both instances and re-enabling only the default instance still re-attributes rows.
+      await manager.setLogOptions(['claude-code', 'claude-code~work', 'codex', 'codex~work'])
+      await manager.setLogOptions(['claude-code~work', 'codex~work'])
+      const afterSwapSummary = await manager.summary(
+        [dayStart, dayEnd],
+        dayStart,
+        dayEnd,
+        'computer',
+      )
+      const afterSwapByAgent = Object.fromEntries(afterSwapSummary.days.map((d) => [d.agentId, d]))
+      expect(afterSwapByAgent['claude-code']).toMatchObject({ input: 1000, output: 150 })
+      expect(afterSwapByAgent['claude-code~work']).toBeUndefined()
+      expect(afterSwapByAgent.codex).toMatchObject({ input: 900, output: 120 })
+      expect(afterSwapByAgent['codex~work']).toBeUndefined()
     } finally {
       await manager.close()
     }

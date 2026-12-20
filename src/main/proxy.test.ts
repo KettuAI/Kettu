@@ -569,6 +569,61 @@ describe('custom proxy auth parsing and matching (#3622)', () => {
       ),
     ).toBeNull()
   })
+
+  it('skips environment SOCKS credential detection when proxy mode is off (#7690)', () => {
+    const envWithSocksCreds: NodeJS.ProcessEnv = {
+      HTTPS_PROXY: 'socks5://alice:secret@127.0.0.1:1080',
+      HTTP_PROXY: 'socks4://bob:secret@127.0.0.1:1081',
+      ALL_PROXY: 'socks5h://carol:secret@127.0.0.1:1082',
+      https_proxy: 'socks://dave:secret@127.0.0.1:1083',
+    }
+
+    // 关闭全局代理（直连模式）时必须忽略环境变量中的带账密 SOCKS 代理。
+    expect(detectUnsupportedSocksProxyAuth({ mode: 'off' }, envWithSocksCreds, 'linux')).toBeNull()
+    expect(detectUnsupportedSocksProxyAuth({ mode: 'off' }, envWithSocksCreds, 'darwin')).toBeNull()
+    expect(detectUnsupportedSocksProxyAuth({ mode: 'off' }, envWithSocksCreds, 'win32')).toBeNull()
+    expect(
+      detectUnsupportedSocksProxyAuth(
+        { mode: 'off' },
+        { All_Proxy: 'socks5://user:pass@127.0.0.1:1080' },
+        'win32',
+      ),
+    ).toBeNull()
+    expect(sessionProxy({ mode: 'off' }, envWithSocksCreds, 'linux')).toEqual({ mode: 'direct' })
+
+    // environment 与 custom 模式原有行为保持不变，仍正常检出并脱敏。
+    expect(
+      detectUnsupportedSocksProxyAuth({ mode: 'environment' }, envWithSocksCreds, 'linux'),
+    ).toEqual({
+      protocol: 'socks5:',
+      endpoint: 'socks5://127.0.0.1:1080',
+    })
+    expect(
+      detectUnsupportedSocksProxyAuth(
+        {
+          mode: 'custom',
+          url: 'socks5://user:pass@127.0.0.1:1080',
+          noProxy: '',
+        },
+        {},
+        'linux',
+      ),
+    ).toEqual({
+      protocol: 'socks5:',
+      endpoint: 'socks5://127.0.0.1:1080',
+    })
+    expect(
+      detectUnsupportedSocksProxyAuth(
+        {
+          mode: 'custom',
+          url: 'http://127.0.0.1:7890',
+          noProxy: '',
+        },
+        envWithSocksCreds,
+        'linux',
+      ),
+    ).toBeNull()
+  })
 })
 
 describe('CustomProxyAuthHandler (#3622)', () => {

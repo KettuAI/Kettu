@@ -3,6 +3,7 @@ import {
   gitlabHostKey,
   gitlabLoginCommand,
   isMergeRequest,
+  isPullRequestReadyToMerge,
   pullRequestNumberPrefix,
   remoteCommitUrl,
   remoteHostOf,
@@ -18,8 +19,10 @@ import {
   parseGlabConfigHosts,
   parseMergeRequestUrl,
   pickBranchMergeRequest,
+  viewMergeRequestArgs,
 } from './gitlab'
 import {
+  parseExactCommitRefOid,
   parseGitlabRemote,
   parseGitRemote,
   parseGlabVersion,
@@ -364,6 +367,25 @@ hosts:
 
     // Rejects NUL bytes in branch name.
     expect(() => listBranchMergeRequestsArgs(remote, 'bad\0branch')).toThrow()
+
+    // Builds safe glab mr view arguments and rejects invalid IIDs.
+    expect(viewMergeRequestArgs(remote, 42, {})).toEqual([
+      'mr',
+      'view',
+      '42',
+      '--output=json',
+      '--repo=https://gitlab.corp.internal/org/sub1/sub2/repo',
+    ])
+    expect(viewMergeRequestArgs(remote, 42, sameHostEnv)).toEqual([
+      'mr',
+      'view',
+      '42',
+      '--output=json',
+      '--repo=http://gitlab.corp.internal:8080/org/sub1/sub2/repo',
+    ])
+    expect(() => viewMergeRequestArgs(remote, 0)).toThrow()
+    expect(() => viewMergeRequestArgs(remote, -3)).toThrow()
+    expect(() => viewMergeRequestArgs(remote, 1.5)).toThrow()
   })
 
   it('maps GitLab MR payloads across states, nested subgroups, pipelines, and rejects unsafe URLs', () => {
@@ -582,17 +604,335 @@ hosts:
     const badJson = await viewCurrentMergeRequest(badJsonExec, '/repo', remote, 'feat/x')
     expect(badJson).toMatchObject({ ok: false, reason: 'failed' })
   })
+
+  it('fetches full single-MR details via glab mr view when glab mr list omits head_pipeline', async () => {
+    const remote = parseGitlabRemote('https://gitlab.example.com/org/sub1/repo.git')!
+    const basicMr = {
+      iid: 77,
+      title: 'Add pipeline status enrichment',
+      state: 'opened',
+      draft: false,
+      web_url: 'https://gitlab.example.com/org/sub1/repo/-/merge_requests/77',
+      source_branch: 'feat/ci-view',
+      target_branch: 'main',
+      sha: 'c'.repeat(40),
+      author: { username: 'alice', name: 'Alice', bot: false },
+      created_at: '2026-12-10T10:00:00Z',
+      updated_at: '2026-12-10T11:00:00Z',
+      has_conflicts: false,
+      merge_status: 'can_be_merged',
+      detailed_merge_status: 'mergeable',
+    }
+
+    const runScenario = async (viewPayload: Record<string, unknown>) => {
+      const calls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
+      const exec: Exec = async (_cmd, args, opts) => {
+        calls.push({ args, env: opts.env })
+        if (args[0] === 'mr' && args[1] === 'list') return ok(JSON.stringify([basicMr]))
+        if (args[0] === 'mr' && args[1] === 'view') {
+          return ok(JSON.stringify({ ...basicMr, ...viewPayload }))
+        }
+        return fail(1, `unexpected args: ${args.join(' ')}`)
+      }
+      const outcome = await viewCurrentMergeRequest(exec, '/repo', remote, 'feat/ci-view')
+      return { outcome, calls }
+    }
+
+    // 1. Running pipeline even when detailed_merge_status is "mergeable": Checks card visible, NOT ready to merge.
+    const running = await runScenario({
+      changes_count: '4',
+      head_pipeline: {
+        id: 1001,
+        status: 'running',
+        web_url: 'https://gitlab.example.com/org/sub1/repo/-/pipelines/1001',
+        started_at: '2026-12-10T11:01:00Z',
+        finished_at: null,
+      },
+    })
+    expect(running.calls).toHaveLength(2)
+    expect(running.calls[1]!.args).toEqual([
+      'mr',
+      'view',
+      '77',
+      '--output=json',
+      '--repo=https://gitlab.example.com/org/sub1/repo',
+    ])
+    expect(running.outcome.ok).toBe(true)
+    if (!running.outcome.ok || !running.outcome.value) throw new Error('expected MR')
+    expect(running.outcome.value.changedFiles).toBe(4)
+    expect(running.outcome.value.checks).toEqual({
+      state: 'pending',
+      passed: 0,
+      failed: 0,
+      pending: 1,
+      runs: [
+        {
+          name: 'Pipeline',
+          outcome: 'pending',
+          url: 'https://gitlab.example.com/org/sub1/repo/-/pipelines/1001',
+          startedAt: Date.parse('2026-12-10T11:01:00Z'),
+          completedAt: null,
+        },
+      ],
+    })
+    expect(
+      running.outcome.value.checks.passed +
+        running.outcome.value.checks.failed +
+        running.outcome.value.checks.pending,
+    ).toBe(1)
+    expect(isPullRequestReadyToMerge(running.outcome.value)).toBe(false)
+
+    // 2. Passed pipeline: Checks card visible, ready to merge.
+    const passed = await runScenario({
+      changes_count: '4',
+      head_pipeline: {
+        id: 1001,
+        status: 'success',
+        web_url: 'https://gitlab.example.com/org/sub1/repo/-/pipelines/1001',
+        started_at: '2026-12-10T11:01:00Z',
+        finished_at: '2026-12-10T11:04:00Z',
+      },
+    })
+    expect(passed.outcome.ok).toBe(true)
+    if (!passed.outcome.ok || !passed.outcome.value) throw new Error('expected MR')
+    expect(passed.outcome.value.checks.state).toBe('passing')
+    expect(passed.outcome.value.checks.passed).toBe(1)
+    expect(passed.outcome.value.checks.unknown).toBeUndefined()
+    expect(passed.outcome.value.mergeable).toBe('clean')
+    expect(isPullRequestReadyToMerge(passed.outcome.value)).toBe(true)
+
+    // 3. Failed pipeline: Checks card visible with failing state, NOT ready to merge.
+    const failed = await runScenario({
+      changes_count: '4',
+      detailed_merge_status: 'ci_must_pass',
+      head_pipeline: {
+        id: 1002,
+        status: 'failed',
+        web_url: 'https://gitlab.example.com/org/sub1/repo/-/pipelines/1002',
+        started_at: '2026-12-10T11:05:00Z',
+        finished_at: '2026-12-10T11:06:00Z',
+      },
+    })
+    expect(failed.outcome.ok).toBe(true)
+    if (!failed.outcome.ok || !failed.outcome.value) throw new Error('expected MR')
+    expect(failed.outcome.value.checks.state).toBe('failing')
+    expect(failed.outcome.value.checks.failed).toBe(1)
+    expect(failed.outcome.value.checks.runs[0]?.outcome).toBe('failed')
+    expect(isPullRequestReadyToMerge(failed.outcome.value)).toBe(false)
+
+    // 4. Genuine no-CI repository: single-MR payload explicitly returns head_pipeline: null.
+    const noCi = await runScenario({
+      changes_count: '2',
+      head_pipeline: null,
+      pipeline: null,
+    })
+    expect(noCi.outcome.ok).toBe(true)
+    if (!noCi.outcome.ok || !noCi.outcome.value) throw new Error('expected MR')
+    expect(noCi.outcome.value.checks).toEqual({
+      state: 'none',
+      passed: 0,
+      failed: 0,
+      pending: 0,
+      runs: [],
+    })
+    expect(noCi.outcome.value.checks.unknown).toBeUndefined()
+    expect(noCi.outcome.value.mergeable).toBe('clean')
+    expect(noCi.outcome.value.changedFiles).toBe(2)
+    expect(isPullRequestReadyToMerge(noCi.outcome.value)).toBe(true)
+  })
+
+  it('does not falsely report readyToMerge when glab mr view fails or CI status is incomplete/checking', async () => {
+    const remote = parseGitlabRemote('https://gitlab.example.com/org/sub1/repo.git')!
+    const baseListMr = {
+      iid: 88,
+      title: 'Keep mergeability conservative on missing CI',
+      state: 'opened',
+      draft: false,
+      web_url: 'https://gitlab.example.com/org/sub1/repo/-/merge_requests/88',
+      source_branch: 'feat/fallback',
+      target_branch: 'main',
+      sha: 'd'.repeat(40),
+      has_conflicts: false,
+      merge_status: 'can_be_merged',
+      detailed_merge_status: 'mergeable',
+    }
+
+    // 1. glab mr view fails (HTTP 500): falls back to list MR with unknown CI status, NOT ready to merge.
+    const viewFailsExec: Exec = async (_cmd, args) => {
+      if (args[1] === 'list') return ok(JSON.stringify([baseListMr]))
+      return fail(1, '500 Internal Server Error')
+    }
+    const viewFailed = await viewCurrentMergeRequest(
+      viewFailsExec,
+      '/repo',
+      remote,
+      'feat/fallback',
+    )
+    expect(viewFailed.ok).toBe(true)
+    if (!viewFailed.ok || !viewFailed.value) throw new Error('expected fallback MR')
+    expect(viewFailed.value.number).toBe(88)
+    expect(viewFailed.value.checks).toEqual({
+      state: 'none',
+      unknown: true,
+      passed: 0,
+      failed: 0,
+      pending: 0,
+      runs: [],
+    })
+    expect(viewFailed.value.mergeable).toBe('unknown')
+    expect(isPullRequestReadyToMerge(viewFailed.value)).toBe(false)
+
+    // 2. Older glab mr list emits head_pipeline: null and glab mr view fails: still treated as unknown CI.
+    const listNullViewFailsExec: Exec = async (_cmd, args) => {
+      if (args[1] === 'list') return ok(JSON.stringify([{ ...baseListMr, head_pipeline: null }]))
+      return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+    }
+    const listNullFallback = await viewCurrentMergeRequest(
+      listNullViewFailsExec,
+      '/repo',
+      remote,
+      'feat/fallback',
+    )
+    expect(listNullFallback.ok).toBe(true)
+    if (!listNullFallback.ok || !listNullFallback.value) throw new Error('expected fallback MR')
+    expect(listNullFallback.value.checks.unknown).toBe(true)
+    expect(listNullFallback.value.mergeable).toBe('unknown')
+    expect(isPullRequestReadyToMerge(listNullFallback.value)).toBe(false)
+
+    // 3. glab mr view fails while list detailed_merge_status is ci_still_running: synthesizes pending pipeline check.
+    const ciRunningFallbackExec: Exec = async (_cmd, args) => {
+      if (args[1] === 'list') {
+        return ok(JSON.stringify([{ ...baseListMr, detailed_merge_status: 'ci_still_running' }]))
+      }
+      return fail(1, 'dial tcp: i/o timeout')
+    }
+    const ciRunningFallback = await viewCurrentMergeRequest(
+      ciRunningFallbackExec,
+      '/repo',
+      remote,
+      'feat/fallback',
+    )
+    expect(ciRunningFallback.ok).toBe(true)
+    if (!ciRunningFallback.ok || !ciRunningFallback.value) throw new Error('expected fallback MR')
+    expect(ciRunningFallback.value.checks).toEqual({
+      state: 'pending',
+      passed: 0,
+      failed: 0,
+      pending: 1,
+      runs: [
+        { name: 'Pipeline', outcome: 'pending', url: null, startedAt: null, completedAt: null },
+      ],
+    })
+    expect(ciRunningFallback.value.mergeable).toBe('blocked')
+    expect(isPullRequestReadyToMerge(ciRunningFallback.value)).toBe(false)
+
+    // 4. glab mr view returns payload without head_pipeline/pipeline or mismatched IID/URL: never falsely ready.
+    const strippedViewExec: Exec = async (_cmd, args) => {
+      if (args[1] === 'list') return ok(JSON.stringify([{ ...baseListMr, head_pipeline: null }]))
+      return ok(JSON.stringify(baseListMr))
+    }
+    const strippedView = await viewCurrentMergeRequest(
+      strippedViewExec,
+      '/repo',
+      remote,
+      'feat/fallback',
+    )
+    expect(strippedView.ok).toBe(true)
+    if (!strippedView.ok || !strippedView.value) throw new Error('expected MR')
+    expect(strippedView.value.checks.unknown).toBe(true)
+    expect(strippedView.value.mergeable).toBe('unknown')
+    expect(isPullRequestReadyToMerge(strippedView.value)).toBe(false)
+
+    const mismatchedUrlViewExec: Exec = async (_cmd, args) => {
+      if (args[1] === 'list') return ok(JSON.stringify([baseListMr]))
+      return ok(
+        JSON.stringify({
+          ...baseListMr,
+          web_url: 'https://gitlab.example.com/org/sub1/repo/-/merge_requests/99',
+          head_pipeline: null,
+        }),
+      )
+    }
+    const mismatchedUrlView = await viewCurrentMergeRequest(
+      mismatchedUrlViewExec,
+      '/repo',
+      remote,
+      'feat/fallback',
+    )
+    expect(mismatchedUrlView.ok).toBe(true)
+    if (!mismatchedUrlView.ok || !mismatchedUrlView.value) throw new Error('expected MR')
+    expect(mismatchedUrlView.value.checks.unknown).toBe(true)
+    expect(mismatchedUrlView.value.mergeable).toBe('unknown')
+    expect(isPullRequestReadyToMerge(mismatchedUrlView.value)).toBe(false)
+
+    // 5. detailed_merge_status checking/unchecked/preparing/ci_must_pass does not fall through to legacy merge_status.
+    for (const status of ['checking', 'unchecked', 'preparing', 'merge_status_checking']) {
+      const mr = mapMergeRequest({
+        ...baseListMr,
+        head_pipeline: null,
+        detailed_merge_status: status,
+        merge_status: 'can_be_merged',
+      })
+      expect(mr.mergeable, `expected unknown for ${status}`).toBe('unknown')
+      expect(isPullRequestReadyToMerge(mr), `expected not ready for ${status}`).toBe(false)
+    }
+
+    const ciMustPass = mapMergeRequest({
+      ...baseListMr,
+      head_pipeline: null,
+      detailed_merge_status: 'ci_must_pass',
+      merge_status: 'can_be_merged',
+    })
+    expect(ciMustPass.mergeable).toBe('blocked')
+    expect(isPullRequestReadyToMerge(ciMustPass)).toBe(false)
+
+    // 6. Unrecognized pipeline status object does not falsely confirm no-CI.
+    const unknownPipelineStatus = mapMergeRequest({
+      ...baseListMr,
+      head_pipeline: { id: 99, status: '' },
+    })
+    expect(unknownPipelineStatus.checks.unknown).toBe(true)
+    expect(unknownPipelineStatus.mergeable).toBe('unknown')
+    expect(isPullRequestReadyToMerge(unknownPipelineStatus)).toBe(false)
+
+    // 7. Conflicts and review_required from list payload stay preserved when glab mr view fails.
+    const conflictFallbackExec: Exec = async (_cmd, args) => {
+      if (args[1] === 'list') {
+        return ok(
+          JSON.stringify([
+            { ...baseListMr, has_conflicts: true, detailed_merge_status: 'conflict' },
+          ]),
+        )
+      }
+      return fail(1, '502 Bad Gateway')
+    }
+    const conflictFallback = await viewCurrentMergeRequest(
+      conflictFallbackExec,
+      '/repo',
+      remote,
+      'feat/fallback',
+    )
+    expect(conflictFallback.ok).toBe(true)
+    if (!conflictFallback.ok || !conflictFallback.value) throw new Error('expected MR')
+    expect(conflictFallback.value.mergeable).toBe('conflicting')
+    expect(isPullRequestReadyToMerge(conflictFallback.value)).toBe(false)
+  })
 })
 
 describe('GitService read-only self-hosted GitLab MR polling', () => {
   function createFakeGitExec(options: {
     remoteUrl: string
     branch: string
+    configuredUpstream?: boolean
+    remoteBranchOid?: string | null
+    remoteBranchCounts?: string
     glabVersion?: ExecResult
     glabMrList?: (args: readonly string[], env?: NodeJS.ProcessEnv) => ExecResult
+    glabMrView?: (args: readonly string[], env?: NodeJS.ProcessEnv) => ExecResult
   }): { exec: Exec; glabCalls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> } {
     const glabCalls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> = []
     const oid = 'a'.repeat(40)
+    const configuredUpstream = options.configuredUpstream ?? true
     const exec: Exec = async (cmd, args, opts) => {
       if (cmd === 'git') {
         if (args[0] === '--version') return ok('git version 2.47.0\n')
@@ -604,8 +944,9 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
             [
               `# branch.oid ${oid}`,
               `# branch.head ${options.branch}`,
-              `# branch.upstream origin/${options.branch}`,
-              '# branch.ab +0 -0',
+              ...(configuredUpstream
+                ? [`# branch.upstream origin/${options.branch}`, '# branch.ab +0 -0']
+                : []),
               '',
             ].join('\0'),
           )
@@ -614,18 +955,33 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
           return ok(
             [
               `remote.origin.url\n${options.remoteUrl}`,
-              `branch.${options.branch}.remote\norigin`,
-              `branch.${options.branch}.merge\nrefs/heads/${options.branch}`,
+              ...(configuredUpstream
+                ? [
+                    `branch.${options.branch}.remote\norigin`,
+                    `branch.${options.branch}.merge\nrefs/heads/${options.branch}`,
+                  ]
+                : []),
               '',
             ].join('\0'),
           )
         }
         if (args[0] === 'for-each-ref') {
+          const targetRef = `refs/remotes/origin/${options.branch}`
+          if (args.includes(targetRef)) {
+            return options.remoteBranchOid
+              ? ok(`${targetRef}\0commit\0${options.remoteBranchOid}\0\n`)
+              : ok('')
+          }
           return ok(
             'refs/remotes/origin/HEAD\0refs/remotes/origin/main\nrefs/remotes/origin/main\0\n',
           )
         }
-        if (args[0] === 'rev-list') return ok('0\t1\n')
+        if (args[0] === 'rev-list') {
+          if (options.remoteBranchCounts && args.some((arg) => arg.includes('...HEAD'))) {
+            return ok(options.remoteBranchCounts)
+          }
+          return ok('0\t1\n')
+        }
         if (args[0] === 'log') return ok(`${oid}\x00feat: work\x001730000000\n`)
         return ok('')
       }
@@ -637,6 +993,11 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
           return options.glabVersion ?? ok('glab 1.53.0 (2025-02-12)\n')
         }
         glabCalls.push({ args, env: opts.env })
+        if (args[0] === 'mr' && args[1] === 'view') {
+          return options.glabMrView
+            ? options.glabMrView(args, opts.env)
+            : fail(1, 'unexpected glab mr view call')
+        }
         return options.glabMrList ? options.glabMrList(args, opts.env) : ok('[]')
       }
       return fail(1, `unexpected command: ${cmd}`)
@@ -644,29 +1005,32 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
     return { exec, glabCalls }
   }
 
-  it('discovers the current branch MR on a self-hosted GitLab nested subgroup via glab', async () => {
+  it('discovers the current branch MR on a self-hosted GitLab nested subgroup via glab list + view', async () => {
+    const basicMr = {
+      iid: 314,
+      title: 'Support self-hosted GitLab MR lookup',
+      state: 'opened',
+      draft: false,
+      web_url: 'https://git.acme.internal/platform/core/backend/service/-/merge_requests/314',
+      source_branch: 'feat/4989',
+      target_branch: 'main',
+      sha: 'b'.repeat(40),
+      author: { username: 'dev', name: 'Dev' },
+      created_at: '2026-12-01T10:00:00Z',
+      updated_at: '2026-12-01T11:00:00Z',
+      detailed_merge_status: 'mergeable',
+    }
     const { exec, glabCalls } = createFakeGitExec({
       remoteUrl: 'ssh://git@git.acme.internal:2222/platform/core/backend/service.git',
       branch: 'feat/4989',
-      glabMrList: () =>
+      glabMrList: () => ok(JSON.stringify([basicMr])),
+      glabMrView: () =>
         ok(
-          JSON.stringify([
-            {
-              iid: 314,
-              title: 'Support self-hosted GitLab MR lookup',
-              state: 'opened',
-              draft: false,
-              web_url:
-                'https://git.acme.internal/platform/core/backend/service/-/merge_requests/314',
-              source_branch: 'feat/4989',
-              target_branch: 'main',
-              sha: 'b'.repeat(40),
-              author: { username: 'dev', name: 'Dev' },
-              created_at: '2026-12-01T10:00:00Z',
-              updated_at: '2026-12-01T11:00:00Z',
-              detailed_merge_status: 'mergeable',
-            },
-          ]),
+          JSON.stringify({
+            ...basicMr,
+            changes_count: '3',
+            head_pipeline: null,
+          }),
         ),
     })
 
@@ -697,18 +1061,80 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
         head: 'feat/4989',
         base: 'main',
         mergeable: 'clean',
+        changedFiles: 3,
+        checks: { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] },
         url: 'https://git.acme.internal/platform/core/backend/service/-/merge_requests/314',
       })
-      expect(glabCalls).toHaveLength(1)
+      expect(isPullRequestReadyToMerge(mr!)).toBe(true)
+      expect(glabCalls).toHaveLength(2)
       expect(glabCalls[0]!.env).toEqual({ GITLAB_HOST: 'git.acme.internal' })
       expect(glabCalls[0]!.args).toContain(
         '--repo=https://git.acme.internal/platform/core/backend/service',
       )
+      expect(glabCalls[1]!.env).toEqual({ GITLAB_HOST: 'git.acme.internal' })
+      expect(glabCalls[1]!.args).toEqual([
+        'mr',
+        'view',
+        '314',
+        '--output=json',
+        '--repo=https://git.acme.internal/platform/core/backend/service',
+      ])
 
       const tools = await service.tools()
       expect(tools.glab?.state).toBe('ready')
       expect(tools.glab?.version).toBe('1.53.0')
       expect(tools.glab?.hosts?.['git.acme.internal']?.state).toBe('ready')
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('surfaces a running head_pipeline from glab mr view so GitService does not report readyToMerge', async () => {
+    const basicMr = {
+      iid: 706,
+      title: 'Pipeline running on self-hosted GitLab',
+      state: 'opened',
+      draft: false,
+      web_url: 'https://git.acme.internal/platform/core/backend/service/-/merge_requests/706',
+      source_branch: 'fix/7706',
+      target_branch: 'main',
+      sha: 'e'.repeat(40),
+      created_at: '2026-12-20T01:00:00Z',
+      updated_at: '2026-12-20T01:05:00Z',
+      detailed_merge_status: 'mergeable',
+    }
+    const { exec } = createFakeGitExec({
+      remoteUrl: 'https://git.acme.internal/platform/core/backend/service.git',
+      branch: 'fix/7706',
+      glabMrList: () => ok(JSON.stringify([basicMr])),
+      glabMrView: () =>
+        ok(
+          JSON.stringify({
+            ...basicMr,
+            changes_count: '2',
+            head_pipeline: {
+              id: 888,
+              status: 'running',
+              web_url: 'https://git.acme.internal/platform/core/backend/service/-/pipelines/888',
+              started_at: '2026-12-20T01:05:00Z',
+              finished_at: null,
+            },
+          }),
+        ),
+    })
+
+    const service = createGitService(
+      { env: { GITLAB_HOST: 'git.acme.internal' }, log: () => {} },
+      { exec },
+    )
+    try {
+      const mr = await service.currentPullRequest('/fake-gitlab-repo')
+      expect(mr).not.toBeNull()
+      expect(mr!.checks.state).toBe('pending')
+      expect(mr!.checks.pending).toBe(1)
+      expect(mr!.checks.runs).toHaveLength(1)
+      expect(mr!.changedFiles).toBe(2)
+      expect(isPullRequestReadyToMerge(mr!)).toBe(false)
     } finally {
       await service.dispose()
     }
@@ -756,5 +1182,170 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
     } finally {
       await service.dispose()
     }
+  })
+
+  it('detects a pushed GitLab branch without local upstream tracking as published alongside its open MR (#7707)', async () => {
+    const oid = 'a'.repeat(40)
+    const mrPayload = {
+      iid: 77,
+      title: 'Pushed without -u',
+      state: 'opened',
+      draft: false,
+      web_url: 'https://git.acme.internal/platform/service/-/merge_requests/77',
+      source_branch: 'feat/no-u',
+      target_branch: 'main',
+      sha: oid,
+      created_at: '2026-12-20T01:00:00Z',
+      updated_at: '2026-12-20T01:05:00Z',
+      detailed_merge_status: 'mergeable',
+      changes_count: '1',
+      head_pipeline: {
+        id: 101,
+        status: 'success',
+        web_url: 'https://git.acme.internal/platform/service/-/pipelines/101',
+      },
+    }
+    const { exec } = createFakeGitExec({
+      remoteUrl: 'https://git.acme.internal/platform/service.git',
+      branch: 'feat/no-u',
+      configuredUpstream: false,
+      remoteBranchOid: oid,
+      glabMrList: () => ok(JSON.stringify([mrPayload])),
+      glabMrView: () => ok(JSON.stringify(mrPayload)),
+    })
+
+    const service = createGitService(
+      { env: { GITLAB_HOST: 'git.acme.internal' }, log: () => {} },
+      { exec },
+    )
+    try {
+      const status = await service.status('/fake-gitlab-repo')
+      expect(status.upstream).toEqual({ name: 'origin/feat/no-u', ahead: 0, behind: 0 })
+      expect(status.push).toMatchObject({
+        kind: 'remote',
+        remote: 'origin',
+        branch: 'feat/no-u',
+        setUpstream: false,
+      })
+      expect(status.commits).toEqual([expect.objectContaining({ oid, pushed: true })])
+
+      const mr = await service.currentPullRequest('/fake-gitlab-repo')
+      expect(mr).not.toBeNull()
+      expect(mr!.number).toBe(77)
+      expect(isPullRequestReadyToMerge(mr!)).toBe(true)
+    } finally {
+      await service.dispose()
+    }
+  })
+
+  it('keeps an unpushed local branch without remote-tracking ref marked unpublished (#7707)', async () => {
+    const oid = 'a'.repeat(40)
+    const { exec } = createFakeGitExec({
+      remoteUrl: 'https://git.acme.internal/platform/service.git',
+      branch: 'feat/local-only',
+      configuredUpstream: false,
+      remoteBranchOid: null,
+    })
+
+    const service = createGitService(
+      { env: { GITLAB_HOST: 'git.acme.internal' }, log: () => {} },
+      { exec },
+    )
+    try {
+      const status = await service.status('/fake-gitlab-repo')
+      expect(status.upstream).toBeNull()
+      expect(status.push).toMatchObject({
+        kind: 'remote',
+        remote: 'origin',
+        branch: 'feat/local-only',
+        setUpstream: true,
+      })
+      expect(status.commits).toEqual([expect.objectContaining({ oid, pushed: false })])
+    } finally {
+      await service.dispose()
+    }
+  })
+})
+
+describe('resolvePushTarget and parseExactCommitRefOid without upstream tracking (#7707)', () => {
+  it('sets setUpstream: false when remoteBranchExists is true without local branch tracking config', () => {
+    const entries: [string, string][] = [
+      ['remote.origin.url', 'https://gitlab.example.com/org/repo.git'],
+    ]
+    expect(resolvePushTarget(entries, 'feat/no-u')).toMatchObject({
+      kind: 'remote',
+      remote: 'origin',
+      branch: 'feat/no-u',
+      setUpstream: true,
+    })
+    expect(resolvePushTarget(entries, 'feat/no-u', undefined, true)).toMatchObject({
+      kind: 'remote',
+      remote: 'origin',
+      branch: 'feat/no-u',
+      setUpstream: false,
+    })
+
+    // Triangular pushDefault without branch.<name>.remote also respects remoteBranchExists.
+    const triangular: [string, string][] = [
+      ['remote.origin.url', 'https://github.com/upstream/repo.git'],
+      ['remote.fork.url', 'https://github.com/me/repo.git'],
+      ['remote.pushdefault', 'fork'],
+    ]
+    expect(resolvePushTarget(triangular, 'feat/fork', undefined, false)).toMatchObject({
+      kind: 'remote',
+      remote: 'fork',
+      github: { owner: 'me', repo: 'repo' },
+      branch: 'feat/fork',
+      setUpstream: true,
+    })
+    expect(resolvePushTarget(triangular, 'feat/fork', undefined, true)).toMatchObject({
+      kind: 'remote',
+      remote: 'fork',
+      github: { owner: 'me', repo: 'repo' },
+      branch: 'feat/fork',
+      setUpstream: false,
+    })
+
+    // Explicit mismatched upstream tracking still follows push.default even if remoteBranchExists is true.
+    const mismatched: [string, string][] = [
+      ['remote.origin.url', 'https://github.com/octo/repo.git'],
+      ['branch.feat/x.remote', 'origin'],
+      ['branch.feat/x.merge', 'refs/heads/main'],
+    ]
+    expect(resolvePushTarget(mismatched, 'feat/x', undefined, true)).toEqual({
+      kind: 'otherName',
+      upstream: 'origin/main',
+    })
+  })
+
+  it('extracts only exact case-sensitive commit ref OIDs and rejects prefixes, case mismatches, and symrefs', () => {
+    const sha1 = '1'.repeat(40)
+    const sha256 = '2'.repeat(64)
+    expect(
+      parseExactCommitRefOid(
+        [
+          `refs/remotes/origin/feat/sub\0commit\0${sha1}\0`,
+          `refs/remotes/origin/Feat\0commit\0${sha1}\0`,
+          `refs/remotes/origin/feat\0tag\0${sha1}\0`,
+          `refs/remotes/origin/feat\0commit\0${sha1}\0refs/remotes/origin/main`,
+        ].join('\n'),
+        'refs/remotes/origin/feat',
+      ),
+    ).toBeNull()
+
+    expect(
+      parseExactCommitRefOid(
+        [
+          `refs/remotes/origin/feat/sub\0commit\0${sha1}\0`,
+          `refs/remotes/origin/feat\0commit\0${sha256}\0\r`,
+        ].join('\n'),
+        'refs/remotes/origin/feat',
+      ),
+    ).toBe(sha256)
+
+    // Non-matching or malformed output (such as partial ref format without objecttype/oid) yields null.
+    expect(
+      parseExactCommitRefOid('refs/remotes/origin/main\0\n', 'refs/remotes/origin/main'),
+    ).toBeNull()
   })
 })

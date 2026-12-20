@@ -1844,3 +1844,649 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     ])
   })
 })
+
+describe('BotManager auto-archive finished Bot work (#7038)', () => {
+  let tmpDir: string
+  let h: ReturnType<typeof createHarness>
+
+  function makeAgentStatus(id: AgentId, name: string): AgentStatus {
+    return {
+      id,
+      name,
+      harnessId: id,
+      state: 'ready',
+      installed: true,
+      registered: true,
+      disabled: false,
+      kettuServer: { runs: true },
+      capabilities: { mcpHttp: true },
+    } as unknown as AgentStatus
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-auto-archive-'))
+    h = createHarness(tmpDir)
+  })
+
+  afterEach(async () => {
+    await h.disposeAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('auto-archives finished read-only Bot work after delivering the completion report, and leaves it unarchived when disabled', async () => {
+    let autoArchive = false
+    let clock = 1_700_000_000_000
+    const archivedIds: string[] = []
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedIds.push(sessionId)
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 25,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: autoArchive }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops-auto-archive',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // 1. Disabled by default: finished read-only work reports back and stays unarchived.
+    const reqOff = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only check (off)',
+      prompt: 'Inspect status',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqOff.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Read-only check (off)'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOff.id)?.archivedAt).toBeNull()
+
+    // 2. Enabled: does NOT archive before the debounced report is delivered, then archives immediately after.
+    autoArchive = true
+    const reqOn = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only check (on)',
+      prompt: 'Inspect logs',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqOn.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Before debounce flushes, work session is NOT archived yet so report delivery cannot be dropped.
+    expect(archivedIds).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).toBeNull()
+
+    await vi.waitFor(() => expect(archivedIds).toEqual([reqOn.sessionId!]))
+    expect(
+      h.sentMessages.some(
+        (m) => m.sessionId === mainSessionId && m.text.includes('Read-only check (on)'),
+      ),
+    ).toBe(true)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).not.toBeNull()
+
+    // 3. Failed or cancelled Bot work stays unarchived even when the setting is enabled.
+    const reqFailed = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Failing check',
+      prompt: 'Run failing check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqFailed.sessionId!,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Command failed',
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'failed',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Failing check'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).toEqual([reqOn.sessionId!])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqFailed.id)?.archivedAt).toBeNull()
+
+    // 4. Manual unarchive does not re-trigger auto-archive on subsequent idle updates.
+    await manager.unarchiveRequests([reqOn.id])
+    await manager.onLocalSessionUpdate({
+      sessionId: reqOn.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+    })
+    expect(archivedIds).toEqual([reqOn.sessionId!])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqOn.id)?.archivedAt).toBeNull()
+  })
+
+  it('waits for worktree merge/cleanup before auto-archiving delivered work and preserves pending review or unmerged worktrees', async () => {
+    let clock = 1_700_000_100_000
+    const archivedIds: string[] = []
+    const worktreeOutcomes = new Map<string, 'removed' | 'merged_kept' | 'kept' | 'gone'>()
+    const worktreeStates = new Map<string, 'active' | 'removed' | 'none'>()
+    let releaseSlowCleanup: (() => void) | null = null
+
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedIds.push(sessionId)
+    })
+    h.bridge.createWorkSession = vi.fn(async (params) => {
+      const sessionId = `wt-work-${archivedIds.length + worktreeStates.size + 1}`
+      worktreeStates.set(sessionId, params.worktree ? 'active' : 'none')
+      return {
+        sessionId,
+        branch: params.worktree ? `kettu/${sessionId}` : null,
+        worktree: params.worktree,
+      }
+    })
+    h.bridge.worktreeState = (sessionId) => worktreeStates.get(sessionId) ?? null
+    h.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 10,
+      removed: 2,
+      files: 1,
+      uncommitted: 0,
+    }))
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      if (releaseSlowCleanup) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseSlowCleanup
+          releaseSlowCleanup = () => {
+            prev?.()
+            resolve()
+          }
+        })
+      }
+      const outcome = worktreeOutcomes.get(sessionId) ?? 'kept'
+      if (outcome === 'removed' || outcome === 'gone') {
+        worktreeStates.set(sessionId, 'removed')
+      }
+      return outcome
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 10,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Builder',
+      handle: 'builder-auto-archive',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // Case A: Pending delivery card (rule: null) stays unarchived until merged & cleaned or discarded.
+    const reqPending = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Pending review fix',
+      prompt: 'Fix issue',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const pendingSid = reqPending.sessionId!
+    worktreeOutcomes.set(pendingSid, 'kept')
+    await manager.reportDelivery(pendingSid, {
+      summary: 'Prepared fix',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 500,
+      rule: null,
+      steps: [],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: pendingSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Pending review fix'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(pendingSid)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqPending.id)?.archivedAt,
+    ).toBeNull()
+
+    // Once merged and worktree removed via sweepDeliveries, it auto-archives automatically.
+    worktreeOutcomes.set(pendingSid, 'removed')
+    await (manager as unknown as { sweepDeliveries: () => Promise<void> }).sweepDeliveries()
+    expect(archivedIds).toContain(pendingSid)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqPending.id)?.archivedAt,
+    ).not.toBeNull()
+
+    // Case B: User discards a pending delivery card -> worktree removed -> auto-archives.
+    const reqDiscard = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Discardable fix',
+      prompt: 'Draft change',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const discardSid = reqDiscard.sessionId!
+    worktreeOutcomes.set(discardSid, 'kept')
+    await manager.reportDelivery(discardSid, {
+      summary: 'Draft change',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 200,
+      rule: null,
+      steps: [],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: discardSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Discardable fix'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(discardSid)
+
+    worktreeOutcomes.set(discardSid, 'removed')
+    await manager.deliveryAction(reqDiscard.id, 'discard')
+    expect(archivedIds).toContain(discardSid)
+
+    // Case C: Undelivered worktree with NO changes -> cleanUpUndelivered removes it (even if slower than report flush) -> auto-archives.
+    const reqNoChange = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Read-only in git repo',
+      prompt: 'Analyze repo without edits',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const noChangeSid = reqNoChange.sessionId!
+    worktreeOutcomes.set(noChangeSid, 'removed')
+    let release!: () => void
+    releaseSlowCleanup = () => {
+      release()
+    }
+    const slowGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: noChangeSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Report flushes while worktree cleanup is still running -> must NOT archive yet.
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Read-only in git repo'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(noChangeSid)
+    // Now finish worktree cleanup -> auto-archives right away.
+    const triggerRelease = releaseSlowCleanup
+    releaseSlowCleanup = null
+    triggerRelease?.()
+    await slowGate
+    await vi.waitFor(() => expect(archivedIds).toContain(noChangeSid))
+
+    // Case D: Undelivered worktree that STILL holds unmerged changes ('kept') stays unarchived.
+    const reqDirty = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Unreported dirty worktree',
+      prompt: 'Edit without report_delivery',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const dirtySid = reqDirty.sessionId!
+    worktreeOutcomes.set(dirtySid, 'kept')
+    await manager.onLocalSessionUpdate({
+      sessionId: dirtySid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(
+        h.sentMessages.some(
+          (m) => m.sessionId === mainSessionId && m.text.includes('Unreported dirty worktree'),
+        ),
+      ).toBe(true),
+    )
+    expect(archivedIds).not.toContain(dirtySid)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === reqDirty.id)?.archivedAt).toBeNull()
+
+    // Case E: Fast worktree cleanup finishing BEFORE report debounce must NOT drop the Bot main report,
+    // and auto-archives immediately once the report flushes.
+    const reqMergedFast = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Fast merged delivery',
+      prompt: 'Fix and merge',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const mergedFastSid = reqMergedFast.sessionId!
+    worktreeOutcomes.set(mergedFastSid, 'removed')
+    await manager.reportDelivery(mergedFastSid, {
+      summary: 'Merged cleanly',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 300,
+      rule: 'merge to dev',
+      steps: [{ kind: 'merge', state: 'done', into: 'dev' }],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: mergedFastSid,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    // Wait for both completion report AND auto-archive.
+    await vi.waitFor(() => expect(archivedIds).toContain(mergedFastSid))
+    expect(
+      h.sentMessages.some(
+        (m) => m.sessionId === mainSessionId && m.text.includes('Fast merged delivery'),
+      ),
+    ).toBe(true)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqMergedFast.id)?.archivedAt,
+    ).not.toBeNull()
+  })
+
+  it('respects running work, pinned/detached guards, transient context holds, routine exclusion, and remote archive results', async () => {
+    let clock = 1_700_000_200_000
+    const archivedIds: string[] = []
+    const remoteArchived: Array<{ hostId: string; sessionId: string }> = []
+    let remoteArchiveAllowed = true
+    const runningWorkIds = new Set<string>()
+    const pinnedIds = new Set<string>()
+    const holdReasons = new Map<string, string>()
+
+    h.bridge.archiveSession = vi.fn(async (sessionId: string) => {
+      archivedIds.push(sessionId)
+    })
+    h.bridge.hasRunningWork = (sessionId) => runningWorkIds.has(sessionId)
+    h.bridge.sessionHoldReason = (sessionId) => holdReasons.get(sessionId) ?? null
+    h.bridge.workState = (sessionId) => ({
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      workPending: false,
+      ...(pinnedIds.has(sessionId) ? { pinnedAt: clock - 500 } : {}),
+    })
+
+    const manager = h.makeManager({
+      now: () => clock,
+      reportDebounceMs: 5,
+      settings: () => ({ ...makeHostSettings(), autoArchiveFinishedBotWork: true }),
+      agents: () => [makeAgentStatus('claude-code', 'Claude Code')],
+      remote: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'remote-box',
+                name: 'Remote Box',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [{ path: '/srv/app', name: 'app' }],
+                agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-work-${++clock}`, branch: null } }
+        }
+        if (call.kind === 'read_session_reply') {
+          return { ok: true, data: 'Remote done.' }
+        }
+        if (call.kind === 'archive_session') {
+          if (!remoteArchiveAllowed) {
+            return { ok: false, code: 'failed', message: 'bot_work_disabled on remote host' }
+          }
+          remoteArchived.push({ hostId: call.hostId, sessionId: call.sessionId })
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    await manager.load()
+    const bot = await manager.create({
+      name: 'GuardBot',
+      handle: 'guard-bot',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'read' },
+        { kind: 'project', hostId: 'remote-box', path: '/srv/app', level: 'read' },
+      ],
+    })
+    const mainSessionId = await manager.ensureMainSession(bot.id)
+
+    // 1. Busy descendant/terminal (`hasRunningWork`) prevents auto-archive.
+    const reqBusy = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Running bg terminal',
+      prompt: 'Check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    runningWorkIds.add(reqBusy.sessionId!)
+    await manager.onLocalSessionUpdate({
+      sessionId: reqBusy.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(h.sentMessages.some((m) => m.text.includes('Running bg terminal'))).toBe(true),
+    )
+    expect(archivedIds).not.toContain(reqBusy.sessionId!)
+
+    // 2. Pinned work session stays unarchived.
+    const reqPinned = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Pinned check',
+      prompt: 'Check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    pinnedIds.add(reqPinned.sessionId!)
+    await manager.onLocalSessionUpdate({
+      sessionId: reqPinned.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(h.sentMessages.some((m) => m.text.includes('Pinned check'))).toBe(true),
+    )
+    expect(archivedIds).not.toContain(reqPinned.sessionId!)
+
+    // 3. Transient `/context` hold does NOT block auto-archive of finished idle work.
+    const reqContext = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Context probe check',
+      prompt: 'Check',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    holdReasons.set(reqContext.sessionId!, 'context')
+    await manager.onLocalSessionUpdate({
+      sessionId: reqContext.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => expect(archivedIds).toContain(reqContext.sessionId!))
+
+    // 4. Remote Bot work: auto-archives when remote host allows it; stays unarchived when remote host refuses.
+    remoteArchiveAllowed = true
+    const reqRemoteOk = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote ok',
+      prompt: 'Inspect remote',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqRemoteOk.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(remoteArchived).toContainEqual({
+        hostId: 'remote-box',
+        sessionId: reqRemoteOk.sessionId!,
+      }),
+    )
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqRemoteOk.id)?.archivedAt,
+    ).not.toBeNull()
+
+    remoteArchiveAllowed = false
+    const reqRemoteRefused = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'remote-box',
+      projectPath: '/srv/app',
+      title: 'Remote refused',
+      prompt: 'Inspect remote',
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-box',
+      sessionId: reqRemoteRefused.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() =>
+      expect(h.sentMessages.some((m) => m.text.includes('Remote refused'))).toBe(true),
+    )
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqRemoteRefused.id)?.archivedAt,
+    ).toBeNull()
+
+    // 5. Direct handoff (`scheduled === false`) auto-archives right after finishRequest without waiting on main report.
+    const reqHandoff = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Direct handoff read-only',
+      prompt: 'Inspect for caller',
+      source: { kind: 'handoff', sessionId: 'caller-session-1' },
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: reqHandoff.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    expect(archivedIds).toContain(reqHandoff.sessionId!)
+    expect(
+      (await manager.workOf(bot.id)).find((r) => r.id === reqHandoff.id)?.archivedAt,
+    ).not.toBeNull()
+
+    // 6. Routine runs (`source.kind === 'routine'`) are excluded from bot_work auto-archive.
+    const routine = {
+      id: 'rt-1',
+      name: 'Nightly audit',
+      prompt: 'Audit repo',
+      projectPath: '/Users/dev/app',
+      options: [],
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['routine']
+    const run = {
+      id: 'run-1',
+      status: 'succeeded',
+      output: 'All green',
+      endedAt: (clock += 1000),
+    } as unknown as Parameters<BotManager['recordRoutineRun']>[0]['run']
+    await manager.recordRoutineRun({
+      botId: bot.id,
+      routine,
+      run,
+      sessionId: 'routine-sess-1',
+      projectPath: '/Users/dev/app',
+      agentId: 'claude-code',
+      scope: { level: 'read', web: false },
+    })
+    await manager.notifyRoutineRunEnded(bot.id, routine, run)
+    await manager.onLocalSessionUpdate({
+      sessionId: 'routine-sess-1',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: (clock += 1000),
+      lastTurnReason: 'end_turn',
+    })
+    expect(archivedIds).not.toContain('routine-sess-1')
+  })
+})
