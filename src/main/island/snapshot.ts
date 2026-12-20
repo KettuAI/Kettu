@@ -14,11 +14,17 @@ import {
 } from 'node:fs'
 import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { isActivelyRunning, type SessionActivity, type SessionSummary } from '@shared/agent-host'
+import type { SessionActivity, SessionSummary } from '@shared/agent-host'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
-import { listed, needsYou } from '@shared/session-groups'
+import {
+  activeSubagentCount,
+  isGroupRunning,
+  listed,
+  needsYou,
+  runningSubagentCounts,
+} from '@shared/session-groups'
 import type { ToolKind } from '@shared/thread'
 import type { TurnPhase } from '@shared/turn-phase'
 import type { IslandPhase } from './protocol'
@@ -342,6 +348,7 @@ function safeWaitingActivity(pending: PendingRequest | undefined): string {
 function safeRunningActivity(summary: SessionSummary, activity: SessionActivity | null): string {
   const phase = runningPhaseOf(summary)
   if (phase === 'compact') return 'Compacting'
+  if (summary.phase === 'waiting_background') return 'Waiting on background tasks'
   if (summary.phase === 'waiting_model') {
     return summary.modelWait?.attempt !== undefined
       ? `Retrying model (${summary.modelWait.attempt})`
@@ -417,12 +424,14 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
     let running = 0
     let waiting = 0
     let unread = 0
+    const subagentCounts = runningSubagentCounts(host.sessions.values())
 
     for (const summary of host.sessions.values()) {
       if (!listed(summary)) continue
       const isWaiting = needsYou(summary)
       const isSignIn = !isWaiting && summary.status === 'auth_required'
-      const isRunning = !isWaiting && !isSignIn && isActivelyRunning(summary)
+      const subagents = activeSubagentCount(summary, subagentCounts.get(summary.id) ?? 0)
+      const isRunning = !isWaiting && !isSignIn && isGroupRunning(summary, subagents)
       const isStarting = !isWaiting && !isSignIn && !isRunning && summary.status === 'starting'
       const isUnread =
         !isWaiting && !isSignIn && !isRunning && !isStarting && summary.attention === 'unread'

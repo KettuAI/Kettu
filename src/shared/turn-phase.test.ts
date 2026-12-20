@@ -257,20 +257,57 @@ describe('isWaitingBackground and isActivelyRunning', () => {
     expect(isActivelyRunning({ status: 'closed', phase: null })).toBe(false)
   })
 
-  it('excludes waiting_background sessions from groupSessions.running until they wake up', () => {
-    const waitingBg = summary('s-wait', {
+  it('excludes daemon/command/timer waiting_background sessions from groupSessions.running until they wake up', () => {
+    const waitingCmd = summary('s-wait-cmd', {
       status: 'running',
       phase: 'waiting_background',
-      stillRunning: { commands: 0, subagents: 1, reportsBack: true },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
       updatedAt: 100,
     })
+    const waitingTimer = summary('s-wait-timer', {
+      status: 'running',
+      phase: 'waiting_background',
+      stillRunning: { commands: 0, subagents: 0, scheduled: 1, reportsBack: true },
+      updatedAt: 95,
+    })
+    const waitingDaemon = summary('s-wait-daemon', {
+      status: 'running',
+      phase: 'waiting_background',
+      stillRunning: null,
+      updatedAt: 92,
+    })
     const active = summary('s-run', { status: 'running', phase: 'writing', updatedAt: 90 })
-    const groups = groupSessions([waitingBg, active])
+    const groups = groupSessions([waitingCmd, waitingTimer, waitingDaemon, active])
     expect(groups.running.map((s) => s.id)).toEqual(['s-run'])
 
     // Once background work wakes the session up, it returns to the running group immediately.
-    const woken = { ...waitingBg, phase: 'writing' as const, stillRunning: null }
-    expect(groupSessions([woken, active]).running.map((s) => s.id)).toEqual(['s-wait', 's-run'])
+    const woken = { ...waitingCmd, phase: 'writing' as const, stillRunning: null }
+    expect(groupSessions([woken, active]).running.map((s) => s.id)).toEqual(['s-wait-cmd', 's-run'])
+  })
+
+  it('includes waiting_background sessions in groupSessions.running while active sub-agents run (#7220)', () => {
+    const waitingParent = summary('s-parent', {
+      status: 'running',
+      phase: 'waiting_background',
+      stillRunning: { commands: 0, subagents: 2, reportsBack: true },
+      updatedAt: 100,
+    })
+    const childA = summary('s-sub-1', {
+      origin: 'subagent',
+      parentId: 's-parent',
+      status: 'running',
+      phase: 'execute',
+      updatedAt: 105,
+    })
+    const childB = summary('s-sub-2', {
+      origin: 'subagent',
+      parentId: 's-parent',
+      status: 'starting',
+      updatedAt: 104,
+    })
+    const active = summary('s-run', { status: 'running', phase: 'writing', updatedAt: 90 })
+    const groups = groupSessions([waitingParent, childA, childB, active])
+    expect(groups.running.map((s) => s.id)).toEqual(['s-parent', 's-run'])
   })
 
   it('keeps read-only bot_work sessions out of needsYou and surfaces escalated bot_main instead', () => {
