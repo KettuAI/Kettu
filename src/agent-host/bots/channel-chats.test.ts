@@ -17,6 +17,7 @@ import {
 import { botChannelKey, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot-channels'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotChannelReplyEntry, FromChannel, ThreadEntry, UserContent } from '@shared/thread'
+import type { PluginHookReply } from '@shared/plugin-host'
 import type { InstalledBotChannel } from '../plugins/service'
 import {
   channelReplyText,
@@ -261,6 +262,8 @@ describe('channel chats of a Bot', () => {
   let running: Set<string>
   let cancelled: string[]
   let latestReply: string | null
+  let proactiveSendHandler: ((payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
+  let proactiveSentPayloads: Record<string, unknown>[]
   let manager: BotManager
 
   function makeManager(over: Partial<BotManagerDeps> = {}): BotManager {
@@ -314,7 +317,27 @@ describe('channel chats of a Bot', () => {
             delivered.push(payload as Record<string, unknown>)
           }
         },
-        hook: async () => [{ ok: true, identity: { id: '111', label: 'Dev bot' } }],
+        hook: async (_pluginId, _trigger, event, payload) => {
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
+            const rec = payload as Record<string, unknown>
+            proactiveSentPayloads.push(rec)
+            if (proactiveSendHandler) return (await proactiveSendHandler(rec)).answers
+            return []
+          }
+          return [{ ok: true, identity: { id: '111', label: 'Dev bot' } }]
+        },
+        hookReply: async (_pluginId, _trigger, event, payload) => {
+          if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
+            const rec = payload as Record<string, unknown>
+            proactiveSentPayloads.push(rec)
+            if (proactiveSendHandler) return proactiveSendHandler(rec)
+            return { answers: [], errors: [] }
+          }
+          return {
+            answers: [{ ok: true, identity: { id: '111', label: 'Dev bot' } }],
+            errors: [],
+          }
+        },
       },
       emit: () => {},
       log: () => {},
@@ -336,6 +359,8 @@ describe('channel chats of a Bot', () => {
     running = new Set()
     cancelled = []
     latestReply = null
+    proactiveSendHandler = null
+    proactiveSentPayloads = []
     manager = makeManager()
     await manager.load()
   })
@@ -850,5 +875,146 @@ describe('channel chats of a Bot', () => {
     const next = botChannelChat(await manager.get(botId), { channelKey: TG_KEY, chatId: 'g-1' })!
     expect(next.id).not.toBe(chat.id)
     expect(sent.at(-1)?.sessionId).toBe(next.sessionId)
+  })
+
+  it('delivers proactive channel pushes from personal Bot chats, records transcript entries, and blocks untrusted callers (#7500)', async () => {
+    const { botId, say, group, chat: groupChat } = await joinedGroup()
+    await say('hi from owner dm')
+    const dmChat = botChannelChat(await manager.get(botId), { channelKey: TG_KEY, chatId: 'dm-1' })!
+    expect(dmChat.sessionId).toBeTruthy()
+    expect(groupChat.sessionId).toBeTruthy()
+
+    const { sessionId: mainSessionId } = await manager.sendMain({ botId, text: 'owner in kettu' })
+    const otherBot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'claude-code' })
+    const { sessionId: otherMain } = await manager.sendMain({
+      botId: otherBot.id,
+      text: 'ops main',
+    })
+
+    const targets = await manager.listPairedChannelTargets(botId)
+    expect(targets.map((t) => ({ chatId: t.chatId, isDirect: t.isDirect }))).toEqual([
+      { chatId: 'dm-1', isDirect: true },
+      { chatId: 'g-1', isDirect: false },
+    ])
+
+    proactiveSendHandler = async (payload) => ({
+      answers: [{ ok: true, messageId: `msg-${String(payload.chatId)}` }],
+      errors: [],
+    })
+
+    // 1. Authorized personal Bot chat pushes to paired owner DM and records channel chat transcript.
+    const dmPush = await manager.sendProactiveChannelMessage({
+      callerSessionId: mainSessionId,
+      botId,
+      channelKey: TG_KEY,
+      chatId: 'dm-1',
+      title: 'Upgrade Notice',
+      body: 'Plugin updated to v2.',
+    })
+    expect(dmPush).toMatchObject({
+      ok: true,
+      messageId: 'msg-dm-1',
+      recordedInChannelChat: true,
+      channelChatSessionId: dmChat.sessionId,
+    })
+    expect(proactiveSentPayloads).toHaveLength(1)
+    const dmEntry = [...entries.values()].find(
+      (entry) => entry.channelKey === TG_KEY && entry.body.includes('Upgrade Notice'),
+    )
+    expect(dmEntry).toMatchObject({
+      botId,
+      channelKey: TG_KEY,
+      chatTitle: null,
+      state: 'sent',
+      by: 'owner',
+      ask: null,
+      body: 'Upgrade Notice\n\nPlugin updated to v2.',
+    })
+
+    // 2. recordInChannelChat: false delivers without writing a channel chat transcript entry.
+    const entriesBefore = entries.size
+    const grpPush = await manager.sendProactiveChannelMessage({
+      callerSessionId: 'user-top-1',
+      botId,
+      channelKey: TG_KEY,
+      chatId: 'g-1',
+      body: 'Silent transcript test',
+      recordInChannelChat: false,
+    })
+    expect(grpPush).toMatchObject({
+      ok: true,
+      messageId: 'msg-g-1',
+      recordedInChannelChat: false,
+      channelChatSessionId: null,
+    })
+    expect(entries.size).toBe(entriesBefore)
+
+    // 3. External channel DM & group chats are strictly blocked from proactive outbound push.
+    expect(manager.canSendProactiveChannelMessage(dmChat.sessionId!)).toBe(false)
+    expect(manager.canSendProactiveChannelMessage(groupChat.sessionId!)).toBe(false)
+    for (const channelSid of [dmChat.sessionId!, groupChat.sessionId!]) {
+      await expect(
+        manager.sendProactiveChannelMessage({
+          callerSessionId: channelSid,
+          botId,
+          channelKey: TG_KEY,
+          chatId: 'dm-1',
+          body: 'Blocked from channel chat',
+        }),
+      ).rejects.toThrow(/only allowed during a direct user-initiated turn/i)
+    }
+
+    // 4. Cross-Bot impersonation (Ops Bot trying to push as Dev Bot) is strictly blocked.
+    await expect(
+      manager.sendProactiveChannelMessage({
+        callerSessionId: otherMain,
+        botId,
+        channelKey: TG_KEY,
+        chatId: 'dm-1',
+        body: 'Cross-bot spoofing',
+      }),
+    ).rejects.toThrow(/cannot send proactive channel messages on behalf of another Bot/i)
+
+    // 5. Work sessions (webhook / main dispatch) and handoff turns are strictly blocked.
+    const webhookWork = await manager.dispatch({
+      botId,
+      targetHostId: null,
+      title: 'Webhook job',
+      prompt: 'Process webhook',
+      projectPath: '',
+      workspace: true,
+      source: { kind: 'webhook' },
+    })
+    expect(manager.canSendProactiveChannelMessage(webhookWork.sessionId!)).toBe(false)
+    await expect(
+      manager.sendProactiveChannelMessage({
+        callerSessionId: webhookWork.sessionId!,
+        botId,
+        channelKey: TG_KEY,
+        chatId: 'dm-1',
+        body: 'Blocked webhook push',
+      }),
+    ).rejects.toThrow(/only allowed during a direct user-initiated turn/i)
+
+    const peerHandoff = await manager.handoff({
+      botId,
+      sessionId: otherMain,
+      text: 'Peer ticket',
+    })
+    expect(manager.canSendProactiveChannelMessage(peerHandoff.botSessionId!)).toBe(false)
+
+    const mainHandoff = await manager.handoff({
+      botId,
+      sessionId: otherMain,
+      text: 'Main handoff',
+      byUser: true,
+    })
+    expect(mainHandoff.botSessionId).toBe(mainSessionId)
+    expect(manager.canSendProactiveChannelMessage(mainSessionId)).toBe(false)
+
+    // 6. Audit records capture successful deliveries.
+    const audit = manager.recentChannelOutboundAudit(botId)
+    expect(audit.filter((a) => a.ok)).toHaveLength(2)
+    expect(group).toBeTypeOf('function')
   })
 })

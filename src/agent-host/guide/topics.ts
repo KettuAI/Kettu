@@ -933,6 +933,14 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'ROLE.md, memory, workspace and grants; work dispatched from it reports back to it). ' +
       'Forbidden in work sessions, routines, webhooks, external channels, handed-off turns, ' +
       'non-Bot sessions, and auto-started sibling opening turns; capped at 2 per user turn.\n' +
+      '- Proactive outbound messages to paired external channels (`list_bot_channel_targets`, ' +
+      '`send_bot_channel_message`): during a direct user-initiated turn in a personal Bot chat or ' +
+      'top-level user session, call `list_bot_channel_targets` to discover verified paired owner ' +
+      'DMs and allowlisted/joined group chats, then `send_bot_channel_message(channelKey, chatId, ' +
+      'body, title?)` to push proactively via the channel plugin’s `botChannel.send` hook. ' +
+      'Strictly blocked from external channel chats, webhooks, routines, `handoff_to_bot` chains, ' +
+      'work sessions, derived sessions, and unverified chat IDs; subject to per-turn and ' +
+      'sliding-window rate limits, audit logging, and optional channel-chat transcript recording.\n' +
       '- Bot-scoped Routines (`list_routines`, `create_routine`, `update_routine`): Routines ' +
       'can be bound to a Bot (`bot` id or `@handle`, or `null` to unbind; calling `create_routine` ' +
       'from a personal Bot chat without `bot` defaults to the current Bot). Bot-bound Routines ' +

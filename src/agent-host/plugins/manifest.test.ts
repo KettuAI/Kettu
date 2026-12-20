@@ -843,6 +843,30 @@ describe('Bot channels with a connection per Bot', () => {
     expect(botChannelMode(decl({ direct: false, pairing: false, scopes: true }))).toBe('shared')
     expect(botChannelMode(decl({ direct: true, pairing: true }))).toBe('legacy')
   })
+
+  it('parses optional capabilities.proactiveSend boolean and rejects non-boolean values', () => {
+    const enabled = parseBotChannels(
+      [{ id: 'tg', title: 'Telegram', capabilities: { direct: true, proactiveSend: true } }],
+      'botChannels',
+      [],
+    )[0]!
+    expect(enabled.capabilities?.proactiveSend).toBe(true)
+
+    const disabled = parseBotChannels(
+      [{ id: 'tg', title: 'Telegram', capabilities: { proactiveSend: false } }],
+      'botChannels',
+      [],
+    )[0]!
+    expect(disabled.capabilities?.proactiveSend).toBe(false)
+
+    expect(() =>
+      parseBotChannels(
+        [{ id: 'tg', title: 'Telegram', capabilities: { proactiveSend: 'yes' } }],
+        'botChannels',
+        [],
+      ),
+    ).toThrow()
+  })
 })
 
 describe('syncBackend and remote.* permissions validation', () => {

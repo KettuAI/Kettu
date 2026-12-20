@@ -89,6 +89,7 @@ import {
   normalizeBotCollab,
   isDefaultBotCollab,
   isBotPrivate,
+  isExternalBotSource,
   botHandoffTitle,
   isBotPathEqualOrInside,
   normalizeBotProjectPath,
@@ -268,7 +269,13 @@ import {
   type BotChannelPluginTransport,
   type LegacyChannelSettings,
 } from './channels/manager'
-import type { ChannelInboundMessage, ChannelReplyTarget } from './channels/types'
+import type {
+  ChannelInboundMessage,
+  ChannelOutboundAuditEntry,
+  ChannelPairedTarget,
+  ChannelReplyTarget,
+  ChannelSendResult,
+} from './channels/types'
 import { channelReplyText, replyQuoteId, type ChatTurnOrigin } from './channel-chats'
 import {
   checksPassed,
@@ -2924,6 +2931,151 @@ export class BotManager {
       title: cleanTitle,
       botId: bot.id,
       started,
+    }
+  }
+
+  /** Whether `sessionId` is tracked as a local Bot work or isolated peer-handoff session. */
+  private isKnownBotWorkSession(sessionId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (req.sessionId === sessionId) return true
+    }
+    return false
+  }
+
+  /**
+   * Whether `sessionId` passes Bot-side eligibility for proactive outbound channel messaging:
+   * allows active personal Bot chats (never external channel chats, archived chats, `bot_work`,
+   * webhooks, `handoff_to_bot` turns, or auto-started sibling opening turns) and non-Bot top-level
+   * owner sessions (further gated by `Sessions.isUserMessageTurn` + `!isSubOrDerivedSession`).
+   */
+  canSendProactiveChannelMessage(sessionId: string): boolean {
+    const botRef = this.deps.sessions.botRefOf?.(sessionId) ?? null
+    if (botRef?.role === 'work') return false
+    if (botRef?.sourceKind === 'channel' || isExternalBotSource(botRef?.sourceKind)) return false
+    if (this.isKnownBotWorkSession(sessionId)) return false
+    const botId =
+      this.botIdOfChat(sessionId) ?? this.botIdOfMainSession(sessionId) ?? botRef?.botId ?? null
+    if (!botId) return true
+    const bot = this.bots.get(botId)
+    if (!bot) return false
+    const chat = botChatOfSession(bot, sessionId)
+    if (!chat || chat.archived || chat.kind === 'channel') return false
+    if (this.isHandoffMainTurn(sessionId)) return false
+    if (this.siblingOpeningTurns.has(sessionId)) return false
+    return true
+  }
+
+  /** Lists verified paired/allowlisted external channel targets for one Bot (no secrets or unapproved groups). */
+  async listPairedChannelTargets(botId: string): Promise<ChannelPairedTarget[]> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    return this.channels.listPairedTargets(bot.id, botChats(bot))
+  }
+
+  /** Returns recent secret-free audit records for proactive outbound channel push attempts. */
+  recentChannelOutboundAudit(botId?: string): ChannelOutboundAuditEntry[] {
+    return this.channels.recentOutboundAudit(botId)
+  }
+
+  /**
+   * Proactively pushes an outbound message to a verified paired/allowlisted external channel target
+   * via `botChannel.send`, enforcing Bot-side caller authorization, allowlist verification, rate
+   * limiting, mandatory audit logging, and optional channel-chat transcript recording.
+   */
+  async sendProactiveChannelMessage(params: {
+    callerSessionId: string
+    botId: string
+    channelKey: string
+    chatId: string
+    threadId?: string | null
+    title?: string
+    body: string
+    meta?: string
+    recordInChannelChat?: boolean
+  }): Promise<
+    ChannelSendResult & { recordedInChannelChat: boolean; channelChatSessionId: string | null }
+  > {
+    await this.load()
+    if (!this.canSendProactiveChannelMessage(params.callerSessionId)) {
+      throw new HostError(
+        'restricted',
+        'send_bot_channel_message is only allowed during a direct user-initiated turn in a personal Bot chat or top-level user session.',
+      )
+    }
+    const callerBotId =
+      this.botIdOfChat(params.callerSessionId) ??
+      this.botIdOfMainSession(params.callerSessionId) ??
+      this.deps.sessions.botRefOf?.(params.callerSessionId)?.botId ??
+      null
+    if (callerBotId && callerBotId !== params.botId) {
+      throw new HostError(
+        'restricted',
+        'A Bot session cannot send proactive channel messages on behalf of another Bot.',
+      )
+    }
+    const bot = this.bots.get(params.botId)
+    if (!bot) throw notFound(`Bot ${params.botId} not found`)
+
+    const result = await this.channels.sendProactive({
+      botId: bot.id,
+      channelKey: params.channelKey,
+      chatId: params.chatId,
+      threadId: params.threadId ?? null,
+      payload: {
+        ...(params.title !== undefined ? { title: params.title } : {}),
+        body: params.body,
+        ...(params.meta !== undefined ? { meta: params.meta } : {}),
+      },
+      callerSessionId: params.callerSessionId,
+      knownChats: botChats(bot),
+    })
+
+    let recordedInChannelChat = false
+    let channelChatSessionId: string | null = null
+    if (result.ok && result.target && params.recordInChannelChat !== false) {
+      const latestBot = this.bots.get(bot.id) ?? bot
+      const channelChat = botChannelChat(latestBot, {
+        channelKey: result.target.channelKey,
+        chatId: result.target.chatId,
+      })
+      if (channelChat && !channelChat.archived && channelChat.sessionId) {
+        const cleanTitle = params.title?.trim() ?? ''
+        const cleanBody = params.body.trim()
+        const entryBody = cleanTitle ? `${cleanTitle}\n\n${cleanBody}` : cleanBody
+        try {
+          const entryId = await this.deps.sessions.addChannelReplyEntry?.(channelChat.sessionId, {
+            botId: bot.id,
+            replyId: result.auditId ?? makeId('reply'),
+            channelKey: result.target.channelKey,
+            channelTitle: result.target.channelTitle,
+            chatTitle: result.target.isDirect
+              ? null
+              : (result.target.chatTitle ?? channelChat.title),
+            sendAs: result.target.sendAs,
+            ask: null,
+            body: entryBody,
+            state: 'sent',
+            by: 'owner',
+            at: this.now(),
+          })
+          if (entryId) {
+            recordedInChannelChat = true
+            channelChatSessionId = channelChat.sessionId
+          }
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Could not record proactive channel send in chat ${channelChat.sessionId}: ${(error as Error).message}`,
+          )
+        }
+      }
+    }
+
+    return {
+      ...result,
+      recordedInChannelChat,
+      channelChatSessionId,
     }
   }
 
@@ -10081,6 +10233,9 @@ export class BotManager {
       chat?.kind === 'channel'
         ? ''
         : 'To split a distinct topic into its own sibling conversation under yourself during a user turn, call open_bot_chat(title, brief, start_turn?) (at most 2 per turn; default start_turn=false opens a ready chat with the brief without burning an agent turn).',
+      chat?.kind !== 'channel' && this.channels.listPairedTargets(bot.id, botChats(bot)).length > 0
+        ? 'When the owner explicitly asks you to push a message to a paired external channel (e.g. Telegram or Feishu), discover verified targets with list_bot_channel_targets and deliver with send_bot_channel_message(channelKey, chatId, body, title?). Never proactively push without the owner asking.'
+        : '',
       'You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, Kettu wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).',
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules); include any task-specific executor constraints directly in start_session\'s prompt, and pass mode: "read-only" for read-only inspection tasks.',

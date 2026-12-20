@@ -1968,6 +1968,12 @@ export class AgentHost {
       canOpenBotChat: (sessionId) =>
         this.sessions.isUserBotMainTurn(sessionId) && this.bots.canOpenSiblingChat(sessionId),
       openBotChat: (params) => this.bots.openSiblingChat(params),
+      canSendBotChannelMessage: (sessionId) =>
+        this.sessions.isUserMessageTurn(sessionId) &&
+        !this.sessions.isSubOrDerivedSession(sessionId) &&
+        this.bots.canSendProactiveChannelMessage(sessionId),
+      listBotChannelTargets: (botId) => this.bots.listPairedChannelTargets(botId),
+      sendBotChannelMessage: (params) => this.bots.sendProactiveChannelMessage(params),
       createProposer: (sessionId, grants) =>
         this.bots.enrichCreateProposal({
           sessionId,
@@ -4204,6 +4210,10 @@ export class AgentHost {
         hook: async (pluginId, trigger, event, payload) => {
           await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
+        },
+        hookReply: async (pluginId, trigger, event, payload) => {
+          await this.readyPluginHost.activate(pluginId, trigger)
+          return this.pluginHost.hookReply(pluginId, event, payload, 'call')
         },
       },
       remote: (call) => this.botRemoteCall(call),
