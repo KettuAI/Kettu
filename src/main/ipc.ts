@@ -2085,7 +2085,7 @@ export function registerIpcHandlers({
     browserViews.allowTab(page, browserTabId(tab), false)
   })
   handle('browser:bounds', 2, (_, id, bounds) =>
-    browserViews.setBounds(sessionId(id), browserBounds(bounds)),
+    browserViews.setBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
   )
   // The pane's own controls act for the user, except while the agent has the page: they are held
   // back as a click on it is, and only Take over takes it.

@@ -8,6 +8,9 @@ import zhSettings from './locales/zh-CN/settings.json'
 import enShell from './locales/en/shell.json'
 import zhShell from './locales/zh-CN/shell.json'
 import {
+  acceptBrowserFindRequest,
+  applyBrowserFindResult,
+  arrangeSurfaceTabKeys,
   BROWSER_DIALOG_TYPES,
   BROWSER_EXTENSION_DOCS_URL,
   BROWSER_EXTENSION_DOCS_URL_ZH,
@@ -15,13 +18,19 @@ import {
   BROWSER_EXTENSION_DOWNLOAD_URL_ZH,
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
+  browserFindRequestOptions,
+  browserSplitMinHeight,
   canonicalBrowserUrl,
   canonicalExternalBrowserName,
   classifyExternalChromeError,
+  cleanupSurfaceRestoreKeys,
+  createBrowserFindTracker,
   customViewportFor,
   desktopViewportFor,
+  discardBrowserFindRequest,
   DRAFT_BROWSER_PREFIX,
   effectiveBrowserPanelEngine,
+  EMPTY_BROWSER_FIND_SUMMARY,
   EXTERNAL_BROWSER_TAB_ID,
   EXTERNAL_CHROME_ERROR_CODES,
   extensionInstanceMatchesBrowser,
@@ -29,6 +38,7 @@ import {
   fitPageViewport,
   fitViewport,
   hasOpenBrowserSurfaceTab,
+  invalidateBrowserFindTracker,
   isBrowserDialogType,
   inferExternalBrowserIdFromName,
   isAgentOwnedBrowserTab,
@@ -36,13 +46,18 @@ import {
   isFixedFrameViewport,
   isGenericChromeBrowserName,
   isUsableBrowserFrame,
+  isUsableDevToolsFrame,
   MAX_DESKTOP_VIEWPORT_HEIGHT,
+  mergeSurfaceTabOrder,
   MIN_BROWSER_FRAME_SIDE,
+  MIN_DEVTOOLS_FRAME_SIDE,
+  MIN_DEVTOOLS_PANEL_HEIGHT,
   normalizeExternalExtensionBrowserId,
   PAGE_SIZES,
   pageSizeOf,
   parseSessionBrowserTabs,
   reconcileDraftBrowserSessions,
+  replaceSurfaceKeyInOrder,
   resolveBrowserSurfaceStripMode,
   resolveExtensionBrowserIdentity,
   sameBrowserUrl,
@@ -51,6 +66,7 @@ import {
   sessionBrowserTabsOf,
   shouldFoldBrowserSurface,
   SIZE_LINE_ROOM,
+  stageSurfaceRestoreKeys,
   type BrowserBounds,
   type DetectedDesktopBrowser,
 } from './browser'
@@ -1083,5 +1099,248 @@ describe('browser side-panel tab availability across external engine switches (#
       expect(zhVal.trim().length).toBeGreaterThan(0)
       expect(placeholdersOf(zhVal), key).toEqual(placeholdersOf(enVal))
     }
+  })
+})
+
+describe('browser in-page find options and result tracker (#7179)', () => {
+  it('sets Electron findNext=true for initial searches and findNext=false for stepping', () => {
+    expect(browserFindRequestOptions('start', { matchCase: false })).toEqual({
+      forward: true,
+      findNext: true,
+      matchCase: false,
+    })
+    expect(browserFindRequestOptions('start', { forward: false, matchCase: true })).toEqual({
+      forward: true,
+      findNext: true,
+      matchCase: true,
+    })
+    expect(browserFindRequestOptions('step', { forward: true, matchCase: false })).toEqual({
+      forward: true,
+      findNext: false,
+      matchCase: false,
+    })
+    expect(browserFindRequestOptions('step', { forward: false, matchCase: true })).toEqual({
+      forward: false,
+      findNext: false,
+      matchCase: true,
+    })
+  })
+
+  it('shows initial count, steps matches, clears stale counts on query change, and rejects late results', () => {
+    const tracker = createBrowserFindTracker()
+
+    // Initial search for "foo": found-in-page arrives before find() IPC resolves.
+    expect(
+      applyBrowserFindResult(tracker, {
+        requestId: 1,
+        activeMatchOrdinal: 1,
+        matches: 4,
+        finalUpdate: true,
+      }),
+    ).toBeNull()
+    expect(acceptBrowserFindRequest(tracker, 1)).toEqual({
+      active: 1,
+      total: 4,
+      settled: true,
+    })
+
+    // Step forward (Enter) -> 2 / 4.
+    expect(acceptBrowserFindRequest(tracker, 2)).toBeNull()
+    expect(
+      applyBrowserFindResult(tracker, {
+        requestId: 2,
+        activeMatchOrdinal: 2,
+        matches: 4,
+        finalUpdate: true,
+      }),
+    ).toEqual({
+      closed: false,
+      summary: { active: 2, total: 4, settled: true },
+    })
+
+    // Query changes to "xxxxx": invalidate active request so stale events from req 2 are dropped.
+    invalidateBrowserFindTracker(tracker)
+    expect(
+      applyBrowserFindResult(tracker, {
+        requestId: 2,
+        activeMatchOrdinal: 3,
+        matches: 4,
+        finalUpdate: true,
+      }),
+    ).toBeNull()
+
+    // Late superseded step request id (req 3) is discarded and its results are never applied.
+    discardBrowserFindRequest(tracker, 3)
+    expect(
+      applyBrowserFindResult(tracker, {
+        requestId: 3,
+        activeMatchOrdinal: 4,
+        matches: 4,
+        finalUpdate: true,
+      }),
+    ).toBeNull()
+
+    // New query "xxxxx" (req 4) settles with 0 matches.
+    expect(acceptBrowserFindRequest(tracker, 4)).toBeNull()
+    expect(
+      applyBrowserFindResult(tracker, {
+        requestId: 4,
+        activeMatchOrdinal: 0,
+        matches: 0,
+        finalUpdate: true,
+      }),
+    ).toEqual({
+      closed: false,
+      summary: { active: 0, total: 0, settled: true },
+    })
+
+    // Request id 0 settles immediately to empty results.
+    expect(acceptBrowserFindRequest(tracker, 0)).toEqual({
+      active: 0,
+      total: 0,
+      settled: true,
+    })
+
+    // Main-initiated close resets state and clears floor.
+    expect(
+      applyBrowserFindResult(tracker, {
+        requestId: 0,
+        activeMatchOrdinal: 0,
+        matches: 0,
+        finalUpdate: true,
+        closed: true,
+      }),
+    ).toEqual({
+      closed: true,
+      summary: EMPTY_BROWSER_FIND_SUMMARY,
+    })
+    expect(tracker.floorRequestId).toBe(0)
+  })
+})
+
+describe('surface tab restore ordering across sessions after restart (#7180)', () => {
+  function simulateRestore(
+    initialOrder: string[] | undefined,
+    savedIds: string[],
+    allocatedIds: string[],
+    updateTiming: 'immediate' | 'deferred',
+    staticKeys: string[] = [],
+  ): string[] {
+    let order = initialOrder ? [...initialOrder] : undefined
+    const oldKeys = savedIds.map((id) => `browser:${id}`)
+    const staged = stageSurfaceRestoreKeys(order, oldKeys)
+    order = staged.order
+    const awaited = new Set(staged.stagedKeys)
+    const liveKeys: string[] = [...staticKeys]
+
+    const syncRow = () => {
+      const shown = arrangeSurfaceTabKeys(order, liveKeys)
+      order = mergeSurfaceTabOrder(order ?? [], shown, awaited)
+    }
+
+    for (let i = 0; i < allocatedIds.length; i++) {
+      const nextKey = `browser:${allocatedIds[i]!}`
+      liveKeys.push(nextKey)
+      if (updateTiming === 'immediate') syncRow()
+      const stagedKey = staged.stagedKeys[i]!
+      awaited.delete(stagedKey)
+      order = replaceSurfaceKeyInOrder(order, stagedKey, nextKey) ?? order
+      if (updateTiming === 'deferred') syncRow()
+    }
+
+    awaited.clear()
+    order = cleanupSurfaceRestoreKeys(order, new Set(staged.stagedKeys)) ?? order
+    return arrangeSurfaceTabKeys(order, liveKeys)
+  }
+
+  it('preserves session A tab order A, B when session B restores first and claims t1', () => {
+    // Before restart: session A had [t1 (A), t2 (B)], session B had [t3 (C)].
+    // After restart: session B restores first and gets t1; session A restores next and gets t2, t3.
+    const sessionBImmediate = simulateRestore(['browser:t3'], ['t3'], ['t1'], 'immediate')
+    expect(sessionBImmediate).toEqual(['browser:t1'])
+
+    const sessionAImmediate = simulateRestore(
+      ['browser:t1', 'browser:t2'],
+      ['t1', 't2'],
+      ['t2', 't3'],
+      'immediate',
+    )
+    expect(sessionAImmediate).toEqual(['browser:t2', 'browser:t3'])
+
+    const sessionADeferred = simulateRestore(
+      ['browser:t1', 'browser:t2'],
+      ['t1', 't2'],
+      ['t2', 't3'],
+      'deferred',
+    )
+    expect(sessionADeferred).toEqual(['browser:t2', 'browser:t3'])
+  })
+
+  it('preserves interleaved non-browser tabs, dragged order, cycles, and partial restore cleanup', () => {
+    // Interleaved non-browser tabs keep exact positions around restored browser tabs.
+    const interleaved = simulateRestore(
+      ['terminal:term-1', 'browser:t1', 'files:a.ts', 'browser:t2'],
+      ['t1', 't2'],
+      ['t2', 't3'],
+      'immediate',
+      ['terminal:term-1', 'files:a.ts'],
+    )
+    expect(interleaved).toEqual(['terminal:term-1', 'browser:t2', 'files:a.ts', 'browser:t3'])
+
+    // User-dragged order [B (t2), A (t1)] remains [B (t3), A (t2)] after overlapping remap.
+    const dragged = simulateRestore(
+      ['browser:t2', 'browser:t1'],
+      ['t1', 't2'],
+      ['t2', 't3'],
+      'immediate',
+    )
+    expect(dragged).toEqual(['browser:t3', 'browser:t2'])
+
+    // Direct ID swap (t1 -> t2, t2 -> t1) preserves original positions.
+    const swapped = simulateRestore(
+      ['browser:t1', 'browser:t2'],
+      ['t1', 't2'],
+      ['t2', 't1'],
+      'immediate',
+    )
+    expect(swapped).toEqual(['browser:t2', 'browser:t1'])
+
+    // Partial restore (only first of 2 tabs opened before error/limit) removes leftover placeholder.
+    const staged = stageSurfaceRestoreKeys(
+      ['browser:t1', 'browser:t2'],
+      ['browser:t1', 'browser:t2'],
+    )
+    let order = replaceSurfaceKeyInOrder(staged.order, staged.stagedKeys[0]!, 'browser:t2')
+    order = cleanupSurfaceRestoreKeys(order, new Set(staged.stagedKeys)) ?? order
+    expect(order).toEqual(['browser:t2'])
+  })
+})
+
+describe('docked DevTools frame thresholds and split panel min heights (#7181)', () => {
+  it('checks docked DevTools usable frame threshold against MIN_DEVTOOLS_FRAME_SIDE', () => {
+    expect(isUsableDevToolsFrame({ width: 500, height: MIN_DEVTOOLS_FRAME_SIDE })).toBe(true)
+    expect(isUsableDevToolsFrame({ width: MIN_DEVTOOLS_FRAME_SIDE, height: 80 })).toBe(true)
+    expect(isUsableDevToolsFrame({ width: 500, height: MIN_DEVTOOLS_FRAME_SIDE - 1 })).toBe(false)
+    expect(isUsableDevToolsFrame({ width: 500, height: 8 })).toBe(false)
+    expect(isUsableDevToolsFrame({ width: 500, height: 0 })).toBe(false)
+    expect(isUsableDevToolsFrame({ width: Number.NaN, height: 100 })).toBe(false)
+  })
+
+  it('expands split min heights for find bar, DevTools error list, and renderer zoom', () => {
+    // Upper page panel without and with a 43px find bar.
+    expect(browserSplitMinHeight(MIN_BROWSER_FRAME_SIDE, 0, 1)).toBe(120)
+    expect(browserSplitMinHeight(MIN_BROWSER_FRAME_SIDE, 43, 1)).toBe(163)
+    expect(browserSplitMinHeight(MIN_BROWSER_FRAME_SIDE, 43, 0.8)).toBe(193)
+
+    // Lower DevTools panel with 30px header only vs 30px header + 112px error list.
+    expect(browserSplitMinHeight(MIN_DEVTOOLS_FRAME_SIDE, 30, 1, MIN_DEVTOOLS_PANEL_HEIGHT)).toBe(
+      140,
+    )
+    expect(browserSplitMinHeight(MIN_DEVTOOLS_FRAME_SIDE, 142, 1, MIN_DEVTOOLS_PANEL_HEIGHT)).toBe(
+      182,
+    )
+    expect(
+      browserSplitMinHeight(MIN_DEVTOOLS_FRAME_SIDE, 142, 0.8, MIN_DEVTOOLS_PANEL_HEIGHT),
+    ).toBe(192)
   })
 })

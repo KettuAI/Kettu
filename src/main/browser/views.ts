@@ -17,6 +17,7 @@ import {
   isAnnotatableBrowserUrl,
   isBrowserDialogType,
   isUsableBrowserFrame,
+  isUsableDevToolsFrame,
   MAX_SESSION_TABS,
   PAGE_SIZES,
   samePageSize,
@@ -118,9 +119,6 @@ const SIZE_MS = 2_000
 
 /** Grace window pairing a user pointer/touch activation with the resulting WebContents focus event. */
 const USER_FOCUS_GRACE_MS = 250
-
-/** Minimum docked DevTools slot side (in window pixels) before placing the native DevTools view. */
-const MIN_DEVTOOLS_FRAME_SIDE = 40
 
 /** Coalescing interval for pushing captured console errors from main to the renderer. */
 const CONSOLE_ERROR_FLUSH_MS = 100
@@ -331,6 +329,8 @@ interface Browser {
   bounds: BrowserBounds
   /** Whether the pane reported a frame; until then `bounds` is a default and no page shows. */
   framed: boolean
+  /** True when the page slot temporarily shrank below the minimum usable size and must stay hidden. */
+  pageFrameHidden: boolean
   shown: boolean
   frozen: boolean
   /** 当前会话是否处于 Agent 驱动态（用于配合冻结状态统一同步后台节流策略）。 */
@@ -936,16 +936,31 @@ export class BrowserViews {
     this.syncOverlay()
   }
 
-  setBounds(sessionId: string, bounds: BrowserBounds): void {
-    // Ignore transient degenerate frames (e.g. a narrow mount/collapse strip) so they never mark
-    // the browser framed, poison `lastBounds`, or freeze an agent tab at an extreme aspect ratio.
-    if (!isUsableBrowserFrame(bounds)) return
+  setBounds(sessionId: string, bounds: BrowserBounds | null): void {
+    // Ignore transient pre-frame degenerate strips so they never mark the browser framed, poison
+    // `lastBounds`, or freeze an agent tab at an extreme aspect ratio; once framed, hide only the
+    // page view while its slot is too small so it cannot cover chrome such as the find bar.
+    if (bounds === null || !isUsableBrowserFrame(bounds)) {
+      const existing = this.browsers.get(sessionId)
+      if (!existing || !existing.framed) return
+      if (!existing.pageFrameHidden || existing.frozen) {
+        existing.pageFrameHidden = true
+        existing.frozen = false
+        this.cancelPageFreeze(existing)
+        this.syncThrottling(existing)
+        this.present(existing)
+        this.syncOverlay()
+      }
+      return
+    }
     const browser = this.browser(sessionId)
     const first = !browser.framed
+    const wasHidden = browser.pageFrameHidden
     const selectedBefore = this.selectedTab(browser)
     const viewportBefore = selectedBefore ? this.viewportOf(selectedBefore) : null
     browser.bounds = bounds
     browser.framed = true
+    browser.pageFrameHidden = false
     this.lastBounds = bounds
     const visible = this.visibleWindow()
     const movedSessions = visible
@@ -959,7 +974,7 @@ export class BrowserViews {
       this.freezeDesktopIfNeeded(tab)
       this.place(tab)
     }
-    if (first || moved) {
+    if (first || wasHidden || moved) {
       this.present(browser)
       this.syncOverlay()
       if (movedSessions) {
@@ -1339,6 +1354,7 @@ export class BrowserViews {
       }
       browser.shown = false
       browser.framed = false
+      browser.pageFrameHidden = false
       browser.frozen = false
       browser.devtoolsFrozen = false
       this.cancelFreeze(browser)
@@ -1362,6 +1378,7 @@ export class BrowserViews {
       if (keptInHidden) {
         browser.shown = false
         browser.framed = false
+        browser.pageFrameHidden = false
         browser.frozen = false
         browser.devtoolsFrozen = false
         this.cancelFreeze(browser)
@@ -1887,7 +1904,8 @@ export class BrowserViews {
     if (typeof contents.findInPage !== 'function') return 0
     const requestId = contents.findInPage(text, {
       forward: options?.forward ?? true,
-      findNext: options?.findNext ?? false,
+      // Electron's findNext is true when starting a new session and false when stepping matches.
+      findNext: options?.findNext ?? true,
       matchCase: options?.matchCase ?? false,
     })
     tab.findActive = true
@@ -2021,7 +2039,8 @@ export class BrowserViews {
   setDevToolsBounds(sessionId: string, bounds: BrowserBounds | null): void {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
-    if (bounds === null) {
+    if (bounds === null || !isUsableDevToolsFrame(bounds)) {
+      const hadBounds = browser.devtoolsBounds !== null
       browser.devtoolsBounds = null
       browser.devtoolsFrozen = false
       this.cancelDevToolsFreeze(browser)
@@ -2029,14 +2048,7 @@ export class BrowserViews {
       for (const tab of this.tabsOf(browser)) {
         if (tab.devtoolsMode === 'docked') this.setDevToolsVisible(tab, false)
       }
-      return
-    }
-    if (
-      !Number.isFinite(bounds.width) ||
-      !Number.isFinite(bounds.height) ||
-      bounds.width < MIN_DEVTOOLS_FRAME_SIDE ||
-      bounds.height < MIN_DEVTOOLS_FRAME_SIDE
-    ) {
+      if (hadBounds) this.scheduleIdleRelease()
       return
     }
     browser.devtoolsBounds = bounds
@@ -2157,7 +2169,9 @@ export class BrowserViews {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
     const contents = this.contentsOf(tab)
-    if (!browser || !tab?.view || !contents || !browser.shown) return null
+    if (!browser || !tab?.view || !contents || !browser.shown || browser.pageFrameHidden) {
+      return null
+    }
     // 若正在解冻过程中再次收到冻结请求，立即取消在途解冻并复用尚未释放的静态截图。
     if (browser.frozen) {
       browser.freezeOp += 1
@@ -2172,6 +2186,7 @@ export class BrowserViews {
     if (
       browser.freezeOp !== op ||
       !browser.shown ||
+      browser.pageFrameHidden ||
       this.selectedTab(browser) !== tab ||
       this.contentsOf(tab) !== contents
     ) {
@@ -2182,6 +2197,7 @@ export class BrowserViews {
     if (
       browser.freezeOp !== op ||
       !browser.shown ||
+      browser.pageFrameHidden ||
       this.selectedTab(browser) !== tab ||
       this.contentsOf(tab) !== contents
     ) {
@@ -2205,7 +2221,9 @@ export class BrowserViews {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
     const contents = this.contentsOf(tab)
-    if (!browser?.shown || browser.frozen || !tab || !contents) return null
+    if (!browser?.shown || browser.frozen || browser.pageFrameHidden || !tab || !contents) {
+      return null
+    }
     if (contents.isCrashed() || !contents.getURL() || !contents.debugger.isAttached()) return null
     try {
       const shot = (await this.steady(
@@ -2239,6 +2257,7 @@ export class BrowserViews {
     const shouldWarm =
       browser.shown &&
       browser.framed &&
+      !browser.pageFrameHidden &&
       tab?.view != null &&
       contents !== null &&
       !contents.isCrashed()
@@ -2564,6 +2583,7 @@ export class BrowserViews {
         strip: new TabStrip(),
         bounds: DEFAULT_BOUNDS,
         framed: false,
+        pageFrameHidden: false,
         shown: false,
         frozen: false,
         driving: false,
@@ -2604,11 +2624,16 @@ export class BrowserViews {
     this.abortPendingDevToolsThaw(browser)
   }
 
-  /** 递增操作序号并终止当前会话在途的异步冻结/解冻流程，同时清理缓存的静态截图。 */
-  private cancelFreeze(browser: Browser): void {
+  /** Cancels in-flight page freeze/thaw flows and clears any cached page still. */
+  private cancelPageFreeze(browser: Browser): void {
     browser.freezeOp += 1
     browser.frozenStill = null
     this.abortPendingThaw(browser)
+  }
+
+  /** 递增操作序号并终止当前会话在途的异步冻结/解冻流程，同时清理缓存的静态截图。 */
+  private cancelFreeze(browser: Browser): void {
+    this.cancelPageFreeze(browser)
     this.cancelDevToolsFreeze(browser)
   }
 
@@ -2750,7 +2775,7 @@ export class BrowserViews {
         const pageFullscreen = Boolean(host && this.htmlFullscreenWindows.has(host))
         const dtFullscreen = Boolean(dtHost && this.htmlFullscreenWindows.has(dtHost))
         const isSelected = paneVisible && tab.id === selected
-        const pageOn = isSelected && !pageFullscreen && !browser.frozen
+        const pageOn = isSelected && !pageFullscreen && !browser.frozen && !browser.pageFrameHidden
         const dtOn =
           isSelected &&
           !dtFullscreen &&
@@ -3000,6 +3025,7 @@ export class BrowserViews {
       browser.shown &&
       !browser.frozen &&
       browser.framed &&
+      !browser.pageFrameHidden &&
       !(hostWindow && this.htmlFullscreenWindows.has(hostWindow)) &&
       browser.strip.selected === tab.id
     )
@@ -4799,7 +4825,8 @@ export class BrowserViews {
     const window = this.deps.window()
     const contents = this.contentsOf(tab)
     if (!tab.view || !contents || !window || window.isDestroyed()) return null
-    if (!this.browsers.get(tab.sessionId)?.framed) return null
+    const browser = this.browsers.get(tab.sessionId)
+    if (!browser?.framed || browser.pageFrameHidden) return null
     const { x, y, width, height, radius } = this.boundsOf(tab)
     return {
       sessionId: tab.sessionId,
@@ -4820,7 +4847,7 @@ export class BrowserViews {
     const hostFullscreen = Boolean(window && this.htmlFullscreenWindows.has(window))
     const browser = hostFullscreen
       ? undefined
-      : [...this.browsers.values()].find((b) => b.shown && !b.frozen)
+      : [...this.browsers.values()].find((b) => b.shown && !b.frozen && !b.pageFrameHidden)
     const agentId = browser?.strip.agent ?? null
     const shown =
       browser && agentId !== null && browser.strip.selected === agentId

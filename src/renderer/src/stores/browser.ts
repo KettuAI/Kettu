@@ -32,8 +32,10 @@ import { activeBrowserIdsOf, sessionArchived, useSessionsStore } from '@renderer
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   awaitSurfaceKeys,
+  finishSurfaceRestore,
   isSurfaceKind,
   replaceSurfaceKey,
+  stageSurfaceKeys,
   surfaceKey,
 } from '@renderer/stores/surface-tabs'
 import {
@@ -398,12 +400,18 @@ export async function restorePages(sessionId: string): Promise<void> {
     return
   }
   const shown = useViewStore.getState().sidePane[sessionId]
+  const stagedKeys = stageSurfaceKeys(
+    sessionId,
+    saved.pages.map((page) => surfaceKey('browser', page.id)),
+  )
   const opened: string[] = []
   try {
-    for (const page of saved.pages) {
+    for (let index = 0; index < saved.pages.length; index++) {
+      const page = saved.pages[index]!
       const id = await window.kettu.browser.newTab(sessionId)
       if (!id) break
-      replaceSurfaceKey(sessionId, surfaceKey('browser', page.id), surfaceKey('browser', id))
+      const staged = stagedKeys[index] ?? surfaceKey('browser', page.id)
+      replaceSurfaceKey(sessionId, staged, surfaceKey('browser', id))
       await window.kettu.browser.navigate(sessionId, page.url)
       opened.push(id)
     }
@@ -411,8 +419,9 @@ export async function restorePages(sessionId: string): Promise<void> {
     if (selected) await window.kettu.browser.selectTab(sessionId, selected)
   } catch (error) {
     console.error('Could not reopen the pages', error)
+  } finally {
+    finishSurfaceRestore(sessionId, stagedKeys)
   }
-  awaitSurfaceKeys(sessionId, [])
   // Opening them is no reason to leave what the panel showed.
   const now = useViewStore.getState().sidePane[sessionId]
   if (shown && now && now !== shown) toggleSidePane(sessionId, shown, true)

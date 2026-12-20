@@ -35,6 +35,7 @@ export function BrowserDevToolsDock({
   bodyRef,
   reportBounds,
   onLayoutChange,
+  onChromeHeightChange,
   onPopOut,
   onClose,
 }: {
@@ -46,16 +47,20 @@ export function BrowserDevToolsDock({
   bodyRef: RefObject<HTMLDivElement | null>
   reportBounds: () => void
   onLayoutChange: () => void
+  onChromeHeightChange?: (height: number) => void
   onPopOut: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation('browser')
+  const headerRef = useRef<HTMLDivElement>(null)
+  const errorsRef = useRef<HTMLDivElement>(null)
   const errorState = useBrowserStore((s) => s.consoleErrors[sessionId])
   const errors =
     errorState && (!tabId || errorState.tabId === tabId) ? errorState.items : EMPTY_ERRORS
   const [errorsExpanded, setErrorsExpanded] = useState(true)
   const [sentId, setSentId] = useState<string | null>(null)
   const sentTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const showErrorList = errors.length > 0 && errorsExpanded
 
   // Hydrate captured console errors for the selected tab when the dock mounts or tab switches.
   useEffect(() => {
@@ -86,18 +91,29 @@ export function BrowserDevToolsDock({
 
   useLayoutEffect(() => {
     const element = bodyRef.current
+    const header = headerRef.current
+    const errorList = errorsRef.current
     if (!element) return
+    const syncChrome = () => {
+      if (!onChromeHeightChange) return
+      const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 0
+      const errorsHeight = errorsRef.current?.getBoundingClientRect().height ?? 0
+      onChromeHeightChange(Math.ceil(headerHeight + errorsHeight))
+    }
     const observer = new ResizeObserver(() => {
+      syncChrome()
       reportBounds()
       onLayoutChange()
     })
     observer.observe(element)
+    if (header) observer.observe(header)
+    if (errorList) observer.observe(errorList)
     window.addEventListener('resize', reportBounds)
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', reportBounds)
     }
-  }, [reportBounds, onLayoutChange, bodyRef])
+  }, [reportBounds, onLayoutChange, onChromeHeightChange, bodyRef, showErrorList, errors.length])
 
   // Clear docked DevTools bounds in main when the dock unmounts.
   useEffect(
@@ -145,13 +161,12 @@ export function BrowserDevToolsDock({
     void window.kettu.browser.clearConsoleErrors(sessionId).catch(() => {})
   }, [sessionId])
 
-  const showErrorList = errors.length > 0 && errorsExpanded
   // Newest error first so freshly triggered runtime exceptions appear immediately at the top.
   const orderedErrors = showErrorList ? [...errors].reverse() : EMPTY_ERRORS
 
   return (
     <section className="kp-devtools" aria-label={t('devtools.title')} data-browser-devtools-dock="">
-      <div className="kp-devtools__header">
+      <div ref={headerRef} className="kp-devtools__header">
         <div className="kp-devtools__title">
           <PaneIcon icon={CodeSquareIcon} size={14} className="kp-devtools__icon" />
           <span>{t('devtools.title')}</span>
@@ -183,7 +198,12 @@ export function BrowserDevToolsDock({
         </div>
       </div>
       {showErrorList && (
-        <div className="kp-devtools__errors" role="list" data-browser-console-errors="">
+        <div
+          ref={errorsRef}
+          className="kp-devtools__errors"
+          role="list"
+          data-browser-console-errors=""
+        >
           {orderedErrors.map((entry) => {
             const loc = consoleErrorLocation(entry)
             const sent = sentId === entry.id
