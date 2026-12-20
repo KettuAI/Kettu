@@ -3815,6 +3815,7 @@ export class AgentHost {
         this.bots?.mentionTargetsForSession(sessionId, handles) ?? Promise.resolve([]),
       botMainHasActiveWork: (sessionId) =>
         this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botMainServingHandoff: (sessionId) => this.bots?.isMainServingHandoff(sessionId) ?? false,
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,

@@ -66,6 +66,7 @@ import {
   type RewindPoint,
   type RewoundSession,
   SideQuestionUnsupported,
+  UnsupportedQuestionError,
   type PromptResult,
   type SessionOptions,
   type SessionSetup,
@@ -1582,6 +1583,11 @@ export class AcpConnection implements AgentConnection {
               ),
             )
             if (answer) return answer
+          } catch (error) {
+            if (error instanceof UnsupportedQuestionError) {
+              throw RequestError.invalidParams(undefined, error.message)
+            }
+            throw error
           } finally {
             this.agyWait?.onCardEnd(sessionId)
           }
@@ -1602,13 +1608,29 @@ export class AcpConnection implements AgentConnection {
             return { action: 'decline' }
           }
         }
+        if (
+          this.agy &&
+          asksQuestions(this.version) &&
+          !asked &&
+          typeof sessionId === 'string' &&
+          this.collectors.has(sessionId) &&
+          ctx.params.mode === 'form'
+        ) {
+          const detail =
+            'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
+          hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
+          throw RequestError.invalidParams(undefined, detail)
+        }
         if (this.omp && asked && typeof sessionId === 'string') {
-          const ompResponse = await this.handleOmpElicitation(
-            sessionId,
-            ctx.params,
-            asked,
-            ctx.signal,
-          )
+          let ompResponse: CreateElicitationResponse | null
+          try {
+            ompResponse = await this.handleOmpElicitation(sessionId, ctx.params, asked, ctx.signal)
+          } catch (error) {
+            if (error instanceof UnsupportedQuestionError) {
+              throw RequestError.invalidParams(undefined, error.message)
+            }
+            throw error
+          }
           if (ompResponse) return ompResponse
           if (ctx.params.mode === 'form') {
             const info = describeOmpForm(ctx.params)
@@ -1621,15 +1643,23 @@ export class AcpConnection implements AgentConnection {
           }
         }
         if (this.droid && asked && typeof sessionId === 'string') {
-          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-            askDroidInCard(ctx.params, {
-              fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
-              target: asked,
-              signal,
-              agentName: this.hooks.name,
-              log: (message) => hooks.log('info', message, { sessionId }),
-            }),
-          )
+          let answer: CreateElicitationResponse | null
+          try {
+            answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+              askDroidInCard(ctx.params, {
+                fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+                target: asked,
+                signal,
+                agentName: this.hooks.name,
+                log: (message) => hooks.log('info', message, { sessionId }),
+              }),
+            )
+          } catch (error) {
+            if (error instanceof UnsupportedQuestionError) {
+              throw RequestError.invalidParams(undefined, error.message)
+            }
+            throw error
+          }
           if (answer) return answer
           if (ctx.params.mode === 'form') {
             const info = describeDroidForm(ctx.params)

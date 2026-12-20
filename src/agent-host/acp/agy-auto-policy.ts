@@ -4649,7 +4649,10 @@ export function evaluateAgyPermission(
     }
   }
 
-  // 8. 文件读取 / 搜索工具。
+  // 8. 文件读取 / 搜索工具与纯交互提问工具。
+  if (name === 'ask_question') {
+    return { action: 'allow', source: 'auto' }
+  }
   if (READ_TOOLS.has(name)) {
     const paths = extractToolPaths(toolCall)
     for (const p of paths) {

@@ -10,7 +10,7 @@ import type {
   QuestionAnswer,
   ToolEntry,
 } from '@shared/thread'
-import type { PermissionAnswer, SessionTarget } from '../connection'
+import { UnsupportedQuestionError, type PermissionAnswer, type SessionTarget } from '../connection'
 import { formFields } from '../elicitation'
 import { t } from '../i18n'
 import { toolEntryId as resolveToolEntryId } from '../session-updates'
@@ -782,6 +782,10 @@ export async function askOmpInCard(
             finishEntry('cancelled')
             return { action: 'cancel' }
           }
+          if ('unsupported' in answer) {
+            finishEntry('cancelled')
+            throw new UnsupportedQuestionError(answer.unsupported)
+          }
           let selected: string | undefined
           if ('answers' in answer) {
             const first = answer.answers[0]
@@ -841,6 +845,10 @@ export async function askOmpInCard(
       finishEntry('cancelled')
       return { action: 'cancel' }
     }
+    if ('unsupported' in answer) {
+      finishEntry('cancelled')
+      throw new UnsupportedQuestionError(answer.unsupported)
+    }
     let answers: readonly QuestionAnswer[] = []
     if ('answers' in answer) {
       answers = answer.answers
@@ -899,7 +907,7 @@ export async function askOmpInCard(
     finishEntry('cancelled')
     return { action: 'cancel' }
   }
-  if (answer === 'cancelled' || 'answers' in answer) {
+  if (answer === 'cancelled' || 'answers' in answer || 'unsupported' in answer) {
     finishEntry('cancelled')
     return { action: 'cancel' }
   }
