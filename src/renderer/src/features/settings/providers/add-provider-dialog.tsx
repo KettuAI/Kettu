@@ -78,6 +78,7 @@ import {
 } from '../settings-dialog'
 import {
   PARTNER_APPLY_URL,
+  activePresetEndpointHint,
   balanceSpecToDraft,
   catalogGroupOf,
   draftToBalanceSpec,
@@ -100,7 +101,7 @@ import {
 } from './helpers'
 import { BalanceSpecFields } from './balance-fields'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
+import { EndpointHintTooltip, ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
 export type AddProviderStart =
   | { kind: 'pick' }
@@ -1215,12 +1216,27 @@ export function AddProviderDialog({
                       ? presetDisplayName(screen.preset)
                       : t('providers.catalog.customAddress')}
                   </b>
-                  <small className={screen.kind === 'preset' ? 'k-mono' : undefined}>
-                    {screen.kind === 'preset'
-                      ? hostOfEndpoints(effectiveEndpoints) ||
+                  {screen.kind === 'preset' ? (
+                    (() => {
+                      const hostText =
+                        hostOfEndpoints(effectiveEndpoints) ||
                         hostOfEndpoints(screen.preset.endpoints)
-                      : t('providers.catalog.customAddressHint')}
-                  </small>
+                      const endpointHint = activePresetEndpointHint(
+                        screen.preset,
+                        Object.keys(effectiveEndpoints).length > 0
+                          ? effectiveEndpoints
+                          : screen.preset.endpoints,
+                      )
+                      return (
+                        <small className="kmp-host-line">
+                          <span className="k-mono kmp-host-line__text">{hostText}</span>
+                          {endpointHint && <EndpointHintTooltip hint={endpointHint} />}
+                        </small>
+                      )
+                    })()
+                  ) : (
+                    <small>{t('providers.catalog.customAddressHint')}</small>
+                  )}
                 </div>
                 <button
                   type="button"

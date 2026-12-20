@@ -1,6 +1,6 @@
 {
-  "sequence": 11,
-  "updatedAt": "2026-12-18T00:00:00Z",
+  "sequence": 12,
+  "updatedAt": "2026-12-20T00:00:00Z",
   "pricesAsOf": "2026-12-01",
   "presets": [
     {
@@ -435,11 +435,13 @@
       "zhConsoleName": "Codecat",
       "dashboardUrl": "https://www.kettu.sh/go/codecat/app-provider",
       "endpoints": {
-        "anthropic": "https://api.codecat.fun",
-        "chat": "https://api.codecat.fun/v1",
-        "responses": "https://api.codecat.fun/v1",
-        "gemini": "https://api.codecat.fun/v1beta"
+        "anthropic": "https://api.catgw.com",
+        "chat": "https://api.catgw.com/v1",
+        "responses": "https://api.catgw.com/v1",
+        "gemini": "https://api.catgw.com/v1beta"
       },
+      "endpointHint": "Codecat’s official API domain, separate from the main website for improved reliability.",
+      "zhEndpointHint": "这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。",
       "authKind": "bearer",
       "balance": {
         "reader": "sub2api"

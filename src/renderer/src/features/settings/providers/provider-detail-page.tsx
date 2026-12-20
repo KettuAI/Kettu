@@ -59,6 +59,7 @@ import { openProviderSettings } from '@renderer/stores/view'
 import { ControlError, IconAction, SetButton, WindowRevokedNotice } from '../controls'
 import { EmptyCard, PendingCard } from '../rows'
 import {
+  activePresetEndpointHint,
   enabledModelsCount,
   filterProviderModels,
   formatCurrencyAmount,
@@ -74,7 +75,7 @@ import {
   type ModelPickerFilterTab,
 } from './helpers'
 import { ModelFamilyPicker } from './model-family-picker'
-import { ConvertedProtocolStatus, ProviderErrorAlert } from './provider-alert'
+import { ConvertedProtocolStatus, EndpointHintTooltip, ProviderErrorAlert } from './provider-alert'
 import {
   EditEndpointsDialog,
   ModelMetaDialog,
@@ -176,6 +177,7 @@ function ProviderDetailBody({
   const currency =
     provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
   const hostLabel = hostOfEndpoints(provider.endpoints)
+  const endpointHint = activePresetEndpointHint(preset, provider.endpoints)
   const isPreset = provider.kind === 'preset' || provider.presetId !== null
   const enabledCount = enabledModelsCount(provider.models)
   const totalCount = provider.models.length
@@ -386,8 +388,9 @@ function ProviderDetailBody({
         <div className="kmp-hero__t">
           <h1>{provider.name}</h1>
           {hostLabel && (
-            <p>
-              <span className="k-mono">{hostLabel}</span>
+            <p className="kmp-host-line">
+              <span className="k-mono kmp-host-line__text">{hostLabel}</span>
+              {endpointHint && <EndpointHintTooltip hint={endpointHint} />}
             </p>
           )}
         </div>
