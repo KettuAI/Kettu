@@ -189,6 +189,7 @@
       "title": "上下文",
       "used": "已用上下文",
       "summary": "已使用 {{percent}}% · {{used}} / {{size}}",
+      "autoCompactAt": "{{size}} 后自动压缩",
       "session": "本会话",
       "input": "输入",
       "output": "输出",

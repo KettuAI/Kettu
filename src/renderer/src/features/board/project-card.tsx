@@ -354,23 +354,39 @@ export function ProjectCard({
             {(ctx || ctxPending) && effectiveUsage && (
               <>
                 <dt>{t('project.context')}</dt>
-                <dd
-                  title={
+                {(() => {
+                  const autoCompact =
+                    ctx?.autoCompactWindow ??
+                    (typeof effectiveUsage.autoCompactWindow === 'number' &&
+                    Number.isFinite(effectiveUsage.autoCompactWindow) &&
+                    effectiveUsage.autoCompactWindow > 0 &&
+                    effectiveUsage.autoCompactWindow < effectiveUsage.size
+                      ? effectiveUsage.autoCompactWindow
+                      : null)
+                  const detailTitle = [
                     ctx
                       ? `${exactCount(ctx.used)} / ${exactCount(ctx.cap)}`
-                      : exactCount(effectiveUsage.size)
-                  }
-                >
-                  {ctx
-                    ? t('project.contextDetail', {
-                        percent: ctx.percent,
-                        used: tokens(ctx.used, tokenUnit),
-                        cap: tokens(ctx.cap, tokenUnit),
-                      })
-                    : t('project.contextPendingDetail', {
-                        cap: tokens(effectiveUsage.size, tokenUnit),
-                      })}
-                </dd>
+                      : exactCount(effectiveUsage.size),
+                    ...(autoCompact !== null
+                      ? [t('project.contextAutoCompact', { size: exactCount(autoCompact) })]
+                      : []),
+                  ].join(' · ')
+                  const detailText = [
+                    ctx
+                      ? t('project.contextDetail', {
+                          percent: ctx.percent,
+                          used: tokens(ctx.used, tokenUnit),
+                          cap: tokens(ctx.cap, tokenUnit),
+                        })
+                      : t('project.contextPendingDetail', {
+                          cap: tokens(effectiveUsage.size, tokenUnit),
+                        }),
+                    ...(autoCompact !== null
+                      ? [t('project.contextAutoCompact', { size: tokens(autoCompact, tokenUnit) })]
+                      : []),
+                  ].join(' · ')
+                  return <dd title={detailTitle}>{detailText}</dd>
+                })()}
               </>
             )}
           </dl>

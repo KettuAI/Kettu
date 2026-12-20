@@ -17461,6 +17461,136 @@ describe('compaction and context synchronization', () => {
     expect(afterSwitch.session.usage?.pending).toBeUndefined()
     expect(afterSwitch.session.usage?.used).toBe(0)
   })
+
+  it('preserves usage.autoCompactWindow across turn totals, context breakdown reads, and compaction pending (#7257)', async () => {
+    const repo = path.join(dir, 'repo-compact-window')
+    await mkdir(repo, { recursive: true })
+    let registeredTarget: { apply: (output: unknown) => void } | null = null
+    const breakdown = {
+      model: 'group/ds-auto[1m]',
+      used: 25_000,
+      size: 1_048_576,
+      autoCompactWindow: 160_000,
+      categories: [
+        { name: 'Messages', tokens: 25_000, share: 25_000 / 1_048_576 },
+        { name: 'Free space', tokens: 1_023_576, share: 1_023_576 / 1_048_576 },
+      ],
+      lists: [],
+      observedAt: 1_000,
+    }
+    const connection = {
+      isClosed: false,
+      register: (_id: string, target: typeof registeredTarget) => {
+        registeredTarget = target
+      },
+      unregister: () => {},
+      reopen: () => {},
+      cancel: async () => {},
+      closeSession: async () => {},
+      close: () => {},
+      newSession: async () => ({ sessionId: 'claude-compact-1', config: [] }),
+      readContext: async () => breakdown,
+      prompt: async () => {
+        registeredTarget!.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                usage: {
+                  used: 25_000,
+                  size: 1_048_576,
+                  autoCompactWindow: 160_000,
+                  cost: { amount: 0.02, currency: 'USD' },
+                  tokens: null,
+                },
+              },
+            },
+          ],
+          effects: [{ kind: 'request' }],
+        })
+        return {
+          stopReason: 'end_turn' as StopReason,
+          tokens: {
+            total: 1_200,
+            input: 1_000,
+            output: 200,
+            thought: null,
+            cacheRead: null,
+            cacheWrite: null,
+          },
+          models: [],
+        }
+      },
+    }
+    const claudeRuntime = {
+      init: {
+        capabilities: {
+          resumeSession: false,
+          loadSession: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection,
+    }
+    const agents = {
+      name: () => 'Claude Code',
+      has: () => true,
+      hasContext: () => true,
+      isDisabled: () => false,
+      status: () => ({
+        state: 'ready',
+        capabilities: claudeRuntime.init.capabilities,
+        limits: [],
+      }),
+      runtime: () => claudeRuntime,
+      ensureReady: async () => claudeRuntime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      signedIn: () => {},
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const { sessions } = manager({}, { timings: { contextDebounceMs: 10 }, agents })
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'hello' }],
+    })
+    await vi.waitFor(async () => {
+      const snap = await sessions.open(created.id)
+      expect(snap.session.status).toBe('ready')
+      expect(snap.session.usage).toMatchObject({
+        used: 25_000,
+        size: 1_048_576,
+        autoCompactWindow: 160_000,
+        tokens: { total: 1_200, input: 1_000, output: 200 },
+      })
+    })
+
+    await sessions.context(created.id, true)
+    expect((await sessions.open(created.id)).session.usage).toMatchObject({
+      used: 25_000,
+      size: 1_048_576,
+      autoCompactWindow: 160_000,
+    })
+
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: { kind: 'compaction', id: 'c:compact', status: 'completed', summary: '' },
+        },
+      ],
+      effects: [],
+    })
+    expect((await sessions.open(created.id)).session.usage).toMatchObject({
+      used: 0,
+      size: 1_048_576,
+      autoCompactWindow: 160_000,
+      pending: true,
+    })
+  })
 })
 
 describe('SessionManager workflow model inheritance', () => {

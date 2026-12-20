@@ -18278,6 +18278,9 @@ export class SessionManager {
                 usage: {
                   used: 0,
                   size: previous.size,
+                  ...(previous.autoCompactWindow !== undefined
+                    ? { autoCompactWindow: previous.autoCompactWindow }
+                    : {}),
                   cost: previous.cost,
                   tokens: previous.tokens,
                   pending: true,
@@ -29366,10 +29369,23 @@ export class SessionManager {
       },
     }
     // Never overwrite a newer agent usage event with an unchanged pre-step disk breakdown.
-    if (!usage || usage.pending || usage.used !== breakdown.used || usage.size !== breakdown.size) {
+    const nextAutoCompact =
+      breakdown.autoCompactWindow !== undefined
+        ? breakdown.autoCompactWindow
+        : usage?.autoCompactWindow !== undefined && usage.autoCompactWindow < breakdown.size
+          ? usage.autoCompactWindow
+          : undefined
+    if (
+      !usage ||
+      usage.pending ||
+      usage.used !== breakdown.used ||
+      usage.size !== breakdown.size ||
+      usage.autoCompactWindow !== nextAutoCompact
+    ) {
       changes.usage = {
         used: breakdown.used,
         size: breakdown.size,
+        ...(nextAutoCompact !== undefined ? { autoCompactWindow: nextAutoCompact } : {}),
         cost: usage?.cost ?? null,
         tokens: usage?.tokens ?? null,
         ...(usage?.cache ? { cache: usage.cache } : {}),
@@ -37651,6 +37667,9 @@ export class SessionManager {
       changes.usage = {
         used: usage?.used ?? 0,
         size: usage?.size ?? 0,
+        ...(usage?.autoCompactWindow !== undefined
+          ? { autoCompactWindow: usage.autoCompactWindow }
+          : {}),
         cost: usage?.cost ?? null,
         tokens: addTokenTotals(usage?.tokens ?? null, turnTokens),
         ...(cache ? { cache } : {}),
@@ -39210,6 +39229,9 @@ export class SessionManager {
           ? {
               used,
               size: usage.size,
+              ...(usage.autoCompactWindow !== undefined
+                ? { autoCompactWindow: usage.autoCompactWindow }
+                : {}),
               cost: usage.cost,
               tokens: usage.tokens,
               ...(usage.cache ? { cache: usage.cache } : {}),
@@ -39435,6 +39457,9 @@ export class SessionManager {
         ? {
             used: rewound.used,
             size: usage.size,
+            ...(usage.autoCompactWindow !== undefined
+              ? { autoCompactWindow: usage.autoCompactWindow }
+              : {}),
             cost: usage.cost,
             tokens: usage.tokens,
             ...(usage.cache ? { cache: usage.cache } : {}),
@@ -40689,6 +40714,9 @@ export class SessionManager {
         usage: {
           used: usage?.used ?? 0,
           size: usage?.size ?? 0,
+          ...(usage?.autoCompactWindow !== undefined
+            ? { autoCompactWindow: usage.autoCompactWindow }
+            : {}),
           cost: usage?.cost ?? null,
           tokens: totals,
           ...(usage?.cache ? { cache: usage.cache } : {}),
@@ -53152,7 +53180,14 @@ function suggestCacheHitRatio(tokens: TokenTotals | null | undefined): number | 
 
 /** Compares two context breakdowns excluding `observedAt` so identical stale reads are recognized. */
 function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean {
-  if (a.used !== b.used || a.size !== b.size || a.model !== b.model) return false
+  if (
+    a.used !== b.used ||
+    a.size !== b.size ||
+    a.model !== b.model ||
+    a.autoCompactWindow !== b.autoCompactWindow
+  ) {
+    return false
+  }
   if (a.categories.length !== b.categories.length) return false
   return a.categories.every(
     (category, index) =>

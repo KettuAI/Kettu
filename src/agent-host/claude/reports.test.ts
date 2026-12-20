@@ -4,6 +4,7 @@ import {
   hasClaudeAuthToken,
   hasCustomClaudeBaseUrl,
   mapAuthStatus,
+  mapContextUsage,
   mergeClaudeSettings,
 } from './reports'
 
@@ -283,5 +284,56 @@ describe('configuredClaudeAccount', () => {
     expect(hasCustomClaudeBaseUrl({}, { env: { ANTHROPIC_BASE_URL: 'not-a-url' } }, 'darwin')).toBe(
       false,
     )
+  })
+})
+
+describe('mapContextUsage', () => {
+  it('separates model max context size from autoCompactWindow and rescales category shares', () => {
+    const breakdown = mapContextUsage(
+      {
+        model: 'group/ds-auto[1m]',
+        totalTokens: 25_000,
+        maxTokens: 160_000,
+        categories: [
+          { name: 'System prompt', tokens: 5_000 },
+          { name: 'Messages', tokens: 20_000 },
+          { name: 'Autocompact buffer', tokens: 33_000 },
+          { name: 'Free space', tokens: 102_000 },
+        ],
+      },
+      1_700_000_000_000,
+      undefined,
+      { size: 1_048_576, autoCompactWindow: 160_000 },
+    )
+
+    expect(breakdown.size).toBe(1_048_576)
+    expect(breakdown.autoCompactWindow).toBe(160_000)
+    expect(breakdown.used).toBe(25_000)
+    const free = breakdown.categories.find((c) => c.name === 'Free space')
+    expect(free?.tokens).toBe(1_048_576 - 58_000)
+    expect(free?.share).toBeCloseTo((1_048_576 - 58_000) / 1_048_576)
+    const messages = breakdown.categories.find((c) => c.name === 'Messages')
+    expect(messages?.share).toBeCloseTo(20_000 / 1_048_576)
+  })
+
+  it('omits autoCompactWindow when not strictly smaller than size', () => {
+    const breakdown = mapContextUsage(
+      {
+        model: 'deepseek-chat',
+        totalTokens: 10_000,
+        maxTokens: 128_000,
+        categories: [
+          { name: 'Messages', tokens: 10_000 },
+          { name: 'Free space', tokens: 118_000 },
+        ],
+      },
+      1_700_000_000_000,
+      undefined,
+      { size: 128_000, autoCompactWindow: 128_000 },
+    )
+
+    expect(breakdown.size).toBe(128_000)
+    expect(breakdown.autoCompactWindow).toBeUndefined()
+    expect(breakdown.categories.find((c) => c.name === 'Free space')?.tokens).toBe(118_000)
   })
 })
