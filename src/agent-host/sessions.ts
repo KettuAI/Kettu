@@ -40646,8 +40646,37 @@ export class SessionManager {
       await this.abortProactiveCompact(live)
     }
     const turn = live.turn
-    if (!turn || turn.ended || turn.cancelRequested) {
+    if (!turn || turn.ended) {
       if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
+      // Settle out-of-turn blocking requests (such as Codex/Antigravity plan approval cards asked
+      // after the planning turn finished) so Stop returns the session cleanly to ready.
+      const hadBlockingWait =
+        this.blockingWaitingCount(live) > 0 || live.thread.session.status === 'awaiting_permission'
+      if (hadBlockingWait) {
+        this.clearPermissions(live, 'cancelled', true)
+      }
+      if (live.agentTurn && live.connection && live.record.acpSessionId) {
+        await live.connection.cancel(live.record.acpSessionId).catch((error: unknown) => {
+          throw agentError(error)
+        })
+        this.touch(live.id)
+        return
+      }
+      if (hadBlockingWait) {
+        this.persist(live)
+        this.touch(live.id)
+      }
+      return
+    }
+    if (turn.cancelRequested) {
+      if (live.startSignal?.aborted && live.heldFirst) live.heldFirst = null
+      if (this.blockingWaitingCount(live) > 0) {
+        this.clearPermissions(live, 'cancelled', true)
+        if (live.thread.session.status === 'awaiting_permission') {
+          this.update(live, { status: 'running' })
+        }
+        this.touch(live.id)
+      }
       return
     }
     turn.cancelRequested = true
@@ -44058,9 +44087,13 @@ export class SessionManager {
         .join('\n')
       const settledAnswers =
         !pending.nonBlocking && isQuestionEntry && hasSettledAnswersPayload(resultText)
+      // Out-of-turn plan approvals (such as Codex and Antigravity proposed plans) are asked on
+      // an already-completed plan tool entry after the planning turn ends, so `completed` alone
+      // must not withdraw the pending approval card.
+      const completedBeforeAsk = pending.plan && pending.outsideTurn && entry.status === 'completed'
       const alreadySettled =
         entry.permissionResult !== null ||
-        (!pending.nonBlocking && (terminalStatus || settledAnswers))
+        (!pending.nonBlocking && !completedBeforeAsk && (terminalStatus || settledAnswers))
       if (!alreadySettled) continue
       const emptyQuestionSettlement =
         pending.questions !== undefined && (entry.status === 'completed' || settledAnswers)

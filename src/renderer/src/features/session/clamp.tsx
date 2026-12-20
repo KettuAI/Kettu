@@ -246,7 +246,15 @@ export function Clamp({
           clamped && 'mask-b-from-[calc(100%-56px)] mask-b-to-100%',
           className,
         )}
-        style={{ maxHeight: clamped ? maxHeight : tall ? height : undefined }}
+        style={{
+          maxHeight: clamped
+            ? maxHeight
+            : tall
+              ? height
+              : !open && height === 0
+                ? maxHeight + 24
+                : undefined,
+        }}
       >
         <div ref={innerRef} className="min-w-0">
           {children}

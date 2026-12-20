@@ -40841,6 +40841,172 @@ describe('multi-compaction forkCut and empty-answer request_user_input reconcili
     await sessions.shutdown()
   })
 
+  it('keeps Codex out-of-turn completed plan approvals pending and settles them cleanly on sessions.cancel (#7022, #7023)', async () => {
+    const repo = path.join(dir, 'repo-7022-7023-codex-plan')
+    await mkdir(repo, { recursive: true })
+    let sessionTarget: SessionTarget | null = null
+    const planMarkdown = '# Plan\n\n| Step | Scope |\n| --- | --- |\n| 1 | Fix plan card |\n'
+    const codexModeConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        type: 'select',
+        category: 'mode',
+        value: 'agent',
+        choices: [
+          { value: 'read-only', name: 'Read only' },
+          { value: 'agent', name: 'Agent' },
+        ],
+      },
+      {
+        id: 'collaboration_mode',
+        name: 'Collaboration',
+        type: 'select',
+        category: 'mode',
+        value: 'plan',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]
+    const cancelSpy = vi.fn(async () => {})
+    const runtime = {
+      agentId: 'codex' as const,
+      kettu: true,
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        close: () => {},
+        newSession: async () => ({ sessionId: 'codex-plan-1', config: codexModeConfig }),
+        loadSession: async () => ({ config: codexModeConfig }),
+        resumeSession: async () => ({ config: codexModeConfig }),
+        prompt: async () => {
+          sessionTarget!.apply({
+            patches: [
+              {
+                op: 'entry.add',
+                entry: {
+                  kind: 'tool',
+                  id: 't:plan-1',
+                  title: 'Plan',
+                  toolKind: 'switch_mode',
+                  status: 'completed',
+                  content: [{ type: 'markdown', markdown: planMarkdown }],
+                  locations: [],
+                  permission: null,
+                  permissionResult: null,
+                  planVersion: 1,
+                },
+              },
+            ],
+            effects: [],
+          })
+          return { stopReason: 'end_turn' as StopReason }
+        },
+        cancel: cancelSpy,
+        setConfigOption: async () => codexModeConfig,
+        register: (_id: string, target: SessionTarget) => {
+          sessionTarget = target
+        },
+        unregister: () => {},
+      },
+      init: {
+        version: '1.0.0',
+        capabilities: {
+          loadSession: true,
+          resumeSession: true,
+          forkSession: false,
+          forkAtMessage: false,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+    }
+    const agents = {
+      has: () => true,
+      name: () => 'Codex',
+      isDisabled: () => false,
+      readConfig: async () => [],
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+      hasContext: () => false,
+      refreshLimits: async () => {},
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+    }
+    const { sessions } = manager({}, { agents })
+    await sessions.load()
+    const created = await sessions.create({
+      agentId: 'codex',
+      projectPath: repo,
+      title: 'Codex Plan',
+    })
+    await sessions.prompt(created.id, [{ type: 'text', text: 'Draft a plan' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+    // Out-of-turn plan proposal arrives after the turn has ended, referencing the already-completed
+    // plan tool entry (matching Codex proposePlan).
+    const permissionPromise = sessionTarget!.requestPermission(
+      {
+        toolCallId: 'plan-1',
+        toolEntryId: 't:plan-1',
+        output: { patches: [], effects: [] },
+        options: [
+          {
+            id: 'implement',
+            name: 'Yes, implement this plan',
+            kind: 'allow_once',
+            preferred: true,
+          },
+          { id: 'keep_planning', name: 'No, keep planning', kind: 'reject_once', note: true },
+        ],
+        plan: planMarkdown,
+      },
+      new AbortController().signal,
+    )
+
+    // 1. Reconciling pending requests must NOT withdraw the already-completed out-of-turn plan.
+    expect(sessions.hasPending(created.id)).toBe(true)
+    expect(sessions.pendingRequests(created.id)).toEqual([
+      { id: expect.any(String), entryId: 't:plan-1', summary: 'Plan' },
+    ])
+    const waitingSnap = await sessions.snapshot(created.id)
+    expect(waitingSnap.session.status).toBe('awaiting_permission')
+    const waitingEntry = waitingSnap.entries.find((e) => e.id === 't:plan-1')
+    expect(waitingEntry).toMatchObject({
+      kind: 'tool',
+      status: 'completed',
+      planVersion: 1,
+      permission: {
+        plan: { markdown: planMarkdown, previous: null },
+      },
+      permissionResult: null,
+    })
+
+    // 2. Stopping via sessions.cancel while no turn runs must settle the plan and return to ready.
+    await sessions.cancel(created.id)
+    await expect(permissionPromise).resolves.toBe('cancelled')
+    expect(sessions.hasPending(created.id)).toBe(false)
+    expect(sessions.pendingRequests(created.id)).toEqual([])
+    expect(sessions.summary(created.id).status).toBe('ready')
+    expect(sessions.summary(created.id).permissionCount).toBe(0)
+    const settledSnap = await sessions.snapshot(created.id)
+    expect(settledSnap.session.status).toBe('ready')
+    const settledEntry = settledSnap.entries.find((e) => e.id === 't:plan-1')
+    expect(settledEntry).toMatchObject({
+      kind: 'tool',
+      status: 'completed',
+      planVersion: 1,
+      permission: null,
+      permissionResult: 'cancelled',
+      content: [{ type: 'markdown', markdown: planMarkdown }],
+    })
+    expect(cancelSpy).not.toHaveBeenCalled()
+
+    await sessions.shutdown()
+  })
+
   it('archiveCompletedSubsessions archives idle direct children while preserving running, excluded, and unrelated sessions (#5825)', async () => {
     let finishBusy: () => void = () => {}
     let nextId = 0

@@ -25,6 +25,7 @@ import {
   PROTECTED_ROOT_CLASS,
   PROTECTED_SUPPRESSED_ATTR,
   PROTECTED_SURFACE_BASE_CSS,
+  reconcileElevatedSlotGeometry,
   resolveClippedVisibleRect,
   resolveToastAnchorLayout,
   resolveToastFloorTop,
@@ -357,6 +358,119 @@ describe('computeClippedViewportRect', () => {
       visible: true,
       clipPath: 'inset(-16px 180px -16px -16px)',
     })
+  })
+
+  it('shrinks the flow spacer and re-reads clamped scroll bounds when a bottom-scrolled plan card clamps (#7022)', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    // Before Clamp settles, a tall plan card had a 1400 px spacer and the thread scrolled to its
+    // bottom, placing the slot top far above the viewport (-828..572).
+    const staleSlotRect = {
+      left: 320,
+      top: -828,
+      right: 1000,
+      bottom: 572,
+      width: 680,
+      height: 1400,
+    }
+    // Once spacer.style.height shrinks to 520 px, the browser synchronously clamps scrollTop so
+    // the slot bottom stays at 572 and its top moves into view at 52.
+    const clampedSlotRect = {
+      left: 320,
+      top: 52,
+      right: 1000,
+      bottom: 572,
+      width: 680,
+      height: 520,
+    }
+    const appliedHeights: string[] = []
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect: staleSlotRect,
+      measuredHeight: 520,
+      lastSpacerHeight: '1400px',
+      applySpacerHeight: (heightPx) => {
+        appliedHeights.push(heightPx)
+        return clampedSlotRect
+      },
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(appliedHeights).toEqual(['520px'])
+    expect(result.spacerHeight).toBe('520px')
+    expect(result.geometry).toEqual({
+      left: 320,
+      top: 52,
+      width: 680,
+      height: 520,
+      clipPath: 'none',
+      visible: true,
+    })
+    expect(result.visibleRect).toEqual(clampedSlotRect)
+  })
+
+  it('still writes the measured spacer height when an elevated card mounts off-screen before scroll-to-end (#7022)', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    const offscreenSlot = { left: 320, top: 2400, right: 1000, bottom: 2400, width: 680, height: 0 }
+    const appliedHeights: string[] = []
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect: offscreenSlot,
+      measuredHeight: 520,
+      lastSpacerHeight: '',
+      applySpacerHeight: (heightPx) => {
+        appliedHeights.push(heightPx)
+        return { ...offscreenSlot, bottom: offscreenSlot.top + 520, height: 520 }
+      },
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(appliedHeights).toEqual(['520px'])
+    expect(result.spacerHeight).toBe('520px')
+    expect(result.geometry.visible).toBe(false)
+    expect(result.visibleRect).toBeNull()
+  })
+
+  it('skips spacer writes and re-reads on steady-state scroll ticks when height is unchanged', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    const slotRect = { left: 320, top: 100, right: 1000, bottom: 620, width: 680, height: 520 }
+    let writes = 0
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect,
+      measuredHeight: 520,
+      lastSpacerHeight: '520px',
+      applySpacerHeight: () => {
+        writes += 1
+        return slotRect
+      },
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(writes).toBe(0)
+    expect(result.spacerHeight).toBe('520px')
+    expect(result.geometry.visible).toBe(true)
+    expect(result.geometry.clipPath).toBe('none')
+  })
+
+  it('hides cleanly if resizing the spacer collapses the slot width to zero', () => {
+    const scrollerClip = { left: 260, top: 52, right: 1180, bottom: 652, width: 920, height: 600 }
+    const slotRect = { left: 320, top: 100, right: 1000, bottom: 620, width: 680, height: 520 }
+
+    const result = reconcileElevatedSlotGeometry({
+      slotRect,
+      measuredHeight: 400,
+      lastSpacerHeight: '520px',
+      applySpacerHeight: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+      clips: [scrollerClip],
+      viewport,
+    })
+
+    expect(result.spacerHeight).toBe('400px')
+    expect(result.geometry.visible).toBe(false)
+    expect(result.visibleRect).toBeNull()
   })
 })
 

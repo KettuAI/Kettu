@@ -611,6 +611,16 @@ describe("agy's plans in Plan mode", () => {
     expect(entry).toMatchObject({ kind: 'tool', planVersion: 2 })
     session.connection.close()
   })
+
+  it('cancels a deferred plan proposal timer when cancel runs right after turn completion (#7023)', async () => {
+    const session = planSession('1.5.9', 'plan', 'cancelled')
+    const sessionId = await openPlanSession(session)
+    await session.connection.prompt(sessionId, [{ type: 'text', text: 'Add add(a, b)' }])
+    await session.connection.cancel(sessionId)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(session.plans).toEqual([])
+    session.connection.close()
+  })
 })
 
 describe("agy's permission requests", () => {

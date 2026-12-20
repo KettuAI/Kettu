@@ -2154,6 +2154,7 @@
     "keepPlanning": "Keep planning, and tell {{agent}} what to change…",
     "sendNote": "Send note",
     "keepPlanningButton": "Keep planning",
+    "stop": "Stop",
     "startBuilding": "Start building",
     "implement": "Implement",
     "approved": "Plan approved",

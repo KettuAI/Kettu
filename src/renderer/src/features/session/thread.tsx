@@ -319,10 +319,11 @@ const ThreadItem = memo(function ThreadItem({
         // content-visibility's paint containment clips at the item's edge, but fold
         // lines and tool rows reach 6 px past the column and their focus ring 4 px more.
         '[overflow-clip-margin:10px]',
-        // An open Popover or sticky expanded block marks its enclosing item so paint containment
-        // lifts without per-item `:has(...)` subtree invalidation.
+        // An open Popover, sticky expanded block, or elevated approval card marks its enclosing
+        // item so paint containment lifts without per-item `:has(...)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
         'data-[sticky-open]:[content-visibility:visible]',
+        'data-[elevated-open]:[content-visibility:visible]',
         spacingClass,
         // A reply's action tooltips float outside its row, which paint containment
         // would clip; they show only while it is pointed at or focused.

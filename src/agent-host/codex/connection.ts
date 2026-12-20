@@ -848,6 +848,8 @@ interface ThreadRecord {
   watch: ((event: ThreadEvent) => void) | null
   /** The item of the plan the running turn proposed, which the user is asked about once it ends. */
   plan: string | null
+  /** Deferred timer scheduled to present `plan` after the host closes the planning turn. */
+  planProposeTimer: ReturnType<typeof setTimeout> | null
   /** The items of questions Codex asked without waiting, each asked of the user once. */
   asked: Set<string>
   /**
@@ -924,6 +926,7 @@ function threadRecord(
     command: null,
     watch: null,
     plan: null,
+    planProposeTimer: null,
     asked: new Set(),
     activeTurnSandbox: null,
     deferredModeSync: false,
@@ -1134,8 +1137,15 @@ export class CodexConnection implements AgentConnection {
   }
 
   close(): void {
+    for (const record of this.threads.values()) this.clearPlanProposeTimer(record)
     this.rpc.close()
     this.closeTransport()
+  }
+
+  private clearPlanProposeTimer(record: ThreadRecord): void {
+    if (record.planProposeTimer === null) return
+    clearTimeout(record.planProposeTimer)
+    record.planProposeTimer = null
   }
 
   // Requests to app-server.
@@ -3059,6 +3069,7 @@ export class CodexConnection implements AgentConnection {
     this.suggestions.delete(sessionId)
     const record = this.threads.get(sessionId)
     if (record) {
+      this.clearPlanProposeTimer(record)
       record.commands = null
       record.agentTurnId = null
     }
@@ -3853,6 +3864,7 @@ export class CodexConnection implements AgentConnection {
     record.running = { id: turn.id, usage: null, error: null }
     record.lastCompletedTurnId = null
     record.plan = null
+    this.clearPlanProposeTimer(record)
     const prompting = record.prompting
     if (prompting) {
       if (prompting.turnId === null) {
@@ -4034,6 +4046,8 @@ export class CodexConnection implements AgentConnection {
       ...(turn.id ? { turnId: turn.id } : {}),
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
+    const userCancelled =
+      matchesPrompt && (prompting.cancel || prompting.interruptedTurnId !== null)
     if (matchesPrompt) {
       record.prompting = null
       if (turn.status === 'failed') {
@@ -4056,9 +4070,18 @@ export class CodexConnection implements AgentConnection {
         target.apply({ patches: [], effects: [effect] })
       }
     }
-    if (plan && turn.status === 'completed' && record.settings.collaboration === 'plan') {
+    if (
+      plan &&
+      !userCancelled &&
+      turn.status === 'completed' &&
+      record.settings.collaboration === 'plan'
+    ) {
       // The host ends the turn, and with it the turn's requests, once the prompt has answered.
-      setTimeout(() => void this.proposePlan(record, plan), 0)
+      this.clearPlanProposeTimer(record)
+      record.planProposeTimer = setTimeout(() => {
+        record.planProposeTimer = null
+        void this.proposePlan(record, plan)
+      }, 0)
     }
   }
 
@@ -4573,6 +4596,7 @@ export class CodexConnection implements AgentConnection {
   async cancel(sessionId: string): Promise<void> {
     const record = this.threads.get(sessionId)
     if (!record) return
+    this.clearPlanProposeTimer(record)
     if (record.command) {
       record.command.abort()
       return
