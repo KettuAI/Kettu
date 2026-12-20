@@ -1419,11 +1419,17 @@ li[data-row-exit='dust'] > * {
   background: var(--glide-fill-bg, var(--sidebar-item-hover-bg));
   opacity: 0;
   pointer-events: none;
+  /* Appended after rows in DOM order, so inheriting drag would erase a hovered row's no-drag cutout. */
+  -webkit-app-region: no-drag;
   transition:
     transform var(--duration-base) var(--ease-out-expo),
     width var(--duration-base) var(--ease-out-expo),
     height var(--duration-base) var(--ease-out-expo),
     opacity var(--duration-md) ease-out;
+}
+/* Floating affectUI popovers and menus are interactive surfaces, never Electron window drag handles. */
+.ui-as-popover {
+  -webkit-app-region: no-drag;
 }
 .kettu-glide-fill[data-glide='false'] {
   transition: opacity var(--duration-md) ease-out;

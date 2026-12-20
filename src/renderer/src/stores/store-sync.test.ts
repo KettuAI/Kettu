@@ -12936,4 +12936,71 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).not.toHaveBeenCalled()
     })
   })
+
+  describe('settings language preference and dismissible overlay drag suspension (#7357)', () => {
+    it('applies direct transitions between system and explicit zh-CN/en preferences in useSettingsStore', async () => {
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+      const { applySettings, useSettingsStore } = await import('./settings-store')
+      const original = useSettingsStore.getState()
+      try {
+        useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true })
+        for (const locale of ['zh-CN', 'en'] as const) {
+          const seen: string[] = []
+          const unsub = useSettingsStore.subscribe((state, prev) => {
+            if (state.settings.general.language !== prev.settings.general.language) {
+              seen.push(state.settings.general.language)
+            }
+          })
+          try {
+            const explicit = structuredClone(DEFAULT_SETTINGS)
+            explicit.general.language = locale
+            applySettings(explicit)
+            expect(useSettingsStore.getState().settings.general.language).toBe(locale)
+
+            const system = structuredClone(DEFAULT_SETTINGS)
+            system.general.language = 'system'
+            applySettings(system)
+            expect(useSettingsStore.getState().settings.general.language).toBe('system')
+
+            expect(seen).toEqual([locale, 'system'])
+          } finally {
+            unsub()
+          }
+        }
+      } finally {
+        useSettingsStore.setState(original)
+      }
+    })
+
+    it('toggles data-overlay-open on documentElement for dismissible popovers', async () => {
+      const { OVERLAY_OPEN_ATTR, useOverlayStore } = await import('./overlays')
+      const attrs = new Map<string, string>()
+      const fakeDoc = {
+        documentElement: {
+          setAttribute: (name: string, value: string) => attrs.set(name, value),
+          removeAttribute: (name: string) => attrs.delete(name),
+        },
+      }
+      const prevDoc = globalThis.document
+      Object.defineProperty(globalThis, 'document', {
+        value: fakeDoc,
+        configurable: true,
+        writable: true,
+      })
+      try {
+        useOverlayStore.getState().set('popover-7357', true, { dismissible: true })
+        expect(attrs.has(OVERLAY_OPEN_ATTR)).toBe(true)
+
+        useOverlayStore.getState().set('popover-7357', false)
+        expect(attrs.has(OVERLAY_OPEN_ATTR)).toBe(false)
+      } finally {
+        useOverlayStore.getState().set('popover-7357', false)
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        })
+      }
+    })
+  })
 })
