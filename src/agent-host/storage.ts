@@ -1,6 +1,7 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isPinnedSessionSortMode,
@@ -117,6 +118,14 @@ export function migrate(
 }
 
 const RETRYABLE = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const HARDLINK_UNSUPPORTED = new Set([
+  'EPERM',
+  'EOPNOTSUPP',
+  'ENOTSUP',
+  'ENOSYS',
+  'EXDEV',
+  'EINVAL',
+])
 
 interface StorageWriteObserver {
   root: string
@@ -186,6 +195,74 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
     notifyStorageWrite(file, true)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
+    notifyStorageWrite(file, false, error)
+    throw error
+  }
+}
+
+/**
+ * Atomically creates `file` with `contents`, refusing to overwrite any existing target (throwing
+ * `EEXIST` when `file` already exists as a file, symlink, or directory).
+ *
+ * Writes and syncs a unique sibling temp file first, then publishes it with `link(tmp, file)` so
+ * the target appears complete without replacing an existing entry. On filesystems that disallow
+ * hard links, falls back to `open(file, 'wx')` (`O_CREAT | O_EXCL`), which still prevents
+ * replacing an existing target at the kernel level.
+ */
+export async function writeFileAtomicExclusive(file: string, contents: string): Promise<void> {
+  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`
+  let createdTmp = false
+  try {
+    await mkdir(path.dirname(file), { recursive: true })
+    const handle = await open(tmp, 'wx')
+    createdTmp = true
+    let closeErr: unknown = null
+    try {
+      await handle.writeFile(contents, 'utf8')
+      await handle.sync()
+    } finally {
+      await handle.close().catch((err: unknown) => {
+        closeErr = err
+      })
+    }
+    if (closeErr) throw closeErr
+    try {
+      await link(tmp, file)
+      await rm(tmp, { force: true }).catch(() => {})
+      createdTmp = false
+      notifyStorageWrite(file, true)
+      return
+    } catch (linkError) {
+      const code = (linkError as NodeJS.ErrnoException).code ?? ''
+      await rm(tmp, { force: true }).catch(() => {})
+      createdTmp = false
+      if (!HARDLINK_UNSUPPORTED.has(code)) {
+        throw linkError
+      }
+    }
+
+    // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
+    const excl = await open(file, 'wx')
+    let wroteExcl = false
+    let exclCloseErr: unknown = null
+    try {
+      await excl.writeFile(contents, 'utf8')
+      await excl.sync()
+      wroteExcl = true
+    } finally {
+      await excl.close().catch((err: unknown) => {
+        exclCloseErr = err
+      })
+      if (!wroteExcl || exclCloseErr) {
+        await rm(file, { force: true }).catch(() => {})
+      }
+    }
+    if (exclCloseErr) throw exclCloseErr
+    notifyStorageWrite(file, true)
+  } catch (error) {
+    if (createdTmp) {
+      await rm(tmp, { force: true }).catch(() => {})
+    }
     notifyStorageWrite(file, false, error)
     throw error
   }

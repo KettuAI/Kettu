@@ -58,7 +58,7 @@ import { pathKey } from '../paths'
 import { buildPortableProjectIdentities, resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { writeFileAtomic, type LogFn } from '../storage'
+import { writeFileAtomic, writeFileAtomicExclusive, type LogFn } from '../storage'
 import {
   BuiltinMarkdownDriver,
   contentKey,
@@ -81,7 +81,7 @@ import type {
   MemoryListOptions,
   MemoryListPage,
 } from './driver'
-import { formatEntry, newId, normalizeBody, oneLine, parseEntry } from './entry-file'
+import { formatEntry, normalizeBody, oneLine, parseEntry } from './entry-file'
 import { MemoryError } from './errors'
 import {
   botOnlyIndexText,
@@ -1235,7 +1235,7 @@ export class MemoryService {
     })
     await this.exclusive(async () => {
       const entries = await this.builtin.readLayer(layer)
-      const existing = entries.find((other) => other.id === input.id)
+      const existing = await this.builtin.readEntry(layer, input.id)
       if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return
       const entry: MemoryEntry = {
         id: input.id,
@@ -1249,7 +1249,11 @@ export class MemoryService {
       }
       const file = path.join(layer.dir, `${entry.id}.md`)
       await this.builtin.prepare(layer)
-      await writeFileAtomic(file, formatEntry(entry))
+      if (existing) {
+        await writeFileAtomic(file, formatEntry(entry))
+      } else {
+        await writeFileAtomicExclusive(file, formatEntry(entry))
+      }
       await this.builtin.writeIndex(layer, [
         ...entries.filter((other) => other.id !== entry.id),
         entry,
@@ -1578,7 +1582,16 @@ export class MemoryService {
           })
         }
         await this.builtin.prepare(layer)
-        await writeFileAtomic(file, record.before)
+        if (current === null) {
+          try {
+            await writeFileAtomicExclusive(file, record.before)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed'
+            throw error
+          }
+        } else {
+          await writeFileAtomic(file, record.before)
+        }
         await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
       }
       await rm(path.join(this.undoDir, `${undoId}.json`), { force: true }).catch(
@@ -2213,18 +2226,17 @@ export class MemoryService {
           const driver = plan.driver!
           if (driver.isBuiltin) {
             const builtinLayer = this.builtin.layerFor(plan.driverScope)
-            const taken = new Set([
-              ...plan.entries.map((entry) => entry.id),
-              ...(await this.builtin.ids(builtinLayer)),
-            ])
+            const taken = await this.builtin.occupiedIds(builtinLayer)
+            for (const entry of plan.entries) taken.add(entry.id)
             const written: MemoryEntry[] = []
             await this.builtin.prepare(builtinLayer)
             for (const add of plan.adds) {
-              const entry = { id: newId(add.title, taken), ...add }
-              taken.add(entry.id)
-              await writeFileAtomic(
-                path.join(builtinLayer.dir, `${entry.id}.md`),
-                formatEntry(entry),
+              const { entry } = await this.builtin.createEntryFile(
+                builtinLayer,
+                { title: add.title, description: add.description, body: add.body },
+                add.source,
+                taken,
+                { createdAt: add.createdAt, updatedAt: add.updatedAt, prepared: true },
               )
               written.push(entry)
               result.imported++
