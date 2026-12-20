@@ -23,6 +23,13 @@ import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
 import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
+import {
+  exitCompareMode,
+  resolveArtifactCompareView,
+  returnToLatestVersion,
+  shouldClearStaleCompare,
+  toggleCompareMode,
+} from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
@@ -198,7 +205,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   const opened = useRef(place.where === 'main' && place.history === true)
   useEffect(() => {
-    if (opened.current) setViewerState(id, { right: 'history' })
+    if (opened.current) setViewerState(id, { right: 'history', ...exitCompareMode() })
     opened.current = false
   }, [id])
 
@@ -261,18 +268,30 @@ export default function ArtifactViewer(place: ViewerPlace) {
         (isDeck &&
           pageChanges.kind === 'slides' &&
           pageChanges.slides.some((s) => s.number === deckSlide))
-        ? compareRange
+        ? { before: compareRange.before, after: compareRange.after }
         : null
       : null
-  const comparing = pageCompare !== null && earlier === pageCompare.before
-  // The slide "before" was asked on: turning to another goes back to the latest, as leaving a
-  // compared frame does.
-  const comparedSlide = useRef<number | null>(null)
+  const compareView = resolveArtifactCompareView({
+    compare: state.compare,
+    pageCompare,
+    earlier,
+    head,
+    hasShown: !!shown,
+    isDeck,
+    deckSlide,
+  })
+  const comparing = compareView.comparing
+  // Turning to another slide leaves slide comparison and returns to latest; stale compare state
+  // (for example after a newer version arrives) clears without discarding the viewed version.
   useEffect(() => {
-    if (comparedSlide.current === null || comparedSlide.current === deckSlide) return
-    comparedSlide.current = null
-    setViewerState(id, { version: null })
-  }, [id, deckSlide])
+    if (compareView.resettingComparedSlide) {
+      setViewerState(id, returnToLatestVersion())
+      return
+    }
+    if (shouldClearStaleCompare(state.compare, head, picked)) {
+      setViewerState(id, exitCompareMode())
+    }
+  }, [id, compareView.resettingComparedSlide, state.compare, head, picked])
   // Publishing takes the account the host keeps, which the daemon has none of.
   const shares = useArtifactShares(id)
   // Only a desktop host renders a page apart from the window.
@@ -815,7 +834,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }, [id])
   const toggleHistory = () =>
     setViewerState(id, (s) =>
-      s.right === 'history' ? { right: null, version: null } : { right: 'history' },
+      s.right === 'history'
+        ? { right: null, ...returnToLatestVersion() }
+        : { right: 'history', ...exitCompareMode() },
     )
 
   const maximized = panel?.maximized ?? false
@@ -906,7 +927,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         walk={{
           ...walk,
           dismiss: () => {
-            if (comparing) setViewerState(id, { version: null })
+            if (comparing) setViewerState(id, returnToLatestVersion())
             walk.dismiss()
           },
         }}
@@ -916,7 +937,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
             : undefined
         }
         onStep={(direction) => changeWalk.step(direction, state.opened !== null)}
-        onSeeThen={earlier === walk.range.to ? null : (version) => setViewerState(id, { version })}
+        onSeeThen={
+          earlier === walk.range.to
+            ? null
+            : (version) => setViewerState(id, { version, ...exitCompareMode() })
+        }
       />
     ) : null
   const remoteHost = artifactHost(id)
@@ -966,7 +991,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         ]}
       />
     )
-  } else if (shown && earlier !== null && head !== null && !comparing) {
+  } else if (compareView.showEarlierBanner && shown && earlier !== null && head !== null) {
     const record = versions?.find((v) => v.version === earlier)
     pill = (
       <Pill
@@ -985,7 +1010,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                   version: earlier,
                   baseVersion: head,
                 })
-                setViewerState(id, { version: null })
+                setViewerState(id, returnToLatestVersion())
                 toast(
                   t('history.restored', { version: earlier, made }),
                   {
@@ -999,7 +1024,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 )
               }),
           },
-          { label: t('viewer.backToLatest'), run: () => setViewerState(id, { version: null }) },
+          {
+            label: t('viewer.backToLatest'),
+            run: () => setViewerState(id, returnToLatestVersion()),
+          },
         ]}
       />
     )
@@ -1325,7 +1353,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setViewerState(id, { right: 'history' })}
+              onClick={() => setViewerState(id, { right: 'history', ...exitCompareMode() })}
             >
               {t('menu.versionHistory')}
             </Button>
@@ -1346,7 +1374,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             size="sm"
             onClick={() => {
               artifact.retry()
-              setViewerState(id, { version: previous })
+              setViewerState(id, { version: previous, ...exitCompareMode() })
             }}
           >
             {t('viewer.openVersion', { version: previous })}
@@ -1457,15 +1485,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
             follow={agentFollow}
             compare={
-              pageCompare && (earlier === null || comparing)
+              pageCompare && compareView.showCompareSwitch
                 ? {
                     from: pageCompare.before,
                     to: pageCompare.after,
                     showingBefore: comparing,
-                    onChange: (before) => {
-                      comparedSlide.current = before ? deckSlide : null
-                      setViewerState(id, { version: before ? pageCompare.before : null })
-                    },
+                    onChange: (before) =>
+                      setViewerState(id, toggleCompareMode(before, pageCompare, deckSlide)),
                   }
                 : null
             }
@@ -1574,13 +1600,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
                       .catch((error: unknown) => console.error(`Could not open ${id}`, error))
             }
             compare={
-              pageCompare && (earlier === null || comparing)
+              pageCompare && compareView.showCompareSwitch
                 ? {
                     from: pageCompare.before,
                     to: pageCompare.after,
                     showingBefore: comparing,
                     onChange: (before) =>
-                      setViewerState(id, { version: before ? pageCompare.before : null }),
+                      setViewerState(id, toggleCompareMode(before, pageCompare)),
                   }
                 : null
             }
