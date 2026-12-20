@@ -3721,8 +3721,8 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
-      botMainContext: (botId, sessionId) =>
-        this.bots?.mainContextPreamble(botId, sessionId) ?? Promise.resolve(null),
+      botMainContext: (botId, sessionId, options) =>
+        this.bots?.mainContextPreamble(botId, sessionId, options) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>
         this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
       botMentionTargets: (sessionId, handles) =>

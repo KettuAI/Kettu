@@ -588,6 +588,8 @@ export interface BotSessionBridge {
     bot: Bot
     workspaceDir: string
     workspaceScoped: boolean
+    /** Bot chat id (`BotChat.id`) so initial `<kettu-bot-context>` resolves before `chat.sessionId` binds. */
+    chatId?: string
     title: string
     level?: BotGrantLevel
     /** 是否允许个人对话继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）。 */
@@ -611,6 +613,8 @@ export interface BotSessionBridge {
       bot: Bot
       workspaceDir: string
       workspaceScoped: boolean
+      /** Bot chat id (`BotChat.id`) so pre-warmed chats freeze the right main/sibling context. */
+      chatId?: string
       level?: BotGrantLevel
       inheritAgentMode?: boolean
       mode?: string | null
@@ -1723,6 +1727,8 @@ export class BotManager {
   private readonly siblingBriefs = new WatchedMap<string, BotSiblingBrief>(() =>
     this.saveRuntimeSoon(),
   )
+  /** Pending handoff briefs keyed by `chatId` while `openSiblingChat` creates the initial session. */
+  private readonly pendingSiblingBriefs = new Map<string, BotSiblingBrief>()
   /** Sibling chat sessions currently running the auto-started opening turn from `open_bot_chat`. */
   private readonly siblingOpeningTurns = new WatchedSet<string>(() => this.saveRuntimeSoon())
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
@@ -2333,6 +2339,7 @@ export class BotManager {
     this.temporaryGrants.clear()
     this.temporarySshGrants.clear()
     this.siblingBriefs.clear()
+    this.pendingSiblingBriefs.clear()
     this.siblingOpeningTurns.clear()
     this.pausedCalls.clear()
     this.chatUnreadArmed.clear()
@@ -3038,8 +3045,21 @@ export class BotManager {
     this.bots.set(bot.id, withNewChat)
     await this.persistBot(bot.id)
 
+    const sourceTitle = (
+      sourceChat.title ||
+      this.deps.sessions.sessionTitle?.(params.callerSessionId) ||
+      ''
+    ).trim()
+    const siblingBrief: BotSiblingBrief = {
+      ...(sourceTitle ? { sourceTitle } : {}),
+      brief: cleanBrief,
+    }
+
     let sessionId: string
     let releaseOpening: (() => void) | null = null
+    // Pre-register the handoff brief by chatId before session creation so initial prompt-prefix
+    // freezing sees both sibling framing and the brief on turn 1.
+    this.pendingSiblingBriefs.set(newChat.id, siblingBrief)
     try {
       if (startTurn) {
         const opened = await this.ensureChatSessionForSend(
@@ -3053,6 +3073,7 @@ export class BotManager {
       } else {
         sessionId = await this.ensureChatSession(bot.id, newChat.id, cleanTitle, undefined)
       }
+      this.siblingBriefs.set(sessionId, siblingBrief)
     } catch (error) {
       const current = this.bots.get(bot.id)
       if (current) {
@@ -3060,13 +3081,9 @@ export class BotManager {
         await this.persistBot(bot.id).catch(() => {})
       }
       throw error
+    } finally {
+      this.pendingSiblingBriefs.delete(newChat.id)
     }
-
-    const sourceTitle = (
-      sourceChat.title ||
-      this.deps.sessions.sessionTitle?.(params.callerSessionId) ||
-      ''
-    ).trim()
 
     let started = false
     if (startTurn) {
@@ -3087,10 +3104,6 @@ export class BotManager {
         releaseOpening?.()
       }
     } else {
-      this.siblingBriefs.set(sessionId, {
-        ...(sourceTitle ? { sourceTitle } : {}),
-        brief: cleanBrief,
-      })
       try {
         await this.deps.sessions.addNotice?.(sessionId, {
           severity: 'info',
@@ -4208,11 +4221,13 @@ export class BotManager {
     const level = botChatLevel(bot, chat)
     const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, chat)
     const autoTitle = chat ? this.isAutoTitleEligibleChat(chat) : true
+    const prepareChatId = params.chatId ?? (chat && !isBotOutsideChat(chat) ? chat.id : undefined)
     const summary = await this.deps.sessions.prepareMainSession(
       {
         bot: startBot,
         workspaceDir,
         workspaceScoped: WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId)),
+        ...(prepareChatId ? { chatId: prepareChatId } : {}),
         level,
         inheritAgentMode,
         ...(params.start?.mode !== undefined ? { mode: params.start.mode } : {}),
@@ -10368,6 +10383,10 @@ export class BotManager {
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
       const currentDefaultForStart = botDefaultChat(bot)
       const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
+      const startChatId =
+        currentDefaultForStart && !isBotOutsideChat(currentDefaultForStart)
+          ? currentDefaultForStart.id
+          : undefined
       const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, currentDefaultForStart)
       const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle =
@@ -10377,6 +10396,7 @@ export class BotManager {
         bot: startBot,
         workspaceDir,
         workspaceScoped,
+        ...(startChatId ? { chatId: startChatId } : {}),
         title,
         level: botChatLevel(bot, currentDefaultForStart),
         inheritAgentMode,
@@ -10649,6 +10669,7 @@ export class BotManager {
         bot: startBot,
         workspaceDir,
         workspaceScoped: WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId)),
+        chatId,
         title,
         level: botChatLevel(bot, chat),
         inheritAgentMode,
@@ -11022,6 +11043,11 @@ export class BotManager {
     await this.persistBot(botId)
     if (chat.sessionId) {
       this.deps.sessions.renameSession?.(chat.sessionId, clean || null)
+      if (!chat.archived && chat.kind !== 'main' && !isBotDefaultChat(next, updatedChat)) {
+        this.deps.sessions.markBotContextDirty?.(chat.sessionId)
+      }
+    } else {
+      await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     }
     return this.emitBotChanged(this.bots.get(botId) ?? next)
   }
@@ -11377,20 +11403,37 @@ export class BotManager {
    * `SessionManager` injects it via system instructions or wire-only prompt prefix rather than
    * mutating the stored user message bubble.
    */
-  async mainContextPreamble(botId: string, sessionId?: string): Promise<string | null> {
+  async mainContextPreamble(
+    botId: string,
+    sessionId?: string,
+    options?: { chatId?: string },
+  ): Promise<string | null> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) return null
-    return this.buildMainContextPreamble(bot, sessionId)
+    return this.buildMainContextPreamble(bot, sessionId, options)
   }
 
   /** Builds the system preamble injected into one of a Bot's chats (the main one when absent). */
-  private async buildMainContextPreamble(bot: Bot, sessionId?: string): Promise<string> {
+  private async buildMainContextPreamble(
+    bot: Bot,
+    sessionId?: string,
+    options?: { chatId?: string },
+  ): Promise<string> {
     const role = (await this.refreshRole(bot.id)).markdown.trim()
-    const chatSessionId = sessionId ?? bot.mainSessionId ?? undefined
-    const chat = botChatOfSession(bot, chatSessionId)
-    const otherChat = chat !== null && chat.kind !== 'main'
-    const level = this.chatLevelOf(bot, chatSessionId)
+    const chatSessionId =
+      sessionId ?? (options?.chatId ? undefined : (bot.mainSessionId ?? undefined))
+    const chat =
+      botChatOfSession(bot, chatSessionId) ??
+      (options?.chatId
+        ? (botChats(bot).find(
+            (item) =>
+              item.id === options.chatId &&
+              (item.sessionId === null || item.sessionId === chatSessionId),
+          ) ?? null)
+        : null)
+    const otherChat = chat !== null && chat.kind !== 'main' && !isBotDefaultChat(bot, chat)
+    const level = chat ? botChatLevel(bot, chat) : this.chatLevelOf(bot, chatSessionId)
     const temporary = this.getTemporaryGrants(bot.id, chatSessionId)
     const info = await this.listTargetsForBot(bot.id, chatSessionId, {
       skipRemote: !botAuthorizesRemoteHost(bot, temporary),
@@ -11476,7 +11519,9 @@ export class BotManager {
           : `\n## Bot memory (layer: bot, priority: project > bot > global)\n${memory}`
         : '',
       (() => {
-        const seeded = chatSessionId ? this.siblingBriefs.get(chatSessionId) : undefined
+        const seeded =
+          (chatSessionId ? this.siblingBriefs.get(chatSessionId) : undefined) ??
+          (chat ? this.pendingSiblingBriefs.get(chat.id) : undefined)
         if (!seeded) return ''
         const heading = seeded.sourceTitle
           ? `\n## Handoff brief from sibling chat ("${seeded.sourceTitle}")`

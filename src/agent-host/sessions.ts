@@ -1513,7 +1513,11 @@ export interface SessionManagerDeps {
   /** Notifies BotManager after a `bot_main` session is archived so `bot.chats` and sidebar state stay in sync. */
   onBotChatArchived?(sessionId: string): Promise<boolean | void>
   /** Returns the hidden `<kettu-bot-context>` system block for one of a Bot's chats. */
-  botMainContext?(botId: string, sessionId: string): Promise<string | null>
+  botMainContext?(
+    botId: string,
+    sessionId: string,
+    options?: { chatId?: string },
+  ): Promise<string | null>
   /** The hidden block for a Bot's work session: how its change is checked and delivered. */
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
   /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
@@ -1760,6 +1764,7 @@ interface PrepareParams {
 /** Bot-owned metadata attached to a prepared `bot_main` session to enforce strict Bot isolation. */
 interface BotPreparedMeta {
   botId: string
+  chatId: string | null
   workspaceDir: string
   workspaceScoped: boolean
   level: BotGrantLevel
@@ -1777,6 +1782,8 @@ export interface BotMainSessionPrepareParams {
   bot: Bot
   workspaceDir: string
   workspaceScoped: boolean
+  /** Bot chat id (`BotChat.id`) so initial `<kettu-bot-context>` resolves before `chat.sessionId` binds. */
+  chatId?: string
   level?: BotGrantLevel
   inheritAgentMode?: boolean
   mode?: string | null
@@ -1885,6 +1892,8 @@ interface StartedModeHold {
 interface Live {
   id: string
   record: SessionRecord
+  /** Bot chat id (`BotChat.id`) used to resolve initial `<kettu-bot-context>` before `chat.sessionId` binds. */
+  botChatId?: string
   /** The library as the agent last attached with it, from `SessionMcp.libraryPrint`. */
   libraryPrint?: Record<string, string>
   saved: boolean
@@ -10489,6 +10498,7 @@ export class SessionManager {
     const startsFullAccess = this.startsInFullAccess(probe, startValues)
     const key = botPreparedKey({
       botId: params.bot.id,
+      chatId: params.chatId ?? null,
       agentId: params.bot.agentId,
       workspaceDir: params.workspaceDir,
       platform: this.deps.platform,
@@ -10571,6 +10581,7 @@ export class SessionManager {
       ...(plan.resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
+    if (params.chatId) live.botChatId = params.chatId
     if (params.holdOpening) live.promptSubmitHolds += 1
     live.unread = false
     live.used = true
@@ -17385,9 +17396,24 @@ export class SessionManager {
     )
   }
 
-  /** Marks a Bot main session so its next turn injects refreshed hidden Bot context on the wire. */
+  /**
+   * Marks a Bot main session so its next turn injects refreshed hidden Bot context on the wire.
+   * When the session has not sent any turn yet, also clears its frozen prompt prefix so a
+   * reconnect or reload before turn 1 rebuilds and re-freezes the latest Bot context.
+   */
   markBotContextDirty(sessionId: string): void {
     this.dirtyBotContextSessions.add(sessionId)
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (
+      record &&
+      record.origin === 'bot_main' &&
+      !this.isNonEmptyBotMain(record) &&
+      this.clearPromptPrefix(record) &&
+      this.records.get(record.id) === record
+    ) {
+      this.saveIndex(record.id)
+    }
   }
 
   /** Reads the hidden Bot block for a Bot's chat or work session, if any. */
@@ -17408,12 +17434,23 @@ export class SessionManager {
             branch: record.branch,
           })
         : null
-    const read =
-      record.origin === 'bot_main'
-        ? this.deps.botMainContext
-        : record.origin === 'bot_work'
-          ? this.deps.botWorkContext
-          : undefined
+    if (record.origin === 'bot_main') {
+      const read = this.deps.botMainContext
+      if (!read) return null
+      const chatId = this.live.get(sessionId)?.botChatId
+      try {
+        const text = await read(botId, sessionId, chatId ? { chatId } : undefined)
+        return text && text.trim() ? text : null
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Could not read Bot context for ${sessionId}: ${(error as Error).message}`,
+        )
+        return null
+      }
+    }
+    if (record.origin !== 'bot_work') return null
+    const read = this.deps.botWorkContext
     if (!read) {
       return remoteFallback()
     }
@@ -20663,6 +20700,7 @@ export class SessionManager {
       ...(plan.resolvedProvider.explicitOfficial ? { explicitOfficial: true as const } : {}),
     }
     const live = this.makeLive(record, false, 'starting')
+    if (params.chatId) live.botChatId = params.chatId
     live.unread = false
     if (plan.initialNativeMode) {
       live.routineScope = null
@@ -20688,6 +20726,7 @@ export class SessionManager {
       },
       bot: {
         botId: params.bot.id,
+        chatId: params.chatId ?? null,
         workspaceDir: params.workspaceDir,
         workspaceScoped: params.workspaceScoped,
         level: plan.effectiveLevel,
@@ -21084,6 +21123,7 @@ export class SessionManager {
       live.record.updatedAt = now
       live.record.lastViewedAt = now
       live.record.bot = nextBot
+      if (params.chatId) live.botChatId = params.chatId
       live.used = true
       live.unread = false
       live.hiddenSince = this.inFront(live.id) ? null : now
@@ -52194,9 +52234,10 @@ function preparedKey(params: PrepareParams): string {
   ])
 }
 
-/** Cache key for a prepared Bot blank-chat session; strictly scoped per Bot, workspace, and launch config. */
+/** Cache key for a prepared Bot blank-chat session; strictly scoped per Bot, chat, workspace, and launch config. */
 function botPreparedKey(params: {
   botId: string
+  chatId: string | null
   agentId: AgentId
   workspaceDir: string
   platform: NodeJS.Platform
@@ -52211,6 +52252,7 @@ function botPreparedKey(params: {
   return JSON.stringify([
     'bot_main',
     params.botId,
+    params.chatId,
     params.agentId,
     pathKey(params.workspaceDir, params.platform),
     params.outside,

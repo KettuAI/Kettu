@@ -95,6 +95,7 @@ function createHarness(tmpDir: string) {
   const createdMain: Array<{
     sessionId: string
     botId: string
+    chatId: string | undefined
     workspaceDir: string
     title: string
     level: string | undefined
@@ -119,7 +120,7 @@ function createHarness(tmpDir: string) {
 
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(
-      async ({ bot, workspaceDir, title, level, inheritAgentMode, autoTitle, outside }) => {
+      async ({ bot, chatId, workspaceDir, title, level, inheritAgentMode, autoTitle, outside }) => {
         if (failNextCreateMain) {
           failNextCreateMain = false
           throw new Error('simulated createMainSession failure')
@@ -135,6 +136,7 @@ function createHarness(tmpDir: string) {
         createdMain.push({
           sessionId,
           botId: bot.id,
+          chatId,
           workspaceDir,
           title,
           level,
@@ -310,6 +312,7 @@ describe('BotManager openSiblingChat (open_bot_chat)', () => {
     const createdMeta = h.createdMain.find((item) => item.sessionId === result.sessionId)
     const mainMeta = h.createdMain.find((item) => item.sessionId === mainSessionId)
     expect(createdMeta).toBeDefined()
+    expect(createdMeta?.chatId).toBe(result.chatId)
     expect(createdMeta?.workspaceDir).toBe(mainMeta?.workspaceDir)
     expect(createdMeta?.title).toBe('Release prep v2.1')
     expect(createdMeta?.autoTitle).toBeUndefined()
