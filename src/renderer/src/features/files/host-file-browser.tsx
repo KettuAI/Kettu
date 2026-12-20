@@ -36,11 +36,15 @@ import {
   hostFileBrowserReducer,
   hostFilePreviewReducer,
   isHostFilePreviewDirty,
+  isHostPathWithin,
+  resolveHostPathDraftInput,
+  resolveHostRenameName,
   shouldReloadHostBrowserDir,
   type HostBrowserDeleteTarget,
   type HostFilePreviewAction,
   type HostFsEntry,
 } from '@shared/files'
+import type { Platform } from '@shared/platform'
 import { onAppEvent } from '@renderer/app/events'
 import {
   AlertDialog,
@@ -56,8 +60,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
-import { isMod, isWeb } from '@renderer/lib/platform'
+import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
 import { downloadHostArchive, downloadHostFile, uploadHostFiles } from '@renderer/stores/transfers'
 import {
@@ -90,7 +95,9 @@ export function HostFileBrowserDialog({
   hostName: string
 }) {
   const { t } = useTranslation(['files', 'common'])
-  const webHostId = useWebHostStore((s) => s.host?.id ?? 'web')
+  const otherHost = useOtherHost(hostId)
+  const webHost = useWebHostStore((s) => s.host)
+  const webHostId = webHost?.id ?? 'web'
   const transferHostId = hostId ?? (isWeb ? webHostId : null)
   const canDownload = transferHostId !== null
   const canUpload = !isWeb && hostId !== null
@@ -104,6 +111,12 @@ export function HostFileBrowserDialog({
   const browser = isSameHost ? browserState : createHostFileBrowserState(hostId, open)
   const { sep, roots, currentPath, pathDraft, parentPath, entries, truncated, loading, error } =
     browser
+  const targetPlatform: Platform =
+    hostId !== null
+      ? (otherHost?.platform ?? (sep === '\\' ? 'win32' : 'linux'))
+      : isWeb
+        ? (webHost?.platform ?? (sep === '\\' ? 'win32' : hostPlatform()))
+        : hostPlatform()
   const [showHidden, setShowHidden] = useState(false)
   const [filter, setFilter] = useState('')
 
@@ -126,8 +139,10 @@ export function HostFileBrowserDialog({
   const dirSeqRef = useRef(0)
   const openRef = useRef(open)
   const hostIdRef = useRef(hostId)
+  const targetPlatformRef = useRef<Platform>(targetPlatform)
   const currentPathRef = useRef('')
   const showHiddenRef = useRef(showHidden)
+  const renamingPathRef = useRef<string | null>(null)
 
   useLayoutEffect(() => {
     previewStateRef.current = previewState
@@ -136,7 +151,8 @@ export function HostFileBrowserDialog({
   useLayoutEffect(() => {
     openRef.current = open
     hostIdRef.current = hostId
-  }, [open, hostId])
+    targetPlatformRef.current = targetPlatform
+  }, [open, hostId, targetPlatform])
 
   const dispatchPreviewSynced = useCallback((action: HostFilePreviewAction) => {
     const next = hostFilePreviewReducer(previewStateRef.current, action)
@@ -213,6 +229,7 @@ export function HostFileBrowserDialog({
         setFilter('')
         setCreatingFolder(false)
         setNewFolderName('')
+        renamingPathRef.current = null
         setRenamingPath(null)
         setRenameDraft('')
         setPermanentDelete(null)
@@ -235,6 +252,7 @@ export function HostFileBrowserDialog({
         setFilter('')
         setCreatingFolder(false)
         setNewFolderName('')
+        renamingPathRef.current = null
         setRenamingPath(null)
         setRenameDraft('')
         setPermanentDelete(null)
@@ -349,25 +367,39 @@ export function HostFileBrowserDialog({
   }
 
   const handleRenameSubmit = async (entry: HostFsEntry) => {
-    const nextName = renameDraft.trim()
+    if (renamingPathRef.current !== entry.path) return
+    renamingPathRef.current = null
     setRenamingPath(null)
+    const nextName = resolveHostRenameName(renameDraft, entry.name)
     const targetHostId = hostId
     const targetDir = currentPathRef.current || currentPath
     const targetSep = sep
-    if (!nextName || nextName === entry.name || !targetDir) return
+    const renamePlatform = targetPlatformRef.current
+    if (!nextName || !targetDir) return
+    const nextPath = joinHostPath(targetDir, nextName, targetSep)
     try {
       await hostAt(targetHostId, 'fs.rename', {
         from: entry.path,
-        to: joinHostPath(targetDir, nextName, targetSep),
+        to: nextPath,
       })
-      if (hostIdRef.current === targetHostId && selectedPathRef.current === entry.path) {
-        selectedPathRef.current = null
-        dispatchPreviewSynced({
-          type: 'clearIfPath',
+      if (
+        hostIdRef.current === targetHostId &&
+        selectedPathRef.current &&
+        isHostPathWithin(selectedPathRef.current, entry.path, renamePlatform)
+      ) {
+        const wasLoading = previewStateRef.current.loading
+        const next = dispatchPreviewSynced({
+          type: 'remapPath',
           seq: ++previewSeqRef.current,
           hostId: targetHostId,
-          path: entry.path,
+          from: entry.path,
+          to: nextPath,
+          platform: renamePlatform,
         })
+        selectedPathRef.current = next.selected?.path ?? null
+        if (wasLoading && next.selected) {
+          void openFilePreview(next.selected)
+        }
       }
       if (
         shouldReloadHostBrowserDir(
@@ -414,14 +446,19 @@ export function HostFileBrowserDialog({
           { icon: Delete02Icon },
         )
       }
-      if (hostIdRef.current === target.hostId && selectedPathRef.current === target.entry.path) {
-        selectedPathRef.current = null
-        dispatchPreviewSynced({
+      if (
+        hostIdRef.current === target.hostId &&
+        selectedPathRef.current &&
+        isHostPathWithin(selectedPathRef.current, target.entry.path, targetPlatformRef.current)
+      ) {
+        const next = dispatchPreviewSynced({
           type: 'clearIfPath',
           seq: ++previewSeqRef.current,
           hostId: target.hostId,
           path: target.entry.path,
+          platform: targetPlatformRef.current,
         })
+        selectedPathRef.current = next.selected?.path ?? null
       }
       if (
         shouldReloadHostBrowserDir(
@@ -440,13 +477,25 @@ export function HostFileBrowserDialog({
     },
   })
 
-  const handleDelete = async (entry: HostFsEntry) => {
-    await deleteRunnerRef.current?.trash({
+  const handleDelete = (entry: HostFsEntry) => {
+    const target = {
       hostId,
       hostName,
       dir: currentPathRef.current || currentPath,
       entry,
-    })
+    }
+    const run = () => {
+      void deleteRunnerRef.current?.trash(target)
+    }
+    if (
+      selectedPathRef.current &&
+      isHostPathWithin(selectedPathRef.current, entry.path, targetPlatformRef.current) &&
+      isLiveDirty()
+    ) {
+      guardSettingsNavigation(run)
+      return
+    }
+    run()
   }
 
   const handleConfirmPermanentDelete = async () => {
@@ -590,9 +639,12 @@ export function HostFileBrowserDialog({
               }
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                if (event.key === 'Enter' && pathDraft.trim()) {
-                  event.preventDefault()
-                  void loadDir(pathDraft.trim(), showHidden)
+                if (event.key === 'Enter') {
+                  const nextPath = resolveHostPathDraftInput(pathDraft, currentPath)
+                  if (nextPath) {
+                    event.preventDefault()
+                    void loadDir(nextPath, showHidden)
+                  }
                 }
               }}
             />
@@ -807,6 +859,7 @@ export function HostFileBrowserDialog({
                                   event.preventDefault()
                                   void handleRenameSubmit(entry)
                                 } else if (event.key === 'Escape') {
+                                  renamingPathRef.current = null
                                   setRenamingPath(null)
                                 }
                               }}
@@ -880,15 +933,9 @@ export function HostFileBrowserDialog({
                                 title={t('tree.rename')}
                                 aria-label={t('tree.rename')}
                                 onClick={() => {
-                                  const beginRename = () => {
-                                    setRenamingPath(entry.path)
-                                    setRenameDraft(entry.name)
-                                  }
-                                  if (selectedPathRef.current === entry.path && isLiveDirty()) {
-                                    guardSettingsNavigation(beginRename)
-                                  } else {
-                                    beginRename()
-                                  }
+                                  renamingPathRef.current = entry.path
+                                  setRenamingPath(entry.path)
+                                  setRenameDraft(entry.name)
                                 }}
                               >
                                 <HugeiconsIcon
@@ -903,7 +950,7 @@ export function HostFileBrowserDialog({
                                 className="rounded p-1 text-tertiary hover:bg-muted hover:text-danger"
                                 title={t('tree.delete')}
                                 aria-label={t('tree.delete')}
-                                onClick={() => void handleDelete(entry)}
+                                onClick={() => handleDelete(entry)}
                               >
                                 <HugeiconsIcon
                                   icon={Delete02Icon}

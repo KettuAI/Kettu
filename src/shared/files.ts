@@ -1,5 +1,6 @@
 // A project's files as the Files pane lists, reads and searches them through the agent host.
 
+import { preserveEditorLineBreaks } from './editor-text'
 import type { MediaFile, MediaGrant } from './media'
 import type { Platform } from './platform'
 
@@ -656,7 +657,21 @@ export interface HostFilePreviewState {
 
 export type HostFilePreviewAction =
   | { type: 'clear'; seq: number; hostId: string | null }
-  | { type: 'clearIfPath'; seq: number; hostId: string | null; path: string }
+  | {
+      type: 'clearIfPath'
+      seq: number
+      hostId: string | null
+      path: string
+      platform?: Platform
+    }
+  | {
+      type: 'remapPath'
+      seq: number
+      hostId: string | null
+      from: string
+      to: string
+      platform?: Platform
+    }
   | { type: 'startRead'; seq: number; hostId: string | null; entry: HostFsEntry }
   | {
       type: 'finishRead'
@@ -699,6 +714,177 @@ export function createHostFilePreviewState(hostId: string | null): HostFilePrevi
   }
 }
 
+interface ParsedHostAbsolutePath {
+  isWin: boolean
+  root: string
+  segments: string[]
+}
+
+function looksLikeWindowsAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]/.test(value)
+}
+
+function parseHostAbsolutePath(value: string, platform?: Platform): ParsedHostAbsolutePath | null {
+  if (!value) return null
+  const isWin = platform ? platform === 'win32' : looksLikeWindowsAbsolutePath(value)
+  if (isWin) {
+    const drive = /^([A-Za-z]:)[\\/]+/.exec(value)
+    if (drive) {
+      const root = `${drive[1]}\\`
+      const rest = value.slice(drive[0].length)
+      const segments = rest ? rest.split(/[\\/]+/).filter((segment) => segment !== '') : []
+      return { isWin: true, root, segments }
+    }
+    const unc = /^([\\/]{2}[^\\/]+[\\/][^\\/]+)(?:[\\/]+|$)/.exec(value)
+    if (unc) {
+      const root = unc[1]!.replace(/\//g, '\\')
+      const rest = value.slice(unc[0].length)
+      const segments = rest ? rest.split(/[\\/]+/).filter((segment) => segment !== '') : []
+      return { isWin: true, root, segments }
+    }
+    return null
+  }
+  if (!value.startsWith('/')) return null
+  const segments = value
+    .slice(1)
+    .split('/')
+    .filter((segment) => segment !== '')
+  return { isWin: false, root: '/', segments }
+}
+
+function formatHostAbsolutePath(
+  parsed: ParsedHostAbsolutePath,
+  segments: readonly string[],
+): string {
+  if (segments.length === 0) return parsed.root
+  if (parsed.isWin) {
+    return parsed.root.endsWith('\\')
+      ? `${parsed.root}${segments.join('\\')}`
+      : `${parsed.root}\\${segments.join('\\')}`
+  }
+  return `/${segments.join('/')}`
+}
+
+function hostPathSegmentKey(
+  segment: string,
+  platform: Platform | undefined,
+  isWin: boolean,
+): string {
+  if (isWin || platform === 'win32') return segment.toLowerCase()
+  if (platform === 'darwin') return segment.normalize('NFC').toLowerCase()
+  return segment
+}
+
+/**
+ * Whether absolute host path `targetPath` equals `ancestorOrFilePath` or lies inside it, honoring
+ * host platform case-folding (`win32`, `darwin`), Unicode NFC normalization (`darwin`), and exact
+ * segment whitespace without trimming.
+ */
+export function isHostPathWithin(
+  targetPath: string,
+  ancestorOrFilePath: string,
+  platform?: Platform,
+): boolean {
+  const parsedTarget = parseHostAbsolutePath(targetPath, platform)
+  const parsedAncestor = parseHostAbsolutePath(ancestorOrFilePath, platform)
+  if (!parsedTarget || !parsedAncestor || parsedTarget.isWin !== parsedAncestor.isWin) {
+    return false
+  }
+  if (
+    hostPathSegmentKey(parsedTarget.root, platform, parsedTarget.isWin) !==
+    hostPathSegmentKey(parsedAncestor.root, platform, parsedAncestor.isWin)
+  ) {
+    return false
+  }
+  if (parsedTarget.segments.length < parsedAncestor.segments.length) return false
+  for (let i = 0; i < parsedAncestor.segments.length; i++) {
+    if (
+      hostPathSegmentKey(parsedTarget.segments[i]!, platform, parsedTarget.isWin) !==
+      hostPathSegmentKey(parsedAncestor.segments[i]!, platform, parsedAncestor.isWin)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function isSameHostPath(a: string, b: string, platform?: Platform): boolean {
+  const parsedA = parseHostAbsolutePath(a, platform)
+  const parsedB = parseHostAbsolutePath(b, platform)
+  if (!parsedA || !parsedB || parsedA.isWin !== parsedB.isWin) return false
+  if (parsedA.segments.length !== parsedB.segments.length) return false
+  return isHostPathWithin(a, b, platform)
+}
+
+/**
+ * Remaps absolute host path `targetPath` when it equals or lies inside a renamed `fromPath` ->
+ * `toPath`, preserving exact casing and whitespace of any untouched descendant segments. Returns
+ * `null` when `targetPath` is unrelated to `fromPath`.
+ */
+export function remapHostPath(
+  targetPath: string,
+  fromPath: string,
+  toPath: string,
+  platform?: Platform,
+): string | null {
+  const parsedTarget = parseHostAbsolutePath(targetPath, platform)
+  const parsedFrom = parseHostAbsolutePath(fromPath, platform)
+  const parsedTo = parseHostAbsolutePath(toPath, platform)
+  if (
+    !parsedTarget ||
+    !parsedFrom ||
+    !parsedTo ||
+    parsedTarget.isWin !== parsedFrom.isWin ||
+    parsedFrom.isWin !== parsedTo.isWin
+  ) {
+    return null
+  }
+  if (!isHostPathWithin(targetPath, fromPath, platform)) return null
+  const remappedSegments = [
+    ...parsedTo.segments,
+    ...parsedTarget.segments.slice(parsedFrom.segments.length),
+  ]
+  return formatHostAbsolutePath(parsedTo, remappedSegments)
+}
+
+function hostPathBasename(targetPath: string, platform?: Platform): string {
+  const parsed = parseHostAbsolutePath(targetPath, platform)
+  if (!parsed || parsed.segments.length === 0) return ''
+  return parsed.segments[parsed.segments.length - 1]!
+}
+
+/**
+ * Validates an inline rename draft in the host file browser. Checks raw equality against
+ * `originalName` before trimming so entries with leading or trailing spaces (including Unicode
+ * whitespace like U+3000 or U+00A0) are never silently renamed on an unedited blur or Enter.
+ */
+export function resolveHostRenameName(draft: string, originalName: string): string | null {
+  if (draft === originalName) return null
+  const trimmed = draft.trim()
+  if (
+    !trimmed ||
+    trimmed === originalName ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\')
+  ) {
+    return null
+  }
+  return trimmed
+}
+
+/**
+ * Resolves a directory path typed in the host file browser address bar without stripping trailing
+ * Unicode whitespace (e.g. U+3000 / U+00A0) or altering an unchanged `currentPath`.
+ */
+export function resolveHostPathDraftInput(draft: string, currentPath: string): string | null {
+  if (draft.trim().length === 0) return null
+  if (draft === currentPath) return draft
+  const stripped = draft.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+  return stripped.trim().length > 0 ? stripped : null
+}
+
 function matchesActivePreview(
   state: HostFilePreviewState,
   seq: number,
@@ -734,7 +920,8 @@ export function hostFilePreviewReducer(
       if (
         action.seq < state.seq ||
         state.hostId !== action.hostId ||
-        state.selected?.path !== action.path
+        state.selected === null ||
+        !isHostPathWithin(state.selected.path, action.path, action.platform)
       ) {
         return state
       }
@@ -748,6 +935,37 @@ export function hostFilePreviewReducer(
         error: null,
         saving: false,
       }
+    case 'remapPath': {
+      if (action.seq < state.seq || state.hostId !== action.hostId || state.selected === null) {
+        return state
+      }
+      const nextPath = remapHostPath(state.selected.path, action.from, action.to, action.platform)
+      if (nextPath === null || nextPath === state.selected.path) return state
+      const directRename = isSameHostPath(state.selected.path, action.from, action.platform)
+      const nextName = directRename
+        ? hostPathBasename(nextPath, action.platform) || state.selected.name
+        : state.selected.name
+      const nextPreview =
+        state.preview !== null
+          ? {
+              ...state.preview,
+              path:
+                remapHostPath(state.preview.path, action.from, action.to, action.platform) ??
+                nextPath,
+            }
+          : null
+      return {
+        ...state,
+        seq: action.seq,
+        selected: {
+          ...state.selected,
+          path: nextPath,
+          name: nextName,
+        },
+        preview: nextPreview,
+        saving: false,
+      }
+    }
     case 'startRead':
       if (action.seq < state.seq) return state
       return {
@@ -871,7 +1089,7 @@ export function getHostFileSaveTarget(
     seq: state.seq,
     hostId: state.hostId,
     path: state.preview.path,
-    text: state.draftText,
+    text: preserveEditorLineBreaks(state.preview.text, state.draftText),
     version: state.preview.version,
   }
 }

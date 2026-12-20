@@ -725,8 +725,8 @@ function absolutePath(o: Fields, key: string, platform: Platform): string {
 }
 
 function hostFsPath(o: Fields, key: string, platform: Platform): string {
-  const value = string(o, key, PATH_CHARS).trim()
-  if (value.length === 0) throw invalidParams(`${key} must be a non-empty path`)
+  const value = string(o, key, PATH_CHARS)
+  if (value.trim().length === 0) throw invalidParams(`${key} must be a non-empty path`)
   if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
   if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) return value
   if (!isAbsolutePath(value, platform))
