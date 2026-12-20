@@ -645,11 +645,54 @@ export function buildDiscoverAllSections(
   return sections
 }
 
-export interface McpPageModel {
+export interface KindPaginationMeta {
+  totalCount: number
+  totalIsOpen: boolean
+  hasMorePages: boolean
+  loadingMore: boolean
+  moreError: string | null
+  localCount: number
+  loadedCommunityCount: number
+}
+
+function communityTotalOf(pages: CommunityPages | undefined): {
+  count: number
+  isOpen: boolean
+  loaded: number
+  hasMorePages: boolean
+  loadingMore: boolean
+  moreError: string | null
+} {
+  if (!pages) {
+    return {
+      count: 0,
+      isOpen: false,
+      loaded: 0,
+      hasMorePages: false,
+      loadingMore: false,
+      moreError: null,
+    }
+  }
+  const loaded = pages.items.length
+  const hasMorePages = pages.next !== null
+  const reported =
+    typeof pages.total === 'number' && Number.isInteger(pages.total) && pages.total >= 0
+      ? pages.total
+      : null
+  return {
+    count: reported !== null ? Math.max(loaded, reported) : loaded,
+    isOpen: reported === null && hasMorePages,
+    loaded,
+    hasMorePages,
+    loadingMore: pages.loading && loaded > 0,
+    moreError: pages.moreError,
+  }
+}
+
+export interface McpPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   categoryCounts: Record<McpCategory | 'all', number>
   pending: boolean
-  hasMorePages: boolean
   communityScope: { kind: 'mcp-server' }
 }
 
@@ -661,6 +704,7 @@ export function buildMcpPageModel(
 ): McpPageModel {
   const scope = { kind: 'mcp-server' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const comm = communityTotalOf(pages)
   const pending = !src.catalog && src.catalogPending && (src.catalogOff || !pages || pages.loading)
 
   interface RankedMcp {
@@ -691,6 +735,8 @@ export function buildMcpPageModel(
     }
   }
 
+  const catalogCount = all.length
+
   for (const item of [...(pages?.items ?? [])].sort(byPopularity)) {
     const entry = communityEntry(item, locale)
     if (seen.has(entry.key)) continue
@@ -708,8 +754,9 @@ export function buildMcpPageModel(
     })
   }
 
+  const allTotal = Math.max(all.length, catalogCount + comm.count)
   const categoryCounts: Record<McpCategory | 'all', number> = {
-    all: all.length,
+    all: allTotal,
     development: 0,
     design: 0,
     data: 0,
@@ -734,15 +781,20 @@ export function buildMcpPageModel(
     entries: sorted.map((row) => row.entry),
     categoryCounts,
     pending,
-    hasMorePages: pages?.next !== null && Boolean(pages),
+    totalCount: opts.category === 'all' ? allTotal : filtered.length,
+    totalIsOpen: opts.category === 'all' ? comm.isOpen : comm.hasMorePages,
+    hasMorePages: comm.hasMorePages,
+    loadingMore: comm.loadingMore,
+    moreError: comm.moreError,
+    localCount: catalogCount,
+    loadedCommunityCount: comm.loaded,
     communityScope: scope,
   }
 }
 
-export interface SimpleKindPageModel {
+export interface SimpleKindPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   pending: boolean
-  hasMorePages: boolean
   communityScope: { kind: 'agent-plugin' | 'workflow' }
 }
 
@@ -754,6 +806,7 @@ export function buildPluginsPageModel(
 ): SimpleKindPageModel {
   const scope = { kind: 'agent-plugin' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const comm = communityTotalOf(pages)
   const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
   const pending =
     !src.catalogOff && (!pages || (pages.at === 0 && pages.loading)) && nativeEntries.length === 0
@@ -780,7 +833,13 @@ export function buildPluginsPageModel(
   return {
     entries: sorted.map((row) => row.entry),
     pending,
-    hasMorePages: pages?.next !== null && Boolean(pages),
+    totalCount: Math.max(all.length, nativeEntries.length + comm.count),
+    totalIsOpen: comm.isOpen,
+    hasMorePages: comm.hasMorePages,
+    loadingMore: comm.loadingMore,
+    moreError: comm.moreError,
+    localCount: nativeEntries.length,
+    loadedCommunityCount: comm.loaded,
     communityScope: scope,
   }
 }
@@ -793,6 +852,7 @@ export function buildWorkflowsPageModel(
 ): SimpleKindPageModel {
   const scope = { kind: 'workflow' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const comm = communityTotalOf(pages)
   const addedCommunity = src.workflows.filter((entry) => workflowGroup(entry) === 'community')
   const installedByListing = installedWorkflowByListing(addedCommunity)
   const pending =
@@ -814,9 +874,11 @@ export function buildWorkflowsPageModel(
     all.push({ entry: communityEntry(item, locale), installs: item.installs ?? 0, order: idx++ })
   }
 
+  let extraLocalCount = 0
   for (const wf of addedCommunity) {
     const lid = wf.origin?.kind === 'community' ? wf.origin.listingId : null
     if (lid && seenListingIds.has(lid)) continue
+    extraLocalCount++
     all.push({ entry: workflowEntry(wf, locale), installs: 0, order: idx++ })
   }
 
@@ -828,7 +890,13 @@ export function buildWorkflowsPageModel(
   return {
     entries: sorted.map((row) => row.entry),
     pending,
-    hasMorePages: pages?.next !== null && Boolean(pages),
+    totalCount: Math.max(all.length, comm.count),
+    totalIsOpen: comm.isOpen,
+    hasMorePages: comm.hasMorePages,
+    loadingMore: comm.loadingMore,
+    moreError: comm.moreError,
+    localCount: extraLocalCount,
+    loadedCommunityCount: comm.loaded,
     communityScope: scope,
   }
 }
@@ -843,11 +911,10 @@ export type ThemeGalleryEntry =
       modes: readonly ('light' | 'dark')[]
     }
 
-export interface ThemesGalleryModel {
+export interface ThemesGalleryModel extends KindPaginationMeta {
   entries: ThemeGalleryEntry[]
   modeCounts: Record<ThemeModeFilter, number>
   pending: boolean
-  hasMorePages: boolean
   communityScope: { kind: 'theme' }
 }
 
@@ -867,6 +934,7 @@ export function buildThemesGalleryModel(
 ): ThemesGalleryModel {
   const scope = { kind: 'theme' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const comm = communityTotalOf(pages)
   const pending = !src.catalogOff && (!pages || (pages.at === 0 && pages.loading))
 
   interface RankedTheme {
@@ -890,6 +958,8 @@ export function buildThemesGalleryModel(
     })
   }
 
+  const builtInCount = opts.includeBuiltIn ? 1 : 0
+
   for (const item of pages?.items ?? []) {
     const rawModes = item.theme?.modes
     const modes: readonly ('light' | 'dark')[] =
@@ -909,8 +979,9 @@ export function buildThemesGalleryModel(
     })
   }
 
+  const allTotal = Math.max(all.length, builtInCount + comm.count)
   const modeCounts: Record<ThemeModeFilter, number> = {
-    all: all.length,
+    all: allTotal,
     both: 0,
     light: 0,
     dark: 0,
@@ -932,17 +1003,22 @@ export function buildThemesGalleryModel(
     entries: sorted.map((row) => row.entry),
     modeCounts,
     pending,
-    hasMorePages: pages?.next !== null && Boolean(pages),
+    totalCount: opts.mode === 'all' ? allTotal : filtered.length,
+    totalIsOpen: opts.mode === 'all' ? comm.isOpen : comm.hasMorePages,
+    hasMorePages: comm.hasMorePages,
+    loadingMore: comm.loadingMore,
+    moreError: comm.moreError,
+    localCount: builtInCount,
+    loadedCommunityCount: comm.loaded,
     communityScope: scope,
   }
 }
 
-export interface SkillsPageModel {
+export interface SkillsPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   scenarioCounts: Record<SkillScenario | 'all', number>
   publishers: { name: string; count: number }[]
   pending: boolean
-  hasMorePages: boolean
   communityScope: { kind: 'skill' }
 }
 
@@ -954,6 +1030,7 @@ export function buildSkillsPageModel(
 ): SkillsPageModel {
   const scope = { kind: 'skill' as const }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const comm = communityTotalOf(pages)
   const pending = !src.skills && src.skillsPending && (src.catalogOff || !pages || pages.loading)
 
   interface RankedSkill {
@@ -979,6 +1056,8 @@ export function buildSkillsPageModel(
     })
   }
 
+  const catalogCount = all.length
+
   for (const item of [...(pages?.items ?? [])].sort(byPopularity)) {
     const entry = communityEntry(item, locale)
     if (seen.has(entry.key)) continue
@@ -996,6 +1075,8 @@ export function buildSkillsPageModel(
     })
   }
 
+  const allTotal = Math.max(all.length, catalogCount + comm.count)
+
   const pubMap = new Map<string, number>()
   for (const row of all) {
     if (!row.publisher) continue
@@ -1009,7 +1090,7 @@ export function buildSkillsPageModel(
     opts.publisher === 'all' ? all : all.filter((row) => row.publisher === opts.publisher)
 
   const scenarioCounts: Record<SkillScenario | 'all', number> = {
-    all: byPublisher.length,
+    all: opts.publisher === 'all' ? allTotal : byPublisher.length,
     docs: 0,
     frontend: 0,
     backend: 0,
@@ -1033,12 +1114,19 @@ export function buildSkillsPageModel(
     return a.order - b.order
   })
 
+  const unfiltered = opts.publisher === 'all' && opts.scenario === 'all'
   return {
     entries: sorted.map((row) => row.entry),
     scenarioCounts,
     publishers,
     pending,
-    hasMorePages: pages?.next !== null && Boolean(pages),
+    totalCount: unfiltered ? allTotal : filtered.length,
+    totalIsOpen: unfiltered ? comm.isOpen : comm.hasMorePages,
+    hasMorePages: comm.hasMorePages,
+    loadingMore: comm.loadingMore,
+    moreError: comm.moreError,
+    localCount: catalogCount,
+    loadedCommunityCount: comm.loaded,
     communityScope: scope,
   }
 }
@@ -1064,6 +1152,7 @@ function entryScore(entry: DiscoverEntry, query: string, locale: string): number
           slug: entry.server.id,
           publisher,
           description,
+          tags: entry.server.keywords,
           official,
         },
         query,

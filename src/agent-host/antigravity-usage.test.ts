@@ -35,6 +35,7 @@ import {
   parseAntigravityAcpResetTime,
   parseAntigravityAcpUsage,
   parseAntigravityUsage,
+  pruneFabricatedAntigravityLimits,
   type AntigravityTierCategory,
 } from './vendor-usage/antigravity'
 import { windowParts } from '@shared/plan-limits'
@@ -1284,6 +1285,51 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
     expect(parseAntigravityUsage(thirdPartyOnlyReply, now)).toEqual({ limits: [], balances: [] })
     expect(isAntigravityAdminManagedUsage(thirdPartyOnlyReply)).toBe(false)
 
+    // Unenabled Third-Party Models with a disabled placeholder bucket is also omitted, while a
+    // sibling Gemini group with real timed buckets stays intact (#7411).
+    const mixedWithUnenabledThirdParty = {
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              description: 'Models within this group: Gemini 4 Neon',
+              buckets: [
+                {
+                  window: '5h',
+                  remaining_fraction: 0.9,
+                  reset_time: '2026-12-18T16:00:00Z',
+                },
+              ],
+            },
+            {
+              name: 'Third-Party Models',
+              description:
+                'Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+              buckets: [{ name: 'Access', disabled: true }],
+            },
+          ],
+        },
+      },
+    }
+    expect(parseAntigravityUsage(mixedWithUnenabledThirdParty, now)).toEqual({
+      limits: [
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 10,
+          resetsAt: Date.UTC(2026, 11, 18, 16, 0, 0),
+          state: 'ok',
+          observedAt: now,
+          models: ['Gemini 4 Neon'],
+        },
+      ],
+      balances: [],
+    })
+    expect(isAntigravityAdminManagedUsage(mixedWithUnenabledThirdParty)).toBe(false)
+
     const emptyPersonalGroupReply = {
       status: 'SUCCESS',
       command: {
@@ -1437,5 +1483,107 @@ describe('Antigravity tier classification and Workspace Team plan support (#7264
       expect(errParsed?.usage).toEqual({ limits: [], balances: [] })
       expect(errParsed?.adminManaged).toBeUndefined()
     }
+
+    // Live Workspace Team Standard ACP /usage markdown with both Gemini Models (admin-managed) and
+    // unenabled Third-Party Models never fabricates 0% or 100% limits (#7411).
+    const liveWorkspaceInline = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '- Total tokens: 2,048',
+      '',
+      '### Quota',
+      '- **Gemini Models**: Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+      '- **Third-Party Models**: Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+    ].join('\n')
+    expect(parseAntigravityAcpUsage(liveWorkspaceInline, now)).toEqual({
+      usage: { limits: [], balances: [] },
+      context: { used: 2048, size: 1048576 },
+      totalTokens: 2048,
+      hasQuotaSection: true,
+      adminManaged: true,
+    })
+
+    // Indented prose bullets and key-value notices under group headings preserve adminManaged and
+    // ignore not-included Third-Party Models even if they mention "disabled" or percentages (#7411).
+    const liveWorkspaceIndented = [
+      '### Quota',
+      '- **Gemini Models**',
+      '  - Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+      '- **Third-Party Models**',
+      '  - Access: Not included in base quota. Disabled by administrator. Contact your administrator for access.',
+    ].join('\n')
+    expect(parseAntigravityAcpUsage(liveWorkspaceIndented, now)).toEqual({
+      usage: { limits: [], balances: [] },
+      context: null,
+      totalTokens: null,
+      hasQuotaSection: true,
+      adminManaged: true,
+    })
+
+    const unenabledThirdPartyOnly = [
+      '### Quota',
+      '- **Third-Party Models**: Not included in base quota (0% included). Usage is billed pay-as-you-go. Contact your administrator for access.',
+    ].join('\n')
+    expect(parseAntigravityAcpUsage(unenabledThirdPartyOnly, now)).toBeNull()
+  })
+
+  it('prunes legacy persisted fabricated 0% Workspace Team limits while keeping real timed and numeric buckets (#7411)', () => {
+    const now = Date.UTC(2026, 11, 18, 12, 0, 0)
+    const kept = pruneFabricatedAntigravityLimits([
+      {
+        window: 'gemini_models_usage',
+        label: 'Usage · Gemini Models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'third_party_models_usage',
+        label: 'Usage · Third-Party Models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'gemini_teams_quota_usage',
+        label: 'Usage · Gemini Teams Quota',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 0,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 15,
+        resetsAt: now + 3 * 24 * 3600_000,
+        state: 'ok',
+        observedAt: now,
+      },
+      {
+        window: 'gemini_teams_quota_usage',
+        label: 'Usage · Gemini Teams Quota',
+        usedPercent: 25,
+        resetsAt: null,
+        state: 'ok',
+        observedAt: now,
+        models: ['Gemini 4 Neon'],
+      },
+    ])
+    expect(kept.map((limit) => `${limit.window}:${limit.usedPercent}`)).toEqual([
+      'five_hour_gemini_models:0',
+      'seven_day_gemini_models:15',
+      'gemini_teams_quota_usage:25',
+    ])
   })
 })

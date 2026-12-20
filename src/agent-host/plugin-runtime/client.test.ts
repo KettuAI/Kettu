@@ -24,6 +24,7 @@ import {
   syncBackendTrigger,
 } from '@shared/plugin-sync'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_QUOTA_EVENTS } from '@shared/external-quotas'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
@@ -992,6 +993,7 @@ describe('the sample plugin and the published types', () => {
         PLUGIN_REMOTE_MESSAGE_EVENT,
         ...Object.values(PLUGIN_SYNC_EVENTS),
         ...Object.values(PLUGIN_MEMORY_EVENTS),
+        ...Object.values(PLUGIN_QUOTA_EVENTS),
         ...Object.keys(PLUGIN_HOOK_EVENTS),
       ].sort(),
     )

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Project, ProjectGroup } from '@shared/agent-host'
+import type { Project } from '@shared/agent-host'
 import {
   createProjectGroupFlow,
   MAX_PROJECT_GROUP_NAME,
@@ -8,16 +8,6 @@ import {
   validateProjectGroupName,
   type CreateProjectGroupFlow,
 } from '@shared/project-groups'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -32,7 +22,6 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { useViewStore } from '@renderer/stores/view'
-import { dissolveGroupAndCleanup } from './project-group-actions'
 
 /**
  * Dialog for creating a new sidebar project group on `hostId`, optionally moving `assignProject`
@@ -155,22 +144,28 @@ export function CreateProjectGroupDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="gap-3.5 px-5.5 sm:max-w-96">
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3.5">
+      <DialogContent showCloseButton={false}>
+        <form onSubmit={(event) => void submit(event)} className="contents">
           <DialogHeader>
             <DialogTitle>{t('projectGroup.createTitle')}</DialogTitle>
             {assignProject && (
-              <DialogDescription className="text-small text-tertiary">
+              <DialogDescription>
                 {t('projectGroup.createAssignHint', { project: assignProject.name })}
               </DialogDescription>
             )}
           </DialogHeader>
           <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="project-group-name-input"
+              className="text-hint font-medium text-(--shell-muted)"
+            >
+              {t('projectGroup.nameLabel')}
+            </label>
             <Input
+              id="project-group-name-input"
               ref={inputRef}
               value={name}
               maxLength={MAX_PROJECT_GROUP_NAME}
-              aria-label={t('projectGroup.nameLabel')}
               aria-invalid={error !== null || undefined}
               placeholder={t('projectGroup.namePlaceholder')}
               onChange={(event) => {
@@ -180,68 +175,22 @@ export function CreateProjectGroupDialog({
             />
             {error && <p className="text-small text-danger">{error}</p>}
           </div>
-          <DialogFooter className="pt-1">
+          <DialogFooter>
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size="md"
               disabled={saving}
               onClick={() => handleOpenChange(false)}
             >
               {t('common:actions.cancel')}
             </Button>
-            <Button type="submit" size="sm" disabled={saving || name.trim().length === 0}>
+            <Button type="submit" size="md" disabled={saving || name.trim().length === 0}>
               {t('projectGroup.createConfirm')}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
-  )
-}
-
-/**
- * Confirmation dialog before dissolving a non-empty project group. Explicitly reassures the user
- * that all projects and sessions stay untouched and simply move back to top-level.
- */
-export function DissolveProjectGroupDialog({
-  hostId,
-  group,
-  projectCount,
-  open,
-  onOpenChange,
-}: {
-  hostId: string | null
-  group: ProjectGroup
-  projectCount: number
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const { t } = useTranslation(['sidebar', 'common'])
-
-  const confirm = async () => {
-    onOpenChange(false)
-    await dissolveGroupAndCleanup(hostId, group)
-  }
-
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {t('projectGroup.dissolveTitle', { name: group.name })}
-          </AlertDialogTitle>
-        </AlertDialogHeader>
-        <AlertDialogDescription className="text-small text-tertiary">
-          {t('projectGroup.dissolveBody', { count: projectCount })}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction onClick={() => void confirm()}>
-            {t('projectGroup.dissolveConfirm')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   )
 }

@@ -109,9 +109,13 @@ describe('the servers a session attaches with', () => {
       'send_message',
       'set_session_visibility',
       'stop_session',
+      'switch_session_agent',
       'list_workflows',
       'suggest_workflow',
       'revoke_workflow_suggestion',
+      'get_workflow',
+      'list_tasks',
+      'get_task',
       'create_workflow',
       'report_step',
       'pick_step_agents',
@@ -804,6 +808,8 @@ describe('an agent given the tiered list', () => {
       )
     expect(await call('routines')).toContain('Arguments of create_routine (JSON Schema): {')
     expect(await call('artifacts')).not.toContain('Arguments of create_artifact')
+    expect(await call('artifacts')).toContain('Artifacts are scoped to their project')
+    expect(await call('sessions')).toContain('Artifacts are scoped to their project')
   })
 
   it('tells the agent where the held tools are', async () => {
@@ -1505,6 +1511,7 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('start_session')
     expect(userTop.listed).toContain('unarchive_session')
     expect(userTop.listed).toContain('mark_session_read')
+    expect(userTop.listed).toContain('switch_session_agent')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).toContain('get_bot')
@@ -1526,6 +1533,7 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('start_session')
     expect(botMain.listed).toContain('unarchive_session')
     expect(botMain.listed).toContain('mark_session_read')
+    expect(botMain.listed).toContain('switch_session_agent')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('answer_work_request')
     expect(botMain.listed).toContain('escalate_work_request')
@@ -1569,6 +1577,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).toContain('start_session')
     expect(child.listed).toContain('create_bot')
     expect(child.listed).not.toContain('send_message')
+    expect(child.listed).not.toContain('switch_session_agent')
     expect(child.listed).not.toContain('stop_session')
     expect(child.listed).not.toContain('archive_completed_subsessions')
     expect(child.listed).not.toContain('unarchive_session')
@@ -1749,6 +1758,7 @@ describe('MCP tool exposure by session role', () => {
       ]),
     )
     expect(derived.listed).not.toContain('send_message')
+    expect(derived.listed).not.toContain('switch_session_agent')
     expect(derived.listed).not.toContain('stop_session')
     expect(derived.listed).not.toContain('archive_completed_subsessions')
     expect(derived.listed).not.toContain('unarchive_session')

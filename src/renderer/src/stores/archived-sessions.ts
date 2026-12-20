@@ -117,59 +117,206 @@ function getSessionsById(): Record<string, SessionSummary> {
   return useSessionsStore.getState().byId
 }
 
-const statsInFlight = new Map<string, Promise<ArchivedSessionsStats | null>>()
+// Monotonic per-host epoch bumped on `forgetArchivedHost` so late responses from before a
+// forget/reconnect never write back into stores or trigger follow-up refreshes.
+const hostEpochs = new Map<string, number>()
+
+function getHostEpoch(key: string): number {
+  return hostEpochs.get(key) ?? 0
+}
+
+function bumpHostEpoch(key: string): number {
+  const next = getHostEpoch(key) + 1
+  hostEpochs.set(key, next)
+  return next
+}
+
+interface StatsFlight {
+  token: number
+  epoch: number
+  startRev: number
+  promise: Promise<ArchivedSessionsStats | null>
+  followUpRequested: boolean
+  followUpPromise: Promise<ArchivedSessionsStats | null> | null
+  resolveFollowUp:
+    | ((stats: ArchivedSessionsStats | null | PromiseLike<ArchivedSessionsStats | null>) => void)
+    | null
+}
+
+const statsInFlight = new Map<string, StatsFlight>()
 const statsDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const statsMutationRevs = new Map<string, number>()
+const statsCommittedTokens = new Map<string, number>()
+const statsCommittedRevs = new Map<string, number>()
+const hostSessionsRefreshSeqs = new Map<string, number>()
+let nextStatsToken = 0
 const STATS_DEBOUNCE_MS = 150
+
+function getStatsMutationRev(key: string): number {
+  return statsMutationRevs.get(key) ?? 0
+}
+
+function clearStatsDebounceTimer(key: string): void {
+  const existing = statsDebounceTimers.get(key)
+  if (existing !== undefined) {
+    clearTimeout(existing)
+    statsDebounceTimers.delete(key)
+  }
+}
+
+function invalidateInFlightStats(key: string): void {
+  const active = statsInFlight.get(key)
+  if (!active) return
+  statsInFlight.delete(key)
+  const resolve = active.resolveFollowUp
+  active.resolveFollowUp = null
+  resolve?.(null)
+}
+
+function ensureFollowUp(flight: StatsFlight): Promise<ArchivedSessionsStats | null> {
+  flight.followUpRequested = true
+  if (!flight.followUpPromise) {
+    flight.followUpPromise = new Promise<ArchivedSessionsStats | null>((resolve) => {
+      flight.resolveFollowUp = resolve
+    })
+  }
+  return flight.followUpPromise
+}
+
+function isStatsTokenCurrent(key: string, epoch: number, token: number): boolean {
+  return getHostEpoch(key) === epoch && token > (statsCommittedTokens.get(key) ?? 0)
+}
+
+function startStatsRefresh(hostId: string | null): Promise<ArchivedSessionsStats | null> {
+  const key = archivedHostKey(hostId)
+  clearStatsDebounceTimer(key)
+  const token = ++nextStatsToken
+  const epoch = getHostEpoch(key)
+  const startRev = getStatsMutationRev(key)
+
+  let request: Promise<ArchivedSessionsStats>
+  try {
+    request = hostAt(hostId, 'sessions.archivedStats', undefined)
+  } catch (error) {
+    request = Promise.reject(error)
+  }
+
+  const flight: StatsFlight = {
+    token,
+    epoch,
+    startRev,
+    promise: Promise.resolve(null),
+    followUpRequested: false,
+    followUpPromise: null,
+    resolveFollowUp: null,
+  }
+  const run: Promise<ArchivedSessionsStats | null> = request
+    .then(
+      (stats) => {
+        if (!isStatsTokenCurrent(key, epoch, token)) {
+          return getHostEpoch(key) === epoch
+            ? (useArchivedStatsStore.getState().byHost[key] ?? null)
+            : null
+        }
+        statsCommittedTokens.set(key, token)
+        statsCommittedRevs.set(key, Math.max(statsCommittedRevs.get(key) ?? 0, startRev))
+        useArchivedStatsStore.getState().setStats(hostId, stats)
+        return stats
+      },
+      () =>
+        getHostEpoch(key) === epoch ? (useArchivedStatsStore.getState().byHost[key] ?? null) : null,
+    )
+    .then((result) => {
+      if (statsInFlight.get(key) === flight) {
+        statsInFlight.delete(key)
+      }
+      const resolveFollowUp = flight.resolveFollowUp
+      flight.resolveFollowUp = null
+
+      if (getHostEpoch(key) !== epoch) {
+        resolveFollowUp?.(null)
+        return result
+      }
+
+      const currentRev = getStatsMutationRev(key)
+      const latestCoveredRev = Math.max(startRev, statsCommittedRevs.get(key) ?? 0)
+      const dirtyWithoutTimer = currentRev > latestCoveredRev && !statsDebounceTimers.has(key)
+
+      if (flight.followUpRequested || dirtyWithoutTimer) {
+        if (hostSupportsArchivedLazy(hostId)) {
+          const next = statsInFlight.get(key)
+            ? refreshArchivedStats(hostId)
+            : startStatsRefresh(hostId)
+          resolveFollowUp?.(next)
+        } else if (flight.followUpRequested) {
+          resolveFollowUp?.(refreshArchivedStats(hostId))
+        } else {
+          resolveFollowUp?.(null)
+        }
+      } else {
+        resolveFollowUp?.(null)
+      }
+      return result
+    })
+
+  flight.promise = run
+  statsInFlight.set(key, flight)
+  return run
+}
 
 /** Fetches fresh `sessions.archivedStats` for `hostId` when supported, deduplicating concurrent calls. */
 export function refreshArchivedStats(hostId: string | null): Promise<ArchivedSessionsStats | null> {
   const key = archivedHostKey(hostId)
   if (!hostSupportsArchivedLazy(hostId)) {
+    clearStatsDebounceTimer(key)
+    invalidateInFlightStats(key)
+    statsCommittedTokens.set(key, ++nextStatsToken)
     useArchivedStatsStore.getState().setStats(hostId, null)
     return Promise.resolve(null)
   }
+  clearStatsDebounceTimer(key)
   const existing = statsInFlight.get(key)
-  if (existing) return existing
-  const run = hostAt(hostId, 'sessions.archivedStats', undefined)
-    .then((stats) => {
-      useArchivedStatsStore.getState().setStats(hostId, stats)
-      return stats
-    })
-    .catch(() => useArchivedStatsStore.getState().byHost[key] ?? null)
-    .finally(() => {
-      if (statsInFlight.get(key) === run) statsInFlight.delete(key)
-    })
-  statsInFlight.set(key, run)
-  return run
+  if (existing) {
+    if (getStatsMutationRev(key) > existing.startRev || existing.followUpRequested) {
+      return ensureFollowUp(existing)
+    }
+    return existing.promise
+  }
+  return startStatsRefresh(hostId)
 }
 
 /** Schedules a debounced stats refresh after archive, unarchive, delete, or project mutations. */
 export function scheduleArchivedStatsRefresh(hostId: string | null): void {
   if (!hostSupportsArchivedLazy(hostId)) return
   const key = archivedHostKey(hostId)
-  const existing = statsDebounceTimers.get(key)
-  if (existing !== undefined) clearTimeout(existing)
+  statsMutationRevs.set(key, getStatsMutationRev(key) + 1)
+  clearStatsDebounceTimer(key)
+  const epoch = getHostEpoch(key)
   statsDebounceTimers.set(
     key,
     setTimeout(() => {
       statsDebounceTimers.delete(key)
-      void refreshArchivedStats(hostId)
+      if (getHostEpoch(key) !== epoch || !hostSupportsArchivedLazy(hostId)) return
+      if (statsInFlight.has(key)) return
+      void startStatsRefresh(hostId)
     }, STATS_DEBOUNCE_MS),
   )
 }
 
-/** Clears cached stats, timers, and negative hydration misses for a removed/forgotten remote host. */
+/** Clears cached stats, timers, in-flight requests, and hydration caches for a removed/forgotten remote host. */
 export function forgetArchivedHost(hostId: string): void {
   const key = archivedHostKey(hostId)
-  const timer = statsDebounceTimers.get(key)
-  if (timer !== undefined) {
-    clearTimeout(timer)
-    statsDebounceTimers.delete(key)
-  }
-  statsInFlight.delete(key)
+  bumpHostEpoch(key)
+  clearStatsDebounceTimer(key)
+  invalidateInFlightStats(key)
+  hostSessionsRefreshSeqs.set(key, (hostSessionsRefreshSeqs.get(key) ?? 0) + 1)
   useArchivedStatsStore.getState().forget(hostId)
-  for (const [cacheKey] of missingSummaryCache) {
-    if (cacheKey.startsWith(`${key}\0`)) missingSummaryCache.delete(cacheKey)
+  const prefix = `${key}\0`
+  for (const cacheKey of missingSummaryCache.keys()) {
+    if (cacheKey.startsWith(prefix)) missingSummaryCache.delete(cacheKey)
+  }
+  for (const flightKey of hydratingInFlight.keys()) {
+    if (flightKey.startsWith(prefix)) hydratingInFlight.delete(flightKey)
   }
 }
 
@@ -240,7 +387,8 @@ export function hydrateSessionSummaryResult(
     return Promise.resolve({ status: 'error', error: errorMessage(HOST_OFFLINE_ERROR) })
   }
 
-  const cacheKey = `${archivedHostKey(targetHostId)}\0${sessionId}`
+  const hostKey = archivedHostKey(targetHostId)
+  const cacheKey = `${hostKey}\0${sessionId}`
   if (!options?.force) {
     const missedAt = missingSummaryCache.get(cacheKey)
     if (missedAt !== undefined && Date.now() - missedAt < MISSING_TTL_MS) {
@@ -252,6 +400,7 @@ export function hydrateSessionSummaryResult(
   const pending = hydratingInFlight.get(flightKey)
   if (pending) return pending
 
+  const epoch = getHostEpoch(hostKey)
   let request: Promise<SessionSummaryResult>
   try {
     request = hostAt(targetHostId, 'sessions.summary', {
@@ -264,6 +413,9 @@ export function hydrateSessionSummaryResult(
 
   const run: Promise<SessionSummaryHydrationResult> = request
     .then((result): SessionSummaryHydrationResult => {
+      if (getHostEpoch(hostKey) !== epoch) {
+        return { status: 'error', error: errorMessage(HOST_OFFLINE_ERROR) }
+      }
       if (!result.summary) {
         missingSummaryCache.set(cacheKey, Date.now())
         return { status: 'not_found' }
@@ -315,6 +467,15 @@ export interface HostSessionsSnapshot {
   stats: ArchivedSessionsStats | null
 }
 
+interface SnapshotMeta {
+  hostKey: string
+  epoch: number
+  statsToken: number
+  startRev: number
+}
+
+const snapshotMeta = new WeakMap<HostSessionsSnapshot, SnapshotMeta>()
+
 /**
  * Fetches one host's session list (and archived stats when supported) without mutating stores yet,
  * so callers can discard stale responses before committing them.
@@ -323,9 +484,14 @@ export async function fetchHostSessions(
   hostId: string | null,
   options?: { shouldContinue?: () => boolean },
 ): Promise<HostSessionsSnapshot | null> {
+  const key = archivedHostKey(hostId)
+  const epoch = getHostEpoch(key)
   if (hostId !== null) await ensureRemoteHostFeatures(hostId)
+  if (getHostEpoch(key) !== epoch) return null
   if (options?.shouldContinue && !options.shouldContinue()) return null
   const lazy = hostSupportsArchivedLazy(hostId)
+  const statsToken = ++nextStatsToken
+  const startRev = getStatsMutationRev(key)
   if (lazy) {
     const [summaries, stats] = await Promise.all([
       hostAt(hostId, 'sessions.list', { excludeArchived: true }),
@@ -335,10 +501,16 @@ export async function fetchHostSessions(
         return null
       }),
     ])
-    return { summaries, lazy: true, stats }
+    if (getHostEpoch(key) !== epoch) return null
+    const snapshot: HostSessionsSnapshot = { summaries, lazy: true, stats }
+    snapshotMeta.set(snapshot, { hostKey: key, epoch, statsToken, startRev })
+    return snapshot
   }
   const summaries = await hostAt(hostId, 'sessions.list', {})
-  return { summaries, lazy: false, stats: null }
+  if (getHostEpoch(key) !== epoch) return null
+  const snapshot: HostSessionsSnapshot = { summaries, lazy: false, stats: null }
+  snapshotMeta.set(snapshot, { hostKey: key, epoch, statsToken, startRev })
+  return snapshot
 }
 
 /** Commits a fetched session snapshot into `useArchivedStatsStore` and `useSessionsStore`. */
@@ -347,11 +519,25 @@ export function applyHostSessionsSnapshot(
   snapshot: HostSessionsSnapshot,
   options?: { clearHydrated?: boolean },
 ): SessionSummary[] {
+  const key = archivedHostKey(hostId)
+  const meta = snapshotMeta.get(snapshot)
+  const hasMeta = meta !== undefined && meta.hostKey === key
+  if (hasMeta && getHostEpoch(key) !== meta.epoch) {
+    return []
+  }
+  hostSessionsRefreshSeqs.set(key, (hostSessionsRefreshSeqs.get(key) ?? 0) + 1)
   if (snapshot.lazy) {
     if (snapshot.stats !== null) {
-      useArchivedStatsStore.getState().setStats(hostId, snapshot.stats)
+      if (!hasMeta || isStatsTokenCurrent(key, meta.epoch, meta.statsToken)) {
+        statsCommittedTokens.set(key, hasMeta ? meta.statsToken : ++nextStatsToken)
+        if (hasMeta) {
+          statsCommittedRevs.set(key, Math.max(statsCommittedRevs.get(key) ?? 0, meta.startRev))
+        }
+        useArchivedStatsStore.getState().setStats(hostId, snapshot.stats)
+      }
     }
-  } else {
+  } else if (!hasMeta || isStatsTokenCurrent(key, meta.epoch, meta.statsToken)) {
+    statsCommittedTokens.set(key, hasMeta ? meta.statsToken : ++nextStatsToken)
     useArchivedStatsStore.getState().setStats(hostId, null)
   }
   useSessionsStore.getState().setAll(snapshot.summaries, hostId, options)
@@ -368,8 +554,14 @@ export async function refreshHostSessions(
   hostId: string | null,
   options?: { clearHydrated?: boolean },
 ): Promise<SessionSummary[]> {
-  const snapshot = await fetchHostSessions(hostId)
-  if (!snapshot) return []
+  const key = archivedHostKey(hostId)
+  const epoch = getHostEpoch(key)
+  const seq = (hostSessionsRefreshSeqs.get(key) ?? 0) + 1
+  hostSessionsRefreshSeqs.set(key, seq)
+  const isCurrent = (): boolean =>
+    getHostEpoch(key) === epoch && hostSessionsRefreshSeqs.get(key) === seq
+  const snapshot = await fetchHostSessions(hostId, { shouldContinue: isCurrent })
+  if (!snapshot || !isCurrent()) return []
   return applyHostSessionsSnapshot(hostId, snapshot, options)
 }
 
@@ -519,6 +711,8 @@ export function createLazyArchivedPagination(initialHostId: string | null): Lazy
     activeRequest = request
     const seq = ++requestSeq
     const { hostId, pageKey, params } = request
+    const hostKey = archivedHostKey(hostId)
+    const epoch = getHostEpoch(hostKey)
     const base = state.hostId === hostId ? state : emptyLazyArchivedState(hostId)
     setState({
       ...base,
@@ -540,6 +734,10 @@ export function createLazyArchivedPagination(initialHostId: string | null): Lazy
     void pending.then(
       (page) => {
         if (requestSeq !== seq) return
+        if (getHostEpoch(hostKey) !== epoch) {
+          if (state.hostId === hostId) setState(emptyLazyArchivedState(hostId))
+          return
+        }
         setState({
           hostId,
           dataPageKey: pageKey,
@@ -561,6 +759,10 @@ export function createLazyArchivedPagination(initialHostId: string | null): Lazy
       },
       (error: unknown) => {
         if (requestSeq !== seq) return
+        if (getHostEpoch(hostKey) !== epoch) {
+          if (state.hostId === hostId) setState(emptyLazyArchivedState(hostId))
+          return
+        }
         const prev = state.hostId === hostId ? state : emptyLazyArchivedState(hostId)
         setState({
           ...prev,
@@ -589,6 +791,8 @@ export function createLazyArchivedPagination(initialHostId: string | null): Lazy
     const cursor = state.nextCursor
     if (cursor === null) return
     const { hostId, pageKey, params } = request
+    const hostKey = archivedHostKey(hostId)
+    const epoch = getHostEpoch(hostKey)
     const seq = ++requestSeq
     setState({
       ...state,
@@ -608,6 +812,10 @@ export function createLazyArchivedPagination(initialHostId: string | null): Lazy
     void pending.then(
       (page) => {
         if (requestSeq !== seq) return
+        if (getHostEpoch(hostKey) !== epoch) {
+          if (state.hostId === hostId) setState(emptyLazyArchivedState(hostId))
+          return
+        }
         if (state.hostId !== hostId || state.dataPageKey !== pageKey) return
         const seen = new Set(state.items.map((item) => item.summary.id))
         const appended = page.items.filter((item) => !seen.has(item.summary.id))
@@ -628,6 +836,10 @@ export function createLazyArchivedPagination(initialHostId: string | null): Lazy
       },
       (error: unknown) => {
         if (requestSeq !== seq) return
+        if (getHostEpoch(hostKey) !== epoch) {
+          if (state.hostId === hostId) setState(emptyLazyArchivedState(hostId))
+          return
+        }
         if (state.hostId !== hostId || state.dataPageKey !== pageKey) return
         setState({
           ...state,

@@ -63,6 +63,15 @@ const DAEMON_TEMP_PREFIXES = ['kettu-daemon-stage-', 'kettu-daemon-update-'] as 
 const DEFAULT_DAEMON_STALE_AGE_MS = 60 * 60 * 1000
 const MAX_WALK_DEPTH = 16
 
+export interface StorageCleanupFs {
+  lstat: (target: string) => Promise<Stats>
+  readdir: (target: string) => Promise<string[]>
+  readFile: (target: string, encoding: 'utf8') => Promise<string>
+  realpath: (target: string) => Promise<string>
+  rmdir: (target: string) => Promise<void>
+  unlink: (target: string) => Promise<void>
+}
+
 export interface StorageCleanupOptions {
   userDataPath: string
   /** Returns the active process logs folder, or null if unavailable. */
@@ -91,23 +100,135 @@ export interface StorageCleanupOptions {
   ) => Promise<ArchivedBotWorkPruneSummary>
   /** Offline-only fallback for standalone tests when no live thread worker holds search.db. */
   allowOfflineSearchDelete?: boolean
+  /** Overrides node:fs/promises calls for tests that inject filesystem errors or races. */
+  fs?: Partial<StorageCleanupFs>
   now?: () => number
   log?: Logger
 }
 
-async function safeLstat(target: string): Promise<Stats | null> {
-  try {
-    return await lstat(target)
-  } catch {
-    return null
+type LstatOutcome =
+  | { kind: 'ok'; stats: Stats }
+  | { kind: 'missing' }
+  | { kind: 'error'; code: string | null; message: string }
+
+type RealpathOutcome =
+  | { kind: 'ok'; path: string }
+  | { kind: 'missing' }
+  | { kind: 'error'; code: string | null; message: string }
+
+type ResolveDirOutcome =
+  | { kind: 'ok'; path: string }
+  | { kind: 'missing' }
+  | { kind: 'unsafe'; reason: string }
+  | { kind: 'error'; reason: string }
+
+type RemoveFileOutcome =
+  { kind: 'removed' } | { kind: 'missing' } | { kind: 'failed'; reason: string }
+
+interface RemovalFailures {
+  count: number
+  reasons: Set<string>
+}
+
+interface CleanDirOutcome {
+  removedFiles: number
+  skippedEntries: boolean
+  failures: RemovalFailures
+}
+
+function fsErrorCode(error: unknown): string | null {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (typeof code === 'string' && code.length > 0) return code
+  }
+  return null
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function createRemovalFailures(): RemovalFailures {
+  return { count: 0, reasons: new Set() }
+}
+
+function recordRemovalFailure(failures: RemovalFailures, reason: string, count = 1): void {
+  if (count <= 0) return
+  failures.count += count
+  if (reason) failures.reasons.add(reason)
+}
+
+function mergeRemovalFailures(target: RemovalFailures, source: RemovalFailures): void {
+  target.count += source.count
+  for (const reason of source.reasons) target.reasons.add(reason)
+}
+
+function formatRemovalFailureMessage(failures: RemovalFailures): string {
+  const unit = failures.count === 1 ? 'entry' : 'entries'
+  const base = `${failures.count} ${unit} could not be removed`
+  if (failures.reasons.size === 0) return base
+  const reasons = [...failures.reasons].slice(0, 3).join(', ')
+  return `${base} (${reasons})`
+}
+
+function buildCleanItemResult(
+  id: CleanableStorageCategoryId,
+  beforeBytes: number,
+  afterBytes: number,
+  removedFiles: number,
+  failures: RemovalFailures,
+  fatalError?: string,
+): StorageCleanItemResult {
+  const parts: string[] = []
+  if (fatalError) parts.push(fatalError)
+  if (failures.count > 0) parts.push(formatRemovalFailureMessage(failures))
+  return {
+    id,
+    beforeBytes,
+    afterBytes,
+    freedBytes: Math.max(0, beforeBytes - afterBytes),
+    removedFiles,
+    ...(failures.count > 0 ? { failedEntries: failures.count } : {}),
+    ok: parts.length === 0,
+    ...(parts.length > 0 ? { error: parts.join('; ') } : {}),
   }
 }
 
-async function safeRealpath(target: string): Promise<string | null> {
+async function lstatOutcome(target: string, fsOps: StorageCleanupFs): Promise<LstatOutcome> {
   try {
-    return await realpath(target)
-  } catch {
-    return null
+    return { kind: 'ok', stats: await fsOps.lstat(target) }
+  } catch (error) {
+    if (fsErrorCode(error) === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'error', code: fsErrorCode(error), message: formatError(error) }
+  }
+}
+
+async function realpathOutcome(target: string, fsOps: StorageCleanupFs): Promise<RealpathOutcome> {
+  try {
+    return { kind: 'ok', path: await fsOps.realpath(target) }
+  } catch (error) {
+    if (fsErrorCode(error) === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'error', code: fsErrorCode(error), message: formatError(error) }
+  }
+}
+
+async function safeLstat(target: string, fsOps: StorageCleanupFs): Promise<Stats | null> {
+  const result = await lstatOutcome(target, fsOps)
+  return result.kind === 'ok' ? result.stats : null
+}
+
+async function readDirEntries(
+  dir: string,
+  fsOps: StorageCleanupFs,
+  failures?: RemovalFailures,
+): Promise<string[]> {
+  try {
+    return await fsOps.readdir(dir)
+  } catch (error) {
+    if (fsErrorCode(error) !== 'ENOENT' && failures) {
+      recordRemovalFailure(failures, fsErrorCode(error) ?? formatError(error))
+    }
+    return []
   }
 }
 
@@ -131,30 +252,74 @@ function isWithinCanonicalRoot(
 }
 
 /**
- * Resolves a configured root directory, rejecting it if the directory entry itself is a symlink
- * or not a directory.
+ * Resolves a configured root directory, distinguishing missing (`ENOENT`), unsafe non-directory
+ * or symlink roots, and filesystem access errors.
  */
-async function resolveSafeRootDir(rootDir: string): Promise<string | null> {
-  const st = await safeLstat(rootDir)
-  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null
-  return safeRealpath(rootDir)
+async function resolveSafeRootDirOutcome(
+  rootDir: string,
+  fsOps: StorageCleanupFs,
+): Promise<ResolveDirOutcome> {
+  const st = await lstatOutcome(rootDir, fsOps)
+  if (st.kind === 'missing') return { kind: 'missing' }
+  if (st.kind === 'error') return { kind: 'error', reason: st.code ?? st.message }
+  if (st.stats.isSymbolicLink()) return { kind: 'unsafe', reason: 'symlink' }
+  if (!st.stats.isDirectory()) return { kind: 'unsafe', reason: 'not a directory' }
+  const real = await realpathOutcome(rootDir, fsOps)
+  if (real.kind === 'missing') return { kind: 'missing' }
+  if (real.kind === 'error') return { kind: 'error', reason: real.code ?? real.message }
+  return { kind: 'ok', path: real.path }
+}
+
+async function resolveSafeRootDir(
+  rootDir: string,
+  fsOps: StorageCleanupFs,
+  failures?: RemovalFailures,
+): Promise<string | null> {
+  const outcome = await resolveSafeRootDirOutcome(rootDir, fsOps)
+  if (outcome.kind === 'error' && failures) {
+    recordRemovalFailure(failures, outcome.reason)
+  }
+  return outcome.kind === 'ok' ? outcome.path : null
 }
 
 /**
  * Verifies a direct or nested directory is a real non-symlink directory contained within
- * `canonicalRoot` and returns its canonical path, or null if unsafe/missing.
+ * `canonicalRoot`, distinguishing concurrent `ENOENT` from unsafe paths and access errors.
  */
+async function resolveSafeSubdirOutcome(
+  dir: string,
+  canonicalRoot: string,
+  platform: Platform,
+  allowSame: boolean,
+  fsOps: StorageCleanupFs,
+): Promise<ResolveDirOutcome> {
+  const st = await lstatOutcome(dir, fsOps)
+  if (st.kind === 'missing') return { kind: 'missing' }
+  if (st.kind === 'error') return { kind: 'error', reason: st.code ?? st.message }
+  if (st.stats.isSymbolicLink()) return { kind: 'unsafe', reason: 'symlink' }
+  if (!st.stats.isDirectory()) return { kind: 'unsafe', reason: 'not a directory' }
+  const real = await realpathOutcome(dir, fsOps)
+  if (real.kind === 'missing') return { kind: 'missing' }
+  if (real.kind === 'error') return { kind: 'error', reason: real.code ?? real.message }
+  if (!isWithinCanonicalRoot(real.path, canonicalRoot, platform, allowSame)) {
+    return { kind: 'unsafe', reason: 'outside root' }
+  }
+  return { kind: 'ok', path: real.path }
+}
+
 async function resolveSafeSubdir(
   dir: string,
   canonicalRoot: string,
   platform: Platform,
+  fsOps: StorageCleanupFs,
   allowSame = false,
+  failures?: RemovalFailures,
 ): Promise<string | null> {
-  const st = await safeLstat(dir)
-  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null
-  const real = await safeRealpath(dir)
-  if (!real || !isWithinCanonicalRoot(real, canonicalRoot, platform, allowSame)) return null
-  return real
+  const outcome = await resolveSafeSubdirOutcome(dir, canonicalRoot, platform, allowSame, fsOps)
+  if (outcome.kind === 'error' && failures) {
+    recordRemovalFailure(failures, outcome.reason)
+  }
+  return outcome.kind === 'ok' ? outcome.path : null
 }
 
 interface MeasureTotals {
@@ -167,25 +332,21 @@ async function measureSafeDir(
   dir: string,
   canonicalRoot: string,
   platform: Platform,
+  fsOps: StorageCleanupFs,
   depth = 0,
 ): Promise<MeasureTotals> {
   if (depth > MAX_WALK_DEPTH) return { bytes: 0, fileCount: 0 }
-  const safeDir = await resolveSafeSubdir(dir, canonicalRoot, platform, true)
+  const safeDir = await resolveSafeSubdir(dir, canonicalRoot, platform, fsOps, true)
   if (!safeDir) return { bytes: 0, fileCount: 0 }
-  let entries: string[]
-  try {
-    entries = await readdir(safeDir)
-  } catch {
-    return { bytes: 0, fileCount: 0 }
-  }
+  const entries = await readDirEntries(safeDir, fsOps)
   let bytes = 0
   let fileCount = 0
   for (const name of entries) {
     const full = path.join(safeDir, name)
-    const st = await safeLstat(full)
+    const st = await safeLstat(full, fsOps)
     if (!st || st.isSymbolicLink()) continue
     if (st.isDirectory()) {
-      const sub = await measureSafeDir(full, canonicalRoot, platform, depth + 1)
+      const sub = await measureSafeDir(full, canonicalRoot, platform, fsOps, depth + 1)
       bytes += sub.bytes
       fileCount += sub.fileCount
     } else if (st.isFile()) {
@@ -196,76 +357,121 @@ async function measureSafeDir(
   return { bytes, fileCount }
 }
 
-/** Unlinks a single verified regular non-symlink file contained strictly inside `canonicalRoot`. */
+/**
+ * Unlinks a single verified regular non-symlink file contained strictly inside `canonicalRoot`.
+ * Distinguishes benign concurrent `ENOENT` from permission, lock, and path-safety failures.
+ */
 async function removeSafeRegularFile(
   filePath: string,
   canonicalRoot: string,
   platform: Platform,
-): Promise<boolean> {
-  const st = await safeLstat(filePath)
-  if (!st || st.isSymbolicLink() || !st.isFile()) return false
-  const parentReal = await safeRealpath(path.dirname(filePath))
-  if (!parentReal || !isWithinCanonicalRoot(parentReal, canonicalRoot, platform, true)) return false
-  const canonicalTarget = path.join(parentReal, path.basename(filePath))
-  if (!isWithinCanonicalRoot(canonicalTarget, canonicalRoot, platform, false)) return false
+  fsOps: StorageCleanupFs,
+): Promise<RemoveFileOutcome> {
+  const st = await lstatOutcome(filePath, fsOps)
+  if (st.kind === 'missing') return { kind: 'missing' }
+  if (st.kind === 'error') return { kind: 'failed', reason: st.code ?? st.message }
+  if (st.stats.isSymbolicLink()) return { kind: 'failed', reason: 'symlink' }
+  if (!st.stats.isFile()) return { kind: 'failed', reason: 'not a regular file' }
+  const parent = await realpathOutcome(path.dirname(filePath), fsOps)
+  if (parent.kind === 'missing') return { kind: 'missing' }
+  if (parent.kind === 'error') return { kind: 'failed', reason: parent.code ?? parent.message }
+  if (!isWithinCanonicalRoot(parent.path, canonicalRoot, platform, true)) {
+    return { kind: 'failed', reason: 'outside root' }
+  }
+  const canonicalTarget = path.join(parent.path, path.basename(filePath))
+  if (!isWithinCanonicalRoot(canonicalTarget, canonicalRoot, platform, false)) {
+    return { kind: 'failed', reason: 'outside root' }
+  }
   try {
-    await unlink(canonicalTarget)
-    return true
-  } catch {
-    return false
+    await fsOps.unlink(canonicalTarget)
+    return { kind: 'removed' }
+  } catch (error) {
+    if (fsErrorCode(error) === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'failed', reason: fsErrorCode(error) ?? formatError(error) }
   }
 }
 
 /**
  * Bottom-up deletes regular non-symlink files inside `dir` (never following or deleting symlinks)
- * and removes empty verified subdirectories with `rmdir()`.
+ * and removes empty verified subdirectories with `rmdir()`, reporting retained/failed entries.
  */
 async function cleanSafeDir(
   dir: string,
   canonicalRoot: string,
   platform: Platform,
   removeSelf: boolean,
+  fsOps: StorageCleanupFs,
   depth = 0,
-): Promise<{ removedFiles: number; skippedEntries: boolean }> {
-  if (depth > MAX_WALK_DEPTH) return { removedFiles: 0, skippedEntries: true }
-  const safeDir = await resolveSafeSubdir(dir, canonicalRoot, platform, !removeSelf)
-  if (!safeDir) return { removedFiles: 0, skippedEntries: true }
+): Promise<CleanDirOutcome> {
+  const failures = createRemovalFailures()
+  if (depth > MAX_WALK_DEPTH) {
+    recordRemovalFailure(failures, 'max depth exceeded')
+    return { removedFiles: 0, skippedEntries: true, failures }
+  }
+  const resolved = await resolveSafeSubdirOutcome(dir, canonicalRoot, platform, !removeSelf, fsOps)
+  if (resolved.kind === 'missing') {
+    return { removedFiles: 0, skippedEntries: false, failures }
+  }
+  if (resolved.kind !== 'ok') {
+    recordRemovalFailure(failures, resolved.reason)
+    return { removedFiles: 0, skippedEntries: true, failures }
+  }
+  const safeDir = resolved.path
   let entries: string[]
   try {
-    entries = await readdir(safeDir)
-  } catch {
-    return { removedFiles: 0, skippedEntries: true }
+    entries = await fsOps.readdir(safeDir)
+  } catch (error) {
+    if (fsErrorCode(error) === 'ENOENT') {
+      return { removedFiles: 0, skippedEntries: false, failures }
+    }
+    recordRemovalFailure(failures, fsErrorCode(error) ?? formatError(error))
+    return { removedFiles: 0, skippedEntries: true, failures }
   }
   let removedFiles = 0
   let skippedEntries = false
   for (const name of entries) {
     const full = path.join(safeDir, name)
-    const st = await safeLstat(full)
-    if (!st) continue
-    if (st.isSymbolicLink()) {
+    const st = await lstatOutcome(full, fsOps)
+    if (st.kind === 'missing') continue
+    if (st.kind === 'error') {
       skippedEntries = true
+      recordRemovalFailure(failures, st.code ?? st.message)
       continue
     }
-    if (st.isDirectory()) {
-      const sub = await cleanSafeDir(full, canonicalRoot, platform, true, depth + 1)
+    if (st.stats.isSymbolicLink()) {
+      skippedEntries = true
+      recordRemovalFailure(failures, 'symlink')
+      continue
+    }
+    if (st.stats.isDirectory()) {
+      const sub = await cleanSafeDir(full, canonicalRoot, platform, true, fsOps, depth + 1)
       removedFiles += sub.removedFiles
       if (sub.skippedEntries) skippedEntries = true
-    } else if (st.isFile()) {
-      const removed = await removeSafeRegularFile(full, canonicalRoot, platform)
-      if (removed) removedFiles += 1
-      else skippedEntries = true
+      mergeRemovalFailures(failures, sub.failures)
+    } else if (st.stats.isFile()) {
+      const outcome = await removeSafeRegularFile(full, canonicalRoot, platform, fsOps)
+      if (outcome.kind === 'removed') {
+        removedFiles += 1
+      } else if (outcome.kind === 'failed') {
+        skippedEntries = true
+        recordRemovalFailure(failures, outcome.reason)
+      }
     } else {
       skippedEntries = true
+      recordRemovalFailure(failures, 'unsupported entry')
     }
   }
   if (removeSelf && !skippedEntries && isWithinCanonicalRoot(safeDir, canonicalRoot, platform)) {
     try {
-      await rmdir(safeDir)
-    } catch {
-      skippedEntries = true
+      await fsOps.rmdir(safeDir)
+    } catch (error) {
+      if (fsErrorCode(error) !== 'ENOENT') {
+        skippedEntries = true
+        recordRemovalFailure(failures, fsErrorCode(error) ?? formatError(error))
+      }
     }
   }
-  return { removedFiles, skippedEntries }
+  return { removedFiles, skippedEntries, failures }
 }
 
 function versionFromFilename(name: string): string | null {
@@ -293,14 +499,23 @@ async function inspectPendingDir(
   platform: Platform,
   currentVersion: string,
   updateBusy: boolean,
+  fsOps: StorageCleanupFs,
+  failures?: RemovalFailures,
 ): Promise<PendingDisposition> {
-  const safePending = await resolveSafeSubdir(pendingDir, canonicalRoot, platform, false)
+  const safePending = await resolveSafeSubdir(
+    pendingDir,
+    canonicalRoot,
+    platform,
+    fsOps,
+    false,
+    failures,
+  )
   if (!safePending) return { kind: 'skip', hasNewerPending: false }
   const infoPath = path.join(safePending, 'update-info.json')
-  const infoStat = await safeLstat(infoPath)
+  const infoStat = await safeLstat(infoPath, fsOps)
   if (infoStat && !infoStat.isSymbolicLink() && infoStat.isFile()) {
     try {
-      const raw = await readFile(infoPath, 'utf8')
+      const raw = await fsOps.readFile(infoPath, 'utf8')
       const parsed = JSON.parse(raw) as { fileName?: unknown }
       const fileName = typeof parsed.fileName === 'string' ? parsed.fileName : null
       const cachedVersion = fileName ? versionFromFilename(fileName) : null
@@ -319,6 +534,14 @@ async function inspectPendingDir(
 
 export function createStorageCleanupService(options: StorageCleanupOptions): AdminStorage {
   const now = options.now ?? Date.now
+  const fsOps: StorageCleanupFs = {
+    lstat: options.fs?.lstat ?? lstat,
+    readdir: options.fs?.readdir ?? readdir,
+    readFile: options.fs?.readFile ?? readFile,
+    realpath: options.fs?.realpath ?? realpath,
+    rmdir: options.fs?.rmdir ?? rmdir,
+    unlink: options.fs?.unlink ?? unlink,
+  }
   const updaterCacheRoot =
     options.updaterCacheDir === undefined
       ? defaultUpdaterCacheDir(options.platform)
@@ -329,7 +552,7 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
   let cleanQueue: Promise<void> = Promise.resolve()
 
   async function scanThreads(): Promise<StorageCategoryStats> {
-    const canonicalUserData = await resolveSafeRootDir(options.userDataPath)
+    const canonicalUserData = await resolveSafeRootDir(options.userDataPath, fsOps)
     if (!canonicalUserData) {
       return { id: 'threads', bytes: 0, fileCount: 0, protected: true, cleanable: false }
     }
@@ -337,6 +560,7 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
       path.join(canonicalUserData, 'state'),
       canonicalUserData,
       options.platform,
+      fsOps,
     )
     if (!stateDir) {
       return { id: 'threads', bytes: 0, fileCount: 0, protected: true, cleanable: false }
@@ -344,7 +568,7 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     let bytes = 0
     let fileCount = 0
     for (const name of THREADS_DB_FILES) {
-      const st = await safeLstat(path.join(stateDir, name))
+      const st = await safeLstat(path.join(stateDir, name), fsOps)
       if (st && !st.isSymbolicLink() && st.isFile()) {
         bytes += st.size
         fileCount += 1
@@ -353,27 +577,26 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     return { id: 'threads', bytes, fileCount, protected: true, cleanable: false }
   }
 
-  async function listRotatedLogFiles(): Promise<{
+  async function listRotatedLogFiles(failures?: RemovalFailures): Promise<{
     canonicalLogs: string | null
     files: { filePath: string; size: number }[]
   }> {
     const rawLogsDir = options.logsDir()
     if (!rawLogsDir) return { canonicalLogs: null, files: [] }
-    const canonicalLogs = await resolveSafeRootDir(rawLogsDir)
+    const canonicalLogs = await resolveSafeRootDir(rawLogsDir, fsOps, failures)
     if (!canonicalLogs) return { canonicalLogs: null, files: [] }
-    let entries: string[]
-    try {
-      entries = await readdir(canonicalLogs)
-    } catch {
-      return { canonicalLogs, files: [] }
-    }
+    const entries = await readDirEntries(canonicalLogs, fsOps, failures)
     const files: { filePath: string; size: number }[] = []
     for (const name of entries) {
       if (!ROTATED_LOG_RE.test(name)) continue
       const full = path.join(canonicalLogs, name)
-      const st = await safeLstat(full)
-      if (!st || st.isSymbolicLink() || !st.isFile()) continue
-      files.push({ filePath: full, size: st.size })
+      const st = await lstatOutcome(full, fsOps)
+      if (st.kind === 'error') {
+        if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+        continue
+      }
+      if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
+      files.push({ filePath: full, size: st.stats.size })
     }
     return { canonicalLogs, files }
   }
@@ -390,33 +613,35 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
   }
 
   async function cleanRotatedLogs(): Promise<StorageCleanItemResult> {
-    const before = await scanRotatedLogs()
-    const { canonicalLogs, files } = await listRotatedLogFiles()
+    const failures = createRemovalFailures()
+    const { canonicalLogs, files } = await listRotatedLogFiles(failures)
+    const beforeBytes = files.reduce((sum, item) => sum + item.size, 0)
     let removedFiles = 0
     if (canonicalLogs) {
       for (const item of files) {
-        if (await removeSafeRegularFile(item.filePath, canonicalLogs, options.platform)) {
+        const outcome = await removeSafeRegularFile(
+          item.filePath,
+          canonicalLogs,
+          options.platform,
+          fsOps,
+        )
+        if (outcome.kind === 'removed') {
           removedFiles += 1
+        } else if (outcome.kind === 'failed') {
+          recordRemovalFailure(failures, outcome.reason)
         }
       }
     }
     const after = await scanRotatedLogs()
-    return {
-      id: 'rotatedLogs',
-      beforeBytes: before.bytes,
-      afterBytes: after.bytes,
-      freedBytes: Math.max(0, before.bytes - after.bytes),
-      removedFiles,
-      ok: true,
-    }
+    return buildCleanItemResult('rotatedLogs', beforeBytes, after.bytes, removedFiles, failures)
   }
 
-  async function resolveCacheTargets(): Promise<{
+  async function resolveCacheTargets(failures?: RemovalFailures): Promise<{
     canonicalUserData: string | null
     dirs: string[]
     files: string[]
   }> {
-    const canonicalUserData = await resolveSafeRootDir(options.userDataPath)
+    const canonicalUserData = await resolveSafeRootDir(options.userDataPath, fsOps, failures)
     if (!canonicalUserData) return { canonicalUserData: null, dirs: [], files: [] }
     const dirs: string[] = []
     for (const name of CHROMIUM_CACHE_DIRS) {
@@ -424,6 +649,9 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
         path.join(canonicalUserData, name),
         canonicalUserData,
         options.platform,
+        fsOps,
+        false,
+        failures,
       )
       if (safe) dirs.push(safe)
     }
@@ -431,14 +659,20 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
       path.join(canonicalUserData, 'Partitions'),
       canonicalUserData,
       options.platform,
+      fsOps,
+      false,
+      failures,
     )
     if (partitionsDir) {
-      const partitions = await readdir(partitionsDir).catch(() => [] as string[])
+      const partitions = await readDirEntries(partitionsDir, fsOps, failures)
       for (const partition of partitions) {
         const safePartition = await resolveSafeSubdir(
           path.join(partitionsDir, partition),
           canonicalUserData,
           options.platform,
+          fsOps,
+          false,
+          failures,
         )
         if (!safePartition) continue
         for (const name of CHROMIUM_CACHE_DIRS) {
@@ -446,6 +680,9 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
             path.join(safePartition, name),
             canonicalUserData,
             options.platform,
+            fsOps,
+            false,
+            failures,
           )
           if (safe) dirs.push(safe)
         }
@@ -455,12 +692,22 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
       path.join(canonicalUserData, RELEASE_HIGHLIGHT_CACHE_DIR),
       canonicalUserData,
       options.platform,
+      fsOps,
+      false,
+      failures,
     )
     if (releaseHighlightsDir) dirs.push(releaseHighlightsDir)
     const files: string[] = []
     const releaseNotesPath = path.join(canonicalUserData, RELEASE_NOTES_CACHE_FILE)
-    const releaseNotesStat = await safeLstat(releaseNotesPath)
-    if (releaseNotesStat && !releaseNotesStat.isSymbolicLink() && releaseNotesStat.isFile()) {
+    const releaseNotesStat = await lstatOutcome(releaseNotesPath, fsOps)
+    if (releaseNotesStat.kind === 'error') {
+      if (failures)
+        recordRemovalFailure(failures, releaseNotesStat.code ?? releaseNotesStat.message)
+    } else if (
+      releaseNotesStat.kind === 'ok' &&
+      !releaseNotesStat.stats.isSymbolicLink() &&
+      releaseNotesStat.stats.isFile()
+    ) {
       files.push(releaseNotesPath)
     }
     return { canonicalUserData, dirs, files }
@@ -474,12 +721,12 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     let bytes = 0
     let fileCount = 0
     for (const dir of dirs) {
-      const measured = await measureSafeDir(dir, canonicalUserData, options.platform)
+      const measured = await measureSafeDir(dir, canonicalUserData, options.platform, fsOps)
       bytes += measured.bytes
       fileCount += measured.fileCount
     }
     for (const file of files) {
-      const st = await safeLstat(file)
+      const st = await safeLstat(file, fsOps)
       if (st && !st.isSymbolicLink() && st.isFile()) {
         bytes += st.size
         fileCount += 1
@@ -491,43 +738,45 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
   async function cleanCaches(): Promise<StorageCleanItemResult> {
     const before = await scanCaches()
     let removedFiles = 0
+    const failures = createRemovalFailures()
     try {
       if (options.clearRuntimeCaches) {
         await options.clearRuntimeCaches()
       }
-      const { canonicalUserData, dirs, files } = await resolveCacheTargets()
+      const { canonicalUserData, dirs, files } = await resolveCacheTargets(failures)
       if (canonicalUserData) {
         for (const dir of dirs) {
           // Keep the top-level Chromium cache folder shell intact so active sessions stay healthy.
-          const cleaned = await cleanSafeDir(dir, canonicalUserData, options.platform, false)
+          const cleaned = await cleanSafeDir(dir, canonicalUserData, options.platform, false, fsOps)
           removedFiles += cleaned.removedFiles
+          mergeRemovalFailures(failures, cleaned.failures)
         }
         for (const file of files) {
-          if (await removeSafeRegularFile(file, canonicalUserData, options.platform)) {
+          const outcome = await removeSafeRegularFile(
+            file,
+            canonicalUserData,
+            options.platform,
+            fsOps,
+          )
+          if (outcome.kind === 'removed') {
             removedFiles += 1
+          } else if (outcome.kind === 'failed') {
+            recordRemovalFailure(failures, outcome.reason)
           }
         }
       }
       const after = await scanCaches()
-      return {
-        id: 'caches',
-        beforeBytes: before.bytes,
-        afterBytes: after.bytes,
-        freedBytes: Math.max(0, before.bytes - after.bytes),
-        removedFiles,
-        ok: true,
-      }
+      return buildCleanItemResult('caches', before.bytes, after.bytes, removedFiles, failures)
     } catch (error) {
       const after = await scanCaches()
-      return {
-        id: 'caches',
-        beforeBytes: before.bytes,
-        afterBytes: after.bytes,
-        freedBytes: Math.max(0, before.bytes - after.bytes),
+      return buildCleanItemResult(
+        'caches',
+        before.bytes,
+        after.bytes,
         removedFiles,
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }
+        failures,
+        formatError(error),
+      )
     }
   }
 
@@ -538,7 +787,9 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     files: { filePath: string; canonicalRoot: string; size: number }[]
   }
 
-  async function collectStaleUpdateTargets(): Promise<StaleUpdateTargets> {
+  async function collectStaleUpdateTargets(
+    failures?: RemovalFailures,
+  ): Promise<StaleUpdateTargets> {
     const dirs: { dir: string; canonicalRoot: string }[] = []
     const files: { filePath: string; canonicalRoot: string; size: number }[] = []
     const updateBusy = options.isUpdateBusy?.() ?? false
@@ -546,7 +797,7 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
 
     // 1. Desktop electron-updater cache directory (kettu-updater)
     if (updaterCacheRoot) {
-      const canonicalCache = await resolveSafeRootDir(updaterCacheRoot)
+      const canonicalCache = await resolveSafeRootDir(updaterCacheRoot, fsOps, failures)
       if (canonicalCache) {
         const pendingDir = path.join(canonicalCache, 'pending')
         const disposition = await inspectPendingDir(
@@ -555,32 +806,50 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
           options.platform,
           options.currentVersion,
           updateBusy,
+          fsOps,
+          failures,
         )
         if (disposition.kind === 'all_stale') {
           dirs.push({ dir: pendingDir, canonicalRoot: canonicalCache })
         } else if (disposition.kind === 'per_file') {
-          const safePending = await resolveSafeSubdir(pendingDir, canonicalCache, options.platform)
+          const safePending = await resolveSafeSubdir(
+            pendingDir,
+            canonicalCache,
+            options.platform,
+            fsOps,
+            false,
+            failures,
+          )
           if (safePending) {
-            const pendingEntries = await readdir(safePending).catch(() => [] as string[])
+            const pendingEntries = await readDirEntries(safePending, fsOps, failures)
             for (const name of pendingEntries) {
               const full = path.join(safePending, name)
-              const st = await safeLstat(full)
-              if (!st || st.isSymbolicLink() || !st.isFile()) continue
+              const st = await lstatOutcome(full, fsOps)
+              if (st.kind === 'error') {
+                if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+                continue
+              }
+              if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
               const stale =
                 PARTIAL_EXT_RE.test(name) ||
                 isStaleVersion(versionFromFilename(name), options.currentVersion)
-              if (stale)
-                files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.size })
+              if (stale) {
+                files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
+              }
             }
           }
         }
 
-        const rootEntries = await readdir(canonicalCache).catch(() => [] as string[])
+        const rootEntries = await readDirEntries(canonicalCache, fsOps, failures)
         for (const name of rootEntries) {
           if (name === 'pending') continue
           const full = path.join(canonicalCache, name)
-          const st = await safeLstat(full)
-          if (!st || st.isSymbolicLink() || !st.isFile()) continue
+          const st = await lstatOutcome(full, fsOps)
+          if (st.kind === 'error') {
+            if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+            continue
+          }
+          if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
           // Keep macOS differential update baseline files (update.zip / current.blockmap).
           if (
             options.platform === 'win32' &&
@@ -588,18 +857,18 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
             !updateBusy &&
             !disposition.hasNewerPending
           ) {
-            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.size })
+            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
             continue
           }
           if (PARTIAL_EXT_RE.test(name) && !updateBusy) {
-            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.size })
+            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
             continue
           }
           if (
             UPDATE_INSTALLER_EXT_RE.test(name) &&
             isStaleVersion(versionFromFilename(name), options.currentVersion)
           ) {
-            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.size })
+            files.push({ filePath: full, canonicalRoot: canonicalCache, size: st.stats.size })
           }
         }
       }
@@ -607,22 +876,26 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
 
     // 2. Desktop Link-mode DMG download folder (<userData>/updates)
     if (options.dmgFolder) {
-      const canonicalDmg = await resolveSafeRootDir(options.dmgFolder)
+      const canonicalDmg = await resolveSafeRootDir(options.dmgFolder, fsOps, failures)
       if (canonicalDmg) {
-        const entries = await readdir(canonicalDmg).catch(() => [] as string[])
+        const entries = await readDirEntries(canonicalDmg, fsOps, failures)
         for (const name of entries) {
           const full = path.join(canonicalDmg, name)
-          const st = await safeLstat(full)
-          if (!st || st.isSymbolicLink() || !st.isFile()) continue
+          const st = await lstatOutcome(full, fsOps)
+          if (st.kind === 'error') {
+            if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+            continue
+          }
+          if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
           if (PARTIAL_EXT_RE.test(name) && !updateBusy) {
-            files.push({ filePath: full, canonicalRoot: canonicalDmg, size: st.size })
+            files.push({ filePath: full, canonicalRoot: canonicalDmg, size: st.stats.size })
             continue
           }
           if (
             UPDATE_INSTALLER_EXT_RE.test(name) &&
             isStaleVersion(versionFromFilename(name), options.currentVersion)
           ) {
-            files.push({ filePath: full, canonicalRoot: canonicalDmg, size: st.size })
+            files.push({ filePath: full, canonicalRoot: canonicalDmg, size: st.stats.size })
           }
         }
       }
@@ -630,30 +903,38 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
 
     // 3. Headless daemon stale staging / update temp directories
     if (options.daemonTmpDir && !updateBusy) {
-      const canonicalTmp = await resolveSafeRootDir(options.daemonTmpDir)
+      const canonicalTmp = await resolveSafeRootDir(options.daemonTmpDir, fsOps, failures)
       if (canonicalTmp) {
-        const entries = await readdir(canonicalTmp).catch(() => [] as string[])
+        const entries = await readDirEntries(canonicalTmp, fsOps, failures)
         for (const name of entries) {
           if (!DAEMON_TEMP_PREFIXES.some((prefix) => name.startsWith(prefix))) continue
           const full = path.join(canonicalTmp, name)
-          const st = await safeLstat(full)
-          if (!st || st.isSymbolicLink() || !st.isDirectory()) continue
-          if (currentNow - st.mtimeMs < daemonStaleAgeMs) continue
+          const st = await lstatOutcome(full, fsOps)
+          if (st.kind === 'error') {
+            if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+            continue
+          }
+          if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isDirectory()) continue
+          if (currentNow - st.stats.mtimeMs < daemonStaleAgeMs) continue
           dirs.push({ dir: full, canonicalRoot: canonicalTmp })
         }
       }
     }
 
     if (options.daemonVersionsDir && !updateBusy) {
-      const canonicalVersions = await resolveSafeRootDir(options.daemonVersionsDir)
+      const canonicalVersions = await resolveSafeRootDir(options.daemonVersionsDir, fsOps, failures)
       if (canonicalVersions) {
-        const entries = await readdir(canonicalVersions).catch(() => [] as string[])
+        const entries = await readDirEntries(canonicalVersions, fsOps, failures)
         for (const name of entries) {
           if (!name.startsWith('.install.')) continue
           const full = path.join(canonicalVersions, name)
-          const st = await safeLstat(full)
-          if (!st || st.isSymbolicLink() || !st.isDirectory()) continue
-          if (currentNow - st.mtimeMs < daemonStaleAgeMs) continue
+          const st = await lstatOutcome(full, fsOps)
+          if (st.kind === 'error') {
+            if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+            continue
+          }
+          if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isDirectory()) continue
+          if (currentNow - st.stats.mtimeMs < daemonStaleAgeMs) continue
           dirs.push({ dir: full, canonicalRoot: canonicalVersions })
         }
       }
@@ -662,56 +943,78 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
     return { dirs, files }
   }
 
-  async function scanStaleUpdates(): Promise<StorageCategoryStats> {
-    const { dirs, files } = await collectStaleUpdateTargets()
-    let bytes = files.reduce((sum, item) => sum + item.size, 0)
-    let fileCount = files.length
-    for (const target of dirs) {
-      const measured = await measureSafeDir(target.dir, target.canonicalRoot, options.platform)
+  async function measureStaleUpdateTargets(targets: StaleUpdateTargets): Promise<MeasureTotals> {
+    let bytes = targets.files.reduce((sum, item) => sum + item.size, 0)
+    let fileCount = targets.files.length
+    for (const target of targets.dirs) {
+      const measured = await measureSafeDir(
+        target.dir,
+        target.canonicalRoot,
+        options.platform,
+        fsOps,
+      )
       bytes += measured.bytes
       fileCount += measured.fileCount
     }
+    return { bytes, fileCount }
+  }
+
+  async function scanStaleUpdates(): Promise<StorageCategoryStats> {
+    const targets = await collectStaleUpdateTargets()
+    const { bytes, fileCount } = await measureStaleUpdateTargets(targets)
     return { id: 'staleUpdates', bytes, fileCount, protected: false, cleanable: true }
   }
 
   async function cleanStaleUpdates(): Promise<StorageCleanItemResult> {
-    const before = await scanStaleUpdates()
-    const { dirs, files } = await collectStaleUpdateTargets()
+    const failures = createRemovalFailures()
+    const targets = await collectStaleUpdateTargets(failures)
+    const before = await measureStaleUpdateTargets(targets)
     let removedFiles = 0
-    for (const target of dirs) {
-      const cleaned = await cleanSafeDir(target.dir, target.canonicalRoot, options.platform, true)
+    for (const target of targets.dirs) {
+      const cleaned = await cleanSafeDir(
+        target.dir,
+        target.canonicalRoot,
+        options.platform,
+        true,
+        fsOps,
+      )
       removedFiles += cleaned.removedFiles
+      mergeRemovalFailures(failures, cleaned.failures)
     }
-    for (const item of files) {
-      if (await removeSafeRegularFile(item.filePath, item.canonicalRoot, options.platform)) {
+    for (const item of targets.files) {
+      const outcome = await removeSafeRegularFile(
+        item.filePath,
+        item.canonicalRoot,
+        options.platform,
+        fsOps,
+      )
+      if (outcome.kind === 'removed') {
         removedFiles += 1
+      } else if (outcome.kind === 'failed') {
+        recordRemovalFailure(failures, outcome.reason)
       }
     }
     const after = await scanStaleUpdates()
-    return {
-      id: 'staleUpdates',
-      beforeBytes: before.bytes,
-      afterBytes: after.bytes,
-      freedBytes: Math.max(0, before.bytes - after.bytes),
-      removedFiles,
-      ok: true,
-    }
+    return buildCleanItemResult('staleUpdates', before.bytes, after.bytes, removedFiles, failures)
   }
 
-  async function listSearchIndexFiles(): Promise<{
+  async function listSearchIndexFiles(failures?: RemovalFailures): Promise<{
     canonicalUserData: string | null
     active: { filePath: string; size: number }[]
     obsolete: { filePath: string; size: number }[]
   }> {
-    const canonicalUserData = await resolveSafeRootDir(options.userDataPath)
+    const canonicalUserData = await resolveSafeRootDir(options.userDataPath, fsOps, failures)
     if (!canonicalUserData) return { canonicalUserData: null, active: [], obsolete: [] }
     const stateDir = await resolveSafeSubdir(
       path.join(canonicalUserData, 'state'),
       canonicalUserData,
       options.platform,
+      fsOps,
+      false,
+      failures,
     )
     if (!stateDir) return { canonicalUserData, active: [], obsolete: [] }
-    const entries = await readdir(stateDir).catch(() => [] as string[])
+    const entries = await readDirEntries(stateDir, fsOps, failures)
     const active: { filePath: string; size: number }[] = []
     const obsolete: { filePath: string; size: number }[] = []
     for (const name of entries) {
@@ -720,10 +1023,15 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
       const formatVersion = Number(match[1])
       if (!Number.isSafeInteger(formatVersion) || formatVersion > SEARCH_INDEX_FORMAT) continue
       const full = path.join(stateDir, name)
-      const st = await safeLstat(full)
-      if (!st || st.isSymbolicLink() || !st.isFile()) continue
-      if (formatVersion === SEARCH_INDEX_FORMAT) active.push({ filePath: full, size: st.size })
-      else obsolete.push({ filePath: full, size: st.size })
+      const st = await lstatOutcome(full, fsOps)
+      if (st.kind === 'error') {
+        if (failures) recordRemovalFailure(failures, st.code ?? st.message)
+        continue
+      }
+      if (st.kind !== 'ok' || st.stats.isSymbolicLink() || !st.stats.isFile()) continue
+      if (formatVersion === SEARCH_INDEX_FORMAT)
+        active.push({ filePath: full, size: st.stats.size })
+      else obsolete.push({ filePath: full, size: st.stats.size })
     }
     return { canonicalUserData, active, obsolete }
   }
@@ -743,48 +1051,57 @@ export function createStorageCleanupService(options: StorageCleanupOptions): Adm
   }
 
   async function cleanSearchIndex(): Promise<StorageCleanItemResult> {
-    const before = await scanSearchIndex()
-    const { canonicalUserData, active, obsolete } = await listSearchIndexFiles()
+    const failures = createRemovalFailures()
+    const { canonicalUserData, active, obsolete } = await listSearchIndexFiles(failures)
+    const beforeBytes = [...active, ...obsolete].reduce((sum, item) => sum + item.size, 0)
     let removedFiles = 0
     if (canonicalUserData) {
       for (const item of obsolete) {
-        if (await removeSafeRegularFile(item.filePath, canonicalUserData, options.platform)) {
+        const outcome = await removeSafeRegularFile(
+          item.filePath,
+          canonicalUserData,
+          options.platform,
+          fsOps,
+        )
+        if (outcome.kind === 'removed') {
           removedFiles += 1
+        } else if (outcome.kind === 'failed') {
+          recordRemovalFailure(failures, outcome.reason)
         }
       }
     }
     try {
       if (options.rebuildSearchIndex) {
-        if (active.length > 0 || before.bytes > 0) {
+        if (active.length > 0 || beforeBytes > 0) {
           await options.rebuildSearchIndex()
         }
       } else if (options.allowOfflineSearchDelete && canonicalUserData) {
         for (const item of active) {
-          if (await removeSafeRegularFile(item.filePath, canonicalUserData, options.platform)) {
+          const outcome = await removeSafeRegularFile(
+            item.filePath,
+            canonicalUserData,
+            options.platform,
+            fsOps,
+          )
+          if (outcome.kind === 'removed') {
             removedFiles += 1
+          } else if (outcome.kind === 'failed') {
+            recordRemovalFailure(failures, outcome.reason)
           }
         }
       }
       const after = await scanSearchIndex()
-      return {
-        id: 'searchIndex',
-        beforeBytes: before.bytes,
-        afterBytes: after.bytes,
-        freedBytes: Math.max(0, before.bytes - after.bytes),
-        removedFiles,
-        ok: true,
-      }
+      return buildCleanItemResult('searchIndex', beforeBytes, after.bytes, removedFiles, failures)
     } catch (error) {
       const after = await scanSearchIndex()
-      return {
-        id: 'searchIndex',
-        beforeBytes: before.bytes,
-        afterBytes: after.bytes,
-        freedBytes: Math.max(0, before.bytes - after.bytes),
+      return buildCleanItemResult(
+        'searchIndex',
+        beforeBytes,
+        after.bytes,
         removedFiles,
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      }
+        failures,
+        formatError(error),
+      )
     }
   }
 

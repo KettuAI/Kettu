@@ -137,7 +137,7 @@ export type TerminalCallResult =
   /** The terminal is the user's and the agent may not use it yet: the agent host asks them. */
   | { kind: 'ask'; terminal: AgentTerminal }
   /** The user still holds the terminal: the agent calls again to keep waiting. */
-  | { kind: 'held' }
+  | { kind: 'held'; waiting?: 'password' }
   /** The user still types a password into it: the agent calls again to keep waiting. */
   | { kind: 'password' }
 

@@ -1,5 +1,10 @@
 import { create } from 'zustand'
 import type { Project } from '@shared/agent-host'
+import {
+  isArchivedSettingsPlace,
+  normalizeArchivedProjectFilter,
+  type ArchivedFilterNavigation,
+} from '@shared/archived-filter'
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
   applyManualFloatingBoardChange,
@@ -435,6 +440,11 @@ interface ViewStore {
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
+  /**
+   * One-shot host-scoped project filter navigation intent for Settings › Archived (not persisted).
+   * Cleared whenever Settings closes, navigates away from Archived, or switches hosts.
+   */
+  archivedFilter: ArchivedFilterNavigation | null
   /** 当前展示的 Bot 配置中心标签页（非持久化）。 */
   botManage: { botId: string; page: BotManageTab } | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
@@ -604,6 +614,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   layout: readLayout(saved.layout) ?? createLayout(),
   visiblePanes: [],
   settings: { open: false, section: null, item: null },
+  archivedFilter: null,
   botManage: null,
   botPagePanel: null,
   shortcutsOpen: false,
@@ -3237,6 +3248,36 @@ export function chooseNewSessionHost(hostId: string | null, projectPath: string 
   chooseNewSession({ hostId, noProject: false, projectPath })
 }
 
+let archivedFilterSeq = 0
+
+function nextArchivedFilter(
+  projectFilter: string | null,
+  hostId?: string | null,
+): ArchivedFilterNavigation {
+  const seq = ++archivedFilterSeq
+  return hostId === undefined
+    ? { seq, projectFilter }
+    : { seq, hostId, projectFilter: normalizeArchivedProjectFilter(hostId, projectFilter) }
+}
+
+/** Clears any pending one-shot Settings › Archived project filter navigation intent. */
+export function clearArchivedFilter(): void {
+  if (useViewStore.getState().archivedFilter !== null) {
+    useViewStore.setState({ archivedFilter: null })
+  }
+}
+
+export interface OpenSettingsItemOptions {
+  /**
+   * Optional host-scoped project filter when opening Settings › Archived (`storage/archived`).
+   * Omit for direct entry points so Archived opens unfiltered (`projectFilter = null`).
+   */
+  archivedFilter?: {
+    hostId: string | null
+    projectFilter: string | null
+  }
+}
+
 /**
  * Without a section, shows the one shown last; with one, switches to it even when already open. A
  * part gathered into another section opens there, at its own page when it has one.
@@ -3252,13 +3293,25 @@ export function openSettings(section: SettingsPart | null = null): void {
       ? { open: true, section: null, item: null }
       : { ...current, open: true }
   const apply = (): void => {
-    useViewStore.setState((s) => ({
-      settings: place
+    useViewStore.setState((s) => {
+      const settings = place
         ? { open: true, ...place }
         : list
           ? { open: true, section: null, item: null }
-          : { ...s.settings, open: true },
-    }))
+          : { ...s.settings, open: true }
+      const archivedFilter = place
+        ? isArchivedSettingsPlace(place)
+          ? nextArchivedFilter(null)
+          : null
+        : list
+          ? null
+          : !s.settings.open
+            ? isArchivedSettingsPlace(settings)
+              ? nextArchivedFilter(null)
+              : null
+            : s.archivedFilter
+      return { settings, archivedFilter }
+    })
   }
   if (current.open && (current.section !== next.section || current.item !== next.item)) {
     guardSettingsNavigation(apply)
@@ -3268,11 +3321,20 @@ export function openSettings(section: SettingsPart | null = null): void {
 }
 
 /** Opens a section at one of its items' own pages, or at the list with null. */
-export function openSettingsItem(section: SettingsPart, item: string | null): void {
+export function openSettingsItem(
+  section: SettingsPart,
+  item: string | null,
+  options?: OpenSettingsItemOptions,
+): void {
   const place = settingsPlace(section, item)
   const current = useViewStore.getState().settings
   const apply = (): void => {
-    useViewStore.setState({ settings: { open: true, ...place } })
+    const archivedFilter = isArchivedSettingsPlace(place)
+      ? options?.archivedFilter
+        ? nextArchivedFilter(options.archivedFilter.projectFilter, options.archivedFilter.hostId)
+        : nextArchivedFilter(null)
+      : null
+    useViewStore.setState({ settings: { open: true, ...place }, archivedFilter })
   }
   if (current.open && (current.section !== place.section || current.item !== place.item)) {
     guardSettingsNavigation(apply)
@@ -3286,7 +3348,8 @@ export function openSettingsRow(section: SettingsPart, item: string | null, row:
   const place = settingsPlace(section, item)
   const current = useViewStore.getState().settings
   const apply = (): void => {
-    useViewStore.setState({ settings: { open: true, ...place, row } })
+    const archivedFilter = isArchivedSettingsPlace(place) ? nextArchivedFilter(null) : null
+    useViewStore.setState({ settings: { open: true, ...place, row }, archivedFilter })
   }
   if (current.open && (current.section !== place.section || current.item !== place.item)) {
     guardSettingsNavigation(apply)
@@ -3325,7 +3388,10 @@ export function settingsBack(): void {
 export function closeSettings(): void {
   if (!useViewStore.getState().settings.open) return
   guardSettingsNavigation(() => {
-    useViewStore.setState((s) => ({ settings: { ...s.settings, open: false } }))
+    useViewStore.setState((s) => ({
+      settings: { ...s.settings, open: false },
+      archivedFilter: null,
+    }))
   })
 }
 
@@ -4736,6 +4802,16 @@ useViewStore.subscribe((state, previous) => {
   })
 })
 
+// Any transition that closes Settings or leaves Settings › Archived clears its one-shot filter.
+useViewStore.subscribe((state) => {
+  if (
+    state.archivedFilter !== null &&
+    (!state.settings.open || !isArchivedSettingsPlace(state.settings))
+  ) {
+    useViewStore.setState({ archivedFilter: null })
+  }
+})
+
 /**
  * What showing a step again changes: each pane it changed gets its view back and the focus, unless
  * the view shows in another pane by now, which takes the focus instead, or the pane has closed,
@@ -4773,7 +4849,11 @@ function applyStep(s: ViewStore, step: Step): Partial<ViewStore> {
       }
     : withLayout(s, layout, true)
   const settings = step.settings ?? (s.settings.open ? { ...s.settings, open: false } : s.settings)
-  return { ...main, settings }
+  return {
+    ...main,
+    settings,
+    ...(settings !== s.settings ? { archivedFilter: null } : {}),
+  }
 }
 
 /** Whether a step can still show: its page and the views of its panes. */

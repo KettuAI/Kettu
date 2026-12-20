@@ -1784,6 +1784,17 @@ describe('createValidators', () => {
     rejects(() => rename({ projectPath: '/p', from: 'a\0', to: 'b' }))
     rejects(() => rename({ projectPath: '/p', from: 'a' }))
 
+    const move = posix['files.move']
+    expect(move({ projectPath: '/p', paths: ['a', 'b/c'], folder: '' })).toEqual({
+      projectPath: '/p',
+      paths: ['a', 'b/c'],
+      folder: '',
+    })
+    rejects(() => move({ projectPath: '/p', paths: [], folder: '' }))
+    rejects(() => move({ projectPath: '/p', paths: ['/a'], folder: '' }))
+    rejects(() => move({ projectPath: '/p', paths: ['a'], folder: '/tmp' }))
+    rejects(() => move({ projectPath: '/p', paths: 'a', folder: '' }))
+
     const copy = posix['files.copy']
     expect(copy({ projectPath: '/p', paths: ['a', 'b/c'], folder: '' })).toEqual({
       projectPath: '/p',
@@ -5218,6 +5229,52 @@ describe('worktree requests', () => {
         permissionMode: 'invalid',
       }),
     )
+
+    // sessions.create validates and normalizes optional allowedPaths (#8064)
+    expect(
+      posix['sessions.create']({
+        agentId: 'opencode',
+        projectPath: '/repo',
+        allowedPaths: ['./docs/guide.md', 'docs\\sub\\', 'docs/guide.md', 'README.md'],
+      }),
+    ).toMatchObject({
+      allowedPaths: ['docs/guide.md', 'docs/sub/', 'README.md'],
+    })
+    const emptyAllowed = posix['sessions.create']({
+      agentId: 'opencode',
+      projectPath: '/repo',
+      allowedPaths: [],
+    })
+    expect('allowedPaths' in emptyAllowed).toBe(false)
+    for (const bad of [
+      'docs/guide.md',
+      123,
+      {},
+      [''],
+      ['   '],
+      [42],
+      ['.'],
+      ['./'],
+      ['../secret.ts'],
+      ['docs/../secret.ts'],
+      ['/etc/passwd'],
+      ['\\server\\share\\a.ts'],
+      ['C:\\repo\\a.ts'],
+      ['C:a.ts'],
+      ['~/docs/a.md'],
+      ['docs/a\0b.md'],
+      ['docs/a\nb.md'],
+      ['a'.repeat(261)],
+      Array.from({ length: 21 }, (_, i) => `docs/file-${i}.md`),
+    ]) {
+      rejects(() =>
+        posix['sessions.create']({
+          agentId: 'opencode',
+          projectPath: '/repo',
+          allowedPaths: bad,
+        }),
+      )
+    }
   })
 
   it('validates bots.checkFolder, authorizedHosts extraFolders, and sessions.create registerProject (#3472)', () => {
@@ -5784,6 +5841,86 @@ describe('static model provider requests', () => {
     rejects(() => posix['bots.listCommands']({ botId: 'bot-aabbcc112233', model: 123 }))
   })
 
+  it('validates bots.prepareChat, bots.discardPrepared, and optional preparedId on send (#7744)', () => {
+    expect(posix['bots.prepareChat']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.prepareChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        start: {
+          agentId: 'antigravity',
+          model: 'gemini-4-carbon',
+          effort: 'high',
+          mode: 'auto',
+        },
+        replace: true,
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      chatId: 'chat-1',
+      start: {
+        agentId: 'antigravity',
+        model: 'gemini-4-carbon',
+        effort: 'high',
+        mode: 'auto',
+      },
+      replace: true,
+    })
+    rejects(() => posix['bots.prepareChat']({ botId: '' }))
+    rejects(() => posix['bots.prepareChat']({ botId: 'bot-aabbcc112233', replace: 'yes' }))
+    rejects(() => posix['bots.prepareChat']({ botId: 'bot-aabbcc112233', start: { mode: 42 } }))
+
+    expect(posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233' })).toEqual({
+      botId: 'bot-aabbcc112233',
+    })
+    expect(
+      posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233', preparedId: 'prep-1' }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      preparedId: 'prep-1',
+    })
+    rejects(() => posix['bots.discardPrepared']({ botId: '' }))
+    rejects(() => posix['bots.discardPrepared']({ botId: 'bot-aabbcc112233', preparedId: '' }))
+
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        preparedId: 'prep-main-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      text: 'Hello',
+      preparedId: 'prep-main-1',
+    })
+    expect(
+      posix['bots.sendChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        text: 'Hello',
+        preparedId: 'prep-chat-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      chatId: 'chat-1',
+      text: 'Hello',
+      preparedId: 'prep-chat-1',
+    })
+    rejects(() =>
+      posix['bots.sendMain']({ botId: 'bot-aabbcc112233', text: 'Hello', preparedId: '' }),
+    )
+    rejects(() =>
+      posix['bots.sendChat']({
+        botId: 'bot-aabbcc112233',
+        chatId: 'chat-1',
+        text: 'Hello',
+        preparedId: 123,
+      }),
+    )
+  })
+
   it('validates optional scope on sessions.pin while staying backward-compatible', () => {
     expect(posix['sessions.pin']({ sessionId: 's1', pinned: true })).toEqual({
       sessionId: 's1',
@@ -6196,6 +6333,63 @@ describe('static model provider requests', () => {
         projectPath: '/repo',
         paths: ['b'],
         entries: [{ path: 'a', status: 'deleted' }],
+      }),
+    )
+  })
+
+  it('validates sessions.toolSwitchAgent parameters and botUserSession invariants (#7573)', () => {
+    const sw = posix['sessions.toolSwitchAgent']
+    expect(
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        options: { model: 'gpt-5', fast_mode: true },
+        mode: 'workspace-write',
+        maxRank: 2,
+        summarize: true,
+        text: 'Continue task',
+        from: { sessionId: 'parent-1', title: 'Parent', report: false },
+        extra: 1,
+      }),
+    ).toEqual({
+      sessionId: 'sess-1',
+      agentId: 'codex',
+      options: { model: 'gpt-5', fast_mode: true },
+      mode: 'workspace-write',
+      maxRank: 2,
+      summarize: true,
+      text: 'Continue task',
+      from: { sessionId: 'parent-1', title: 'Parent', report: false },
+    })
+
+    expect(
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        botUserSession: true,
+        from: {
+          sessionId: 'bot-main',
+          title: 'Bot',
+          bot: { id: 'bot-1', name: 'Helper', level: 'write' },
+        },
+      }),
+    ).toMatchObject({
+      sessionId: 'sess-1',
+      agentId: 'claude-code',
+      botUserSession: true,
+    })
+
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'unknown-agent' }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', maxRank: 5 }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', maxRank: 0 }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', summarize: 'yes' }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', botUserSession: true }))
+    rejects(() =>
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        botUserSession: true,
+        from: { sessionId: 'user-1', title: 'User' },
       }),
     )
   })

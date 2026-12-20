@@ -260,6 +260,48 @@ describe('MarketApi listings', () => {
       { check: 'package', target: 'npm x@1.0.0', result: 'skipped', note: 'npm did not answer' },
     ])
   })
+
+  it('parses theme summary and preview image on mine listings', async () => {
+    const sha = 'c'.repeat(64)
+    const { fetch } = fake(() =>
+      json(200, {
+        publisher: { handle: 'amigoer', since: 'x' },
+        listings: [
+          {
+            ...LISTING,
+            kind: 'theme',
+            visibility: 'private',
+            theme: {
+              modes: ['light', 'dark'],
+              preview: { light: { 'bg-app': '#ffffff' }, dark: { 'bg-app': '#101218' } },
+              image: {
+                url: '/api/v1/marketplace/listings/abc1234567/versions/1.0.0/preview',
+                sha256: sha,
+                type: 'image/png',
+              },
+              parts: ['colors', 'background'],
+              contrast: { light: 0, dark: 0 },
+              css: false,
+            },
+          },
+        ],
+        storage: { bytes: 1, limit: 2 },
+      }),
+    )
+    const mine = await api(fetch).mine()
+    expect(mine.listings[0]!.theme).toEqual({
+      modes: ['light', 'dark'],
+      preview: { light: { 'bg-app': '#ffffff' }, dark: { 'bg-app': '#101218' } },
+      image: {
+        url: '/api/v1/marketplace/listings/abc1234567/versions/1.0.0/preview',
+        sha256: sha,
+        type: 'image/png',
+      },
+      parts: ['colors', 'background'],
+      contrast: { light: 0, dark: 0 },
+      css: false,
+    })
+  })
 })
 
 describe('MarketApi versions', () => {
@@ -427,6 +469,87 @@ describe('MarketApi directory', () => {
       ['kettu-lab', false],
       ['amigoer', false],
     ])
+  })
+
+  it('parses avatar-pack directory listings, sample assets, and marketCallOf guards', async () => {
+    const assetUrl =
+      '/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/mochi-idle.svg'
+    const badUrl =
+      'https://evil.example/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/x.svg'
+    expect(marketCallOf({ kind: 'directory', listingKind: 'avatar-pack' })).toEqual({
+      kind: 'directory',
+      listingKind: 'avatar-pack',
+    })
+    expect(marketCallOf({ kind: 'icon', url: assetUrl, avatar: true })).toEqual({
+      kind: 'icon',
+      url: assetUrl,
+      avatar: true,
+    })
+
+    const item = {
+      ...LISTING,
+      id: 'n4kldrvdl6',
+      handle: 'kettu-labs',
+      official: true,
+      slug: 'clay-buddies',
+      name: 'Clay Buddies',
+      kind: 'avatar-pack',
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 0,
+      avatarPack: {
+        count: 6,
+        states: ['idle', 'working', 'bogus'],
+        modes: ['fullBleed', 'unknown'],
+        sample: [
+          {
+            id: 'mochi',
+            name: 'Mochi',
+            mode: 'fullBleed',
+            states: {
+              idle: { url: assetUrl, type: 'image/svg+xml', sha256: 'A'.repeat(64) },
+              working: { url: badUrl, type: 'image/svg+xml', sha256: 'b'.repeat(64) },
+              needs: { url: assetUrl, type: 'text/html', sha256: 'c'.repeat(64) },
+            },
+          },
+        ],
+      },
+    }
+    const { fetch, sent } = fake(() => json(200, { items: [item], next: null }))
+    const directory = await api(fetch).directory({ kind: 'avatar-pack' })
+    expect(new URL(sent[0]!.url).searchParams.get('kind')).toBe('avatar-pack')
+    expect(directory.items).toHaveLength(1)
+    expect(directory.items[0]?.kind).toBe('avatar-pack')
+    expect(directory.items[0]?.avatarPack).toEqual({
+      count: 6,
+      states: ['idle', 'working'],
+      modes: ['fullBleed'],
+      sample: [
+        {
+          id: 'mochi',
+          name: 'Mochi',
+          mode: 'fullBleed',
+          states: {
+            idle: { url: assetUrl, type: 'image/svg+xml', sha256: 'a'.repeat(64) },
+          },
+        },
+      ],
+    })
+  })
+
+  it('parses a non-negative integer total when present and omits invalid values', async () => {
+    const withTotal = fake(() => json(200, { items: [], next: null, total: 86 }))
+    expect(await api(withTotal.fetch).directory({ kind: 'theme' })).toEqual({
+      items: [],
+      next: null,
+      total: 86,
+    })
+
+    for (const invalid of [undefined, null, -1, 1.5, '86']) {
+      const { fetch } = fake(() => json(200, { items: [], next: null, total: invalid }))
+      const result = await api(fetch).directory({ kind: 'theme' })
+      expect(result.total).toBeUndefined()
+    }
   })
 })
 

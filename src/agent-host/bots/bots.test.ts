@@ -7,11 +7,12 @@ import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import {
   botDeliveryMerged,
   botDeliveryWaits,
   isBotDeliveryPendingDecision,
+  type BotDelivery,
 } from '@shared/bot-delivery'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
@@ -26,10 +27,13 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import type { ModeRank } from '@shared/permission-modes'
+import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import { HostError } from '../errors'
 import { MemoryService } from '../memory/service'
+import { RoutinesManager } from '../routines/manager'
+import { routinesFile } from '../storage'
 import { BotManager, legacyView, type BotManagerDeps, type BotSessionBridge } from './manager'
 import { BotStorage } from './storage'
 import {
@@ -790,6 +794,34 @@ describe('BotManager & BotTools', () => {
     pendingResolve!({ decision: 'confirm' })
     expect((await late).isError).toBe(true)
     expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
+  })
+
+  it('rejects duplicate Bot handles on create and update with structured handle_taken metadata (#7380)', async () => {
+    const first = await manager.create({ name: 'First', handle: 'bot', agentId: 'claude-code' })
+    const second = await manager.create({ name: 'Second', handle: 'dev', agentId: 'claude-code' })
+
+    const createDup = await manager
+      .create({ name: 'Third', handle: 'BOT', agentId: 'claude-code' })
+      .catch((error: unknown) => error)
+    expect(createDup).toBeInstanceOf(HostError)
+    expect(createDup).toMatchObject({
+      code: 'conflict',
+      data: { reason: 'handle_taken', handle: 'bot' },
+    })
+
+    // Updating a Bot with its own handle (different case) succeeds.
+    const unchanged = await manager.update(first.id, { handle: 'BOT' })
+    expect(unchanged.handle).toBe('bot')
+
+    // Updating another Bot to a taken handle fails with structured handle_taken metadata.
+    const updateDup = await manager
+      .update(second.id, { handle: 'BOT' })
+      .catch((error: unknown) => error)
+    expect(updateDup).toBeInstanceOf(HostError)
+    expect(updateDup).toMatchObject({
+      code: 'conflict',
+      data: { reason: 'handle_taken', handle: 'bot' },
+    })
   })
 
   it("reads and writes a Bot's memory layer, builds its index and undoes a save", async () => {
@@ -5906,6 +5938,287 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         [req.id, 'macbook', 'delivered'],
       ])
     } finally {
+      await source.dispose()
+      await target.dispose()
+      await rm(otherDir, { recursive: true, force: true })
+    }
+  })
+
+  it('disables bound Routines on the old host when moving a Bot home and prevents bot_unavailable skips (#7773)', async () => {
+    const otherDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-move-routines-'))
+    const memoryRoot = path.join(tmpDir, 'memory', 'bots')
+    const otherMemory = path.join(otherDir, 'memory', 'bots')
+    let clock = Date.UTC(2026, 10, 25, 12, 0, 0)
+    let timer: (() => void) | null = null
+    let allowMove = false
+    let sessionSeq = 0
+    const disabledCalls: string[] = []
+    const prepareCalls: string[] = []
+    const createdSessionIds: string[] = []
+    const runEvents: RoutineRun[] = []
+
+    const target = new BotManager({
+      userDataPath: otherDir,
+      platform: 'linux',
+      hostName: () => 'DevBox',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: makeFakeSessionBridge().bridge,
+      memoryDir: (botId) => path.join(otherMemory, botId),
+      remote: async () => ({ ok: true, data: [] }),
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+
+    const routines = new RoutinesManager({
+      userDataPath: tmpDir,
+      file: routinesFile(tmpDir, () => {}),
+      threads: null,
+      sessions: {
+        createRun: async (params) => {
+          const id = `routine-session-${++sessionSeq}`
+          createdSessionIds.push(id)
+          routines.hooks.sessionCreated(id, params.routine)
+          return { id, branch: null } as SessionSummary
+        },
+        cancel: async () => {},
+        delete: async () => {},
+        has: () => false,
+        summary: () => null,
+      },
+      agents: {
+        limits: () => [],
+        modelOption: () => undefined,
+        readLimits: async () => {},
+        name: () => 'Claude Code',
+      },
+      bots: {
+        resolveAgent: (botId, routine) => source.resolveRoutineAgent(botId, routine),
+        prepareRun: async (botId, routine) => {
+          prepareCalls.push(botId)
+          return source.prepareRoutineRun(botId, routine)
+        },
+        recordRun: (params) => source.recordRoutineRun(params),
+        notifyRunEnded: (botId, routine, run) => source.notifyRoutineRunEnded(botId, routine, run),
+      },
+      log: () => {},
+      events: {
+        changed: () => {},
+        removed: () => {},
+        run: (run) => runEvents.push(run),
+        working: () => {},
+        attention: () => {},
+        paused: () => {},
+      },
+      resolveProject: async (folder) => folder,
+      timeZone: () => 'UTC',
+      clock: {
+        now: () => clock,
+        setTimeout: (callback) => {
+          timer = callback
+          return 1
+        },
+        clearTimeout: () => {
+          timer = null
+        },
+      },
+    })
+
+    const source = new BotManager({
+      userDataPath: tmpDir,
+      platform: 'darwin',
+      hostName: () => 'MacBook',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('claude-code', 'Claude Code', true)],
+      sessions: makeFakeSessionBridge().bridge,
+      memoryDir: (botId) => path.join(memoryRoot, botId),
+      disableRoutines: async (botId) => {
+        disabledCalls.push(botId)
+        await routines.disableForBot(botId)
+      },
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'devbox',
+                name: 'DevBox',
+                platform: 'linux',
+                online: true,
+                self: false,
+                projects: [],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'move_bot') {
+          if (!allowMove) return { ok: false, code: 'failed', message: 'target rejected move' }
+          await target.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    managers.push(source, target)
+
+    const settleAsync = async () => {
+      for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done))
+    }
+    const tickTo = async (at: number) => {
+      clock = at
+      const fire = timer
+      timer = null
+      fire?.()
+      await settleAsync()
+    }
+
+    try {
+      await source.load()
+      await target.load()
+      await routines.load()
+
+      const movingBot = await source.create({
+        name: 'Mover',
+        handle: 'mover',
+        agentId: 'claude-code',
+      })
+      const stayingBot = await source.create({
+        name: 'Stayer',
+        handle: 'stayer',
+        agentId: 'claude-code',
+      })
+
+      const movingRoutine = await routines.create({
+        name: 'Mover hourly',
+        prompt: 'Check moving bot status',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: movingBot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: clock } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      const stayingRoutine = await routines.create({
+        name: 'Stayer hourly',
+        prompt: 'Check staying bot status',
+        agentId: 'claude-code',
+        projectPath: null,
+        botId: stayingBot.id,
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: clock } },
+        scope: { level: 'read', web: false },
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+      })
+      routines.start()
+
+      // Failed moveHome must not disable Host A's bound routines.
+      await expect(source.moveHome(movingBot.id, 'devbox')).rejects.toThrow(/target rejected move/)
+      expect(disabledCalls).toEqual([])
+      expect((await routines.list()).routines.find((r) => r.id === movingRoutine.id)?.enabled).toBe(
+        true,
+      )
+
+      // Successful moveHome disables movingBot's routines on Host A while leaving stayingBot's active.
+      allowMove = true
+      await source.moveHome(movingBot.id, 'devbox')
+      expect(disabledCalls).toEqual([movingBot.id])
+      expect((await source.list()).bots.some((b) => b.id === movingBot.id)).toBe(false)
+      expect((await target.get(movingBot.id)).handle).toBe('mover')
+
+      const afterMove = (await routines.list()).routines
+      const movedView = afterMove.find((r) => r.id === movingRoutine.id)
+      const stayedView = afterMove.find((r) => r.id === stayingRoutine.id)
+      expect(movedView?.enabled).toBe(false)
+      expect(movedView?.state).toBe('off')
+      expect(movedView?.nextRunAt).toBeNull()
+      expect(stayedView?.enabled).toBe(true)
+      expect(stayedView?.state).toBe('on')
+      expect(stayedView?.nextRunAt).not.toBeNull()
+
+      // Persisted routines.json on Host A has enabled: false for the moved Bot's routine.
+      const reloaded = await routinesFile(tmpDir, () => {}).load()
+      expect(reloaded.routines.find((r) => r.id === movingRoutine.id)?.enabled).toBe(false)
+      expect(reloaded.routines.find((r) => r.id === stayingRoutine.id)?.enabled).toBe(true)
+
+      // Advancing past multiple schedule ticks never fires movingRoutine or creates bot_unavailable skips.
+      await tickTo(Date.UTC(2026, 10, 25, 13, 0, 0))
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'running',
+          ),
+        ).toHaveLength(1)
+      })
+      routines.hooks.turnEnded(createdSessionIds.at(-1)!, {
+        stopReason: 'end_turn',
+        error: null,
+        output: 'ok',
+        usage: null,
+        changedFiles: [],
+      })
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'succeeded',
+          ),
+        ).toHaveLength(1)
+      })
+
+      await tickTo(Date.UTC(2026, 10, 25, 14, 0, 0))
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'running',
+          ),
+        ).toHaveLength(2)
+      })
+      routines.hooks.turnEnded(createdSessionIds.at(-1)!, {
+        stopReason: 'end_turn',
+        error: null,
+        output: 'ok',
+        usage: null,
+        changedFiles: [],
+      })
+      await vi.waitFor(() => {
+        expect(
+          runEvents.filter(
+            (run) => run.routineId === stayingRoutine.id && run.status === 'succeeded',
+          ),
+        ).toHaveLength(2)
+      })
+
+      expect(prepareCalls.filter((id) => id === movingBot.id)).toEqual([])
+      expect(
+        runEvents.filter(
+          (run) => run.routineId === movingRoutine.id || run.reason === 'bot_unavailable',
+        ),
+      ).toEqual([])
+      expect(prepareCalls.filter((id) => id === stayingBot.id)).toHaveLength(2)
+
+      // Delete path remains intact and disables stayingBot's routine cleanly as well.
+      await source.delete(stayingBot.id)
+      expect(disabledCalls).toEqual([movingBot.id, stayingBot.id])
+      const afterDelete = (await routines.list()).routines.find((r) => r.id === stayingRoutine.id)
+      expect(afterDelete?.enabled).toBe(false)
+      expect(afterDelete?.nextRunAt).toBeNull()
+
+      await tickTo(Date.UTC(2026, 10, 25, 15, 0, 0))
+      expect(prepareCalls.filter((id) => id === stayingBot.id)).toHaveLength(2)
+      expect(runEvents.filter((run) => run.reason === 'bot_unavailable')).toEqual([])
+    } finally {
+      await routines.shutdown()
       await source.dispose()
       await target.dispose()
       await rm(otherDir, { recursive: true, force: true })
@@ -14852,6 +15165,310 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       expect(queuedReadOnly.status).toBe('queued')
       expect(queuedReadOnly.worktree).toBe(false)
       expect(queuedReadOnly.waitsFor).toBe(predecessor.id)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('settles waiting delivery cards and sidebar attention when user replies in chat or reworks via send_message', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-delivery-chat-'))
+    const localSessions = makeFakeSessionBridge()
+    let clock = 10_000
+    let seq = 0
+    const cardUpdates: Array<{ sessionId: string; requestId: string; passedAt?: number }> = []
+    localSessions.bridge.createWorkSession = vi.fn(async () => ({
+      sessionId: `work-chat-${++seq}`,
+      branch: `kettu/task-${seq}`,
+      worktree: true,
+      baseBranch: 'dev',
+    }))
+    localSessions.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 12,
+      removed: 3,
+      files: 2,
+      uncommitted: 0,
+    }))
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => 'kept' as const)
+    localSessions.bridge.worktreeState = () => 'active'
+    localSessions.bridge.upsertRequestCard = vi.fn(async (sessionId, draft) => {
+      if (draft.kind === 'bot_delivery') {
+        cardUpdates.push({
+          sessionId,
+          requestId: draft.requestId,
+          passedAt: draft.delivery.passedAt,
+        })
+      }
+    })
+
+    let remoteDelivery: BotDelivery = {
+      summary: 'Remote work',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 400,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: 10_500,
+    }
+    const remoteSynced: BotDelivery[] = []
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: 'remote-work-1', branch: 'kettu/remote-1', worktree: true },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'read') {
+          return { ok: true, data: { delivery: remoteDelivery } }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'sync') {
+          remoteSynced.push(call.delivery)
+          return { ok: true, data: {} }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'clean') {
+          return { ok: true, data: { result: 'kept' } }
+        }
+        return { ok: true, data: {} }
+      },
+      now: () => clock,
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Admin',
+        handle: 'admin',
+        agentId: 'codex',
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/repo', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id)
+      const { chatId: siblingChatId } = await mgr.newChat(bot.id)
+      const sibling = await mgr.sendChat({
+        botId: bot.id,
+        chatId: siblingChatId,
+        text: 'Other topic',
+      })
+
+      // 1. Dispatch local work in main chat and another in sibling chat; both report rule: null.
+      const mainWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Add MCP tools',
+        prompt: 'Implement tools',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      const siblingWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Sibling change',
+        prompt: 'Implement sibling',
+        source: { kind: 'main', sessionId: sibling.sessionId, hostId: null },
+      })
+      await mgr.reportDelivery(mainWork.sessionId!, {
+        summary: 'Added MCP tools',
+        checks: [{ name: 'Tests', ok: true, count: 115 }],
+        checksMs: 66_000,
+        rule: null,
+        steps: [],
+      })
+      await mgr.reportDelivery(siblingWork.sessionId!, {
+        summary: 'Sibling done',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 500,
+        rule: null,
+        steps: [],
+      })
+      clock += 1_000
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      await mgr.onLocalSessionUpdate({
+        sessionId: siblingWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(2)
+
+      // 2. User replies in main chat with a prompt instead of clicking the card:
+      //    only main chat's waiting delivery card settles; sibling chat's card stays waiting.
+      clock += 1_000
+      mgr.onMainUserMessage(mainSessionId)
+      await vi.waitFor(async () => {
+        const view = await mgr.get(bot.id)
+        expect(view.needsYouCount).toBe(1)
+      })
+      const afterPromptMain = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
+      const afterPromptSibling = (await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)!
+      expect(afterPromptMain.delivery?.passedAt).toBe(clock)
+      expect(botDeliveryWaits(afterPromptMain.delivery)).toBe(false)
+      expect(botDeliveryWaits(afterPromptSibling.delivery)).toBe(true)
+      await vi.waitFor(() => {
+        expect(
+          cardUpdates.some(
+            (u) =>
+              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.passedAt === clock,
+          ),
+        ).toBe(true)
+      })
+
+      // 3. Bot reworks mainWork via send_message (Turn 2 pushes & opens PR without calling
+      //    report_delivery again) -> Turn 2 finishing keeps waiting state & needsYouCount clear.
+      clock += 1_000
+      const rearmMain = await mgr.rearmForRework(null, mainWork.sessionId!)
+      expect(rearmMain).not.toBeNull()
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'running',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock - 2_000,
+        lastTurnReason: 'end_turn',
+      })
+      clock += 1_000
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      const afterTurn2 = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
+      expect(afterTurn2.status).toBe('delivered')
+      expect(botDeliveryWaits(afterTurn2.delivery)).toBe(false)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+
+      // 4. Direct rearmForRework on siblingWork (without user chat prompt) settles waiting state
+      //    and restores it cleanly on rollback if sending fails.
+      clock += 1_000
+      const rearmSibling = await mgr.rearmForRework(null, siblingWork.sessionId!)
+      expect(rearmSibling).not.toBeNull()
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(false)
+      await rearmSibling!.rollback()
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(true)
+
+      // 5. Replying directly inside a visible local work session also settles its waiting card.
+      clock += 1_000
+      mgr.onMainUserMessage(siblingWork.sessionId!)
+      await vi.waitFor(async () => {
+        const view = await mgr.get(bot.id)
+        expect(view.needsYouCount).toBe(0)
+      })
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(false)
+
+      // 6. Remote delivery: chat reply syncs passedAt, re-reading the same remote report preserves
+      //    passedAt, and a newer remote report clears passedAt.
+      const remoteWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote API fix',
+        prompt: 'Fix remote API',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(botDeliveryWaits(current?.delivery)).toBe(true)
+      })
+      clock += 1_000
+      mgr.onMainUserMessage(mainSessionId)
+      await vi.waitFor(() => {
+        expect(remoteSynced.some((d) => d.passedAt === clock)).toBe(true)
+      })
+      // Re-reading the same reportedAt keeps passedAt intact.
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      const afterSameRemote = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)!
+      expect(afterSameRemote.delivery?.passedAt).toBe(clock)
+      expect(botDeliveryWaits(afterSameRemote.delivery)).toBe(false)
+
+      // A newer remote report_delivery supersedes passedAt with its fresh steps.
+      remoteDelivery = {
+        ...remoteDelivery,
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 99 },
+        ],
+        reportedAt: clock + 500,
+      }
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      await vi.waitFor(async () => {
+        const latest = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(latest?.delivery?.passedAt).toBeUndefined()
+        expect(latest?.delivery?.steps).toEqual([
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 99 },
+        ])
+        expect(botDeliveryWaits(latest?.delivery)).toBe(false)
+      })
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

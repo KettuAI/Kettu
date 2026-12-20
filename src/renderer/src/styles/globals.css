@@ -22,6 +22,8 @@
 /* Streamdown and its code plugin style their elements with Tailwind classes. */
 @source '../../../../node_modules/streamdown/dist/*.js';
 @source '../../../../node_modules/@streamdown/code/dist/*.js';
+/* Shared layout tokens that carry Tailwind utilities used by renderer components. */
+@source '../../../shared/attachment-tile-layout.ts';
 /* The menu bar panel has a stylesheet of its own. */
 @source not '../features/tray';
 
@@ -1642,6 +1644,8 @@ span[data-slot='spinner'] {
     padding-top: 2px;
     opacity: 0;
     pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition: opacity var(--duration-fast);
     & .block-frame-action {
       width: 24px;
@@ -1720,6 +1724,8 @@ span[data-slot='spinner'] {
     top: 4px;
     right: 4px;
     opacity: 0;
+    user-select: none;
+    -webkit-user-select: none;
     transition: opacity var(--duration-fast);
   }
   & [data-math-block]:is(:hover, :focus-within) .math-copy {
@@ -1797,6 +1803,8 @@ span[data-slot='spinner'] {
   background: var(--code-block-header-bg);
   color: var(--code-block-header-fg);
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-frame-tools {
   display: inline-flex;
@@ -1804,6 +1812,8 @@ span[data-slot='spinner'] {
   gap: calc(2px * var(--spacing-scale));
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--duration-fast);
 }
 .block-frame:hover .block-frame-tools,
@@ -1823,6 +1833,8 @@ span[data-slot='spinner'] {
   background: color-mix(in srgb, var(--bg-code-block) 88%, transparent);
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   /* Hidden, it drops its blur once faded out, so code blocks out of hover keep no backdrop layer. */
   transition:
     opacity var(--duration-fast),
@@ -1865,6 +1877,8 @@ span[data-slot='spinner'] {
   height: 26px;
   border-radius: var(--radius-tile);
   color: var(--text-tertiary);
+  user-select: none;
+  -webkit-user-select: none;
   & svg {
     width: 13px;
     height: 13px;
@@ -1876,6 +1890,8 @@ span[data-slot='spinner'] {
   display: flex;
   justify-content: center;
   padding: 4px 0 10px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-frame-fold[data-folded] {
   margin-top: -28px;
@@ -1897,6 +1913,8 @@ span[data-slot='spinner'] {
   font-size: calc(11.5px * var(--type-scale-caption));
   font-weight: var(--font-weight-medium);
   outline: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     color var(--duration-fast),
     background-color var(--duration-fast);
@@ -1929,6 +1947,8 @@ span[data-slot='spinner'] {
   font-family: var(--font-sans);
   font-size: calc(12.5px * var(--type-scale-small));
   line-height: 1.4;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-drawing [data-turn-dots],
 .block-frame-header [data-turn-dots] {
@@ -1950,6 +1970,8 @@ span[data-slot='spinner'] {
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   outline: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     background-color var(--duration-fast),
     color var(--duration-fast);
@@ -2013,6 +2035,8 @@ span[data-slot='spinner'] {
   justify-content: flex-end;
   min-height: 28px;
   padding: 4px 4px 2px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .block-picture[data-paper] .block-picture-bar {
   padding: 6px 8px 2px;
@@ -2215,6 +2239,8 @@ body > div[id^='dkettu-mermaid-'] {
   background: linear-gradient(to right, transparent, var(--bg-code-block) 24px);
   opacity: 0;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--duration-fast);
 }
 .command-bar:hover .command-bar-actions,
@@ -2290,6 +2316,7 @@ body > div[id^='dkettu-mermaid-'] {
   left: 14px;
   color: var(--text-disabled);
   user-select: none;
+  -webkit-user-select: none;
 }
 /* A transcript writes its own prompts. */
 .command-bar[data-transcript] [data-streamdown='code-block-body'] code > span {
@@ -2313,6 +2340,8 @@ body > div[id^='dkettu-mermaid-'] {
   border-radius: var(--button-radius-sm);
   background: var(--bg-raised);
   box-shadow: inset 0 0 0 var(--hairline) var(--border-strong);
+  user-select: none;
+  -webkit-user-select: none;
   transition: opacity var(--duration-fast) ease;
   & > button {
     display: inline-flex;
@@ -2323,6 +2352,8 @@ body > div[id^='dkettu-mermaid-'] {
     font-size: var(--text-small);
     font-weight: var(--font-weight-medium);
     outline: none;
+    user-select: none;
+    -webkit-user-select: none;
     transition: background-color var(--duration-fast) ease;
     &:hover:not(:disabled),
     &[aria-expanded='true'] {
@@ -2383,6 +2414,8 @@ body > div[id^='dkettu-mermaid-'] {
   height: 34px;
   padding: 0 7px 0 14px;
   container-type: inline-size;
+  user-select: none;
+  -webkit-user-select: none;
 }
 /* In a narrow column the state keeps its words and the actions keep only their icons. */
 @container (inline-size < 480px) {
@@ -2507,6 +2540,8 @@ body > div[id^='dkettu-mermaid-'] {
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
   outline: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition:
     color var(--duration-fast) ease,
     background-color var(--duration-fast) ease;
@@ -2639,67 +2674,30 @@ body > div[id^='dkettu-mermaid-'] {
 }
 
 /* Expanded Markdown table dialog: wide flat view with sticky header, sticky first column,
-   row filter, and native dialog chrome (markdown-table.tsx). */
+   row filter, and unified dialog chrome (markdown-table.tsx). */
 .table-expand-dialog {
   --prose-size: var(--thread-prose-size);
   display: flex;
   flex-direction: column;
-  gap: 0;
-  width: fit-content;
-  max-width: min(92vw, 1220px);
   max-height: 86vh;
-  padding: 0;
   overflow: hidden;
-}
-[data-table-modal-head] {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px 12px 20px;
-  border-bottom: var(--border-width) solid var(--border-subtle);
-}
-[data-table-modal-title] {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-[data-table-modal-dim] {
-  color: var(--text-tertiary);
-  font-size: var(--text-small);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-[data-table-modal-actions] {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  & .block-frame-action {
-    width: 28px;
-    height: 28px;
-    padding: 0;
-  }
 }
 [data-table-modal-search] {
   position: relative;
   display: flex;
   align-items: center;
-  margin-right: 4px;
   & svg {
     position: absolute;
-    left: 8px;
+    left: 10px;
     width: 13px;
     height: 13px;
     color: var(--text-tertiary);
     pointer-events: none;
   }
   & input {
-    width: 180px;
-    height: 28px;
-    padding: 0 10px 0 26px;
+    width: 100%;
+    height: 30px;
+    padding: 0 10px 0 28px;
     border: var(--border-width) solid var(--border-default);
     border-radius: var(--radius-code);
     background: var(--bg-app);
@@ -2707,15 +2705,12 @@ body > div[id^='dkettu-mermaid-'] {
     font-family: var(--font-sans);
     font-size: var(--text-small);
     outline: none;
-    transition:
-      border-color var(--duration-fast),
-      width var(--duration-fast);
+    transition: border-color var(--duration-fast);
   }
   & input::placeholder {
     color: var(--text-placeholder);
   }
   & input:focus {
-    width: 220px;
     border-color: var(--border-strong);
   }
 }
@@ -2724,7 +2719,6 @@ body > div[id^='dkettu-mermaid-'] {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 20px 22px;
   scrollbar-width: var(--scrollbar-width);
   & > [data-streamdown='table'] {
     margin-inline: auto;
@@ -2736,9 +2730,9 @@ body > div[id^='dkettu-mermaid-'] {
     position: sticky;
     top: 0;
     z-index: 4;
-    padding-top: 13px;
+    padding-top: 10px;
     padding-bottom: 10px;
-    background: var(--shell-card);
+    background: var(--bg-app);
     box-shadow: inset 0 calc(var(--border-width) * -1) 0 var(--border-default);
   }
   & [data-streamdown='table-cell'] {
@@ -2753,7 +2747,7 @@ body > div[id^='dkettu-mermaid-'] {
     left: -1px;
     z-index: 2;
     padding-left: 1px;
-    background: var(--shell-card);
+    background: var(--bg-app);
   }
   &[data-sticky-first] [data-streamdown='table-header-cell']:first-child {
     z-index: 6;
@@ -2762,19 +2756,19 @@ body > div[id^='dkettu-mermaid-'] {
     [data-streamdown='table-body']
     > [data-streamdown='table-row']:hover
     > [data-streamdown='table-cell']:first-child {
-    background: color-mix(in srgb, var(--shell-card) 95%, var(--fill-ink));
+    background: color-mix(in srgb, var(--bg-app) 95%, var(--fill-ink));
   }
   &[data-sticky-first][data-scrolled-x]
     :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']):first-child {
     padding-right: 16px;
     box-shadow:
-      -2px 0 0 var(--shell-card),
+      -2px 0 0 var(--bg-app),
       inset calc(var(--border-width) * -1) 0 0 var(--border-subtle),
       8px 0 14px -8px color-mix(in srgb, var(--fill-ink) 18%, transparent);
   }
   &[data-sticky-first][data-scrolled-x] [data-streamdown='table-header-cell']:first-child {
     box-shadow:
-      -2px 0 0 var(--shell-card),
+      -2px 0 0 var(--bg-app),
       inset 0 calc(var(--border-width) * -1) 0 var(--border-default),
       inset calc(var(--border-width) * -1) 0 0 var(--border-subtle),
       8px 0 14px -8px color-mix(in srgb, var(--fill-ink) 18%, transparent);
@@ -2788,12 +2782,6 @@ body > div[id^='dkettu-mermaid-'] {
 }
 @media (max-width: 719px) {
   .table-expand-dialog {
-    width: calc(100vw - 16px);
-    max-width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
-  }
-  [data-table-modal-search] input,
-  [data-table-modal-search] input:focus {
-    width: 132px;
   }
 }

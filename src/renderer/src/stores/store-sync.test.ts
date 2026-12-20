@@ -4,6 +4,7 @@ import type {
   AgentStatus,
   ArchivedSessionItem,
   ArchivedSessionsPage,
+  ArchivedSessionsStats,
   HostParams,
   Project,
   SessionSummary,
@@ -12,6 +13,7 @@ import type { BotRequest, BotView } from '@shared/bots'
 import type { FileContent } from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
+import { resolveRoutineBot } from '@shared/routine-bot'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
@@ -103,6 +105,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnRoutineHost: () => true,
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
+  botWorkspaceHost: () => null,
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
   learnBotRequestHost: (id: string, hostId: string | null) => {
@@ -4988,6 +4991,145 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('batch file paste pre-validation and atomic move (#7267)', () => {
+    it('rejects self-contained copy paste before calling host and succeeds on valid targets', async () => {
+      const filesMod = await import('./files')
+      const opsMod = await import('@renderer/features/files/operations')
+      const projectPath = '/proj-batch-copy'
+      filesMod.useFilesStore.setState({ clipboard: null })
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.copy') return Promise.resolve(['dest/left', 'dest/z'])
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      opsMod.putOnClipboard(projectPath, ['left', 'z'], false)
+      expect(await opsMod.pasteInto(projectPath, 'z/inside')).toEqual([])
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+
+      // Retrying the same invalid paste still sends zero host calls.
+      expect(await opsMod.pasteInto(projectPath, 'z/inside')).toEqual([])
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(toastMock).toHaveBeenCalledTimes(2)
+
+      // Pasting into a valid folder calls files.copy once and returns both copies.
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual(['dest/left', 'dest/z'])
+      expect(hostMock).toHaveBeenCalledWith('files.copy', {
+        projectPath,
+        paths: ['left', 'z'],
+        folder: 'dest',
+      })
+      filesMod.useFilesStore.setState({ clipboard: null })
+    })
+
+    it('rejects invalid cut paste atomically, preserves clipboard on failure, and supports legacy rename fallback', async () => {
+      const filesMod = await import('./files')
+      const opsMod = await import('@renderer/features/files/operations')
+      const projectPath = '/proj-batch-move'
+      filesMod.useFilesStore.setState({ clipboard: null })
+
+      // 1. Client pre-validation blocks self-contained cut paste with zero RPCs and keeps clipboard.
+      opsMod.putOnClipboard(projectPath, ['left', 'z'], true)
+      expect(await opsMod.pasteInto(projectPath, 'z/inside')).toEqual([])
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+      expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+        projectPath,
+        paths: ['left', 'z'],
+        cut: true,
+      })
+
+      // 2. Host-side rejection (e.g. symlink alias pointing inside z) also preserves cut clipboard.
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') {
+          return Promise.reject(
+            Object.assign(new Error('z cannot move into itself'), { code: 'invalid_params' }),
+          )
+        }
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+      expect(await opsMod.pasteInto(projectPath, 'alias/inside')).toEqual([])
+      expect(hostMock).toHaveBeenCalledWith('files.move', {
+        projectPath,
+        paths: ['left', 'z'],
+        folder: 'alias/inside',
+      })
+      expect(toastMock).toHaveBeenCalledTimes(2)
+      expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+        projectPath,
+        paths: ['left', 'z'],
+        cut: true,
+      })
+
+      // 3. Valid paste invokes atomic files.move and clears the cut clipboard on completion.
+      hostMock.mockClear()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') return Promise.resolve(['dest/left', 'dest/z'])
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual(['dest/left', 'dest/z'])
+      expect(hostMock).toHaveBeenCalledWith('files.move', {
+        projectPath,
+        paths: ['left', 'z'],
+        folder: 'dest',
+      })
+      expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+      // 4. Legacy remote host without files.move blocks colliding basenames before any files.rename.
+      hostMock.mockClear()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "files.move"'), { code: 'unknown_method' }),
+          )
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+      opsMod.putOnClipboard(projectPath, ['dir1/dup.txt', 'dir2/dup.txt'], true)
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual([])
+      expect(hostMock).toHaveBeenCalledWith('files.move', {
+        projectPath,
+        paths: ['dir1/dup.txt', 'dir2/dup.txt'],
+        folder: 'dest',
+      })
+      expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+      expect(toastMock).toHaveBeenCalledTimes(3)
+      expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+        paths: ['dir1/dup.txt', 'dir2/dup.txt'],
+        cut: true,
+      })
+
+      // Non-colliding move against a legacy host falls back cleanly to per-entry files.rename.
+      hostMock.mockClear()
+      opsMod.putOnClipboard(projectPath, ['left', 'z'], true)
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual(['dest/left', 'dest/z'])
+      expect(hostMock).toHaveBeenCalledWith('files.rename', {
+        projectPath,
+        from: 'left',
+        to: 'dest/left',
+      })
+      expect(hostMock).toHaveBeenCalledWith('files.rename', {
+        projectPath,
+        from: 'z',
+        to: 'dest/z',
+      })
+      expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+    })
+  })
+
   describe('archived session summary hydration outcomes (#6485)', () => {
     function makeHydratedSummary(
       id: string,
@@ -5870,6 +6012,376 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('archived stats refresh coalescing and host forget races (#7466)', () => {
+    function makeStats(total: number): ArchivedSessionsStats {
+      return {
+        total,
+        topLevel: total,
+        lastUserStartedAt: null,
+        byProject: {},
+        byProjectTopLevel: {},
+        byBot: {},
+      }
+    }
+
+    function seedLazyRemoteHost(
+      hostsMod: typeof import('./hosts'),
+      hostId: string,
+      online = true,
+    ): void {
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: hostId,
+              name: `Host ${hostId}`,
+              platform: 'linux',
+              connection: online
+                ? { state: 'online', relay: 'self', features: ['archived-sessions-lazy'] }
+                : { state: 'offline' },
+            },
+          ],
+        } as never,
+      })
+    }
+
+    it('coalesces multiple scheduled mutations during a slow in-flight stats refresh into one follow-up fetch', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const req1 = deferred<ArchivedSessionsStats>()
+      const req2 = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.archivedStats') return Promise.resolve(undefined)
+        calls++
+        if (calls === 1) return req1.promise
+        if (calls === 2) return req2.promise
+        return Promise.resolve(makeStats(99))
+      })
+
+      const firstPromise = archivedMod.refreshArchivedStats(null)
+      expect(calls).toBe(1)
+
+      // Multiple archive/unarchive mutations occur while the initial stats RPC is still in flight.
+      archivedMod.scheduleArchivedStatsRefresh(null)
+      vi.advanceTimersByTime(40)
+      archivedMod.scheduleArchivedStatsRefresh(null)
+      vi.advanceTimersByTime(40)
+      archivedMod.scheduleArchivedStatsRefresh(null)
+
+      // The 150ms debounce fires while request 1 is still pending; no concurrent RPC starts yet.
+      vi.advanceTimersByTime(210)
+      await flushMicrotasks()
+      expect(calls).toBe(1)
+
+      // Request 1 finishes with stale count 1 -> triggers exactly one coalesced follow-up fetch.
+      req1.resolve(makeStats(1))
+      expect(await firstPromise).toEqual(makeStats(1))
+      await flushMicrotasks()
+      expect(calls).toBe(2)
+
+      req2.resolve(makeStats(2))
+      await flushMicrotasks()
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(2)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost['']?.total).toBe(2)
+    })
+
+    it('deduplicates clean direct refreshes and chains dirty direct refreshes onto one follow-up promise', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const req1 = deferred<ArchivedSessionsStats>()
+      const req2 = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.archivedStats') return Promise.resolve(undefined)
+        calls++
+        return calls === 1 ? req1.promise : req2.promise
+      })
+
+      const cleanA = archivedMod.refreshArchivedStats(null)
+      const cleanB = archivedMod.refreshArchivedStats(null)
+      expect(calls).toBe(1)
+      expect(cleanB).toBe(cleanA)
+
+      // After a mutation, direct refreshes share one follow-up fetch instead of returning stale req1.
+      archivedMod.scheduleArchivedStatsRefresh(null)
+      const dirtyA = archivedMod.refreshArchivedStats(null)
+      const dirtyB = archivedMod.refreshArchivedStats(null)
+      expect(calls).toBe(1)
+      expect(dirtyB).toBe(dirtyA)
+
+      req1.resolve(makeStats(1))
+      expect(await cleanA).toEqual(makeStats(1))
+      await flushMicrotasks()
+      expect(calls).toBe(2)
+
+      req2.resolve(makeStats(2))
+      expect(await dirtyA).toEqual(makeStats(2))
+      expect(await dirtyB).toEqual(makeStats(2))
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(2)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost['']?.total).toBe(2)
+    })
+
+    it('keeps cache empty and suppresses follow-up fetches when a host is forgotten mid-flight', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const hostId = 'host-forget-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const staleReq = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.archivedStats') {
+          calls++
+          return staleReq.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const firstPromise = archivedMod.refreshArchivedStats(hostId)
+      archivedMod.scheduleArchivedStatsRefresh(hostId)
+      vi.advanceTimersByTime(210)
+      archivedMod.scheduleArchivedStatsRefresh(hostId)
+      expect(calls).toBe(1)
+
+      archivedMod.forgetArchivedHost(hostId)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+
+      // Late resolution of the pre-forget request must neither populate cache nor start a follow-up.
+      staleReq.resolve(makeStats(1))
+      expect(await firstPromise).toBeNull()
+      await flushMicrotasks()
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(1)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+      expect(archivedMod.useArchivedStatsStore.getState().version[hostId]).toBeUndefined()
+    })
+
+    it('prevents a late pre-forget stats response from overwriting reconnected host stats', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const hostId = 'host-reconnect-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const reqEpoch0 = deferred<ArchivedSessionsStats>()
+      const reqEpoch1 = deferred<ArchivedSessionsStats>()
+      const reqEpoch2 = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.archivedStats') {
+          calls++
+          if (calls === 1) return reqEpoch0.promise
+          if (calls === 2) return reqEpoch1.promise
+          return reqEpoch2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Epoch 0 starts a slow stats fetch (1) and records a dirty mutation.
+      const p0 = archivedMod.refreshArchivedStats(hostId)
+      archivedMod.scheduleArchivedStatsRefresh(hostId)
+      vi.advanceTimersByTime(210)
+      expect(calls).toBe(1)
+
+      // Host is forgotten and then reconnects with the same hostId.
+      archivedMod.forgetArchivedHost(hostId)
+      const p1 = archivedMod.refreshArchivedStats(hostId)
+      expect(calls).toBe(2)
+
+      // New request resolves fast with 5 before the old request finishes.
+      reqEpoch1.resolve(makeStats(5))
+      expect(await p1).toEqual(makeStats(5))
+      await flushMicrotasks()
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+      const versionAfterReconnect = archivedMod.useArchivedStatsStore.getState().version[hostId]
+
+      // Old request resolves late with 1: cache must remain 5 with no version bump or follow-up.
+      reqEpoch0.resolve(makeStats(1))
+      await p0
+      await flushMicrotasks()
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(2)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+      expect(archivedMod.useArchivedStatsStore.getState().version[hostId]).toBe(
+        versionAfterReconnect,
+      )
+
+      // Also verify late pre-forget resolution arriving BEFORE the reconnected request settles.
+      const p1Slow = archivedMod.refreshArchivedStats(hostId)
+      expect(calls).toBe(3)
+      archivedMod.forgetArchivedHost(hostId)
+      const reqEpoch3 = deferred<ArchivedSessionsStats>()
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.archivedStats') {
+          calls++
+          return reqEpoch3.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      const p3 = archivedMod.refreshArchivedStats(hostId)
+      expect(calls).toBe(4)
+
+      reqEpoch2.resolve(makeStats(2))
+      await p1Slow
+      await flushMicrotasks()
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+
+      reqEpoch3.resolve(makeStats(7))
+      expect(await p3).toEqual(makeStats(7))
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(7)
+    })
+
+    it('discards stale hydration, host-session refresh, and lazy pagination responses after forgetArchivedHost', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const hostId = 'host-siblings-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const staleSummaryReq = deferred<{ summary: SessionSummary | null }>()
+      const freshSummaryReq = deferred<{ summary: SessionSummary | null }>()
+      const staleListReq = deferred<SessionSummary[]>()
+      const staleStatsReq = deferred<ArchivedSessionsStats>()
+      const stalePageReq = deferred<ArchivedSessionsPage>()
+      let summaryCalls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost !== hostId) return Promise.resolve(undefined)
+        if (method === 'sessions.summary') {
+          summaryCalls++
+          return summaryCalls === 1 ? staleSummaryReq.promise : freshSummaryReq.promise
+        }
+        if (method === 'sessions.list') return staleListReq.promise
+        if (method === 'sessions.archivedStats') return staleStatsReq.promise
+        if (method === 'sessions.listArchived') return stalePageReq.promise
+        return Promise.resolve(undefined)
+      })
+
+      const staleSummary: SessionSummary = {
+        id: 'stale-hydrated-1',
+        agentId: 'claude-code',
+        projectPath: `kettu-host:${hostId}:/repo`,
+        scratch: false,
+        title: 'Stale hydrated',
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: 200,
+        acpSessionId: null,
+      }
+      const freshSummary: SessionSummary = { ...staleSummary, title: 'Fresh hydrated' }
+
+      const hydratePromise = archivedMod.hydrateSessionSummaryResult(staleSummary.id, hostId)
+      const refreshPromise = archivedMod.refreshHostSessions(hostId)
+      const pagination = archivedMod.createLazyArchivedPagination(hostId)
+      const pageKey = archivedMod.buildLazyArchivedPageKey(hostId, null, null, '', 0)
+      pagination.loadPage({
+        hostId,
+        pageKey,
+        params: archivedMod.buildLazyArchivedPageParams(null, null, '', '__no_project__', 50),
+      })
+
+      archivedMod.forgetArchivedHost(hostId)
+
+      // Late responses from before forget must not repopulate sessions, stats, or pagination.
+      staleSummaryReq.resolve({ summary: staleSummary })
+      staleListReq.resolve([{ ...staleSummary, id: 'stale-active-1', archivedAt: null }])
+      staleStatsReq.resolve(makeStats(4))
+      stalePageReq.resolve({
+        items: [{ summary: staleSummary, parentTitle: null, subSessionCount: 0 }],
+        nextCursor: null,
+        total: 1,
+        totalArchived: 1,
+        projectFacets: [],
+        agentFacets: [],
+      })
+
+      expect((await hydratePromise).status).toBe('error')
+      expect(await refreshPromise).toEqual([])
+      await flushMicrotasks()
+
+      expect(sessionsMod.useSessionsStore.getState().byId[staleSummary.id]).toBeUndefined()
+      expect(sessionsMod.useSessionsStore.getState().byId['stale-active-1']).toBeUndefined()
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+      expect(pagination.getState()).toMatchObject({
+        hostId,
+        items: [],
+        loaded: false,
+        loadingPage: false,
+      })
+
+      // Reconnecting issues a fresh hydration request rather than reusing the pre-forget flight.
+      const reconnectedHydrate = archivedMod.hydrateSessionSummaryResult(staleSummary.id, hostId)
+      expect(summaryCalls).toBe(2)
+      freshSummaryReq.resolve({ summary: freshSummary })
+      expect(await reconnectedHydrate).toEqual({ status: 'found', summary: freshSummary })
+      expect(sessionsMod.useSessionsStore.getState().byId[staleSummary.id]?.title).toBe(
+        'Fresh hydrated',
+      )
+    })
+
+    it('prevents an older stats refresh from overwriting a newer host snapshot commit', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const hostId = 'host-snapshot-order-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const slowRefreshStats = deferred<ArchivedSessionsStats>()
+      const fastSnapshotStats = deferred<ArchivedSessionsStats>()
+      let statsCalls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost !== hostId) return Promise.resolve(undefined)
+        if (method === 'sessions.list') return Promise.resolve([])
+        if (method === 'sessions.archivedStats') {
+          statsCalls++
+          return statsCalls === 1 ? slowRefreshStats.promise : fastSnapshotStats.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const slowRefresh = archivedMod.refreshArchivedStats(hostId)
+      const snapshotFetch = archivedMod.fetchHostSessions(hostId)
+
+      fastSnapshotStats.resolve(makeStats(5))
+      const snapshot = await snapshotFetch
+      expect(snapshot).not.toBeNull()
+      archivedMod.applyHostSessionsSnapshot(hostId, snapshot!)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+
+      slowRefreshStats.resolve(makeStats(1))
+      await slowRefresh
+      await flushMicrotasks()
+
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+    })
+  })
+
   describe('terminal password prompt source distinction (#6709)', () => {
     it('does not auto-open or steal focus for user password prompts, only for agent-awaited prompts', async () => {
       const termsMod = await import('./terminals')
@@ -6062,6 +6574,277 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(agentDock).toMatchObject([
         { key: 'terminal:password:t-allowed', kind: 'terminal-password', priority: 1 },
       ])
+    })
+  })
+
+  describe('Bot workbench terminal auto-reveal, takeover reveal, and password input (#7956)', () => {
+    it('auto-reveals terminals on arrival and password prompts only for the active Bot chat, reveals on takeOver, and unlocks typing during password prompts', async () => {
+      const [termsMod, viewMod, botsMod] = await Promise.all([
+        import('./terminals'),
+        import('./view'),
+        import('./bots'),
+      ])
+
+      const botId = 'bot-7956'
+      const otherBotId = 'bot-other-7956'
+      const mainChatSessionId = 's-bot-main-7956'
+      const siblingChatSessionId = 's-bot-sibling-7956'
+      const otherBotSessionId = 's-other-bot-7956'
+      const workspacePath = '/Users/dev/.kettu/bots/bot-7956/workspace'
+
+      const makeBot = (overrides: Partial<BotView> & { id: string }): BotView => ({
+        name: 'Ops Bot',
+        handle: 'ops',
+        description: '',
+        roleMarkdown: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        authorizedHosts: [],
+        unassignedTargetPolicy: 'ask',
+        targetMode: 'selected',
+        targets: [],
+        scope: { level: 'read', web: true },
+        limits: {
+          maxConcurrent: 2,
+          maxDaily: 20,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        unread: false,
+        status: 'idle',
+        mainSessionId: mainChatSessionId,
+        chats: [
+          {
+            id: 'main',
+            kind: 'main',
+            title: '',
+            sessionId: mainChatSessionId,
+            archived: false,
+            createdAt: 1_000,
+            updatedAt: 1_000,
+          },
+          {
+            id: 'chat-sibling',
+            kind: 'user',
+            title: 'Deploy',
+            sessionId: siblingChatSessionId,
+            archived: false,
+            createdAt: 2_000,
+            updatedAt: 2_000,
+          },
+          {
+            id: 'chat-empty',
+            kind: 'user',
+            title: 'Draft',
+            sessionId: null,
+            archived: false,
+            createdAt: 3_000,
+            updatedAt: 3_000,
+          },
+        ],
+        activeCount: 0,
+        needsYouCount: 0,
+        pendingHostCount: 0,
+        todayCount: 0,
+        memoryCount: 0,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        lastActivityAt: null,
+        ...overrides,
+      })
+
+      const makeTerminalInfo = (
+        id: string,
+        sessionId: string,
+        overrides: Partial<import('@shared/terminal-host').TerminalInfo> = {},
+      ): import('@shared/terminal-host').TerminalInfo => ({
+        id,
+        projectPath: workspacePath,
+        sessionId,
+        shell: 'zsh',
+        title: 'ssh',
+        name: null,
+        namedBy: null,
+        createdAt: 1,
+        busy: true,
+        exitCode: null,
+        owner: { agentId: 'claude-code', sessionId },
+        agentAllowed: false,
+        control: { kind: 'agent', acting: false },
+        waiting: null,
+        waitingSource: null,
+        localUrl: null,
+        ...overrides,
+      })
+
+      const resetTerminalsAndDock = () => {
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          focusedSide: {},
+          focusing: null,
+          errors: {},
+          controls: {},
+        })
+        viewMod.useViewStore.setState((s) => ({
+          ...s,
+          terminalPlacement: 'side',
+          sidePane: {},
+          bottomTerminalOpen: {},
+          botManage: null,
+          botPagePanel: { botId, panel: mainChatSessionId },
+          settings: { ...s.settings, open: false },
+        }))
+      }
+
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        byId: {
+          ...s.byId,
+          [botId]: makeBot({ id: botId }),
+          [otherBotId]: makeBot({
+            id: otherBotId,
+            mainSessionId: otherBotSessionId,
+            chats: [
+              {
+                id: 'main',
+                kind: 'main',
+                title: '',
+                sessionId: otherBotSessionId,
+                archived: false,
+                createdAt: 1_000,
+                updatedAt: 1_000,
+              },
+            ],
+          }),
+        },
+        chatShown: { ...s.chatShown, [botId]: 'main' },
+      }))
+
+      // View Bot workbench (main.kind === 'bot') with default side terminalPlacement.
+      resetTerminalsAndDock()
+      viewMod.useViewStore.setState({ main: { kind: 'bot', botId } })
+
+      // 1. Agent terminal arriving in the visible Bot main chat auto-opens bottom dock without stealing focus.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main', mainChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBe(true)
+      expect(viewMod.useViewStore.getState().sidePane[mainChatSessionId]).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().active[mainChatSessionId]).toBe('t-bot-main')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+      expect(termsMod.holdsTerminalInput('t-bot-main')).toBe(true)
+
+      // 2. Hidden sibling chat and other Bot chat must NOT auto-open or steal focus.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-sibling', siblingChatSessionId),
+      })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-other-bot', otherBotSessionId),
+      })
+      expect(
+        viewMod.useViewStore.getState().bottomTerminalOpen[siblingChatSessionId],
+      ).toBeUndefined()
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[otherBotSessionId]).toBeUndefined()
+
+      // Hidden sibling chat asking for a password must also NOT open or focus.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-sibling', siblingChatSessionId, {
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(
+        viewMod.useViewStore.getState().bottomTerminalOpen[siblingChatSessionId],
+      ).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+
+      // 3. User hides the bottom dock; when the active Bot chat terminal enters password wait, it re-opens,
+      //    focuses the terminal, and unlocks keyboard input while control remains 'agent'.
+      viewMod.closeBottomTerminal(mainChatSessionId)
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main', mainChatSessionId, {
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBe(true)
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('t-bot-main')
+      expect(termsMod.holdsTerminalInput('t-bot-main')).toBe(false)
+
+      // Once password waiting clears, agent input hold resumes.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main', mainChatSessionId, {
+          waiting: null,
+          waitingSource: null,
+        }),
+      })
+      expect(termsMod.holdsTerminalInput('t-bot-main')).toBe(true)
+
+      // 4. takeOverTerminal reveals and focuses a hidden Bot terminal dock before sending terminals.takeOver.
+      terminalsMock.mockResolvedValueOnce(true)
+      viewMod.closeBottomTerminal(mainChatSessionId)
+      termsMod.useTerminalsStore.setState({ focusing: null })
+      termsMod.takeOverTerminal('t-bot-main')
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBe(true)
+      expect(termsMod.useTerminalsStore.getState().active[mainChatSessionId]).toBe('t-bot-main')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('t-bot-main')
+      expect(terminalsMock).toHaveBeenCalledWith('terminals.takeOver', { id: 't-bot-main' })
+
+      // 5. Removing the last Bot terminal folds bottomTerminalOpen even when terminalPlacement is 'side'.
+      termsMod.takeTerminalEvent({ type: 'terminal.removed', id: 't-bot-main' })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+
+      // 6. Switching to the sibling chat reveals terminals for that sibling chat, and hides when on empty chat or Bot settings.
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        chatShown: { ...s.chatShown, [botId]: 'chat-sibling' },
+      }))
+      viewMod.setBotPagePanel(botId, siblingChatSessionId)
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-sibling-2', siblingChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[siblingChatSessionId]).toBe(true)
+
+      // Empty chat tab: background main chat terminal must NOT reveal.
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        chatShown: { ...s.chatShown, [botId]: 'chat-empty' },
+      }))
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main-hidden', mainChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+
+      // Bot settings sub-page open: active chat terminal must NOT reveal.
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        chatShown: { ...s.chatShown, [botId]: 'main' },
+      }))
+      viewMod.useViewStore.setState({ botManage: { botId, page: 'brain' } })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main-settings', mainChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+
+      // Clean up test state.
+      viewMod.useViewStore.setState({ botManage: null })
     })
   })
 
@@ -6613,7 +7396,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
         expect(archiveMod.useArchiveQuestion.getState().pendingIds.size).toBe(0)
 
-        // Parent + listed child overlap when archiving all, but disjoint subSessions: false is allowed.
+        // Parent + listed child overlap while checking; idle sub-sessions archive together without
+        // asking, while running work in the tree still opens the subSessions dialog.
         const parentWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
         hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
           if (method === 'sessions.runningWork') {
@@ -6624,17 +7408,50 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           return Promise.resolve(undefined)
         })
 
-        const parentFlow = archiveMod.confirmArchive(['s-parent'])
+        const idleParentFlow = archiveMod.confirmArchive(['s-parent'])
         await flushMicrotasks()
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.has('s-child')).toBe(true)
         expect(await archiveMod.confirmArchive(['s-child'])).toBeNull()
         parentWork.resolve({ sessions: [] })
         await vi.advanceTimersByTimeAsync(0)
+        expect(archiveMod.useArchiveQuestion.getState().question).toBeNull()
+        expect(await idleParentFlow).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+
+        const busyParentWork = deferred<{ sessions: import('@shared/agent-host').RunningWork[] }>()
+        hostAtMock.mockImplementation((_hostId: string | null, method: string, params: unknown) => {
+          if (method === 'sessions.runningWork') {
+            const ids = (params as { sessionIds: string[] }).sessionIds
+            if (ids.includes('s-parent')) return busyParentWork.promise
+            return Promise.resolve({ sessions: [] })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const busyParentFlow = archiveMod.confirmArchive(['s-parent'])
+        await flushMicrotasks()
+        busyParentWork.resolve({
+          sessions: [
+            {
+              sessionId: 's-child',
+              agentId: 'claude-code',
+              title: 'Session s-child',
+              turn: true,
+              waiting: 0,
+              commands: [],
+              tasks: [],
+              subagents: [],
+              scheduled: 0,
+              unnamed: false,
+            },
+          ],
+        })
+        await vi.advanceTimersByTimeAsync(0)
         const subQuestion = archiveMod.useArchiveQuestion.getState().question
         expect(subQuestion?.kind).toBe('subSessions')
         subQuestion!.answer({ subSessions: true })
         archiveMod.useArchiveQuestion.setState({ question: null })
-        expect(await parentFlow).toEqual({ subSessions: true })
+        expect(await busyParentFlow).toEqual({ subSessions: true })
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
       } finally {
         archiveMod.resetArchiveConfirmState()
@@ -8284,6 +9101,604 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(remoteScope.useMarketplaceStore.getState().connectionsLoaded).toBe(false)
       expect(hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().connections).toBeNull()
+    })
+  })
+
+  describe('MCP install dialog Ready targetHostId resolution (#7612)', () => {
+    const REMOTE_A = 'remote-a-7612'
+    const REMOTE_B = 'remote-b-7612'
+    const hostLabel = (id: string | null): string =>
+      id === null ? 'This Mac' : id === REMOTE_A ? 'Remote A' : id === REMOTE_B ? 'Remote B' : id
+
+    it('resolves all-remote-succeeded batch and OAuth Ready targetHostId from succeeded hosts even after reactive targets empties', async () => {
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      // All remote hosts succeed (local unchecked): reactive `targets` drops to `[]`.
+      const batchReady = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: true },
+      ])
+      expect(batchReady).toEqual({
+        ready: ['Remote A', 'Remote B'],
+        failed: [],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          readyHostId: batchReady?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      const signIn: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [REMOTE_A, REMOTE_B],
+          outcome: { [REMOTE_A]: 'done', [REMOTE_B]: 'done' },
+        }
+      const signInResult = dialogStateMod.resolveMcpInstallSignInReady(signIn, hostLabel)
+      expect(signInResult).toEqual({
+        ready: {
+          ready: ['Remote A', 'Remote B'],
+          failed: [],
+          targetHostId: REMOTE_A,
+        },
+        nothingReady: false,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          readyHostId: signInResult.ready?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+    })
+
+    it('resolves partial-succeeded Ready targetHostId to the succeeded host instead of the failed/skipped host still in reactive targets', async () => {
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      // 1. Remote A succeeds, Remote B fails -> reactive `targets` shrinks to `[REMOTE_B]`.
+      const batchAOkBFail = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: false, error: 'timeout' },
+      ])
+      expect(batchAOkBFail).toEqual({
+        ready: ['Remote A'],
+        failed: ['Remote B'],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          readyHostId: batchAOkBFail?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // 2. Remote A fails, Remote B succeeds -> reactive `targets` shrinks to `[REMOTE_A]`.
+      const batchAFailBOk = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: false, error: 'offline' },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: true },
+      ])
+      expect(batchAFailBOk).toEqual({
+        ready: ['Remote B'],
+        failed: ['Remote A'],
+        targetHostId: REMOTE_B,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_A],
+          readyHostId: batchAFailBOk?.targetHostId,
+        }),
+      ).toBe(REMOTE_B)
+
+      // 3. Multi-host OAuth: Remote A done, Remote B skipped -> settled targetHostId must be A, never skipped B.
+      const signInAOkBSkip: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [REMOTE_A, REMOTE_B],
+          outcome: { [REMOTE_A]: 'done', [REMOTE_B]: 'skipped' },
+        }
+      const signInAOkRes = dialogStateMod.resolveMcpInstallSignInReady(signInAOkBSkip, hostLabel)
+      expect(signInAOkRes).toEqual({
+        ready: { ready: ['Remote A'], failed: ['Remote B'], targetHostId: REMOTE_A },
+        nothingReady: false,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: signInAOkBSkip,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          readyHostId: signInAOkRes.ready?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // 4. Multi-host OAuth: Local skipped, Remote A done -> reactive `targets` is `[null]`, Ready target must be REMOTE_A.
+      const signInLocalSkipAOk: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [null, REMOTE_A],
+          outcome: { local: 'skipped', [REMOTE_A]: 'done' },
+        }
+      const signInLocalSkipRes = dialogStateMod.resolveMcpInstallSignInReady(
+        signInLocalSkipAOk,
+        hostLabel,
+      )
+      expect(signInLocalSkipRes).toEqual({
+        ready: { ready: ['Remote A'], failed: ['This Mac'], targetHostId: REMOTE_A },
+        nothingReady: false,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: signInLocalSkipAOk,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [null],
+          readyHostId: signInLocalSkipRes.ready?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // 5. Local failed, Remote B succeeded in batch -> reactive `targets` is `[null]`, Ready target must be REMOTE_B.
+      const batchLocalFailBOk = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: null, hostName: 'This Mac', ok: false, error: 'disk full' },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: true },
+      ])
+      expect(batchLocalFailBOk).toEqual({
+        ready: ['Remote B'],
+        failed: ['This Mac'],
+        targetHostId: REMOTE_B,
+      })
+
+      // 6. All failed (batch -> null) and all skipped (OAuth -> nothingReady: true).
+      expect(
+        dialogStateMod.resolveMcpInstallBatchReady([
+          { hostId: REMOTE_A, hostName: 'Remote A', ok: false, error: 'err' },
+          { hostId: REMOTE_B, hostName: 'Remote B', ok: false, error: 'err' },
+        ]),
+      ).toBeNull()
+      expect(
+        dialogStateMod.resolveMcpInstallSignInReady(
+          {
+            order: [REMOTE_A, REMOTE_B],
+            outcome: { [REMOTE_A]: 'skipped', [REMOTE_B]: 'skipped' },
+          },
+          hostLabel,
+        ),
+      ).toEqual({ ready: null, nothingReady: true })
+    })
+
+    it('prefers local host when both local and remote succeed, and pins in-flight batch and single-host flows', async () => {
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      // Local + remote both succeed regardless of ordering -> Ready prefers local (null).
+      const batchLocalFirst = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: null, hostName: 'This Mac', ok: true },
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: REMOTE_B, hostName: 'Remote B', ok: false, error: 'offline' },
+      ])
+      expect(batchLocalFirst?.targetHostId).toBeNull()
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          readyHostId: batchLocalFirst?.targetHostId,
+        }),
+      ).toBeNull()
+
+      const batchRemoteFirst = dialogStateMod.resolveMcpInstallBatchReady([
+        { hostId: REMOTE_A, hostName: 'Remote A', ok: true },
+        { hostId: null, hostName: 'This Mac', ok: true },
+      ])
+      expect(batchRemoteFirst?.targetHostId).toBeNull()
+
+      const signInRemoteThenLocal: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =
+        {
+          order: [REMOTE_A, null],
+          outcome: { [REMOTE_A]: 'done', local: 'done' },
+        }
+      const signInBothRes = dialogStateMod.resolveMcpInstallSignInReady(
+        signInRemoteThenLocal,
+        hostLabel,
+      )
+      expect(signInBothRes.ready?.targetHostId).toBeNull()
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: signInRemoteThenLocal,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          readyHostId: signInBothRes.ready?.targetHostId,
+        }),
+      ).toBeNull()
+
+      // Mid-flight multi-host batch install stays pinned to batch targets and 'all' agents as completed hosts drop out.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+          batchTargets: [REMOTE_A, REMOTE_B],
+        }),
+      ).toBe(REMOTE_A)
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [],
+          batchTargets: [REMOTE_A, REMOTE_B],
+        }),
+      ).toBe(REMOTE_A)
+      expect(
+        dialogStateMod.resolveMcpInstallAgents({
+          several: false,
+          signIn: null,
+          batchReady: false,
+          installingMany: true,
+          chosenAgents: ['claude-code'],
+        }),
+      ).toBe('all')
+
+      // Single-host remote install in multi-host mode stays pinned mid-install and on Ready after reactive targets empties.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: REMOTE_A,
+          targets: [],
+        }),
+      ).toBe(REMOTE_A)
+      // Single-host local install stays null.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: null,
+          targets: [],
+        }),
+      ).toBeNull()
+      // Unpinned form falls back to currently picked target.
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: [REMOTE_B],
+        }),
+      ).toBe(REMOTE_B)
+    })
+
+    it('keeps batch Ready targetHostId on succeeded remote host after runBatchHostInstall removes succeeded hosts from reactive choices', async () => {
+      vi.doMock('@renderer/components/ui/toast', () => ({
+        toast: (...args: unknown[]) => toastMock(...args),
+      }))
+      const { resolveComputerChoices } = await import('@shared/marketplace-computers')
+      const { hostSettingsPart } = await import('@shared/remote/host-admin')
+      const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
+      const hostScopeMod = await import('./host-scope')
+      const actionsMod = await import('@renderer/features/marketplace/actions')
+      const multiHostMod = await import('@renderer/features/marketplace/multi-host')
+      const dialogStateMod = await import('@renderer/features/marketplace/install-dialog-state')
+
+      const server: import('@shared/marketplace').CatalogServer = {
+        id: 'io.example/keyed-mcp-7612',
+        title: 'Keyed MCP',
+        publisher: 'example',
+        official: false,
+        description: 'Keyed test server',
+        version: '1.0.0',
+        updated: null,
+        repository: null,
+        website: null,
+        brand: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://mcp.example.test/mcp',
+          headers: [
+            {
+              name: 'Authorization',
+              input: true,
+              secret: true,
+              required: true,
+              prefix: 'Bearer ',
+              title: 'API Key',
+              description: 'Key',
+            },
+          ],
+        },
+      }
+
+      const hosts: import('@shared/marketplace-multi-host').MarketplaceTargetHost[] = [
+        {
+          id: null,
+          name: 'This Mac',
+          platform: 'darwin',
+          remote: false,
+          online: true,
+          connecting: false,
+          away: false,
+          lastOnlineAt: null,
+        },
+        {
+          id: REMOTE_A,
+          name: 'Remote A',
+          platform: 'linux',
+          remote: true,
+          online: true,
+          connecting: false,
+          away: false,
+          lastOnlineAt: null,
+        },
+        {
+          id: REMOTE_B,
+          name: 'Remote B',
+          platform: 'linux',
+          remote: true,
+          online: true,
+          connecting: false,
+          away: false,
+          lastOnlineAt: null,
+        },
+      ]
+      const computers: import('@shared/marketplace-computers').ComputerFacts[] = hosts.map((h) => ({
+        id: h.id,
+        name: h.name,
+        platform: h.platform,
+        thisComputer: !h.remote,
+        online: h.online,
+        connecting: h.connecting,
+        lastOnlineAt: h.lastOnlineAt,
+        desktop: !h.remote,
+        owned: true,
+      }))
+
+      let failHostId: string | null = null
+      const remotePartsById: Record<string, import('@shared/remote/host-admin').HostSettingsPart> =
+        {
+          [REMOTE_A]: hostSettingsPart(structuredClone(DEFAULT_SETTINGS)),
+          [REMOTE_B]: hostSettingsPart(structuredClone(DEFAULT_SETTINGS)),
+        }
+      hostAtMock.mockImplementation((_hostId: string, method: string) => {
+        if (method === 'agents.list') return Promise.resolve([])
+        if (method === 'git.tools') {
+          return Promise.resolve({
+            git: { installed: true, version: '2.0.0' },
+            gh: { state: 'missing' },
+            glab: { state: 'missing' },
+          })
+        }
+        if (method === 'market.plugins') return Promise.resolve({ plugins: [] })
+        if (method === 'market.setKeys') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      })
+      const kettu = (window as unknown as { kettu: Record<string, unknown> }).kettu
+      kettu.hosts = {
+        request: vi.fn(async (hostId: string, method: string, params?: unknown) => {
+          if (method === 'settings.get') {
+            return structuredClone(remotePartsById[hostId]!)
+          }
+          if (method === 'host.info') {
+            return {
+              name: hostLabel(hostId),
+              version: '0.1.86',
+              system: 'Linux',
+              userDataPath: '/tmp/kettu',
+              isPackaged: true,
+              sharing: false,
+              updates: false,
+              remoteSwitch: false,
+              remoteReset: false,
+              thumbnails: false,
+            }
+          }
+          if (method === 'remote.status') return {}
+          if (method === 'settings.update') {
+            if (hostId === failHostId) throw new Error('remote write failed')
+            const { patch } = params as { patch: import('@shared/settings').SettingsPatch }
+            const current = remotePartsById[hostId]!
+            const edit = patch.marketplace?.mcpEdit
+            const nextMcp = edit
+              ? applyListEdit(current.marketplace.mcp, edit)
+              : (patch.marketplace?.mcp ?? current.marketplace.mcp)
+            const nextPart = {
+              ...current,
+              marketplace: { ...current.marketplace, mcp: nextMcp },
+            }
+            remotePartsById[hostId] = nextPart
+            return structuredClone(nextPart)
+          }
+          if (method === 'market.setKeys') return []
+          return undefined
+        }),
+      }
+
+      const scopeA = hostScopeMod.hostScope(REMOTE_A)
+      const scopeB = hostScopeMod.hostScope(REMOTE_B)
+      await flushMicrotasks()
+
+      const computeReactiveTargets = (pickedIds: readonly (string | null)[]) => {
+        const installed = new Set<string | null>()
+        for (const [id, scope] of [
+          [null, hostScopeMod.LOCAL_SCOPE] as const,
+          [REMOTE_A, scopeA] as const,
+          [REMOTE_B, scopeB] as const,
+        ]) {
+          if (
+            scope.useSettingsStore
+              .getState()
+              .settings.marketplace.mcp.some((s) => s.id === server.id)
+          ) {
+            installed.add(id)
+          }
+        }
+        const choices = resolveComputerChoices(computers, {}, installed)
+        const pickable = new Set(choices.filter((c) => c.why.length === 0).map((c) => c.id))
+        return computers.map((c) => c.id).filter((id) => pickedIds.includes(id) && pickable.has(id))
+      }
+
+      const resetHosts = () => {
+        remotePartsById[REMOTE_A] = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+        remotePartsById[REMOTE_B] = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+        hostScopeMod.hostScopeEvent(REMOTE_A, {
+          type: 'settings.changed',
+          settings: structuredClone(remotePartsById[REMOTE_A]!),
+        })
+        hostScopeMod.hostScopeEvent(REMOTE_B, {
+          type: 'settings.changed',
+          settings: structuredClone(remotePartsById[REMOTE_B]!),
+        })
+      }
+
+      // Case 1: Remote A & Remote B both succeed (local unchecked) -> reactive targets becomes [].
+      resetHosts()
+      failHostId = null
+      const pickedRemotes: (string | null)[] = [REMOTE_A, REMOTE_B]
+      const allRemoteResults = await multiHostMod.runBatchHostInstall(
+        server.title,
+        hosts,
+        pickedRemotes,
+        (scope, _host, fail) =>
+          actionsMod.installServer(
+            scope,
+            server,
+            'all',
+            { Authorization: 'secret-1' },
+            { silentToast: true, silentError: true, onError: fail },
+          ),
+        undefined,
+        { silentToast: true },
+      )
+      expect(computeReactiveTargets(pickedRemotes)).toEqual([])
+      const allRemoteReady = dialogStateMod.resolveMcpInstallBatchReady(allRemoteResults)
+      expect(allRemoteReady).toEqual({
+        ready: ['Remote A', 'Remote B'],
+        failed: [],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: computeReactiveTargets(pickedRemotes),
+          readyHostId: allRemoteReady?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // Case 2: Remote A succeeds, Remote B fails -> reactive targets becomes [REMOTE_B].
+      resetHosts()
+      failHostId = REMOTE_B
+      const partialResults = await multiHostMod.runBatchHostInstall(
+        server.title,
+        hosts,
+        pickedRemotes,
+        (scope, _host, fail) =>
+          actionsMod.installServer(
+            scope,
+            server,
+            'all',
+            { Authorization: 'secret-2' },
+            { silentToast: true, silentError: true, onError: fail },
+          ),
+        undefined,
+        { silentToast: true },
+      )
+      expect(computeReactiveTargets(pickedRemotes)).toEqual([REMOTE_B])
+      const partialReady = dialogStateMod.resolveMcpInstallBatchReady(partialResults)
+      expect(partialReady).toEqual({
+        ready: ['Remote A'],
+        failed: ['Remote B'],
+        targetHostId: REMOTE_A,
+      })
+      expect(
+        dialogStateMod.resolveMcpInstallTargetHostId({
+          signIn: null,
+          nowId: undefined,
+          submittedHostId: undefined,
+          targets: computeReactiveTargets(pickedRemotes),
+          readyHostId: partialReady?.targetHostId,
+        }),
+      ).toBe(REMOTE_A)
+
+      // Case 3: Local + Remote A both succeed -> prefers local (null) even after reactive targets empties.
+      resetHosts()
+      failHostId = null
+      hostMock.mockResolvedValue(undefined)
+      hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({
+        settings: structuredClone(DEFAULT_SETTINGS),
+        loaded: true,
+      })
+      const localSettingsState = { current: structuredClone(DEFAULT_SETTINGS) }
+      const origLocalUpdate = hostScopeMod.LOCAL_SCOPE.useSettingsStore.getState().update
+      hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({
+        update: vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
+          const edit = patch.marketplace?.mcpEdit
+          const nextMcp = edit
+            ? applyListEdit(localSettingsState.current.marketplace.mcp, edit)
+            : (patch.marketplace?.mcp ?? localSettingsState.current.marketplace.mcp)
+          localSettingsState.current = {
+            ...localSettingsState.current,
+            marketplace: { ...localSettingsState.current.marketplace, mcp: nextMcp },
+          }
+          hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({
+            settings: structuredClone(localSettingsState.current),
+          })
+        }),
+      })
+      const origSetKeys = hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.getState().setKeys
+      hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.setState({
+        setKeys: vi.fn(async () => undefined),
+      })
+      try {
+        const pickedLocalAndRemote: (string | null)[] = [null, REMOTE_A]
+        const localAndRemoteResults = await multiHostMod.runBatchHostInstall(
+          server.title,
+          hosts,
+          pickedLocalAndRemote,
+          (scope, _host, fail) =>
+            actionsMod.installServer(
+              scope,
+              server,
+              'all',
+              { Authorization: 'secret-3' },
+              { silentToast: true, silentError: true, onError: fail },
+            ),
+          undefined,
+          { silentToast: true },
+        )
+        expect(computeReactiveTargets(pickedLocalAndRemote)).toEqual([])
+        const localAndRemoteReady =
+          dialogStateMod.resolveMcpInstallBatchReady(localAndRemoteResults)
+        expect(localAndRemoteReady).toEqual({
+          ready: ['This Mac', 'Remote A'],
+          failed: [],
+          targetHostId: null,
+        })
+        expect(
+          dialogStateMod.resolveMcpInstallTargetHostId({
+            signIn: null,
+            nowId: undefined,
+            submittedHostId: undefined,
+            targets: computeReactiveTargets(pickedLocalAndRemote),
+            readyHostId: localAndRemoteReady?.targetHostId,
+          }),
+        ).toBeNull()
+      } finally {
+        hostScopeMod.LOCAL_SCOPE.useSettingsStore.setState({ update: origLocalUpdate })
+        hostScopeMod.LOCAL_SCOPE.useMarketplaceStore.setState({ setKeys: origSetKeys })
+      }
     })
   })
 
@@ -10160,6 +11575,219 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('Bot blank-chat prepared warm-up lifecycle (#7744)', () => {
+    it('deduplicates, reuses in place on model/chat change, discards on Bot/agent/host switch or leave/idle, isolates from New session, and degrades on older hosts', async () => {
+      const botPrepared = await import('@renderer/features/bots/bot-prepared')
+      const regularPrepared = await import('@renderer/features/session/new-session/prepared')
+      const { botCommandsKey, useBotCommandsStore } = await import('@renderer/stores/bot-commands')
+      const { useAgentOptionsStore } = await import('@renderer/stores/agent-options')
+
+      botPrepared.resetBotPreparedForTests()
+      useBotCommandsStore.setState({ byKey: {} })
+      useAgentOptionsStore.setState({ prepared: null })
+      hostAtMock.mockReset()
+      hostMock.mockReset()
+
+      let prepSeq = 0
+      const calls: Array<{ hostId: string | null; method: string; params: unknown }> = []
+      hostAtMock.mockImplementation(
+        async (targetHostId: string | null, method: string, params: unknown) => {
+          calls.push({ hostId: targetHostId, method, params })
+          if (method === 'bots.prepareChat') {
+            return {
+              preparedId: `bot-prep-${++prepSeq}`,
+              commands: [{ name: 'warm-skill', description: 'From prepared', kind: 'skill' }],
+            }
+          }
+          if (method === 'bots.listCommands') {
+            return {
+              commands: [{ name: 'fallback-skill', description: 'Fallback', kind: 'skill' }],
+            }
+          }
+          return undefined
+        },
+      )
+
+      const targetA = {
+        hostId: null,
+        botId: 'bot-a',
+        chatId: 'main',
+        agentId: 'antigravity' as const,
+        model: 'gemini-4-neon',
+        effort: 'medium',
+        mode: null,
+        level: 'commands' as const,
+      }
+
+      // 1. Mount + prepare Bot A, deduplicate identical calls, populate bot-commands store.
+      botPrepared.enterBotEmptyComposer()
+      botPrepared.prepareBotChatFor(targetA)
+      botPrepared.prepareBotChatFor({ ...targetA })
+      await vi.waitFor(() => {
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-1')
+      })
+      expect(calls.filter((c) => c.method === 'bots.prepareChat')).toHaveLength(1)
+      expect(
+        useBotCommandsStore.getState().byKey[botCommandsKey(null, 'bot-a', 'antigravity')]
+          ?.commands,
+      ).toEqual([{ name: 'warm-skill', description: 'From prepared', kind: 'skill' }])
+
+      // 2. Changing model or switching to sibling blank chat on same Bot & agent does NOT discard first.
+      botPrepared.prepareBotChatFor({ ...targetA, chatId: 'chat-2', model: 'gemini-4-carbon' })
+      await vi.waitFor(() => {
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-2')
+      })
+      expect(calls.filter((c) => c.method === 'bots.discardPrepared')).toHaveLength(0)
+
+      // 3. Switching to Bot B immediately discards Bot A before preparing Bot B.
+      botPrepared.prepareBotChatFor({ ...targetA, botId: 'bot-b' })
+      await vi.waitFor(() => {
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-3')
+      })
+      expect(calls).toContainEqual({
+        hostId: null,
+        method: 'bots.discardPrepared',
+        params: { botId: 'bot-a', preparedId: 'bot-prep-2' },
+      })
+
+      // 4. Isolation: receivePrepared (New session) ignores bot_main summaries.
+      useAgentOptionsStore.setState({
+        prepared: {
+          key: 'regular-key',
+          hostId: null,
+          agentId: 'antigravity',
+          parentId: null,
+          summary: null,
+          opening: true,
+          error: null,
+        },
+      })
+      regularPrepared.receivePrepared(
+        {
+          id: 'bot-prep-3',
+          agentId: 'antigravity',
+          projectPath: '/bot/b',
+          title: null,
+          status: 'ready',
+          origin: 'bot_main',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          bot: { botId: 'bot-b', role: 'main', homeHostId: null, botName: 'B', botHandle: 'b' },
+          permissionCount: 0,
+          unread: false,
+          prepared: { config: [], commands: [], notices: [], openedAt: 1 },
+        } as unknown as SessionSummary,
+        null,
+      )
+      expect(useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+
+      // 5. Claim for send releases renderer handle WITHOUT discarding; un-adopted fallback discards.
+      const discardsBeforeClaim = calls.filter((c) => c.method === 'bots.discardPrepared').length
+      const claimed = botPrepared.claimBotPreparedForSend(null, 'bot-b')
+      expect(claimed).toBe('bot-prep-3')
+      expect(botPrepared.useBotPreparedStore.getState().prepared).toBeNull()
+      expect(calls.filter((c) => c.method === 'bots.discardPrepared')).toHaveLength(
+        discardsBeforeClaim,
+      )
+
+      botPrepared.botChatSessionStarted(null, 'bot-b', 'fallback-session-id', claimed)
+      expect(calls).toContainEqual({
+        hostId: null,
+        method: 'bots.discardPrepared',
+        params: { botId: 'bot-b', preparedId: 'bot-prep-3' },
+      })
+
+      // 5b. Claiming an IN-FLIGHT prepare never races a premature discard against the active send,
+      // and only discards if the send later settles with a different sessionId.
+      let resolveInFlightPrep!: (res: { preparedId: string }) => void
+      hostAtMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInFlightPrep = resolve
+          }),
+      )
+      const inFlightPromise = botPrepared.prepareBotChat({ ...targetA, botId: 'bot-race' })
+      expect(botPrepared.useBotPreparedStore.getState().prepared?.opening).toBe(true)
+      expect(botPrepared.claimBotPreparedForSend(null, 'bot-race')).toBeNull()
+      const discardsBeforeRaceReply = calls.filter(
+        (c) => c.method === 'bots.discardPrepared',
+      ).length
+      resolveInFlightPrep({ preparedId: 'bot-prep-race' })
+      await inFlightPromise
+      expect(calls.filter((c) => c.method === 'bots.discardPrepared')).toHaveLength(
+        discardsBeforeRaceReply,
+      )
+
+      // 6. Leave / split-pane refcount & idle timers clean up prepared sessions automatically.
+      vi.useFakeTimers()
+      try {
+        botPrepared.enterBotEmptyComposer() // second split pane mounted (shownCount = 2)
+        await botPrepared.prepareBotChat(targetA)
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-4')
+
+        // Closing one pane keeps the prepared session alive because another pane is still open.
+        botPrepared.leaveBotEmptyComposer()
+        vi.advanceTimersByTime(65_000)
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-4')
+
+        // Closing the last pane discards after LEFT_MS (60s).
+        botPrepared.leaveBotEmptyComposer()
+        vi.advanceTimersByTime(60_000)
+        expect(botPrepared.useBotPreparedStore.getState().prepared).toBeNull()
+        expect(calls).toContainEqual({
+          hostId: null,
+          method: 'bots.discardPrepared',
+          params: { botId: 'bot-a', preparedId: 'bot-prep-4' },
+        })
+
+        // Idle timeout (30m) discards while in front; activity re-warms automatically.
+        botPrepared.enterBotEmptyComposer()
+        await botPrepared.prepareBotChat(targetA)
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-5')
+        vi.advanceTimersByTime(30 * 60_000)
+        expect(botPrepared.useBotPreparedStore.getState().prepared).toBeNull()
+        botPrepared.noteBotPreparedActivity()
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-6')
+      } finally {
+        vi.useRealTimers()
+      }
+
+      // 7. Older remote host rejecting with unknown_method degrades cleanly to loadBotCommands.
+      const legacyHost = 'host-legacy'
+      hostAtMock.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('Unknown method: bots.prepareChat'), {
+          code: 'unknown_method',
+        })
+      })
+      const legacyTarget = {
+        ...targetA,
+        hostId: legacyHost,
+        botId: `kettu-host:${legacyHost}:bot-old`,
+      }
+      await botPrepared.prepareBotChat(legacyTarget)
+      await vi.waitFor(() => {
+        expect(
+          useBotCommandsStore.getState().byKey[
+            botCommandsKey(legacyHost, legacyTarget.botId, 'antigravity')
+          ]?.commands,
+        ).toEqual([{ name: 'fallback-skill', description: 'Fallback', kind: 'skill' }])
+      })
+      const prepCountBeforeRepeat = calls.filter(
+        (c) => c.hostId === legacyHost && c.method === 'bots.prepareChat',
+      ).length
+      await botPrepared.prepareBotChat(legacyTarget, true)
+      expect(
+        calls.filter((c) => c.hostId === legacyHost && c.method === 'bots.prepareChat'),
+      ).toHaveLength(prepCountBeforeRepeat)
+
+      botPrepared.resetBotPreparedForTests()
+    })
+  })
+
   describe('QueueStack editQueuedMessage artifact and browser annotation restore (#7717)', () => {
     const ART_DOC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
     const ART_SHEET = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
@@ -10892,6 +12520,1375 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       retryDone.resolve(makeCreatedSummary('sess-base-only', projectPath))
       await settlePendingRetry(() => !pendingMod.hasPendingSessions())
       expect(pendingMod.hasPendingSessions()).toBe(false)
+    })
+  })
+
+  describe('Settings › Archived project-menu pre-filtering', () => {
+    const REMOTE_A = 'a'.repeat(32)
+    const REMOTE_B = 'b'.repeat(32)
+
+    async function resetSettingsNavigationState(): Promise<void> {
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      viewMod.useViewStore.setState({
+        settings: { open: false, section: null, item: null },
+        archivedFilter: null,
+      })
+      hostScopeMod.useSettingsHostStore.setState({ hostId: null })
+    }
+
+    it('opens Settings › Archived from a local project menu with projectFilter set to that project', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+      const archivedMod = await import('./archived-sessions')
+
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/local-alpha',
+      })
+
+      expect(viewMod.useViewStore.getState().settings).toEqual({
+        open: true,
+        section: 'storage',
+        item: 'archived',
+      })
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBeNull()
+
+      const initial = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(initial.projectFilter).toBe('/work/local-alpha')
+      expect(initial.appliedSeq).toBeGreaterThan(0)
+      expect(
+        archivedMod.buildLazyArchivedPageParams(
+          initial.projectFilter,
+          null,
+          '',
+          archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+          50,
+        ),
+      ).toEqual({ limit: 50, projectPath: '/work/local-alpha' })
+    })
+
+    it('opens Settings › Archived from a remote host project menu without colliding with a same-path local project', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const hostPathsMod = await import('@renderer/lib/host-paths')
+      const archivedFilterMod = await import('@shared/archived-filter')
+      const archivedMod = await import('./archived-sessions')
+
+      const sharedNativePath = '/work/shared-repo'
+      const remoteProjectPath = hostPathsMod.onHost(REMOTE_A, sharedNativePath)
+
+      hostSectionsMod.openHostSettingsItem(REMOTE_A, 'archived', null, {
+        projectFilter: remoteProjectPath,
+      })
+
+      expect(viewMod.useViewStore.getState().settings).toEqual({
+        open: true,
+        section: 'storage',
+        item: 'archived',
+      })
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBe(REMOTE_A)
+
+      const nav = viewMod.useViewStore.getState().archivedFilter
+      // On REMOTE_A, resolves to the host-qualified remote path.
+      const remoteInit = archivedFilterMod.resolveInitialArchivedFilter(nav, REMOTE_A)
+      expect(remoteInit.projectFilter).toBe(remoteProjectPath)
+      expect(remoteInit.projectFilter).not.toBe(sharedNativePath)
+      expect(
+        archivedMod.buildLazyArchivedPageParams(
+          remoteInit.projectFilter,
+          null,
+          '',
+          archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+          50,
+        ),
+      ).toEqual({ limit: 50, projectPath: remoteProjectPath })
+
+      // On local host or another remote host, the remote navigation NEVER leaks or collides.
+      expect(archivedFilterMod.resolveInitialArchivedFilter(nav, null).projectFilter).toBeNull()
+      expect(archivedFilterMod.resolveInitialArchivedFilter(nav, REMOTE_B).projectFilter).toBeNull()
+
+      // Also works for remote "No project" group, translating to `projectPath: null` for RPC.
+      hostSectionsMod.openHostSettingsItem(REMOTE_A, 'archived', null, {
+        projectFilter: archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+      })
+      const noProjNav = viewMod.useViewStore.getState().archivedFilter
+      const noProjInit = archivedFilterMod.resolveInitialArchivedFilter(noProjNav, REMOTE_A)
+      expect(noProjInit.projectFilter).toBe(archivedFilterMod.ARCHIVED_NO_PROJECT_KEY)
+      expect(
+        archivedMod.buildLazyArchivedPageParams(
+          noProjInit.projectFilter,
+          null,
+          '',
+          archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+          50,
+        ),
+      ).toEqual({ limit: 50, projectPath: null })
+      expect(
+        archivedFilterMod.resolveInitialArchivedFilter(noProjNav, null).projectFilter,
+      ).toBeNull()
+    })
+
+    it('updates projectFilter from Project A to Project B when re-opened while Settings › Archived is already open', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const init = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(init.projectFilter).toBe('/work/project-a')
+
+      // Trigger "Show archived" on Project B while Archived is already open on the same host.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-b',
+      })
+      const synced = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: init.appliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: init.projectFilter,
+      })
+      expect(synced.navigationApplied).toBe(true)
+      expect(synced.hostChanged).toBe(false)
+      expect(synced.nextProjectFilter).toBe('/work/project-b')
+      expect(synced.resetAuxFilters).toBe(true)
+
+      // Switching straight from local Project B to a remote project on REMOTE_A sets both host and filter.
+      const remotePath = `kettu-host:${REMOTE_A}:/work/project-b`
+      hostSectionsMod.openHostSettingsItem(REMOTE_A, 'archived', null, {
+        projectFilter: remotePath,
+      })
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBe(REMOTE_A)
+      const crossHost = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: synced.nextAppliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: synced.nextProjectFilter,
+      })
+      expect(crossHost.hostChanged).toBe(true)
+      expect(crossHost.navigationApplied).toBe(true)
+      expect(crossHost.nextProjectFilter).toBe(remotePath)
+    })
+
+    it('clears projectFilter to null when opening Settings › Archived directly without project context', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+
+      // Start from a project-filtered Archived view.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const init = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        null,
+      )
+      expect(init.projectFilter).toBe('/work/project-a')
+
+      // 1. Direct entry via Settings › Storage › Archived sessions (`openSettingsItem('storage', 'archived')`).
+      viewMod.openSettingsItem('storage', 'archived')
+      const afterStorageLink = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: init.appliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: init.projectFilter,
+      })
+      expect(afterStorageLink.navigationApplied).toBe(true)
+      expect(afterStorageLink.nextProjectFilter).toBeNull()
+
+      // 2. Direct entry via `openSettings('archived')` while previously filtered.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const reFiltered = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: null,
+        appliedSeq: afterStorageLink.nextAppliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: afterStorageLink.nextProjectFilter,
+      })
+      expect(reFiltered.nextProjectFilter).toBe('/work/project-a')
+
+      viewMod.openSettings('archived')
+      const afterOpenSettings = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: null,
+        appliedSeq: reFiltered.nextAppliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: reFiltered.nextProjectFilter,
+      })
+      expect(afterOpenSettings.navigationApplied).toBe(true)
+      expect(afterOpenSettings.nextProjectFilter).toBeNull()
+
+      // 3. Closing Settings and reopening via `openSettings()` (remembered section) starts unfiltered.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      viewMod.closeSettings()
+      expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
+
+      viewMod.openSettings()
+      const afterReopen = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(afterReopen.projectFilter).toBeNull()
+
+      // 4. `openHostSettingsItem(hostId, 'archived', null)` without project context clears filter.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const seqBeforeClear = viewMod.useViewStore.getState().archivedFilter!.seq
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null)
+      const afterHostDirect = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: null,
+        appliedSeq: seqBeforeClear,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: '/work/project-a',
+      })
+      expect(afterHostDirect.navigationApplied).toBe(true)
+      expect(afterHostDirect.nextProjectFilter).toBeNull()
+    })
+
+    it('clears projectFilter when manually switching hosts inside Settings › Archived', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/local-only',
+      })
+      const init = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(init.projectFilter).toBe('/work/local-only')
+
+      // Manual host switch via store (e.g. host scope switch / fallback) clears archivedFilter and resets filter to null.
+      hostScopeMod.useSettingsHostStore.setState({ hostId: REMOTE_A })
+      expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
+
+      const afterManualHostSwitch = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: init.appliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: init.projectFilter,
+      })
+      expect(afterManualHostSwitch.hostChanged).toBe(true)
+      expect(afterManualHostSwitch.navigationApplied).toBe(false)
+      expect(afterManualHostSwitch.nextProjectFilter).toBeNull()
+      expect(afterManualHostSwitch.resetAuxFilters).toBe(true)
+
+      // Switching back to local host manually does NOT resurrect the old local filter.
+      hostScopeMod.useSettingsHostStore.setState({ hostId: null })
+      const afterSwitchBack = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(afterSwitchBack.projectFilter).toBeNull()
+
+      // HostPicker (`openHostSettings`) also clears any stored archivedFilter.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/local-only',
+      })
+      expect(viewMod.useViewStore.getState().archivedFilter?.projectFilter).toBe('/work/local-only')
+      hostSectionsMod.openHostSettings(REMOTE_A)
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBe(REMOTE_A)
+      expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
+    })
+  })
+
+  describe('marketPublished store account transitions', () => {
+    type Deferred<T> = {
+      promise: Promise<T>
+      resolve: (value: T) => void
+      reject: (reason?: unknown) => void
+    }
+
+    function deferred<T>(): Deferred<T> {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const ACCOUNT_A = { name: 'Alice', email: 'alice@example.com' }
+    const ACCOUNT_B = { name: 'Bob', email: 'bob@example.com' }
+
+    function publishedFixture(
+      account: { name: string | null; email: string } | null,
+      handle: string | null,
+    ) {
+      return {
+        account,
+        mine:
+          account && handle
+            ? {
+                publisher: { handle, since: '2026-01-01T00:00:00.000Z' },
+                listings: [],
+                storage: { bytes: 0, limit: 1024 },
+              }
+            : null,
+        error: null,
+        drafts: [],
+        origins: {},
+      }
+    }
+
+    it('clears stale signed-out published cache when loadAccount resolves after sign-in', async () => {
+      const { createPublishedStore } = await import('./market-published')
+      const { isPublishedReadyForAccount, marketAccountIdentity } =
+        await import('@shared/market-publish')
+
+      const accountRes = deferred<{ account: typeof ACCOUNT_A | null }>()
+      const signedOutPub = publishedFixture(null, null)
+      const signedInPub = publishedFixture(ACCOUNT_A, 'alice')
+      const reloadRes = deferred<typeof signedInPub>()
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') return accountRes.promise
+        if (method === 'market.published') {
+          pubCalls += 1
+          return pubCalls === 1 ? Promise.resolve(signedOutPub) : reloadRes.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      // 1. Signed-out load caches `{ account: null, ... }` in `store.published`.
+      await store.getState().load()
+      expect(store.getState().account).toBeNull()
+      expect(store.getState().published).toEqual(signedOutPub)
+      expect(isPublishedReadyForAccount(store.getState().account, store.getState().published)).toBe(
+        false,
+      )
+
+      // 2. Sign back in: loadAccount resolves before the fresh load() starts/finishes.
+      const acctPromise = store.getState().loadAccount()
+      accountRes.resolve({ account: ACCOUNT_A })
+      await acctPromise
+
+      // Stale signed-out published snapshot must be cleared immediately so YourListingsPage shows
+      // loading state instead of rendering <Listings> with published.account === null.
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().error).toBeNull()
+      expect(store.getState().loading).toBe(false)
+      expect(isPublishedReadyForAccount(store.getState().account, store.getState().published)).toBe(
+        false,
+      )
+
+      // 3. Fresh load() completes cleanly with Account A's listings.
+      const loadPromise = store.getState().load()
+      expect(store.getState().loading).toBe(true)
+      expect(store.getState().published).toBeNull()
+      reloadRes.resolve(signedInPub)
+      await loadPromise
+
+      expect(store.getState().loading).toBe(false)
+      expect(store.getState().published).toEqual(signedInPub)
+      expect(isPublishedReadyForAccount(store.getState().account, store.getState().published)).toBe(
+        true,
+      )
+      expect(marketAccountIdentity(store.getState().published?.account)).toMatchObject({
+        signedIn: true,
+        name: 'Alice',
+        email: 'alice@example.com',
+        initial: 'A',
+      })
+    })
+
+    it('clears Account A listings on switch to Account B and ignores late Account A load responses', async () => {
+      const { createPublishedStore } = await import('./market-published')
+
+      const pubA = publishedFixture(ACCOUNT_A, 'alice')
+      const pubB = publishedFixture(ACCOUNT_B, 'bob')
+      const staleLoadA = deferred<typeof pubA>()
+      const loadB = deferred<typeof pubB>()
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') return Promise.resolve({ account: ACCOUNT_B })
+        if (method === 'market.published') {
+          pubCalls += 1
+          if (pubCalls === 1) return Promise.resolve(pubA)
+          if (pubCalls === 2) return staleLoadA.promise
+          return loadB.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      // Hydrate Account A.
+      await store.getState().load()
+      expect(store.getState().published).toEqual(pubA)
+
+      // Start an in-flight Account A refresh, then switch to Account B via loadAccount.
+      const staleLoadPromise = store.getState().load()
+      expect(store.getState().loading).toBe(true)
+
+      await store.getState().loadAccount()
+      expect(store.getState().account).toEqual(ACCOUNT_B)
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().error).toBeNull()
+      expect(store.getState().loading).toBe(false)
+
+      // Start Account B load, then settle the late Account A load before B finishes.
+      const loadBPromise = store.getState().load()
+      expect(store.getState().loading).toBe(true)
+
+      staleLoadA.resolve(pubA)
+      await staleLoadPromise
+
+      // Late Account A response must be ignored completely.
+      expect(store.getState().account).toEqual(ACCOUNT_B)
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().loading).toBe(true)
+
+      // Account B load resolves and populates Account B state.
+      loadB.resolve(pubB)
+      await loadBPromise
+
+      expect(store.getState().account).toEqual(ACCOUNT_B)
+      expect(store.getState().published).toEqual(pubB)
+      expect(store.getState().loading).toBe(false)
+    })
+
+    it('clears stale published on sign-out via loadAccount or unknown_method and ignores late load error', async () => {
+      const { createPublishedStore } = await import('./market-published')
+
+      const pubA = publishedFixture(ACCOUNT_A, 'alice')
+      const lateLoadA = deferred<typeof pubA>()
+      let pubCalls = 0
+      let acctCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') {
+          acctCalls += 1
+          if (acctCalls === 1) return Promise.resolve({ account: null })
+          return Promise.reject(Object.assign(new Error('unknown'), { code: 'unknown_method' }))
+        }
+        if (method === 'market.published') {
+          pubCalls += 1
+          if (pubCalls === 1) return Promise.resolve(pubA)
+          if (pubCalls === 2) return lateLoadA.promise
+          return Promise.resolve(pubA)
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      await store.getState().load()
+      expect(store.getState().published).toEqual(pubA)
+
+      const staleLoad = store.getState().load()
+      await store.getState().loadAccount()
+      expect(store.getState().account).toBeNull()
+      expect(store.getState().published).toBeNull()
+      expect(store.getState().loading).toBe(false)
+
+      lateLoadA.reject(new Error('network blip'))
+      await staleLoad
+      expect(store.getState().error).toBeNull()
+      expect(store.getState().account).toBeNull()
+
+      // Hydrate again, then hit unknown_method on an older host.
+      await store.getState().load()
+      expect(store.getState().published).toEqual(pubA)
+      await store.getState().loadAccount()
+      expect(store.getState().account).toBeNull()
+      expect(store.getState().published).toBeNull()
+    })
+
+    it('discards a pre-sign-in load that started before account was known and reloads for the signed-in account', async () => {
+      const { createPublishedStore } = await import('./market-published')
+
+      const signedOutPub = publishedFixture(null, null)
+      const signedInPub = publishedFixture(ACCOUNT_A, 'alice')
+      const firstLoad = deferred<typeof signedOutPub>()
+      const secondLoad = deferred<typeof signedInPub>()
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') return Promise.resolve({ account: ACCOUNT_A })
+        if (method === 'market.published') {
+          pubCalls += 1
+          return pubCalls === 1 ? firstLoad.promise : secondLoad.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+      expect(store.getState().account).toBeUndefined()
+
+      // Pre-sign-in load starts while account is still undefined.
+      const firstLoadPromise = store.getState().load()
+      // Sign-in happens and loadAccount resolves first with Account A.
+      await store.getState().loadAccount()
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toBeNull()
+
+      // Stale signed-out load resolves; must not revert account to null or cache signed-out data.
+      firstLoad.resolve(signedOutPub)
+      await firstLoadPromise
+
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toBeNull()
+      expect(pubCalls).toBe(2)
+
+      secondLoad.resolve(signedInPub)
+      await vi.waitFor(() => {
+        expect(store.getState().published).toEqual(signedInPub)
+      })
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().loading).toBe(false)
+    })
+
+    it('ignores stale loadAccount that resolves after a newer load and keeps same-account published intact', async () => {
+      const { createPublishedStore, marketPublishedChanged, publishedStore } =
+        await import('./market-published')
+
+      const staleAcct = deferred<{ account: null }>()
+      const pubA = publishedFixture(ACCOUNT_A, 'alice')
+      const refreshedA = publishedFixture(ACCOUNT_A, 'alice-v2')
+      const refreshLoad = deferred<typeof refreshedA>()
+      let acctCalls = 0
+      let pubCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'market.account') {
+          acctCalls += 1
+          return acctCalls === 1
+            ? staleAcct.promise
+            : Promise.resolve({ account: { name: 'Alice', email: 'ALICE@example.com' } })
+        }
+        if (method === 'market.published') {
+          pubCalls += 1
+          return pubCalls === 1 ? Promise.resolve(pubA) : refreshLoad.promise
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createPublishedStore(request as never)
+
+      // Stale loadAccount starts before load().
+      const staleAcctPromise = store.getState().loadAccount()
+      await store.getState().load()
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toEqual(pubA)
+
+      // Late stale loadAccount resolves with null; must be ignored.
+      staleAcct.resolve({ account: null })
+      await staleAcctPromise
+      expect(store.getState().account).toEqual(ACCOUNT_A)
+      expect(store.getState().published).toEqual(pubA)
+
+      // Same-account loadAccount during an in-flight refresh keeps published & loading intact.
+      const refreshPromise = store.getState().load()
+      await store.getState().loadAccount()
+      expect(store.getState().published).toEqual(pubA)
+      expect(store.getState().loading).toBe(true)
+
+      refreshLoad.resolve(refreshedA)
+      await refreshPromise
+      expect(store.getState().published).toEqual(refreshedA)
+      expect(store.getState().loading).toBe(false)
+
+      // Verify marketPublishedChanged uses loadAccount when published was cleared on sign-out.
+      const hostReq = vi.fn((method: string) => {
+        if (method === 'market.account') return Promise.resolve({ account: null })
+        return Promise.resolve(pubA)
+      })
+      const hostStore = publishedStore('remote-market-test-7688', hostReq as never)
+      await hostStore.getState().load()
+      await hostStore.getState().loadAccount()
+      expect(hostStore.getState().published).toBeNull()
+      hostReq.mockClear()
+
+      marketPublishedChanged('remote-market-test-7688')
+      expect(hostReq).toHaveBeenCalledWith('market.account', undefined)
+    })
+  })
+
+  describe('bots store host list loading state for remote routine Bot lookup (#7376)', () => {
+    const HOST_WSL = '33333333333333333333333333333333'
+
+    function makeBotViewFixture(overrides: Partial<BotView> & { id: string }): BotView {
+      return {
+        name: 'Bot',
+        handle: 'bot',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'codex',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: {
+          maxDaily: null,
+          maxConcurrent: null,
+          timeLimitMinutes: null,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        mainSessionId: null,
+        chats: [],
+        createdAt: 1,
+        updatedAt: 1,
+        roleMarkdown: '',
+        authorizedHosts: [],
+        unassignedTargetPolicy: 'ask',
+        targetMode: 'local',
+        targets: [],
+        scope: { level: 'read', web: false },
+        status: 'idle',
+        unread: false,
+        activeCount: 0,
+        needsYouCount: 0,
+        pendingHostCount: 0,
+        todayCount: 0,
+        memoryCount: 0,
+        lastActivityAt: null,
+        ...overrides,
+      }
+    }
+
+    it('tracks loadingHosts and loadedHosts across initial load, failure, and reconnect reload without false missingBot', async () => {
+      const botsMod = await import('./bots')
+      botsMod.useBotsStore.setState({
+        byId: {},
+        homes: {},
+        requestsById: {},
+        syncedAt: {},
+        loadedHosts: {},
+        loadingHosts: {},
+        remoteErrors: {},
+        loaded: false,
+        error: null,
+      })
+
+      // 1. Failed initial remote load sets remoteErrors without marking loadedHosts.
+      hostAtMock.mockRejectedValueOnce(new Error('host offline'))
+      const failed = await botsMod.useBotsStore.getState().load(HOST_WSL)
+      expect(failed).toEqual({ ok: false, error: 'host offline' })
+      let state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadedHosts).toBe(false)
+      expect(HOST_WSL in state.loadingHosts).toBe(false)
+      expect(state.remoteErrors[HOST_WSL]).toBe('host offline')
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-1',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', missingBot: false })
+
+      // 2. Successful remote load populates loadedHosts and clears remoteErrors.
+      const firstLoad = deferred<{ bots: BotView[]; requests: BotRequest[]; channels: never[] }>()
+      hostAtMock.mockReturnValueOnce(firstLoad.promise)
+      const pendingFirst = botsMod.useBotsStore.getState().load(HOST_WSL)
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(true)
+
+      firstLoad.resolve({
+        bots: [makeBotViewFixture({ id: 'bot-wsl-1', name: 'WSL Helper', handle: 'wsl-helper' })],
+        requests: [],
+        channels: [],
+      })
+      await pendingFirst
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(false)
+      expect(HOST_WSL in state.loadedHosts).toBe(true)
+      expect(state.remoteErrors[HOST_WSL]).toBeUndefined()
+
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-1',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({
+        status: 'resolved',
+        missingBot: false,
+        bot: expect.objectContaining({ name: 'WSL Helper' }),
+      })
+
+      // 3. Overlapping reconnect reload keeps loadingHosts true until both settle so a newly added
+      // remote routine referencing bot-wsl-2 does not flash missingBot before bots.list returns.
+      const reloadA = deferred<{ bots: BotView[]; requests: BotRequest[]; channels: never[] }>()
+      const reloadB = deferred<{ bots: BotView[]; requests: BotRequest[]; channels: never[] }>()
+      hostAtMock.mockReturnValueOnce(reloadA.promise).mockReturnValueOnce(reloadB.promise)
+      const pA = botsMod.useBotsStore.getState().load(HOST_WSL)
+      const pB = botsMod.useBotsStore.getState().load(HOST_WSL)
+
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(true)
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-2',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'loading', missingBot: false })
+
+      reloadA.resolve({
+        bots: [makeBotViewFixture({ id: 'bot-wsl-1', name: 'WSL Helper', handle: 'wsl-helper' })],
+        requests: [],
+        channels: [],
+      })
+      await pA
+      expect(HOST_WSL in botsMod.useBotsStore.getState().loadingHosts).toBe(true)
+
+      reloadB.resolve({
+        bots: [
+          makeBotViewFixture({ id: 'bot-wsl-1', name: 'WSL Helper', handle: 'wsl-helper' }),
+          makeBotViewFixture({ id: 'bot-wsl-2', name: 'WSL Two', handle: 'wsl-two' }),
+        ],
+        requests: [],
+        channels: [],
+      })
+      await pB
+      state = botsMod.useBotsStore.getState()
+      expect(HOST_WSL in state.loadingHosts).toBe(false)
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-wsl-2',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({
+        status: 'resolved',
+        missingBot: false,
+        bot: expect.objectContaining({ name: 'WSL Two' }),
+      })
+      expect(
+        resolveRoutineBot({
+          hostId: HOST_WSL,
+          botId: 'bot-deleted',
+          byId: state.byId,
+          homes: state.homes,
+          botsLoaded: HOST_WSL in state.loadedHosts,
+          botsLoading: HOST_WSL in state.loadingHosts,
+          botsError: HOST_WSL in state.remoteErrors,
+        }),
+      ).toMatchObject({ status: 'missing', missingBot: true })
+    })
+  })
+
+  describe('fleet updates remote channel isolation and update feedback (#7384)', () => {
+    const NOW = 1_700_000_000_000
+
+    beforeEach(() => {
+      // Earlier suites in this file call `vi.doUnmock('@renderer/components/ui/toast')`; re-bind
+      // `toast` to `toastMock` before dynamically importing `fleet-updates`.
+      vi.doMock('@renderer/components/ui/toast', () => ({
+        toast: (...args: unknown[]) => toastMock(...args),
+      }))
+    })
+
+    function makeRemoteHost(
+      id: string,
+      name: string,
+      version: string,
+      extra: { ssh?: { target: string } } = {},
+    ) {
+      return {
+        id,
+        name,
+        platform: 'linux' as const,
+        version,
+        addedAt: NOW - 100_000,
+        connection: { state: 'online' as const, relay: 'self' as const },
+        ...(extra.ssh ? { ssh: extra.ssh } : {}),
+      }
+    }
+
+    function makeHostInfo(name: string, version: string, updates = true) {
+      return {
+        name,
+        version,
+        system: 'Linux 6.8 (x64)',
+        userDataPath: '/home/user/.local/share/kettu',
+        isPackaged: true,
+        sharing: false,
+        updates,
+        remoteSwitch: false,
+        remoteReset: true,
+        thumbnails: false,
+      }
+    }
+
+    function makeUpdateStatus(
+      overrides: Partial<import('@shared/updates').UpdateStatus> = {},
+    ): import('@shared/updates').UpdateStatus {
+      return {
+        current: '0.1.85',
+        channel: 'stable',
+        mode: 'install',
+        readOnly: false,
+        dismissed: null,
+        updatedFrom: null,
+        restartWhenIdle: null,
+        phase: 'idle',
+        state: { kind: 'idle', checkedAt: NOW },
+        ...overrides,
+      }
+    }
+
+    function installKettuBridge(requestMock: ReturnType<typeof vi.fn>) {
+      const kettu = (window as unknown as { kettu: Record<string, unknown> }).kettu
+      kettu.hosts = {
+        request: requestMock,
+        updateSsh: vi.fn(),
+        reconnect: vi.fn(),
+        retry: vi.fn(),
+      }
+      kettu.updates = {
+        check: vi.fn(async () => makeUpdateStatus()),
+        download: vi.fn(async () => undefined),
+        cancel: vi.fn(async () => undefined),
+      }
+    }
+
+    it('keeps a stable remote host on 0.1.85 up to date when local host is on beta with 0.1.86-beta available, and gives feedback if updateFleetNode is triggered', async () => {
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'updates.check') {
+          return makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'stable',
+            phase: 'idle',
+            state: { kind: 'idle', checkedAt: NOW },
+          })
+        }
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { useSettingsStore } = await import('./settings')
+      const { computeFleetSummary, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+
+      useSettingsStore.setState((s) => ({
+        ...s,
+        loaded: true,
+        settings: { ...s.settings, updates: { ...s.settings.updates, channel: 'beta' } },
+      }))
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.85',
+          },
+          hosts: [makeRemoteHost('remote-stable', 'Ubuntu Stable', '0.1.85')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.85',
+          channel: 'beta',
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'remote-stable': makeHostInfo('Ubuntu Stable', '0.1.85', true) },
+        remoteStatuses: {
+          'remote-stable': makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'stable',
+            phase: 'idle',
+            state: { kind: 'idle', checkedAt: NOW },
+          }),
+        },
+      })
+
+      const summary = computeFleetSummary(NOW)
+      const localNode = summary.nodes.find((n) => n.isSelf)
+      const remoteNode = summary.nodes.find((n) => n.id === 'remote-stable')
+
+      expect(localNode?.phase).toBe('available')
+      expect(localNode?.targetVersion).toBe('0.1.86-beta')
+      expect(remoteNode?.phase).toBe('uptodate')
+      expect(remoteNode?.targetVersion).toBeNull()
+      expect(remoteNode?.canTrigger).toBe(false)
+      expect(summary.counts.triggerable).toBe(1)
+
+      // Even if updateFleetNode is invoked directly on the stable host, it checks its own channel,
+      // does NOT call updates.download, and surfaces a toast explaining no update exists on Stable.
+      await updateFleetNode('remote-stable')
+      expect(requestMock).toHaveBeenCalledWith('remote-stable', 'updates.check', undefined)
+      expect(requestMock).not.toHaveBeenCalledWith('remote-stable', 'updates.download', undefined)
+      expect(toastMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'updates.download') {
+          return makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'beta',
+            phase: 'downloading',
+            progress: 12,
+            state: { kind: 'downloading', version: '0.1.86-beta', percent: 12, manual: true },
+          })
+        }
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.85',
+          },
+          hosts: [makeRemoteHost('remote-beta', 'Ubuntu Beta', '0.1.85')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.85',
+          channel: 'beta',
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'remote-beta': makeHostInfo('Ubuntu Beta', '0.1.85', true) },
+        remoteStatuses: {
+          'remote-beta': makeUpdateStatus({
+            current: '0.1.85',
+            channel: 'beta',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+          }),
+        },
+      })
+
+      const before = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-beta')
+      expect(before?.phase).toBe('available')
+      expect(before?.targetVersion).toBe('0.1.86-beta')
+      expect(before?.canTrigger).toBe(true)
+
+      await updateFleetNode('remote-beta')
+      expect(requestMock).toHaveBeenCalledWith('remote-beta', 'updates.download', undefined)
+      const after = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-beta')
+      expect(after?.phase).toBe('downloading')
+      expect(after?.targetVersion).toBe('0.1.86-beta')
+      expect(useFleetUpdatesStore.getState().localErrors['remote-beta']).toBeUndefined()
+      expect(toastMock).not.toHaveBeenCalled()
+    })
+
+    it('shows 0.1.85 (not 0.1.86-beta) for a stable remote host on 0.1.84 while local is on beta, and downloads cleanly', async () => {
+      const requestMock = vi.fn(async (_hostId: string, method: string) => {
+        if (method === 'updates.download') {
+          return makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'accepted',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          })
+        }
+        throw new Error(`unexpected RPC ${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, updateFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.85',
+          },
+          hosts: [makeRemoteHost('remote-stable-84', 'Ubuntu 0.1.84', '0.1.84')],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.85',
+          channel: 'beta',
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.86-beta', mode: 'install' },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: { 'remote-stable-84': makeHostInfo('Ubuntu 0.1.84', '0.1.84', true) },
+        remoteStatuses: {
+          'remote-stable-84': makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          }),
+        },
+      })
+
+      const before = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-stable-84')
+      expect(before?.phase).toBe('available')
+      expect(before?.targetVersion).toBe('0.1.85')
+      expect(before?.canTrigger).toBe(true)
+
+      await updateFleetNode('remote-stable-84')
+      expect(requestMock).toHaveBeenCalledWith('remote-stable-84', 'updates.download', undefined)
+      const after = computeFleetSummary(NOW).nodes.find((n) => n.id === 'remote-stable-84')
+      expect(after?.phase).toBe('downloading')
+      expect(after?.targetVersion).toBe('0.1.85')
+    })
+
+    it('surfaces clear feedback when a remote host rejects updates.download or cannot accept a beta SSH fallback', async () => {
+      const requestMock = vi.fn(async (hostId: string, method: string) => {
+        if (hostId === 'remote-stale' && method === 'updates.download') {
+          // Simulates a remote host ignoring updates.download and staying in plain available.
+          return makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          })
+        }
+        throw new Error(`unexpected RPC ${hostId}:${method}`)
+      })
+      installKettuBridge(requestMock)
+
+      const { FLEET_CHANNEL_MISMATCH_ERROR, FLEET_UPDATE_NOT_STARTED_ERROR } =
+        await import('@shared/fleet-updates')
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { updateFleetNode, useFleetUpdatesStore } = await import('./fleet-updates')
+
+      useHostsStore.setState({
+        status: {
+          self: {
+            deviceId: 'local-mac',
+            name: 'MacBook',
+            platform: 'darwin',
+            version: '0.1.86-beta',
+          },
+          hosts: [
+            makeRemoteHost('remote-stale', 'Stale Box', '0.1.84'),
+            makeRemoteHost('legacy-ssh', 'Legacy SSH', '0.1.84', { ssh: { target: 'dev@box' } }),
+          ],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        status: makeUpdateStatus({
+          current: '0.1.86-beta',
+          channel: 'beta',
+          phase: 'idle',
+          state: { kind: 'idle', checkedAt: NOW },
+        }),
+      })
+      useFleetUpdatesStore.setState({
+        hostInfos: {
+          'remote-stale': makeHostInfo('Stale Box', '0.1.84', true),
+          'legacy-ssh': makeHostInfo('Legacy SSH', '0.1.84', false),
+        },
+        remoteStatuses: {
+          'remote-stale': makeUpdateStatus({
+            current: '0.1.84',
+            channel: 'stable',
+            phase: 'available',
+            state: { kind: 'available', version: '0.1.85', mode: 'install' },
+          }),
+        },
+      })
+
+      await updateFleetNode('remote-stale')
+      expect(useFleetUpdatesStore.getState().localErrors['remote-stale']).toBe(
+        FLEET_UPDATE_NOT_STARTED_ERROR,
+      )
+
+      await updateFleetNode('legacy-ssh')
+      expect(useFleetUpdatesStore.getState().localErrors['legacy-ssh']).toBe(
+        FLEET_CHANNEL_MISMATCH_ERROR,
+      )
+      expect(
+        (window as unknown as { kettu: { hosts: { updateSsh: ReturnType<typeof vi.fn> } } }).kettu
+          .hosts.updateSsh,
+      ).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('settings language preference and dismissible overlay drag suspension (#7357)', () => {
+    it('applies direct transitions between system and explicit zh-CN/en preferences in useSettingsStore', async () => {
+      const { DEFAULT_SETTINGS } = await import('@shared/settings')
+      const { applySettings, useSettingsStore } = await import('./settings-store')
+      const original = useSettingsStore.getState()
+      try {
+        useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS), loaded: true })
+        for (const locale of ['zh-CN', 'en'] as const) {
+          const seen: string[] = []
+          const unsub = useSettingsStore.subscribe((state, prev) => {
+            if (state.settings.general.language !== prev.settings.general.language) {
+              seen.push(state.settings.general.language)
+            }
+          })
+          try {
+            const explicit = structuredClone(DEFAULT_SETTINGS)
+            explicit.general.language = locale
+            applySettings(explicit)
+            expect(useSettingsStore.getState().settings.general.language).toBe(locale)
+
+            const system = structuredClone(DEFAULT_SETTINGS)
+            system.general.language = 'system'
+            applySettings(system)
+            expect(useSettingsStore.getState().settings.general.language).toBe('system')
+
+            expect(seen).toEqual([locale, 'system'])
+          } finally {
+            unsub()
+          }
+        }
+      } finally {
+        useSettingsStore.setState(original)
+      }
+    })
+
+    it('toggles data-overlay-open on documentElement for dismissible popovers', async () => {
+      const { OVERLAY_OPEN_ATTR, useOverlayStore } = await import('./overlays')
+      const attrs = new Map<string, string>()
+      const fakeDoc = {
+        documentElement: {
+          setAttribute: (name: string, value: string) => attrs.set(name, value),
+          removeAttribute: (name: string) => attrs.delete(name),
+        },
+      }
+      const prevDoc = globalThis.document
+      Object.defineProperty(globalThis, 'document', {
+        value: fakeDoc,
+        configurable: true,
+        writable: true,
+      })
+      try {
+        useOverlayStore.getState().set('popover-7357', true, { dismissible: true })
+        expect(attrs.has(OVERLAY_OPEN_ATTR)).toBe(true)
+
+        useOverlayStore.getState().set('popover-7357', false)
+        expect(attrs.has(OVERLAY_OPEN_ATTR)).toBe(false)
+      } finally {
+        useOverlayStore.getState().set('popover-7357', false)
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        })
+      }
+    })
+  })
+
+  describe('themes store local and remote load deduplication (#7278)', () => {
+    const sampleState = (name = 'Aurora'): import('@shared/themes').ThemesState => ({
+      installed: [
+        {
+          id: 'aurora',
+          theme: {
+            format: 2,
+            name,
+            dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+          },
+          ignored: [],
+        },
+      ],
+      chosen: 'kettu',
+      failed: null,
+    })
+
+    it('skips redundant local themes.get calls while fresh, coalesces concurrent reads, and honors force: true', async () => {
+      vi.setSystemTime(10_000)
+      const firstRead = deferred<import('@shared/themes').ThemesState>()
+      const secondRead = deferred<import('@shared/themes').ThemesState>()
+      const forcedRead = deferred<import('@shared/themes').ThemesState>()
+      const themesGet = vi
+        .fn<(options?: { force?: boolean }) => Promise<import('@shared/themes').ThemesState>>()
+        .mockImplementationOnce(() => firstRead.promise)
+        .mockImplementationOnce(() => secondRead.promise)
+        .mockImplementationOnce(() => forcedRead.promise)
+
+      Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+        themes: {
+          get: themesGet,
+          onChanged: vi.fn(() => () => {}),
+          readCss: vi.fn(async () => null),
+        },
+      })
+
+      const themesMod = await import('./themes')
+      const scopeMod = await import('./host-scope')
+
+      // Concurrent initial loads (initThemes + Marketplace entry + Installed Themes) coalesce into 1 IPC call.
+      const pInit = themesMod.initThemes()
+      const pNav1 = scopeMod.loadHostThemes(null)
+      const pNav2 = themesMod.loadLocalThemes()
+      expect(themesGet).toHaveBeenCalledTimes(1)
+      expect(themesGet).toHaveBeenLastCalledWith()
+
+      firstRead.resolve(sampleState('Aurora'))
+      await Promise.all([pInit, pNav1, pNav2])
+      expect(themesMod.useThemesStore.getState().loaded).toBe(true)
+      const loadedStateRef = themesMod.useThemesStore.getState().state
+
+      // Repeated passive navigation reads within LOCAL_THEMES_FRESH_MS trigger zero IPC calls.
+      vi.advanceTimersByTime(themesMod.LOCAL_THEMES_FRESH_MS - 1_000)
+      await scopeMod.loadHostThemes(null)
+      await themesMod.loadLocalThemes()
+      await scopeMod.loadHostThemes(null)
+      expect(themesGet).toHaveBeenCalledTimes(1)
+
+      // Receiving an identical themes snapshot keeps the same state reference and refreshes syncedAt.
+      themesMod.receiveThemes(sampleState('Aurora'))
+      expect(themesMod.useThemesStore.getState().state).toBe(loadedStateRef)
+
+      // Once freshness expires, concurrent passive reads coalesce into 1 call, and an explicit
+      // force: true arriving mid-flight queues a single follow-up forced refresh without overlapping.
+      vi.advanceTimersByTime(themesMod.LOCAL_THEMES_FRESH_MS + 1)
+      const pStale1 = scopeMod.loadHostThemes(null)
+      const pStale2 = themesMod.loadLocalThemes()
+      const pForce1 = scopeMod.loadHostThemes(null, true)
+      const pForce2 = themesMod.loadLocalThemes({ force: true })
+      expect(themesGet).toHaveBeenCalledTimes(2)
+      expect(themesGet).toHaveBeenNthCalledWith(2)
+
+      secondRead.resolve(sampleState('Aurora'))
+      await Promise.all([pStale1, pStale2])
+      await flushMicrotasks()
+
+      expect(themesGet).toHaveBeenCalledTimes(3)
+      expect(themesGet).toHaveBeenNthCalledWith(3, { force: true })
+
+      forcedRead.resolve(sampleState('Aurora Reloaded'))
+      await Promise.all([pForce1, pForce2])
+      expect(themesMod.useThemesStore.getState().state.installed[0]?.theme.name).toBe(
+        'Aurora Reloaded',
+      )
+    })
+
+    it('deduplicates concurrent remote loadHostThemes and forwards force: true after active reads', async () => {
+      hostAtMock.mockImplementation((_hostId: string, method: string) => {
+        if (method === 'agents.list') return Promise.resolve([])
+        if (method === 'git.tools') {
+          return Promise.resolve({
+            gh: { state: 'missing' },
+            glab: { state: 'missing' },
+          })
+        }
+        return Promise.resolve({})
+      })
+      const firstRemote = deferred<import('@shared/remote/host-admin').HostThemes>()
+      const forcedRemote = deferred<import('@shared/remote/host-admin').HostThemes>()
+      let themeGetCalls = 0
+      const hostRequest = vi.fn<
+        (hostId: string, method: string, params?: unknown) => Promise<unknown>
+      >((_hostId, method) => {
+        if (method === 'themes.get') {
+          themeGetCalls += 1
+          return themeGetCalls === 1 ? firstRemote.promise : forcedRemote.promise
+        }
+        return Promise.resolve({})
+      })
+
+      Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+        hosts: {
+          request: hostRequest,
+          onEvent: vi.fn(() => () => {}),
+          onStatus: vi.fn(() => () => {}),
+        },
+        themes: {
+          get: vi.fn(async () => sampleState()),
+          onChanged: vi.fn(() => () => {}),
+        },
+      })
+
+      const scopeMod = await import('./host-scope')
+
+      const p1 = scopeMod.loadHostThemes('remote-a')
+      const p2 = scopeMod.loadHostThemes('remote-a')
+      const pForce = scopeMod.loadHostThemes('remote-a', true)
+
+      const getCallsBefore = hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')
+      expect(getCallsBefore).toHaveLength(1)
+      expect(getCallsBefore[0]?.[2]).toBeUndefined()
+
+      firstRemote.resolve({ installed: sampleState('Remote 1').installed, failed: [] })
+      await Promise.all([p1, p2])
+      await flushMicrotasks()
+
+      const getCallsAfter = hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')
+      expect(getCallsAfter).toHaveLength(2)
+      expect(getCallsAfter[1]?.[2]).toEqual({ force: true })
+
+      forcedRemote.resolve({ installed: sampleState('Remote 2').installed, failed: [] })
+      await pForce
+
+      // Subsequent passive read is skipped once remote themes are loaded.
+      await scopeMod.loadHostThemes('remote-a')
+      expect(hostRequest.mock.calls.filter((c) => c[1] === 'themes.get')).toHaveLength(2)
+      expect(scopeMod.getInstalledThemesForHost('remote-a')[0]?.theme.name).toBe('Remote 2')
     })
   })
 })

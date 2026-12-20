@@ -22,6 +22,7 @@ import {
   type ProjectGroup,
   type SessionSortMode,
 } from '@shared/agent-host'
+import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
 import { SIDEBAR_PINS_MODES, type SidebarPinsMode } from '@shared/settings'
 import { newSession } from '@renderer/app/actions'
@@ -244,7 +245,9 @@ export function ProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => openHostSettingsItem(hostId, 'archived', null)}
+            onClick={() =>
+              openHostSettingsItem(hostId, 'archived', null, { projectFilter: project.path })
+            }
           >
             <MenuGlyph icon={Archive01Icon} />
             {t('project.menu.showArchived')}
@@ -357,7 +360,11 @@ export function NoProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => openHostSettingsItem(hostId, 'archived', null)}
+            onClick={() =>
+              openHostSettingsItem(hostId, 'archived', null, {
+                projectFilter: ARCHIVED_NO_PROJECT_KEY,
+              })
+            }
           >
             <MenuGlyph icon={Archive01Icon} />
             {t('project.menu.showArchived')}

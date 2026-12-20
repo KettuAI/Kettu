@@ -17,7 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@renderer/components/ui/field'
+import { Field, FieldDescription, FieldError } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
@@ -52,7 +52,7 @@ export default function HostPathDialog() {
       open={asked !== null}
       onOpenChange={(open) => !open && answerHostPath(null)}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent size="wide" showCloseButton={false}>
         {shown && <PathForm key={shown.id} asked={shown} />}
       </DialogContent>
     </Dialog>
@@ -178,10 +178,10 @@ function PathForm({ asked }: { asked: AskedPath }) {
       >
         <div className="flex min-w-0 flex-col gap-3">
           <Field data-invalid={problem !== null || undefined}>
-            <FieldLabel htmlFor={id}>{t('path.label', { host: hostName })}</FieldLabel>
             <Autocomplete.Input
               id={id}
               render={<Input />}
+              aria-label={t('path.label', { host: hostName })}
               autoComplete="off"
               autoCapitalize="off"
               spellCheck={false}
@@ -248,10 +248,10 @@ function PathForm({ asked }: { asked: AskedPath }) {
         </div>
       </Autocomplete.Root>
       <DialogFooter>
-        <DialogClose render={<Button type="button" variant="outline" />}>
+        <DialogClose render={<Button type="button" variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" disabled={!choosable || busy}>
+        <Button type="submit" size="md" disabled={!choosable || busy}>
           {busy && <Spinner data-icon="inline-start" />}
           {asked.purpose === 'project' ? t('path.open') : t('path.choose')}
         </Button>

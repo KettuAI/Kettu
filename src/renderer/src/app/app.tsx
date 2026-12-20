@@ -45,6 +45,7 @@ import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
+import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { hasBand, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
@@ -281,6 +282,7 @@ export function App() {
   useKeyboardShortcuts()
   useAppCommands()
   useAttentionNotices()
+  useMarketInboxMonitor()
   useActionLog()
   useReportNotices()
   useMobileHistory()

@@ -25,7 +25,6 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { nextLocalHostName } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   LoadingDots,
@@ -510,11 +509,11 @@ export function ResetRemote() {
   const [error, setError] = useState<string | null>(null)
   if (isWeb || hostId !== null) return null
   const reset = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
       await api.remote.reset()
-      setOpen(false)
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -528,7 +527,7 @@ export function ResetRemote() {
         {t('remote.reset.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('remote.reset.title')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -540,10 +539,9 @@ export function ResetRemote() {
               {hostId !== null && ` ${t('remote.other.resetBody', onHost)}`}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-hint text-danger">{error}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void reset()}>
+            <AlertDialogAction variant="destructive" onClick={() => void reset()}>
               {t('remote.reset.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

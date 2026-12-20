@@ -20,6 +20,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
@@ -303,7 +304,6 @@ export function ImportSessionsDialog({
   )
   const keys = shown ? importableKeys(shown, visibleSessions) : []
   const toImport = selectedSessions(agentIds, scopedLists, selected)
-  const sources = new Set(toImport.map((s) => s.agentId)).size
 
   const importSelected = async () => {
     const token = run.current
@@ -377,56 +377,55 @@ export function ImportSessionsDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        size="wide"
         showCloseButton={false}
-        className="flex h-[min(600px,85svh)] flex-col gap-0 p-0 sm:max-w-[740px]"
+        className="flex h-[min(600px,85svh)] flex-col overflow-hidden"
       >
-        <DialogHeader className="flex-row items-start justify-between gap-4 px-5.5 pt-5 pb-4 phone:flex-col phone:gap-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <DialogTitle>{t('import.title', { project: targetProject.name })}</DialogTitle>
-            <DialogDescription>{t('import.description')}</DialogDescription>
-          </div>
-          {hostProjects.length > 1 && (
-            <div className="flex shrink-0 items-center gap-2 phone:w-full">
-              <span className="text-meta text-tertiary">{t('import.targetLabel')}</span>
-              <Select value={targetProject.path} onValueChange={changeTarget} disabled={running}>
-                <SelectTrigger
-                  size="sm"
-                  aria-label={t('import.targetProject')}
-                  className="max-w-[200px] phone:flex-1 phone:max-w-none"
-                >
-                  <HugeiconsIcon
-                    icon={Folder01Icon}
-                    strokeWidth={1.9}
-                    aria-hidden
-                    className="size-3.5 text-icon"
-                  />
-                  <span className="min-w-0 flex-1 truncate text-left">{targetProject.name}</span>
-                </SelectTrigger>
-                <SelectContent align="end" className="max-w-[280px]">
-                  <SelectGroup>
-                    {hostProjects.map((p) => {
-                      const hint = projectHints.get(p.path)
-                      return (
-                        <SelectItem key={p.path} value={p.path} title={hostPath(p.path)}>
-                          <HugeiconsIcon
-                            icon={Folder01Icon}
-                            strokeWidth={1.9}
-                            aria-hidden
-                            className="size-3.5 text-icon"
-                          />
-                          <span className="truncate">{p.name}</span>
-                          {hint && <span className="truncate text-meta text-tertiary">{hint}</span>}
-                        </SelectItem>
-                      )
-                    })}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+        <DialogHeader>
+          <DialogTitle>{t('import.title', { project: targetProject.name })}</DialogTitle>
+          <DialogDescription>{t('import.description')}</DialogDescription>
         </DialogHeader>
+        {hostProjects.length > 1 && (
+          <div className="flex items-center gap-2">
+            <span className="text-meta text-tertiary">{t('import.targetLabel')}</span>
+            <Select value={targetProject.path} onValueChange={changeTarget} disabled={running}>
+              <SelectTrigger
+                size="sm"
+                aria-label={t('import.targetProject')}
+                className="max-w-[240px] phone:flex-1 phone:max-w-none"
+              >
+                <HugeiconsIcon
+                  icon={Folder01Icon}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="size-3.5 text-icon"
+                />
+                <span className="min-w-0 flex-1 truncate text-left">{targetProject.name}</span>
+              </SelectTrigger>
+              <SelectContent align="start" className="max-w-[280px]">
+                <SelectGroup>
+                  {hostProjects.map((p) => {
+                    const hint = projectHints.get(p.path)
+                    return (
+                      <SelectItem key={p.path} value={p.path} title={hostPath(p.path)}>
+                        <HugeiconsIcon
+                          icon={Folder01Icon}
+                          strokeWidth={1.9}
+                          aria-hidden
+                          className="size-3.5 text-icon"
+                        />
+                        <span className="truncate">{p.name}</span>
+                        {hint && <span className="truncate text-meta text-tertiary">{hint}</span>}
+                      </SelectItem>
+                    )
+                  })}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         {agents.length === 0 || !shown ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center border-y border-subtle px-5.5">
+          <div className="flex min-h-0 flex-1 items-center justify-center rounded-lg border border-subtle px-5">
             <p className="text-ui text-secondary">{t('import.noAgents')}</p>
           </div>
         ) : (
@@ -434,12 +433,12 @@ export function ImportSessionsDialog({
             orientation="vertical"
             value={shown}
             onValueChange={(value: AgentId) => setChosen(value)}
-            className="min-h-0 flex-1 flex-row gap-0 border-y border-subtle phone:flex-col"
+            className="min-h-0 flex-1 flex-row gap-0 overflow-hidden rounded-lg border border-subtle phone:flex-col"
           >
             <TabsList
               variant="rail"
               aria-label={t('import.agents')}
-              className="w-52 shrink-0 scroll-fade-y justify-start overflow-y-auto overscroll-contain p-2 group-data-vertical/tabs:h-auto phone:max-h-30 phone:w-full"
+              className="w-48 shrink-0 scroll-fade-y justify-start overflow-y-auto overscroll-contain p-2 group-data-vertical/tabs:h-auto phone:max-h-30 phone:w-full"
             >
               {agents.map((agent) => {
                 const agentScope: ImportScope =
@@ -489,23 +488,15 @@ export function ImportSessionsDialog({
             </TabsContent>
           </Tabs>
         )}
-        <div className="flex items-center gap-2 px-5.5 py-3.5">
-          <span
-            className={cn(
-              'min-w-0 flex-1 truncate text-control',
-              toImport.length > 0 ? 'text-foreground' : 'text-tertiary',
-            )}
-          >
-            {toImport.length === 0
-              ? t('import.selectedNone')
-              : sources > 1
-                ? t('import.selectedAcross', { count: toImport.length, sources })
-                : t('import.selected', { count: toImport.length })}
-          </span>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+        <DialogFooter>
+          <Button variant="outline" size="md" onClick={() => onOpenChange(false)}>
             {t('common:actions.cancel')}
           </Button>
-          <Button disabled={running || toImport.length === 0} onClick={() => void importSelected()}>
+          <Button
+            size="md"
+            disabled={running || toImport.length === 0}
+            onClick={() => void importSelected()}
+          >
             {running ? (
               <>
                 <Spinner className="size-3.5" />
@@ -517,7 +508,7 @@ export function ImportSessionsDialog({
               t('import.import')
             )}
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

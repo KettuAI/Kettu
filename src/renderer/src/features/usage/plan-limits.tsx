@@ -12,22 +12,27 @@ import {
 import { DragDropProvider, PointerSensor, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   Clock01Icon,
   ComputerIcon,
   DashboardSpeed02Icon,
   InformationCircleIcon,
+  PlugSocketIcon,
+  ServerStack01Icon,
   SortingDownIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { MergedQuotaProvenance } from '@shared/external-quotas'
 import { associatedProfilesSummary } from '@shared/plan-accounts'
 import type { QuotaSortMode, QuotaWindowGroup } from '@shared/plan-quota'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
@@ -58,11 +63,16 @@ import {
 } from '@renderer/stores/plan-order'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { openUsageAccount } from '@renderer/stores/usage'
-import { openSettings } from '@renderer/stores/view'
+import { openMarketplace, openProviderSettings, openSettings } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { ringStroke, type UsageCard } from './plan-cards'
 import { SpendResetDialog } from './spend-reset'
-import type { PlanQuotaState, QuotaCardModel, QuotaWindowItem } from './use-plan-quota'
+import type {
+  ExternalQuotaSectionModel,
+  PlanQuotaState,
+  QuotaCardModel,
+  QuotaWindowItem,
+} from './use-plan-quota'
 
 /** A reading older than this displays its age in the card header. */
 const STALE = 60 * 60_000
@@ -141,7 +151,7 @@ export function QuotaSummaryTile({
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
   const { t } = useTranslation('usage')
-  const { summary, cards, now } = quota
+  const { summary, summaryCards: cards, now } = quota
 
   let num: ReactNode
   let foot: ReactNode
@@ -349,7 +359,11 @@ function MiniAccountRing({
       >
         <div className="k-u-qtip">
           <div className="k-u-qtip__title">
-            <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
+            {card.externalSource ? (
+              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={13} />
+            ) : (
+              <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
+            )}
             <span className="truncate">{card.name}</span>
             {card.tier && <span className="k-u-qtip__tier">· {card.tier}</span>}
           </div>
@@ -399,7 +413,8 @@ function MiniAccountRing({
 /** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and hover-for-time-gone hint. */
 export function QuotaToolbar({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
   const { t } = useTranslation('usage')
-  if (quota.summary.kind === 'none') return null
+  const hasAny = quota.cards.length > 0 || quota.externalSections.length > 0
+  if (!hasAny) return null
   return (
     <div className="k-u-bar__inner" inert={away || undefined} data-away={away || undefined}>
       <LimitViewSwitch size="md" />
@@ -527,7 +542,10 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
     }
   }
 
-  if (quota.summary.kind === 'none') {
+  const hasExternalSections = quota.externalSections.length > 0
+  const hasVisibleContent = shown.length > 0 || hasExternalSections
+
+  if (!hasVisibleContent) {
     return (
       <section className="k-u-qempty" aria-label={t('quota.title')}>
         <span className="k-u-qempty__ic">
@@ -560,9 +578,45 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
     quota.limitsOff.length > 0
       ? t('limits.limitsOff', { name: listFormat.format(quota.limitsOff.map((a) => a.name)) })
       : null
-  const footerNote = [unreportedNote, limitsOffNote]
+  const hiddenMergedNote =
+    quota.hiddenMergedSources.length > 0
+      ? t('quota.external.hiddenMergedNote', {
+          sources: listFormat.format(quota.hiddenMergedSources.map((g) => g.source.title)),
+          count: quota.hiddenMergedSources.length,
+        })
+      : null
+  const footerNote = [unreportedNote, limitsOffNote, hiddenMergedNote]
     .filter(Boolean)
     .join(locale.startsWith('zh') ? '' : ' ')
+
+  const nativeGrid = (
+    <DragDropProvider
+      sensors={CARD_DRAG_SENSORS}
+      onDragStart={() => {
+        if (sortable) setDraggedCards(quota.cards)
+      }}
+      onDragEnd={handleDragEnd}
+    >
+      <section className="k-u-qcards" aria-label={t('quota.cardsLabel')}>
+        {shown.map((model, index) => (
+          <QuotaAccountCard
+            key={model.key}
+            model={model}
+            index={index}
+            total={shown.length}
+            named={quota.named}
+            now={quota.now}
+            away={away}
+            sortable={sortable}
+            sortHintId={sortable ? sortHintId : undefined}
+            dragging={draggedCards !== null}
+            onMove={handleMove}
+            onRetry={() => quota.retryCard(model.key)}
+          />
+        ))}
+      </section>
+    </DragDropProvider>
+  )
 
   return (
     <div className="k-u-qview">
@@ -574,37 +628,242 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
       <span role="status" className="sr-only">
         {announcement}
       </span>
-      <DragDropProvider
-        sensors={CARD_DRAG_SENSORS}
-        onDragStart={() => {
-          if (sortable) setDraggedCards(quota.cards)
-        }}
-        onDragEnd={handleDragEnd}
-      >
-        <section className="k-u-qcards" aria-label={t('quota.cardsLabel')}>
-          {shown.map((model, index) => (
-            <QuotaAccountCard
-              key={model.key}
-              model={model}
-              index={index}
-              total={shown.length}
-              named={quota.named}
-              now={quota.now}
-              away={away}
-              sortable={sortable}
-              sortHintId={sortable ? sortHintId : undefined}
-              dragging={draggedCards !== null}
-              onMove={handleMove}
-              onRetry={() => quota.retryCard(model.key)}
-            />
-          ))}
-        </section>
-      </DragDropProvider>
+      {shown.length > 0 &&
+        (hasExternalSections ? (
+          <div className="k-u-qsec">
+            <header className="k-u-qsec__head">
+              <span className="k-u-qsec__title">
+                <b>{t('quota.sections.native')}</b>
+                <span className="k-u-qsec__count k-num">{shown.length}</span>
+              </span>
+            </header>
+            {nativeGrid}
+          </div>
+        ) : (
+          nativeGrid
+        ))}
+      {quota.externalSections.map((section) => (
+        <ExternalQuotaSection
+          key={section.prefKey}
+          section={section}
+          named={quota.named}
+          now={quota.now}
+          away={away}
+          onRetry={() => quota.retryExternalSource(section.hostId, section.source.sourceKey)}
+          onToggleInRing={() => quota.toggleExternalInRing(section.prefKey)}
+          onToggleCollapsed={() => quota.toggleExternalCollapsed(section.prefKey)}
+        />
+      ))}
       <p className="k-u-qnone">
         <Icon icon={InformationCircleIcon} size={13} />
         <span>{footerNote}</span>
       </p>
     </div>
+  )
+}
+
+function ExternalQuotaSection({
+  section,
+  named,
+  now,
+  away,
+  onRetry,
+  onToggleInRing,
+  onToggleCollapsed,
+}: {
+  section: ExternalQuotaSectionModel
+  named: boolean
+  now: number
+  away: boolean
+  onRetry: () => void
+  onToggleInRing: () => void
+  onToggleCollapsed: () => void
+}) {
+  const { t } = useTranslation('usage')
+  const hostName = useHostName()
+  const { source, cards, mergedCount, inRing, autoInRing, collapsed } = section
+  const isPlugin = source.kind === 'plugin'
+
+  const openManage = () => {
+    if (isPlugin && source.pluginId) {
+      openMarketplace({ item: source.pluginId, hostId: section.hostId })
+    } else if (source.providerId) {
+      openProviderSettings(source.providerId)
+    } else {
+      openSettings('providers')
+    }
+  }
+
+  return (
+    <div className="k-u-qsec" data-collapsed={collapsed || undefined}>
+      <header className="k-u-qsec__head">
+        <button
+          type="button"
+          className="k-u-qsec__toggle"
+          aria-expanded={!collapsed}
+          onClick={onToggleCollapsed}
+        >
+          <span aria-hidden className="k-u-qsec__chev" data-collapsed={collapsed || undefined}>
+            <Icon icon={ArrowDown01Icon} size={13} />
+          </span>
+          <Icon icon={isPlugin ? PlugSocketIcon : ServerStack01Icon} size={14} />
+          <b className="k-u-qsec__name">{source.title}</b>
+          <span className="k-u-qtier">
+            {isPlugin ? t('quota.external.kindPlugin') : t('quota.external.kindProvider')}
+          </span>
+          {named && (
+            <span className="k-u-qsec__meta">
+              <Icon icon={ComputerIcon} size={12} />
+              <span>{hostName(section.hostId)}</span>
+            </span>
+          )}
+          {cards.length > 0 && <span className="k-u-qsec__count k-num">{cards.length}</span>}
+          {mergedCount > 0 && (
+            <span className="k-u-qsec__meta">
+              {t('quota.external.mergedCount', { count: mergedCount })}
+            </span>
+          )}
+        </button>
+
+        <span className="k-u-qsec__end">
+          {autoInRing ? (
+            <span className="k-u-qsec__auto">{t('quota.external.inRingAuto')}</span>
+          ) : (
+            <label className="k-u-qsec__ring">
+              <span>{t('quota.external.includeInRing')}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={inRing}
+                aria-label={t('quota.external.includeInRingAria', { source: source.title })}
+                className="k-u-qswitch"
+                onClick={onToggleInRing}
+              />
+            </label>
+          )}
+          <button type="button" className="k-u-qsec__link" onClick={openManage}>
+            <span>{t('quota.external.manage')}</span>
+            <Icon icon={ArrowRight01Icon} size={12} />
+          </button>
+        </span>
+      </header>
+
+      {!collapsed && (
+        <>
+          {cards.length > 0 && (
+            <section className="k-u-qcards" aria-label={source.title}>
+              {cards.map((model, index) => (
+                <QuotaAccountCard
+                  key={model.key}
+                  model={model}
+                  index={index}
+                  total={cards.length}
+                  named={false}
+                  now={now}
+                  away={away}
+                  sortable={false}
+                  sortHintId={undefined}
+                  dragging={false}
+                  onMove={() => {}}
+                  onRetry={onRetry}
+                />
+              ))}
+            </section>
+          )}
+          {source.state === 'error' && (
+            <div className="k-u-qsec__banner" data-tone="bad">
+              <Icon icon={Alert02Icon} size={14} />
+              <span className="k-u-qsec__btxt">{source.error || t('limits.failedNote')}</span>
+              {!away && (
+                <button type="button" className="k-u-qbtn" onClick={onRetry}>
+                  {t('error.retry')}
+                </button>
+              )}
+            </div>
+          )}
+          {cards.length === 0 && source.state === 'needs_setup' && (
+            <div className="k-u-qsec__banner">
+              <Icon icon={InformationCircleIcon} size={14} />
+              <span className="k-u-qsec__btxt">{t('quota.external.needsSetup')}</span>
+              <button type="button" className="k-u-qbtn" onClick={openManage}>
+                {t('quota.external.configure')}
+              </button>
+            </div>
+          )}
+          {cards.length === 0 && source.state === 'reading' && (
+            <div className="k-u-qsec__banner">
+              <Spinner className="k-u-qreading__spin" />
+              <span className="k-u-qsec__btxt">{t('limits.readingShort')}</span>
+            </div>
+          )}
+          {cards.length === 0 && source.state === 'ready' && (
+            <div className="k-u-qsec__banner">
+              <Icon icon={InformationCircleIcon} size={14} />
+              <span className="k-u-qsec__btxt">{t('quota.external.noCards')}</span>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function MergedProvenanceBadge({
+  provenance,
+  now,
+}: {
+  provenance: readonly MergedQuotaProvenance[]
+  now: number
+}) {
+  const { t } = useTranslation('usage')
+  const [open, setOpen] = useState(false)
+  return (
+    <HoverCard open={open} onOpenChange={setOpen}>
+      <HoverCardTrigger
+        delay={80}
+        closeDelay={60}
+        render={
+          <span className="k-u-qtier k-u-qtier--merged" tabIndex={0}>
+            {t('quota.external.mergedBadge', { count: provenance.length })}
+          </span>
+        }
+      />
+      <HoverCardContent
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        className="w-auto min-w-[236px] max-w-[320px] p-2.5"
+      >
+        <div className="k-u-qtip">
+          <div className="k-u-qtip__title">
+            <span>{t('quota.external.provenanceTitle')}</span>
+          </div>
+          {provenance.map((entry) => {
+            const kindLabel =
+              entry.kind === 'native'
+                ? t('quota.external.kindNative')
+                : entry.kind === 'plugin'
+                  ? t('quota.external.kindPlugin')
+                  : t('quota.external.kindProvider')
+            return (
+              <div
+                key={`${entry.kind}:${entry.sourceKey}:${entry.hostId ?? ''}`}
+                className="k-u-qtip__r"
+              >
+                <span>
+                  {entry.title} · {kindLabel}
+                </span>
+                <b className="k-num">
+                  {entry.winner ? t('quota.external.provenanceLatest') : ''}
+                  {entry.winner && entry.observedAt ? ' · ' : ''}
+                  {entry.observedAt ? shortAgo(entry.observedAt, now) : ''}
+                </b>
+              </div>
+            )
+          })}
+        </div>
+      </HoverCardContent>
+    </HoverCard>
   )
 }
 
@@ -718,7 +977,7 @@ function QuotaAccountCard({
       : undefined
   const staleAge =
     !failed && card.readAt !== null && now - card.readAt > STALE ? shortAgo(card.readAt, now) : null
-  const canJumpUsage = !reading && !away && card.places.length > 0
+  const canJumpUsage = !reading && !away && !card.externalSource && card.places.length > 0
 
   const handleOpenUsage = () => {
     openUsageAccount(
@@ -781,7 +1040,11 @@ function QuotaAccountCard({
       >
         <header className="k-u-qcard__head">
           <span className="k-u-qcard__mk">
-            <AgentMark agent={card.agentId} hostId={card.hostId} size={16} mono={!installed} />
+            {card.externalSource ? (
+              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={16} />
+            ) : (
+              <AgentMark agent={card.agentId} hostId={card.hostId} size={16} mono={!installed} />
+            )}
           </span>
           <b className="k-u-qcard__name" title={nameTooltip}>
             {card.name}
@@ -798,6 +1061,19 @@ function QuotaAccountCard({
           ) : (
             card.tier && <span className="k-u-qtier">{card.tier}</span>
           )}
+          {card.externalSource?.pooledCount ? (
+            <span className="k-u-qtier">
+              {t('quota.external.pooled', { count: card.externalSource.pooledCount })}
+            </span>
+          ) : null}
+          {card.externalSource?.activeRoute ? (
+            <span className="k-u-qtier" data-tone="accent">
+              {t('quota.external.activeRoute')}
+            </span>
+          ) : null}
+          {card.provenance && card.provenance.length > 1 ? (
+            <MergedProvenanceBadge provenance={card.provenance} now={now} />
+          ) : null}
           <span className="k-u-qcard__end">
             {(named || staleAge) && (
               <span className="k-u-qcard__meta">
@@ -1006,7 +1282,11 @@ function QuotaBarRow({
       >
         <div className="k-u-qtip">
           <div className="k-u-qtip__title">
-            <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
+            {card.externalSource ? (
+              <ProviderMark id={card.externalBrand ?? undefined} name={card.name} size={13} />
+            ) : (
+              <AgentMark agent={card.agentId} hostId={card.hostId} size={13} />
+            )}
             <span>{tipTitle}</span>
           </div>
           <div className="k-u-qtip__r">
@@ -1138,7 +1418,9 @@ function QuotaCardFooter({
       {failed && (
         <div className="contents">
           <span className="k-u-qfoot__v" data-wide="">
-            <span data-tone="bad">{t('limits.failedNote')}</span>
+            <span data-tone="bad" title={card.externalSource?.error ?? undefined}>
+              {card.externalSource?.error ?? t('limits.failedNote')}
+            </span>
             {card.readAt !== null && (
               <span>
                 {card.rings.length > 0

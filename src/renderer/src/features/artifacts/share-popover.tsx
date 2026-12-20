@@ -183,8 +183,6 @@ function ShareButtonBody({
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
   const [confirming, setConfirming] = useState(false)
-  const [unpublishing, setUnpublishing] = useState(false)
-  const [unpublishFailure, setUnpublishFailure] = useState<Failure | null>(null)
   const [copied, setCopied] = useState(false)
   const [noticeSeen, setNoticeSeen] = useState(() => readJson<boolean>(NOTICE_KEY, false) === true)
   const retry = useRef<(() => void) | null>(null)
@@ -261,17 +259,20 @@ function ShareButtonBody({
   const askUnpublish = (): void => {
     setOpen(false)
     setFailure(null)
-    setUnpublishFailure(null)
     setConfirming(true)
   }
 
   const unpublish = (): void => {
-    setUnpublishing(true)
-    setUnpublishFailure(null)
+    setConfirming(false)
+    retry.current = unpublish
+    setBusy(true)
+    setFailure(null)
     void sharing.unpublish(id).then((result) => {
-      setUnpublishing(false)
-      if ('failed' in result) setUnpublishFailure(result)
-      else setConfirming(false)
+      setBusy(false)
+      if ('failed' in result) {
+        setFailure(result)
+        setOpen(true)
+      }
     })
   }
 
@@ -582,15 +583,9 @@ function ShareButtonBody({
             <AlertDialogTitle>{t('share.unpublishTitle', { title })}</AlertDialogTitle>
             <AlertDialogDescription>{t('share.unpublishDescription')}</AlertDialogDescription>
           </AlertDialogHeader>
-          {unpublishFailure && (
-            <p role="alert" className="text-xs text-danger">
-              {t(`share.failures.${unpublishFailure.failed}`, { count: CLOUDFLARE_FREE_WORKERS })}
-            </p>
-          )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t('share.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={unpublishing} onClick={unpublish}>
-              {unpublishing && <Spinner data-icon="inline-start" />}
+            <AlertDialogAction variant="destructive" onClick={unpublish}>
               {t('share.unpublish')}
             </AlertDialogAction>
           </AlertDialogFooter>

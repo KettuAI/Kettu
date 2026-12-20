@@ -3,85 +3,13 @@
 .rn-dlg.rn-dlg {
   display: flex;
   flex-direction: column;
-  gap: 0;
-  width: min(620px, calc(100% - 32px));
-  max-width: min(620px, calc(100% - 32px));
   max-height: min(82svh, 680px);
-  padding: 0;
   overflow: hidden;
-  border-radius: 16px;
-  background: var(--shell-card);
-  color: var(--shell-ink);
-  box-shadow: var(--shell-dialog-shadow);
-  font-family: var(--font);
   user-select: text;
-}
-
-.rn-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 14px;
-  padding: 24px 20px 12px 28px;
-}
-
-.rn-icon {
-  display: block;
-  flex: none;
-  width: 40px;
-  height: 40px;
-}
-
-.rn-titles {
-  flex: 1;
-  min-width: 0;
-}
-
-.rn-eyebrow {
-  margin: 0;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--text-tertiary);
-}
-
-.rn-title {
-  margin: 2px 0 0;
-  font-family: var(--font-display);
-  font-size: 20px;
-  line-height: 26px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--shell-ink);
-}
-
-.rn-close {
-  display: grid;
-  flex: none;
-  place-items: center;
-  align-self: flex-start;
-  width: 28px;
-  height: 28px;
-  margin-top: -6px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-
-.rn-close:hover {
-  background: var(--bg-hover);
-  color: var(--shell-ink);
-}
-
-.rn-close:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
 .rn-seg {
   flex: none;
-  padding: 4px 28px 12px;
 }
 
 .rn-body {
@@ -112,12 +40,12 @@
 
 .rn-body::before {
   top: 0;
-  background: linear-gradient(var(--shell-card), transparent);
+  background: linear-gradient(var(--bg-app), transparent);
 }
 
 .rn-body::after {
   bottom: 0;
-  background: linear-gradient(transparent, var(--shell-card));
+  background: linear-gradient(transparent, var(--bg-app));
 }
 
 .rn-body[data-fade-top='true']::before,
@@ -130,11 +58,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px 28px 28px;
-}
-
-.rn-seg + .rn-body .rn-scroll {
-  padding-top: 4px;
+  padding: 2px 0 8px;
 }
 
 .rn-scroll code {
@@ -564,16 +488,15 @@
 
 /* Update dialog: what a restart stops, pinned between the notes and the footer */
 .rn-dlg--update .rn-scroll {
-  padding-bottom: 16px;
+  padding-bottom: 4px;
 }
 
 .rn-restart {
   flex: none;
-  padding: 4px 28px 16px;
 }
 
 .rn-body[data-fade-bottom='true'] + .rn-restart {
-  padding-top: 14px;
+  padding-top: 12px;
   border-top: var(--hairline) solid var(--border-subtle);
 }
 
@@ -589,46 +512,6 @@
   max-height: 140px;
   overflow-y: auto;
   overscroll-behavior: contain;
-}
-
-.rn-restart__note.rn-restart__note {
-  display: flex;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--shell-chip);
-  font-size: 12.5px;
-  line-height: 18px;
-  color: var(--text-secondary);
-}
-
-.rn-restart > .rn-restart__note:first-child {
-  margin-top: 0;
-}
-
-.rn-restart__icon {
-  flex: none;
-  margin-top: 2px;
-  color: var(--text-tertiary);
-}
-
-/* Footer */
-.rn-foot {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 56px;
-  padding: 0 20px 0 28px;
-  border-top: var(--hairline) solid var(--border-subtle);
-}
-
-.rn-foot__act {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .rn-link {

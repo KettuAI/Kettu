@@ -104,7 +104,7 @@
       "body": "Nothing came over. Try again, or sign in to the site in Kettu’s browser."
     },
     "actions": {
-      "continue": "Continue",
+      "continue": "Next",
       "back": "Back",
       "cancel": "Cancel",
       "close": "Close",
@@ -116,7 +116,12 @@
     "chip": "Use sign-in from {{browser}}",
     "chipTitle": "Use the sign-in for {{site}} from {{browser}}’s {{profile}} profile",
     "offer": "Bring your sign-ins from {{browser}}",
-    "offerNote": "Pick the sites. Passwords stay in {{browser}}."
+    "offerNote": "Pick the sites. Passwords stay in {{browser}}.",
+    "stepDesc": {
+      "source": "Step 1 of 3: Choose a browser.",
+      "sites": "Step 2 of 3: Choose sites. Nothing is unlocked until you pick them.",
+      "import": "Step 3 of 3: Import sign-ins."
+    }
   },
   "loading": "Loading",
   "actions": {

@@ -1119,6 +1119,41 @@ describe('a terminal waiting for a password', () => {
     })
   })
 
+  it('detects raw-mode remote TTY password prompts (e.g. ssh -t / python PTY sudo) and reports password reason instead of held (#7956)', async () => {
+    const { manager, ptys } = host({ echo: false, icanon: false })
+    const id = terminalOf(
+      await manager.agentCall({
+        ...RUN,
+        command: 'python3 remote_sudo.py',
+      }),
+    )
+    const pty = ptys[0]!
+    await promptShown(pty)
+
+    // Non-password raw-mode output (e.g. interactive TUI) must NOT trigger password wait.
+    await prompts(pty, 'python3', 'Connected to host, ready > ')
+    expect((await manager.list())[0]).toMatchObject({ waiting: null, waitingSource: null })
+
+    // Remote sudo password prompt over raw-mode TTY (-echo -icanon) triggers password wait.
+    await prompts(pty, 'python3', 'Password: ')
+    expect((await manager.list())[0]).toMatchObject({
+      id,
+      waiting: 'password',
+      waitingSource: 'agent',
+    })
+
+    // terminal_wait reports reason: 'password' (never 'held') when the user has not taken over.
+    expect(
+      await manager.agentCall({ kind: 'wait', sessionId: 's1', terminalId: id, lines: 10 }),
+    ).toMatchObject({
+      result: {
+        kind: 'output',
+        reason: 'password',
+        terminal: { id, password: true },
+      },
+    })
+  })
+
   it('keeps Windows password waiting state intact across ConPTY resize redraw bursts and trailing blanks (#5786)', async () => {
     const ptys: FakePty[] = []
     const infos: TerminalInfo[] = []
@@ -2911,6 +2946,35 @@ describe('SSH password takeover leak protection (#6235)', () => {
     await vi.advanceTimersByTimeAsync(25_000)
 
     expect(await waitCall).toEqual({ result: { kind: 'held' } })
+  })
+
+  it('marks held terminal_wait and terminal_read with waiting password when user explicitly takes over a password prompt without leaking output (#7956)', async () => {
+    const { manager, ptys } = host({ echo: false, icanon: false })
+    const id = terminalOf(await manager.agentCall(SSH_RUN))
+    const pty = ptys[0]!
+    await promptShown(pty)
+
+    await prompts(pty, 'ssh', "root@prod's password: ")
+    expect((await manager.list())[0]).toMatchObject({ waiting: 'password', waitingSource: 'agent' })
+
+    // Explicit user takeover while password prompt is still active.
+    expect(manager.takeOver(id)).toBe(true)
+
+    expect(
+      await manager.agentCall({ kind: 'read', sessionId: 's1', terminalId: id, lines: 20 }),
+    ).toEqual({ result: { kind: 'held', waiting: 'password' } })
+
+    const waitCall = manager.agentCall({ kind: 'wait', sessionId: 's1', terminalId: id, lines: 20 })
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(await waitCall).toEqual({ result: { kind: 'held', waiting: 'password' } })
+
+    // Once user submits password (clearing waiting) but keeps takeover, held omits waiting: 'password'.
+    manager.input(id, 'TopSecret\r')
+    pty.emit('\r\nroot@prod:~# ')
+    await vi.advanceTimersByTimeAsync(50)
+    expect(
+      await manager.agentCall({ kind: 'read', sessionId: 's1', terminalId: id, lines: 20 }),
+    ).toEqual({ result: { kind: 'held' } })
   })
 })
 

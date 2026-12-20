@@ -17,12 +17,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  isPublishedReadyForAccount,
+  marketAccountIdentity,
   reviewVersions,
   type MarketAccount,
-  type MarketPublished,
   type MineListing,
   type MineVersion,
   type PublishDraft,
+  type ReadyMarketPublished,
 } from '@shared/market-publish'
 import { displayTitle } from '@shared/marketplace'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
@@ -62,18 +64,11 @@ function monthYear(at: string): string {
   return new Intl.DateTimeFormat(currentLocale(), { month: 'short', year: 'numeric' }).format(time)
 }
 
-function useIdentity(account: MarketAccount): Identity {
+function useIdentity(account: MarketAccount | null | undefined): Identity {
   const { hostId } = useHostScope()
   const local = useAccountStore((s) => s.status)
   if (hostId === null && local?.state === 'signed-in') return identityOf(local)
-  const name = account.name?.trim() || account.email
-  return {
-    signedIn: true,
-    name,
-    email: account.email,
-    initial: name.charAt(0).toUpperCase() || null,
-    avatar: null,
-  }
+  return marketAccountIdentity(account)
 }
 
 /** The last seven days of installs, summed over the listings, oldest first. */
@@ -426,19 +421,25 @@ function Group({
 export function YourListingsPage() {
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
-  const localAccountState = useAccountStore((s) => s.status?.state ?? null)
+  const localAccountKey = useAccountStore((s) =>
+    s.status?.state === 'signed-in'
+      ? `${s.status.state}:${s.status.account.id}:${s.status.account.email}`
+      : (s.status?.state ?? null),
+  )
   const store = usePublishedStore()
   const account = store((s) => s.account)
   const published = store((s) => s.published)
   const error = store((s) => s.error)
 
-  const reloadAccountKey = hostId === null ? localAccountState : null
+  const reloadAccountKey = hostId === null ? localAccountKey : null
   useEffect(() => {
     void store.getState().loadAccount()
   }, [store, reloadAccountKey])
   useEffect(() => {
     if (account) void store.getState().load()
   }, [store, account])
+
+  const readyPublished = isPublishedReadyForAccount(account, published) ? published : null
 
   return (
     <div className="ui-as-integrations k-mkt mx">
@@ -451,13 +452,13 @@ export function YourListingsPage() {
             />
             <PublishedSignedOut />
           </>
-        ) : !published ? (
+        ) : !readyPublished ? (
           <>
             <MarketPageHead title={t('redesign.you.yourListings')} />
             {error ? <ReadFailed error={error} store={store} /> : <PublishedSkeleton />}
           </>
         ) : (
-          <Listings published={published} error={error} />
+          <Listings published={readyPublished} error={error} />
         )}
       </MarketAway>
     </div>
@@ -604,12 +605,12 @@ function useLocalPublishCandidates(): LocalPublishCandidate[] {
   ])
 }
 
-function Listings({ published, error }: { published: MarketPublished; error: string | null }) {
+function Listings({ published, error }: { published: ReadyMarketPublished; error: string | null }) {
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
   const store = usePublishedStore()
   const [editing, setEditing] = useState<ListingDialog | null>(null)
-  const identity = useIdentity(published.account!)
+  const identity = useIdentity(published.account)
   const signedInAt = useAccountStore((s) => s.signedInAt)
   const justSignedIn = hostId === null && signedInAt !== null
   const localCandidates = useLocalPublishCandidates()

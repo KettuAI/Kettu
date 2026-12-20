@@ -4,7 +4,9 @@ import {
   botDeliveryMerged,
   botDeliveryStuck,
   botDeliveryWaits,
+  hasPendingBotDelivery,
   isBotDeliveryPendingDecision,
+  parseBotDelivery,
   type BotDelivery,
 } from '@shared/bot-delivery'
 import { baseRefProblem, isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
@@ -16,6 +18,7 @@ import {
   deliveryFromReport,
   deliveryMerged,
   deliveryNextText,
+  deliveryPassed,
   deliveryStopped,
   extractWorkDeliveryRules,
   isLegacyBotWorkRoleContext,
@@ -552,5 +555,121 @@ describe('Source base branch persistence, normalization, and merge target (#7492
     )
     expect(isMissingWorktreeOrRepoError(new Error('fatal: not a git repository'))).toBe(true)
     expect(isMissingWorktreeOrRepoError(new Error('EPERM operation not permitted'))).toBe(false)
+  })
+})
+
+describe('chat prompt settlement and rule-less follow-up steps for Bot delivery cards', () => {
+  it('clears waiting, stuck, pending decision, and pending delivery state on deliveryPassed', () => {
+    const waiting = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'dev', added: 10, removed: 2, files: 2, uncommitted: 0 },
+      1000,
+    )
+    expect(botDeliveryWaits(waiting)).toBe(true)
+    expect(isBotDeliveryPendingDecision(waiting)).toBe(true)
+    expect(hasPendingBotDelivery(waiting)).toBe(true)
+
+    const passed = deliveryPassed(waiting, 2000)
+    expect(passed.passedAt).toBe(2000)
+    expect(botDeliveryWaits(passed)).toBe(false)
+    expect(botDeliveryStuck(passed)).toBeNull()
+    expect(isBotDeliveryPendingDecision(passed)).toBe(false)
+    expect(hasPendingBotDelivery(passed)).toBe(false)
+    expect(parseBotDelivery(passed)?.passedAt).toBe(2000)
+
+    // Idempotent when already passed or non-waiting.
+    expect(deliveryPassed(passed, 3000)).toBe(passed)
+
+    // Stuck rule-based delivery also clears stoppedAt and stuck status when passed.
+    const stuck: BotDelivery = {
+      ...waiting,
+      rule: 'Push and open PR',
+      steps: [{ kind: 'push', state: 'failed' }],
+      stoppedAt: 1500,
+    }
+    expect(botDeliveryStuck(stuck)).not.toBeNull()
+    const passedStuck = deliveryPassed(stuck, 2500)
+    expect(passedStuck.passedAt).toBe(2500)
+    expect(passedStuck.stoppedAt).toBeUndefined()
+    expect(botDeliveryWaits(passedStuck)).toBe(false)
+    expect(botDeliveryStuck(passedStuck)).toBeNull()
+
+    // Merge and cleanup converge cleanly and strip passedAt.
+    expect(deliveryMerged(passed).passedAt).toBeUndefined()
+    expect(deliveryCleaned(passed, 4000, true).passedAt).toBeUndefined()
+  })
+
+  it('keeps progressed git delivery steps reported with rule: null and resets passedAt on newer reports', () => {
+    const initial = deliveryFromReport(
+      undefined,
+      BASE_REPORT,
+      { base: 'dev', added: 14, removed: 3, files: 2, uncommitted: 0 },
+      1000,
+    )
+    const passed = deliveryPassed(initial, 1500)
+
+    // Follow-up turn pushes branch and opens PR without ROLE.md rule or card click.
+    const prReported = deliveryFromReport(
+      passed,
+      {
+        ...BASE_REPORT,
+        rule: null,
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 405 },
+        ],
+      },
+      { base: 'dev', added: 14, removed: 3, files: 2, uncommitted: 0 },
+      2000,
+    )
+    expect(prReported.passedAt).toBeUndefined()
+    expect(prReported.steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 405 },
+    ])
+    expect(botDeliveryHasSteps(prReported)).toBe(true)
+    expect(botDeliveryWaits(prReported)).toBe(false)
+    expect(isBotDeliveryPendingDecision(prReported)).toBe(false)
+    expect(deliveryNextText(prReported)).toContain('All reported delivery steps are done')
+
+    // Unstarted todo-only steps with rule: null on a fresh turn still wait for user choice.
+    const accidentalTodo = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        rule: null,
+        steps: [{ kind: 'push', state: 'todo' }],
+      },
+      { base: 'dev', added: 4, removed: 1, files: 1, uncommitted: 0 },
+      3000,
+    )
+    expect(accidentalTodo.steps).toEqual([])
+    expect(botDeliveryWaits(accidentalTodo)).toBe(true)
+
+    // A fresh rule-less report after a failed-then-passed delivery drops stale failed steps and awaits choice again.
+    const failedThenPassed = deliveryPassed(
+      {
+        ...initial,
+        rule: 'Push and open PR',
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'failed' },
+        ],
+      },
+      3500,
+    )
+    const freshAfterRework = deliveryFromReport(
+      failedThenPassed,
+      { ...BASE_REPORT, rule: null, steps: [{ kind: 'pr', state: 'done', pr: 406 }] },
+      { base: 'dev', added: 14, removed: 3, files: 2, uncommitted: 0 },
+      4000,
+    )
+    expect(freshAfterRework.passedAt).toBeUndefined()
+    expect(freshAfterRework.steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 406 },
+    ])
+    expect(botDeliveryWaits(freshAfterRework)).toBe(false)
   })
 })

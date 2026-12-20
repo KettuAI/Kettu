@@ -111,6 +111,10 @@ export type BotAvatar =
       file: string
       /** Optional per-state image files copied inside the Bot folder. */
       stateFiles?: Partial<Record<BotAvatarExpressionState, string>>
+      /** Optional self-contained declarative motion rig JSON copied inside the Bot folder. */
+      rigFile?: string
+      /** Optional sprite image files copied inside the Bot folder for `rigFile` layers. */
+      rigAssets?: string[]
     }
 
 /** Bot status ordered by visual priority: needs_you > running > paused > idle. */
@@ -1229,14 +1233,32 @@ export function botChatOfSession(
   return botChats(bot).find((chat) => chat.sessionId === sessionId) ?? null
 }
 
+/** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */
+export function resolveShownBotChatSession(
+  bot: Pick<Bot, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
+  chatShown: Readonly<Record<string, string>> | undefined,
+): string | null {
+  if (!bot) return null
+  const openChats = botChats(bot).filter((item) => !item.archived)
+  const shownId = chatShown?.[bot.id]
+  if (shownId) {
+    const matched = openChats.find((item) => item.id === shownId)
+    if (matched) return matched.sessionId
+  }
+  return (openChats[0] ? openChats[0].sessionId : bot.mainSessionId) ?? null
+}
+
 /**
  * The chat session a request reports back to, asks in and delivers to: the open chat that handed
  * it out, or else the main chat (work from elsewhere, and work of a chat since archived).
+ * Cross-session handoff work answers the calling session through its handoff rather than any chat
+ * of the target Bot, so it returns `null`.
  */
 export function botRequestChatSession(
   bot: Pick<Bot, 'chats' | 'mainSessionId' | 'createdAt'>,
   request: Pick<BotRequest, 'source'>,
 ): string | null {
+  if (request.source.kind === 'handoff') return null
   const from = request.source.kind === 'main' ? request.source.sessionId : undefined
   const chat = botChatOfSession(bot, from)
   return chat && !chat.archived ? chat.sessionId : bot.mainSessionId
@@ -2553,6 +2575,13 @@ export type BotRemoteCall =
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
   | { kind: 'session_state'; hostId: string; sessionId: string }
+  | {
+      kind: 'find_request_session'
+      hostId: string
+      botId: string
+      requestId: string
+      excludeSessionIds?: string[]
+    }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
@@ -2595,7 +2624,7 @@ export interface BotAccountContextData {
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
   | { ok: true; data: unknown }
-  | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+  | { ok: false; code: 'offline' | 'timeout' | 'not_found' | 'failed'; message: string }
 
 /**
  * 从 `account_context` 桥接结果中提取主机标识、访问令牌与可选的 Webhook 路由目标。
@@ -2682,6 +2711,16 @@ export type BotRemoteEvent =
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
+      /** Owning Bot id when this summary belongs to a Bot work session. */
+      botId?: string
+      /** Owning Bot request id when this summary belongs to a Bot work session. */
+      botRequestId?: string
+      /** Session creation timestamp (ms) reported by the remote host. */
+      createdAt?: number
+      /** Whether the remote work session runs in an active git worktree. */
+      worktree?: boolean
+      /** Base branch/ref of the remote worktree, when applicable. */
+      baseBranch?: string | null
     }
   | { kind: 'session_removed'; hostId: string; sessionId: string }
 
@@ -2696,6 +2735,17 @@ export interface BotWorkSessionState {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
+}
+
+/** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */
+export interface BotRemoteRequestSessionMatch {
+  sessionId: string
+  branch: string | null
+  worktree?: boolean
+  baseBranch?: string | null
+  createdAt: number
+  state: BotWorkSessionState
+  deliveryAt?: number | null
 }
 
 /** A file of a Bot's folder or memory carried to its new home computer. */
@@ -2861,6 +2911,17 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
       for (const [key, val] of Object.entries(o.stateFiles as Record<string, unknown>)) {
         if (!(BOT_AVATAR_STATES as readonly string[]).includes(key)) return false
         if (typeof val !== 'string' || !/^[a-z0-9._-]+$/i.test(val)) return false
+      }
+    }
+    if (o.rigFile !== undefined) {
+      if (typeof o.rigFile !== 'string' || !/^[a-z0-9._-]+\.json$/i.test(o.rigFile)) return false
+    }
+    if (o.rigAssets !== undefined) {
+      if (!Array.isArray(o.rigAssets) || o.rigAssets.length > 16) return false
+      for (const item of o.rigAssets) {
+        if (typeof item !== 'string' || !/^[a-z0-9._-]+\.(?:png|webp|svg)$/i.test(item)) {
+          return false
+        }
       }
     }
     return true

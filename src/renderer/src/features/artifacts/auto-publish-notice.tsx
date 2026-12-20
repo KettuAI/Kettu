@@ -13,6 +13,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { setAutoPublish, useSharingStore } from '@renderer/stores/sharing'
 
 export function AutoPublishNotice() {
@@ -33,6 +34,7 @@ export function AutoPublishNotice() {
           <AlertDialogTitle>{t('share.autoNotice.title')}</AlertDialogTitle>
           <AlertDialogDescription>{t('share.autoNotice.body')}</AlertDialogDescription>
         </AlertDialogHeader>
+        <DialogNote tone="info">{t('share.autoNotice.note')}</DialogNote>
         <AlertDialogFooter>
           <AlertDialogCancel onClick={() => answer(false)}>
             {t('share.autoNotice.turnOff')}

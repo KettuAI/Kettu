@@ -1,10 +1,18 @@
 // Cross-session and cross-host dispatch types: bridge calls between the agent host and main,
 // remote targets and catalogs, remote session reads and manual delegation parameters.
 
-import type { AgentStatus, Project, SessionAttention, SessionSummary } from './agent-host'
+import type {
+  AgentStatus,
+  Project,
+  RunningWork,
+  SessionAttention,
+  SessionSummary,
+  StillRunning,
+} from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
-import type { BotWorkVisibility } from './bots'
+import type { BotGrantLevel, BotWorkVisibility } from './bots'
+import type { PermissionScope } from './routines'
 import type {
   ComputerScreenToolName,
   ComputerToolName,
@@ -14,7 +22,7 @@ import type {
 import { WORKTREE_DEFAULT_REPO_LIMIT, type ProjectWorktreeSettings } from './git'
 import type { Platform } from './platform'
 import type { PortErrorCode } from './port-rpc'
-import type { WorkflowPermissionMode } from './permission-modes'
+import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
 
 /** The session on another host that started this one, so the target allows no further hop. */
@@ -463,16 +471,114 @@ export interface RemoteToolOption {
   name: string
 }
 
+/** Effective Bot work permission ceiling enforced on a session alongside its native harness mode. */
+export interface RemoteSessionPermission {
+  level: BotGrantLevel
+  scopeLevel: PermissionScope['level']
+  requestedMode?: string | null
+}
+
 /** One session's details and full latest reply, from `sessions.toolInspect`. */
 export interface RemoteSessionInspect {
   summary: SessionSummary
   lastReply: string | null
   mode: RemoteToolOption | null
+  /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
+  permission?: RemoteSessionPermission | null
   choices: {
     model: RemoteToolOption | null
     effort: RemoteToolOption | null
   }
   held: boolean
+  /** Live pending user requests and active background work for this session and its descendants. */
+  runningWork?: RunningWork[]
+}
+
+/**
+ * Count-only summary of pending user requests and active background work attached to a child
+ * session when its turn ends. Carries no untrusted titles, commands, or agent prose so it can be
+ * included safely in parent completion reports.
+ */
+export interface ReportPendingWork {
+  waitingRequests: number
+  descendantTurns?: number
+  commands?: number
+  tasks?: number
+  subagents?: number
+  monitors?: number
+  scheduled?: number
+  unnamed?: boolean
+}
+
+/**
+ * Aggregates live `RunningWork` entries (or fallback `SessionSummary` metadata) into a count-only
+ * `ReportPendingWork` snapshot for parent turn-end reports. Returns null when nothing remains.
+ */
+export function summarizeReportPendingWork(
+  targetId: string,
+  work?: readonly RunningWork[],
+  fallback?: { waitingRequests?: number; stillRunning?: StillRunning | null },
+): ReportPendingWork | null {
+  let waitingRequests = 0
+  let descendantTurns = 0
+  let commands = 0
+  let tasks = 0
+  let subagents = 0
+  let monitors = 0
+  let scheduled = 0
+  let unnamed = false
+
+  if (work !== undefined) {
+    let ownWaiting = 0
+    for (const item of work) {
+      const own = item.sessionId === targetId
+      if (!own && item.turn) descendantTurns++
+      if (item.waiting > 0) {
+        waitingRequests += item.waiting
+        if (own) ownWaiting += item.waiting
+      }
+      commands += item.commands.length
+      tasks += item.tasks.length
+      subagents += item.subagents.length
+      scheduled += item.scheduled
+      if (item.unnamed) unnamed = true
+    }
+    const extraOwnWaiting = Math.max(0, (fallback?.waitingRequests ?? 0) - ownWaiting)
+    waitingRequests += extraOwnWaiting
+  } else {
+    waitingRequests = Math.max(0, fallback?.waitingRequests ?? 0)
+    const still = fallback?.stillRunning
+    if (still) {
+      commands += still.commands
+      subagents += still.subagents
+      monitors += still.monitors ?? 0
+      scheduled += still.scheduled ?? 0
+      if (still.unnamed) unnamed = true
+    }
+  }
+
+  if (
+    waitingRequests === 0 &&
+    descendantTurns === 0 &&
+    commands === 0 &&
+    tasks === 0 &&
+    subagents === 0 &&
+    monitors === 0 &&
+    scheduled === 0 &&
+    !unnamed
+  ) {
+    return null
+  }
+  return {
+    waitingRequests,
+    ...(descendantTurns > 0 ? { descendantTurns } : {}),
+    ...(commands > 0 ? { commands } : {}),
+    ...(tasks > 0 ? { tasks } : {}),
+    ...(subagents > 0 ? { subagents } : {}),
+    ...(monitors > 0 ? { monitors } : {}),
+    ...(scheduled > 0 ? { scheduled } : {}),
+    ...(unnamed ? { unnamed: true } : {}),
+  }
 }
 
 /** One formatted turn of history, from `sessions.toolHistory`. */
@@ -509,6 +615,19 @@ export interface RemoteToolMarkReadResult {
 /** 跨机取消归档会话的返回结果（对应 `sessions.unarchive`）。 */
 export interface RemoteToolUnarchiveResult {
   unarchived: boolean
+}
+
+/** Result of `sessions.toolSwitchAgent`: updated session state after an in-place agent/model switch. */
+export interface RemoteToolSwitchAgentResult {
+  summary: SessionSummary
+  previousAgentId: AgentId
+  switched: boolean
+  mode: RemoteToolOption | null
+  choices: {
+    model: RemoteToolOption | null
+    effort: RemoteToolOption | null
+  }
+  delivery?: RemoteToolDelivery
 }
 
 /** Parameters of `sessions.dispatchRemote`, manual cross-host delegation run on the host. */
@@ -555,6 +674,8 @@ export interface HostBridgeCreateSessionParams {
   remoteStartedBy?: RemoteStarterRef
   /** Optional cross-harness permission mode propagated to the remote session. */
   permissionMode?: WorkflowPermissionMode | null
+  /** Optional relative file/folder allowlist constraining auto-approved edits on the remote session. */
+  allowedPaths?: string[]
 }
 
 /** A cross-host bridge call from the agent host to main or the daemon. */
@@ -586,6 +707,20 @@ export type HostBridgeCall =
       visibility: BotWorkVisibility
     }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
+  | {
+      kind: 'switch_session_agent'
+      hostId: string
+      sessionId: string
+      agentId: AgentId
+      options?: Record<string, string | boolean>
+      mode?: string
+      maxRank?: ModeRank
+      summarize?: boolean
+      text?: string
+      from?: FromSession
+      /** True when a Bot writes a follow-up into one of the user's own sessions (enforces Bot clamping). */
+      botUserSession?: boolean
+    }
   | {
       kind: 'computer_call'
       hostId: string

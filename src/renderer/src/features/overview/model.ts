@@ -22,6 +22,7 @@ import {
   type OverviewState,
   type RecentOverviewCandidate,
 } from '@shared/overview-sessions'
+import { scopedRoutineBotId } from '@shared/routine-bot'
 import type { RoutineRun, RoutineView } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { StepState, TaskSummary } from '@shared/workflow'
@@ -475,7 +476,8 @@ export function overviewRowSource(
   },
 ): OverviewRowSource | null {
   if (row.kind === 'routine') {
-    const botId = row.routine.botId ?? row.node?.summary.bot?.botId ?? undefined
+    const botId =
+      scopedRoutineBotId(row.hostId, row.routine.botId) ?? row.node?.summary.bot?.botId ?? undefined
     const botName =
       (botId ? context?.bots?.[botId]?.name : undefined) ?? row.node?.summary.bot?.botName ?? null
     return {
@@ -491,7 +493,7 @@ export function overviewRowSource(
   if (summary.origin === 'routine') {
     const routineId = summary.routine?.routineId
     const routine = routineId ? context?.routines?.[routineId] : undefined
-    const botId = routine?.botId ?? summary.bot?.botId ?? undefined
+    const botId = scopedRoutineBotId(row.hostId, routine?.botId) ?? summary.bot?.botId ?? undefined
     const botName =
       (botId ? context?.bots?.[botId]?.name : undefined) ?? summary.bot?.botName ?? null
     return {

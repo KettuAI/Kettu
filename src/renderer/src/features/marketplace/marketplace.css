@@ -3379,6 +3379,114 @@
   min-width: 0;
 }
 
+/* Batch local skill preview & install list */
+.k-v2-batch-summary {
+  display: grid;
+  gap: calc(6px * var(--spacing-scale));
+}
+
+.k-v2-batch-skills {
+  display: grid;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: calc(var(--radius) * 4 / 3);
+  background: var(--frame);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-v2-batch-skills__row {
+  display: grid;
+  gap: calc(4px * var(--spacing-scale));
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.k-v2-batch-skills__row:last-child {
+  border-bottom: 0;
+}
+
+.k-v2-batch-skills__row[data-invalid='true'] {
+  opacity: 0.85;
+}
+
+.k-v2-batch-skills__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+}
+
+.k-v2-batch-skills__name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  flex: 1;
+}
+
+.k-v2-batch-skills__name > b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-v2-batch-skills__name > code {
+  font-size: var(--text-small);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-v2-batch-skills__tags {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  flex: none;
+}
+
+.k-v2-batch-skills__meta {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8px * var(--spacing-scale));
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.k-v2-batch-skills__meta > span:first-child {
+  flex: none;
+}
+
+.k-v2-batch-skills__desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.k-v2-batch-skills__error {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.k-v2-batch-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+
 /* Overview 品类摘要行 */
 .k-v2-overview-grid {
   display: grid;

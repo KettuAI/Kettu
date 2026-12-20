@@ -4,14 +4,12 @@
 import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
-  AlertCircleIcon,
   ArrowDown01Icon,
   ArrowUp01Icon,
   BookOpen01Icon,
   Delete02Icon,
   DragDropVerticalIcon,
   Edit02Icon,
-  InformationCircleIcon,
   Key01Icon,
   MoreHorizontalIcon,
   SquareLock01Icon,
@@ -45,10 +43,11 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
+import { toast } from '@renderer/components/ui/toast'
 import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
-  CONFIRM,
   ControlError,
   IconAction,
   LinkButton,
@@ -195,14 +194,41 @@ function MultiRelayCard() {
     void api.remote.reorderRelays(nextOrder).catch((e: unknown) => setActionError(errorMessage(e)))
   }
 
-  const executeToggleSlot = (entry: RelayChainEntry, next: boolean): void => {
+  const relayEntryLabel = (entry: RelayChainEntry): string =>
+    entry.kind === 'official'
+      ? t('remote.relay.combo.officialShort')
+      : entry.kind === 'community'
+        ? t('remote.relay.combo.communityShort')
+        : entry.name?.trim() || (entry.url ? relayHostLabel(entry.url) : '')
+
+  const notifyRelayDisabled = (entry: RelayChainEntry): void => {
+    const name = relayEntryLabel(entry)
+    if (!name) return
+    toast(
+      entry.kind === 'own'
+        ? t('remote.relay.combo.disabledOwnToast', { name })
+        : t('remote.relay.combo.disabledBuiltinToast', { name }),
+      {
+        label: t('common:actions.undo'),
+        onClick: () => executeToggleSlot(entry, true),
+      },
+    )
+  }
+
+  const executeToggleSlot = (
+    entry: RelayChainEntry,
+    next: boolean,
+    options?: { notifyOnDisable?: boolean },
+  ): void => {
     setActionError(null)
     if (entry.kind === 'official') {
       apply({ remote: { officialRelay: next } })
+      if (!next && options?.notifyOnDisable) notifyRelayDisabled(entry)
       return
     }
     if (entry.kind === 'community') {
       apply({ remote: { communityRelay: next } })
+      if (!next && options?.notifyOnDisable) notifyRelayDisabled(entry)
       return
     }
     setBusySlot(entry.slot)
@@ -211,6 +237,8 @@ function MultiRelayCard() {
       .then((res) => {
         if (!res.ok) {
           setActionError(t(`remote.relay.own.problem.${res.problem}`))
+        } else if (!next && options?.notifyOnDisable) {
+          notifyRelayDisabled(entry)
         }
       })
       .catch((e: unknown) => setActionError(errorMessage(e)))
@@ -230,11 +258,11 @@ function MultiRelayCard() {
       devices,
       onlineIds,
     })
-    if (warning) {
+    if (warning?.leavesNone) {
       setConfirmDisable(warning)
       return
     }
-    executeToggleSlot(entry, false)
+    executeToggleSlot(entry, false, { notifyOnDisable: enabledSlots.length > 1 })
   }
 
   const requestRemoveOwn = (entry: OwnRelayConfig): void => {
@@ -576,52 +604,60 @@ function MultiRelayCard() {
           open={confirmDisable !== null}
           onOpenChange={(open) => !open && settleDisable(false)}
         >
-          <AlertDialogContent className={CONFIRM}>
-            <AlertDialogHeader>
-              <AlertDialogTitle className="flex items-center gap-2">
-                {confirmDisable?.leavesNone === false && (
-                  <span className="inline-flex shrink-0 text-warning" aria-hidden>
-                    <Icon icon={AlertCircleIcon} size={17} />
-                  </span>
-                )}
-                {confirmDisable?.leavesNone
-                  ? t('remote.relay.confirm.offTitle')
-                  : t('remote.relay.combo.disableOneTitle')}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirmDisable?.leavesNone
-                  ? t('remote.relay.confirm.offBody', {
-                      count: confirmDisable.affectedCount,
-                      ...onHost,
-                    })
-                  : confirmDisable && confirmDisable.offlineNames.length > 0
-                    ? t('remote.relay.confirm.offlineNamed', {
-                        count: confirmDisable.affectedCount,
-                        names: confirmDisable.offlineNames.slice(0, 2).join(', '),
-                      })
-                    : t('remote.relay.combo.disableOneBody', {
-                        count: confirmDisable?.affectedCount ?? 0,
-                        ...onHost,
-                      })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            {confirmDisable?.leavesNone === false && (
-              <div className="k-inset k-inset--callout k-inset--warn">
-                <Icon icon={InformationCircleIcon} size={15} />
-                <span>{t('remote.relay.combo.disableOneWarning')}</span>
-              </div>
-            )}
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant={confirmDisable?.leavesNone === false ? 'destructive' : undefined}
-                onClick={() => settleDisable(true)}
-              >
-                {confirmDisable?.leavesNone
-                  ? t('remote.relay.confirm.offConfirm')
-                  : t('remote.relay.combo.disableOneConfirm')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
+          <AlertDialogContent>
+            {(() => {
+              const target = confirmDisable
+                ? entries.find((entry) => entry.slot === confirmDisable.targetSlot)
+                : null
+              const targetName = target
+                ? target.kind === 'official'
+                  ? t('remote.relay.combo.officialShort')
+                  : target.kind === 'community'
+                    ? t('remote.relay.combo.communityShort')
+                    : target.name?.trim() || (target.url ? relayHostLabel(target.url) : '')
+                : ''
+              const sep = t('common:dialog.listSep')
+              return (
+                <>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>
+                      {confirmDisable?.leavesNone
+                        ? targetName
+                          ? t('remote.relay.confirm.offTitle', { name: targetName })
+                          : t('remote.relay.confirm.offTitleGeneric')
+                        : t('remote.relay.combo.disableOneTitle', { name: targetName })}
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {confirmDisable?.leavesNone
+                        ? t('remote.relay.confirm.offBody', {
+                            count: confirmDisable.affectedCount,
+                            ...onHost,
+                          })
+                        : confirmDisable && confirmDisable.offlineNames.length > 0
+                          ? t('remote.relay.combo.disableOneOfflineBody', {
+                              count: confirmDisable.affectedCount,
+                              names: confirmDisable.offlineNames.slice(0, 2).join(sep),
+                            })
+                          : t('remote.relay.combo.disableOneBody', {
+                              count: confirmDisable?.affectedCount ?? 0,
+                              ...onHost,
+                            })}
+                    </AlertDialogDescription>
+                    {confirmDisable?.leavesNone && (
+                      <DialogSub>{t('remote.relay.confirm.offSub')}</DialogSub>
+                    )}
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => settleDisable(true)}>
+                      {confirmDisable?.leavesNone
+                        ? t('remote.relay.confirm.offConfirm')
+                        : t('remote.relay.combo.disableOneConfirm')}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </>
+              )
+            })()}
           </AlertDialogContent>
         </AlertDialog>
       )}
@@ -631,33 +667,44 @@ function MultiRelayCard() {
           open={confirmRemove !== null}
           onOpenChange={(open) => !open && settleRemove(false)}
         >
-          <AlertDialogContent className={CONFIRM}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t('remote.relay.combo.removeTitle')}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirmRemove?.warning?.leavesNone
-                  ? t('remote.relay.confirm.offBody', {
-                      count: confirmRemove.warning.affectedCount,
-                      ...onHost,
-                    })
-                  : confirmRemove?.warning && confirmRemove.warning.offlineNames.length > 0
-                    ? t('remote.relay.confirm.offlineNamed', {
-                        count: confirmRemove.warning.affectedCount,
-                        names: confirmRemove.warning.offlineNames.slice(0, 2).join(', '),
-                      })
-                    : t('remote.relay.combo.removeBody', {
-                        name:
-                          confirmRemove?.entry.name?.trim() ||
-                          (confirmRemove ? relayHostLabel(confirmRemove.entry.url) : ''),
-                      })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction variant="destructive" onClick={() => settleRemove(true)}>
-                {t('remote.relay.combo.removeConfirm')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
+          <AlertDialogContent>
+            {(() => {
+              const relayName =
+                confirmRemove?.entry.name?.trim() ||
+                (confirmRemove ? relayHostLabel(confirmRemove.entry.url) : '')
+              const sep = t('common:dialog.listSep')
+              return (
+                <>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>
+                      {t('remote.relay.combo.removeTitle', { name: relayName })}
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {confirmRemove?.warning?.leavesNone
+                        ? t('remote.relay.combo.removeLastBody', {
+                            count: confirmRemove.warning.affectedCount,
+                            ...onHost,
+                          })
+                        : confirmRemove?.warning && confirmRemove.warning.offlineNames.length > 0
+                          ? t('remote.relay.combo.removeOfflineBody', {
+                              count: confirmRemove.warning.affectedCount,
+                              names: confirmRemove.warning.offlineNames.slice(0, 2).join(sep),
+                            })
+                          : t('remote.relay.combo.removeBody', { name: relayName })}
+                    </AlertDialogDescription>
+                    {confirmRemove?.warning?.leavesNone && (
+                      <DialogSub>{t('remote.relay.confirm.offSub')}</DialogSub>
+                    )}
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+                    <AlertDialogAction variant="destructive" onClick={() => settleRemove(true)}>
+                      {t('remote.relay.combo.removeConfirm')}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </>
+              )
+            })()}
           </AlertDialogContent>
         </AlertDialog>
       )}
@@ -1483,59 +1530,41 @@ function LegacyRelayCard() {
       </RowGroup>
       {!readOnly && (
         <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>
-          <AlertDialogContent className={CONFIRM}>
+          <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle className="flex items-center gap-2">
-                {confirm?.leavesNone === false && (
-                  <span className="inline-flex shrink-0 text-warning" aria-hidden>
-                    <Icon icon={AlertCircleIcon} size={17} />
-                  </span>
-                )}
+              <AlertDialogTitle>
                 {confirm?.leavesNone === false
                   ? t(
                       confirm.target === 'own'
                         ? 'remote.relay.confirm.ownOffTitle'
                         : 'remote.relay.confirm.ownOnlyTitle',
                     )
-                  : t('remote.relay.confirm.offTitle')}
+                  : t('remote.relay.confirm.offTitleGeneric')}
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {confirm?.leavesNone === false
-                  ? confirm.offlineNames.length > 0
-                    ? t('remote.relay.confirm.offlineNamed', {
+                  ? t(
+                      confirm.target === 'own'
+                        ? 'remote.relay.confirm.kettuBody'
+                        : 'remote.relay.confirm.ownOnlyBody',
+                      {
                         count: confirm.affectedCount,
-                        names: confirm.offlineNames.slice(0, 2).join(', '),
-                      })
-                    : t(
-                        confirm.target === 'own'
-                          ? 'remote.relay.confirm.kettuBody'
-                          : 'remote.relay.confirm.ownOnlyBody',
-                        { count: confirm.affectedCount, ...onHost },
-                      )
+                        names: confirm.offlineNames.slice(0, 2).join(t('common:dialog.listSep')),
+                        ...onHost,
+                      },
+                    )
                   : t('remote.relay.confirm.offBody', {
                       count: confirm?.affectedCount ?? 0,
                       ...onHost,
                     })}
               </AlertDialogDescription>
+              {confirm?.leavesNone !== false && (
+                <DialogSub>{t('remote.relay.confirm.offSub')}</DialogSub>
+              )}
             </AlertDialogHeader>
-            {confirm?.leavesNone === false && (
-              <div className="k-inset k-inset--callout k-inset--warn">
-                <Icon icon={InformationCircleIcon} size={15} />
-                <span>
-                  {t(
-                    confirm.target === 'own'
-                      ? 'remote.relay.confirm.dualOffWarningOwn'
-                      : 'remote.relay.confirm.dualOffWarningOfficial',
-                  )}
-                </span>
-              </div>
-            )}
             <AlertDialogFooter>
               <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant={confirm?.leavesNone === false ? 'destructive' : undefined}
-                onClick={() => settle(true)}
-              >
+              <AlertDialogAction onClick={() => settle(true)}>
                 {confirm?.leavesNone === false
                   ? t(
                       confirm.target === 'own'

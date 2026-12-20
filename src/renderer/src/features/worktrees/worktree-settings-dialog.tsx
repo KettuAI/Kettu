@@ -14,13 +14,14 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogOption } from '@renderer/components/ui/dialog-parts'
 import { Input } from '@renderer/components/ui/input'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { Switch } from '@renderer/components/ui/switch'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -45,7 +46,7 @@ export function WorktreeSettingsDialog() {
   const close = () => useWorktreeSettings.setState({ shown: null })
   return (
     <Dialog open={shown !== null} onOpenChange={(open) => !open && close()}>
-      <DialogContent showCloseButton={false} className="gap-0 p-0 sm:max-w-120">
+      <DialogContent showCloseButton={false}>
         {drawn && (
           <SettingsForm
             key={drawn.id}
@@ -193,15 +194,13 @@ function SettingsForm({
         void save()
       }}
     >
-      <DialogHeader className="px-5.5 pt-5">
+      <DialogHeader>
         <DialogTitle className="truncate">
           {t('worktreeSettings.title', { project: projectName })}
         </DialogTitle>
-        <DialogDescription className="text-small text-tertiary">
-          {t('worktreeSettings.description')}
-        </DialogDescription>
+        <DialogDescription>{t('worktreeSettings.description')}</DialogDescription>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col px-5.5 pt-1.5">
+      <div className="flex min-h-0 flex-col">
         {unsupported || loadError !== null ? (
           <div className="mt-3 flex items-start gap-3">
             <p
@@ -314,15 +313,14 @@ function SettingsForm({
             <Hint>{t('worktreeSettings.setupHint')}</Hint>
             {fieldError('setup')}
 
-            <label className="mt-4 flex items-center gap-3 text-control text-primary">
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">{t('worktreeSettings.wait')}</span>
-                <span className="block text-small text-tertiary">
-                  {t('worktreeSettings.waitHint')}
-                </span>
-              </span>
-              <Switch checked={wait} disabled={disabled} onCheckedChange={setWait} />
-            </label>
+            <DialogOption
+              checked={wait}
+              disabled={disabled}
+              onCheckedChange={setWait}
+              label={t('worktreeSettings.wait')}
+              hint={t('worktreeSettings.waitHint')}
+              className="mt-4"
+            />
 
             {error !== null && error.field === null && (
               <p role="alert" className="mt-3 text-small leading-normal text-danger">
@@ -332,15 +330,15 @@ function SettingsForm({
           </>
         )}
       </div>
-      <div className="flex items-center justify-end gap-2 px-5.5 py-4.5 *:data-[slot=button]:h-7.5">
-        <DialogClose render={<Button type="button" variant="outline" size="compact" />}>
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="outline" size="md" />}>
           {t('common:actions.cancel')}
         </DialogClose>
-        <Button type="submit" size="compact" disabled={disabled}>
+        <Button type="submit" size="md" disabled={disabled}>
           {saving && <Spinner data-icon="inline-start" />}
           {t('worktreeSettings.save')}
         </Button>
-      </div>
+      </DialogFooter>
     </form>
   )
 }

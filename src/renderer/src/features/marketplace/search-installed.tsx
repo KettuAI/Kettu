@@ -8,6 +8,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import type { DiscoverKind } from './discover-model'
 import { HighlightedText } from './discover-views'
 import { cardKeyDown } from './installed-common'
+import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import type { InstalledSearchMatches } from './search-installed-hooks'
 
 export function SearchInstalledSection({
@@ -20,6 +21,8 @@ export function SearchInstalledSection({
   matches: InstalledSearchMatches
 }) {
   const { t } = useTranslation('marketplace')
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
   const visible = useMemo(
     () => (kind === 'all' ? matches.items : matches.items.filter((item) => item.kind === kind)),
     [kind, matches.items],
@@ -29,8 +32,15 @@ export function SearchInstalledSection({
   return (
     <section className="mx-dsec" style={{ marginTop: 22 }}>
       <div className="mk4-gh">
-        <h2>{t('search.installedHeading')}</h2>
+        <h2>
+          {hasMultipleComputers
+            ? t('computers.search.installedOn', { name: chosen.name })
+            : t('search.installedHeading')}
+        </h2>
         <span className="mk4-gh__n">{visible.length}</span>
+        {hasMultipleComputers && (
+          <span className="mk4-gh__sub">{t('computers.search.installedSub')}</span>
+        )}
       </div>
       <div className="mk4-card">
         {visible.map((item) => (

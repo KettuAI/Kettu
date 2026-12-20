@@ -8,7 +8,7 @@ import {
   ComboboxItem,
   ComboboxList,
 } from '@renderer/components/ui/combobox'
-import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { useNow } from '@renderer/lib/use-now'
 import { placeOf, useViewStore, type HistoryPlace, type Step } from '@renderer/stores/view'
 import { PlaceIcon } from './place'
@@ -32,8 +32,10 @@ export function HistoryDialog() {
   const open = useHistoryDialog((s) => s.open)
   return (
     <Dialog open={open} onOpenChange={showHistory}>
-      <DialogContent className="flex max-h-[min(600px,85svh)] flex-col gap-3 sm:max-w-[440px]">
-        <DialogTitle>{t('history.title')}</DialogTitle>
+      <DialogContent size="wide" showCloseButton className="flex max-h-[min(600px,85svh)] flex-col">
+        <DialogHeader>
+          <DialogTitle>{t('history.title')}</DialogTitle>
+        </DialogHeader>
         <HistoryList />
       </DialogContent>
     </Dialog>

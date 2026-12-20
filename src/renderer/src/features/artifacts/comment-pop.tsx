@@ -453,16 +453,12 @@ export function ThreadPop({
 export function DeleteCommentDialog({
   thread = null,
   threads = null,
-  busy,
-  error,
   onCancel,
   onConfirm,
 }: {
   thread?: CommentThread | null
   /** Non-empty batch of selected threads to confirm deleting together. */
   threads?: readonly CommentThread[] | null
-  busy: boolean
-  error: string | null
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -481,16 +477,16 @@ export function DeleteCommentDialog({
     : messageCount > 1
       ? t('comments.deleteDescriptionReplies', { count: messageCount })
       : t('comments.deleteDescription')
-  const confirmLabel = busy
-    ? t('comments.deleting')
-    : isBatch
-      ? t('comments.deleteBatchConfirm', { count: batchCount })
+  const confirmLabel = isBatch
+    ? t('comments.deleteBatchConfirm', { count: batchCount })
+    : messageCount > 1
+      ? t('comments.deleteThreadConfirm', { count: messageCount })
       : t('comments.deleteConfirm')
   return (
     <AlertDialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !busy) onCancel()
+        if (!nextOpen) onCancel()
       }}
     >
       <AlertDialogContent>
@@ -498,14 +494,9 @@ export function DeleteCommentDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="k-av-error">
-            {error}
-          </p>
-        )}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>{t('comments.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={onConfirm}>
+          <AlertDialogCancel>{t('comments.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={onConfirm}>
             {confirmLabel}
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -26,6 +26,7 @@ import {
   type InstalledKettuPlugin,
   type PluginSource,
 } from '@shared/plugins'
+import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -51,7 +52,7 @@ const tm = i18n.getFixedT(null, 'marketplace')
 export type ThingSource =
   | { kind: 'mcp'; server: MarketServer }
   | { kind: 'skill'; skill: MarketSkill; source: SkillSource | null }
-  | { kind: 'workflow'; listingId: string | null; entryId: string }
+  | { kind: 'workflow'; listingId: string | null; entryId: string; removable: boolean }
   | { kind: 'plugin'; plugin: InstalledKettuPlugin; source: PluginSource }
   | { kind: 'native'; id: NativePluginId }
 
@@ -289,7 +290,12 @@ function readHost(
         portable: origin !== null,
       },
       tile: workflowSubject(entry),
-      source: { kind: 'workflow', listingId: origin?.listingId ?? null, entryId: entry.id },
+      source: {
+        kind: 'workflow',
+        listingId: origin?.listingId ?? null,
+        entryId: entry.id,
+        removable: entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin',
+      },
       page: origin
         ? { item: itemKey({ kind: 'community', id: origin.listingId }) }
         : { item: itemKey({ kind: 'workflow', id: entry.id }), hostId: computer.id },
@@ -347,7 +353,7 @@ const THINGS_CHANNELS: readonly MultiHostChannel[] = [
  * that is away shows what it had when it was last read, and nothing can be done to it.
  */
 export function useComputerThings(enabled = true): ComputerThings {
-  const { targetHosts } = useMarketplaceScopeInfo()
+  const { allHosts } = useMarketplaceScopeInfo()
   const computers = useComputerFacts()
   const { plugins: native } = useNativePlugins()
   const locale = currentLocale()
@@ -386,7 +392,7 @@ export function useComputerThings(enabled = true): ComputerThings {
       .join('|')
 
   const signal = useMultiHostSignal(
-    targetHosts as readonly MarketplaceTargetHost[],
+    allHosts as readonly MarketplaceTargetHost[],
     THINGS_CHANNELS,
     () => signature(readAll()),
     enabled,

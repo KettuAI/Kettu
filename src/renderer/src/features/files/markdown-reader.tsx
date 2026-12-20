@@ -28,7 +28,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { EditorContent, useEditor, type Editor } from '@tiptap/react'
-import type { JSONContent } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec } from '@tiptap/pm/model'
 import { useTranslation } from 'react-i18next'
 import { resolveMarkdownFileLink, type ResolvedMarkdownFileLink } from '@shared/markdown-file-link'
@@ -51,7 +50,7 @@ import {
   type HeadingScrollPosition,
   type MarkdownHeading,
 } from '@shared/markdown-toc'
-import { mediaKindOfName, type MediaGrant } from '@shared/media'
+import type { MediaGrant } from '@shared/media'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
 import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -77,7 +76,7 @@ import {
   hydrateRawMath,
   type CalloutKind,
 } from '@renderer/viewers/document/schema'
-import { previewImagePath, type PreviewFile } from './file-refs'
+import { previewImageReadTargets, type PreviewFile } from './file-refs'
 import { spanLines, type FilePassage } from './file-quote'
 import {
   collectReaderImages,
@@ -85,6 +84,7 @@ import {
   isStandaloneHtmlImages,
   replaceInlineHtmlImages,
   syncGrantedHtmlImages,
+  withGrantedReaderImages,
 } from './markdown-reader-html-images'
 import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-safe-html'
 import { MarkdownFindBar } from './markdown-find-bar'
@@ -163,19 +163,6 @@ function drawDiagram(code: string, into: HTMLElement): void {
 const theme = (): 'light' | 'dark' =>
   document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 
-/**
- * `content` with each image's address swapped for the one the project's file was granted, and
- * none for any other, so an image never loads from beside the page or from the network.
- */
-function withImages(content: JSONContent, granted: ReadonlyMap<string, MediaGrant>): JSONContent {
-  if (content.type === 'image') {
-    const src = typeof content.attrs?.src === 'string' ? content.attrs.src : ''
-    return { ...content, attrs: { ...content.attrs, src: granted.get(src)?.url ?? null } }
-  }
-  if (!content.content) return content
-  return { ...content, content: content.content.map((child) => withImages(child, granted)) }
-}
-
 /** The images of the file `preview` names, read from its project as the pane reads its files. */
 function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
   const [granted, setGranted] = useState<ReadonlyMap<string, MediaGrant>>(() => new Map())
@@ -183,14 +170,16 @@ function useGrantedImages(sources: readonly string[], preview: PreviewFile | nul
   useEffect(() => {
     if (!preview || !key) return
     let current = true
-    for (const written of new Set(key.split('\0'))) {
-      const path = previewImagePath(written, preview)
-      if (path === null || mediaKindOfName(path) !== 'image') continue
+    for (const [path, writtenList] of previewImageReadTargets(key.split('\0'), preview)) {
       host('files.read', { projectPath: preview.projectPath, path }).then(
         (content) => {
           if (!current || content.kind !== 'media' || content.grant.kind !== 'image') return
           const grant = content.grant
-          setGranted((was) => new Map(was).set(written, grant))
+          setGranted((was) => {
+            const next = new Map(was)
+            for (const written of writtenList) next.set(written, grant)
+            return next
+          })
         },
         () => {},
       )
@@ -315,7 +304,7 @@ export default function MarkdownReader({
     useMemo(() => collectReaderImages(read.content), [read]),
     preview,
   )
-  const content = useMemo(() => withImages(read.content, granted), [read, granted])
+  const content = useMemo(() => withGrantedReaderImages(read.content, granted), [read, granted])
 
   const extensions = useMemo(
     () => [

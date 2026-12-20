@@ -3,6 +3,7 @@
 // Installed lines computers up side by side, and what "Set up like" copies.
 
 import type { Platform } from './platform'
+import type { PluginSource } from './plugins'
 
 /** What the picker knows about one computer. */
 export interface ComputerFacts {
@@ -489,7 +490,7 @@ export interface ThingAskEntry<T> {
   value: T
 }
 
-/** FIFO queue state for interactive installs (plugins and OAuth/key MCPs) in InstalledComputersView. */
+/** FIFO queue state for interactive installs (plugins and OAuth/key MCPs) in `useThingInstaller`. */
 export interface ThingAskQueueState<T> {
   entries: readonly ThingAskEntry<T>[]
   /** Number of active multi-item install batches (such as "Set up like") still enqueueing items. */
@@ -551,4 +552,589 @@ export function shouldStayAfterPluginAsk<T>(
 export function shouldLandAfterPluginInstall(stay?: PluginInstallStay): boolean {
   const keepCurrentPage = typeof stay === 'function' ? stay() : Boolean(stay)
   return !keepCurrentPage
+}
+
+/** Serializable metadata attached to a plugin install consent sheet. */
+export interface PluginInstallMeta {
+  /** The listing's publisher, for a plugin from the Kettu Marketplace. */
+  publisher?: string
+  official?: boolean
+}
+
+/**
+ * Serializable parameters for retrying a failed plugin install on one computer without retaining
+ * a closure over an originating component's local hook state.
+ */
+export interface PluginInstallRetryParams {
+  kind: 'plugin'
+  source: PluginSource
+  targetHostId: string | null
+  /** Optional additional computers to include in the same consent card for a grouped retry. */
+  otherHostIds?: readonly (string | null)[]
+  meta: PluginInstallMeta
+  /** Serializable boolean snapshot of whether to keep the current page open after installing. */
+  stay?: boolean
+}
+
+/** Combines one or more serializable retries for the same plugin into a single consent request. */
+export function combinePluginInstallRetries(
+  retries: readonly PluginInstallRetryParams[],
+): PluginInstallRetryParams | null {
+  const [first, ...rest] = retries
+  if (!first) return null
+  const seen = new Set<string | null>([first.targetHostId])
+  const otherHostIds: (string | null)[] = []
+  for (const hostId of first.otherHostIds ?? []) {
+    if (!seen.has(hostId)) {
+      seen.add(hostId)
+      otherHostIds.push(hostId)
+    }
+  }
+  for (const next of rest) {
+    for (const hostId of [next.targetHostId, ...(next.otherHostIds ?? [])]) {
+      if (!seen.has(hostId)) {
+        seen.add(hostId)
+        otherHostIds.push(hostId)
+      }
+    }
+  }
+  return {
+    kind: 'plugin',
+    source: first.source,
+    targetHostId: first.targetHostId,
+    ...(otherHostIds.length > 0 ? { otherHostIds } : {}),
+    meta: { ...first.meta },
+    ...(first.stay !== undefined ? { stay: first.stay } : {}),
+  }
+}
+
+/** Builds a plain serializable retry payload for a failed plugin install. */
+export function buildPluginInstallRetry(input: {
+  source: PluginSource
+  targetHostId: string | null
+  meta?: PluginInstallMeta
+  stay?: PluginInstallStay
+}): PluginInstallRetryParams {
+  const stay = typeof input.stay === 'function' ? Boolean(input.stay()) : input.stay
+  return {
+    kind: 'plugin',
+    source: input.source,
+    targetHostId: input.targetHostId,
+    meta: {
+      ...(input.meta?.publisher !== undefined ? { publisher: input.meta.publisher } : {}),
+      ...(input.meta?.official !== undefined ? { official: input.meta.official } : {}),
+    },
+    ...(stay !== undefined ? { stay } : {}),
+  }
+}
+
+export type PluginRetryHandler = (retry: PluginInstallRetryParams) => Promise<boolean> | boolean
+
+export interface PluginRetryRegistry {
+  /** Registers a mounted plugin-install dialog host; returns an unregister callback for unmount. */
+  register: (handler: PluginRetryHandler) => () => void
+  /** Whether any mounted host can currently present a plugin consent dialog. */
+  hasHost: () => boolean
+  /**
+   * Routes a serializable plugin install retry to the most recently mounted host. Returns false
+   * immediately without inspecting if no host is currently mounted.
+   */
+  dispatch: (retry: PluginInstallRetryParams) => Promise<boolean>
+}
+
+/** Coordinates cross-page plugin install retries against whichever dialog host is mounted. */
+export function createPluginRetryRegistry(): PluginRetryRegistry {
+  const hosts: { id: number; handler: PluginRetryHandler }[] = []
+  let nextId = 0
+
+  return {
+    register(handler) {
+      const id = ++nextId
+      hosts.push({ id, handler })
+      return () => {
+        const index = hosts.findIndex((entry) => entry.id === id)
+        if (index !== -1) hosts.splice(index, 1)
+      }
+    },
+    hasHost() {
+      return hosts.length > 0
+    },
+    async dispatch(retry) {
+      const active = hosts[hosts.length - 1]
+      if (!active) return false
+      return Boolean(await active.handler(retry))
+    },
+  }
+}
+
+export interface PluginInspectController<Plan extends { token: string }> {
+  /** Whether the owning UI host is currently mounted and can present a consent dialog. */
+  isMounted: () => boolean
+  /** Marks a read key as in flight; returns false when the same host/source read is already running. */
+  beginRead: (readKey: string) => boolean
+  /** Releases the in-flight read key and busy state after inspect finishes or fails. */
+  endRead: (readKey: string) => void
+  /** Runs `plugins.inspect` for the target host and source. */
+  inspect: () => Promise<Plan>
+  /**
+   * Hands the inspected plan to the mounted UI host. Returns false if no UI can adopt ownership
+   * of `plan.token`, causing the token to be discarded immediately.
+   */
+  adopt: (plan: Plan) => boolean
+  /** Discards an inspected `plan.token` that could not be adopted by any mounted UI. */
+  discard: (token: string) => void
+  /** Reports an inspection error (for example via a toast). */
+  onError: (error: unknown) => void
+}
+
+/**
+ * Inspects a plugin package only while a mounted UI host can adopt the staged `plan.token`.
+ * If the host unmounts before or during inspection, or declines adoption, the staged token is
+ * discarded immediately so it never leaks on the target host.
+ */
+export async function executePluginInspect<Plan extends { token: string }>(
+  readKey: string,
+  controller: PluginInspectController<Plan>,
+): Promise<boolean> {
+  if (!controller.isMounted()) return false
+  if (!controller.beginRead(readKey)) return false
+  try {
+    const plan = await controller.inspect()
+    if (!controller.isMounted() || !controller.adopt(plan)) {
+      controller.discard(plan.token)
+      return false
+    }
+    return true
+  } catch (error) {
+    controller.onError(error)
+    return false
+  } finally {
+    controller.endRead(readKey)
+  }
+}
+
+export interface MultiHostPluginBatchResult {
+  hostId: string | null
+  ok: boolean
+}
+
+export interface MultiHostPluginBatchOutcome {
+  /** True when every picked target failed so the consent modal stays open with the error. */
+  allFailed: boolean
+  /**
+   * True when the initial inspected host's staged `plan.token` should be discarded now.
+   * Stays false when all targets failed (keeping the token valid if the user re-checks the
+   * initial host and retries) or when the initial host itself installed successfully.
+   */
+  shouldDiscardInitialPlan: boolean
+  /** True when at least one target succeeded and the consent modal should close. */
+  shouldClose: boolean
+}
+
+/**
+ * Decides whether a multi-host plugin install batch keeps the consent modal open and whether the
+ * initial inspected host's staged `plan.token` should be discarded.
+ */
+export function resolveMultiHostPluginBatchOutcome(
+  initialHostId: string | null,
+  results: readonly MultiHostPluginBatchResult[],
+): MultiHostPluginBatchOutcome {
+  if (results.every((result) => !result.ok)) {
+    return {
+      allFailed: true,
+      shouldDiscardInitialPlan: false,
+      shouldClose: false,
+    }
+  }
+  const initialSucceeded = results.some((result) => result.hostId === initialHostId && result.ok)
+  return {
+    allFailed: false,
+    shouldDiscardInitialPlan: !initialSucceeded,
+    shouldClose: true,
+  }
+}
+
+/** Explicit computer choice made inside the Marketplace rail picker. */
+export interface MarketplaceComputerPickState {
+  /** Selected host id (`null` for this computer), or `undefined` when following the sidebar scope. */
+  pickedHostId: string | null | undefined
+  /** Sidebar `hostFilter` value that was active when the user picked in the Marketplace. */
+  forSidebarFilter: string | null | undefined
+}
+
+export const INITIAL_MARKETPLACE_COMPUTER_PICK: MarketplaceComputerPickState = {
+  pickedHostId: undefined,
+  forSidebarFilter: undefined,
+}
+
+/** Resets any explicit Marketplace computer pick whenever the sidebar scope changes. */
+export function reconcileMarketplaceComputerPick(
+  state: MarketplaceComputerPickState,
+  sidebarHostFilter: string | null,
+): MarketplaceComputerPickState {
+  if (state.forSidebarFilter === sidebarHostFilter) return state
+  return { pickedHostId: undefined, forSidebarFilter: sidebarHostFilter }
+}
+
+/** Records an explicit Marketplace computer pick without modifying the sidebar scope. */
+export function pickMarketplaceComputer(
+  hostId: string | null,
+  sidebarHostFilter: string | null,
+): MarketplaceComputerPickState {
+  return { pickedHostId: hostId, forSidebarFilter: sidebarHostFilter }
+}
+
+/**
+ * Resolves the single computer every Marketplace page acts on:
+ * 1. Explicit deep-link `pinnedHostId` if still known.
+ * 2. Explicit Marketplace rail pick while the sidebar scope has not changed and the host is still
+ *    known (an offline host stays chosen instead of switching silently).
+ * 3. Otherwise the sidebar's single host, or this computer (`null`) when the sidebar shows every
+ *    computer.
+ */
+export function resolveMarketplaceComputer(input: {
+  pick: MarketplaceComputerPickState
+  sidebarHostFilter: string | null
+  sidebarVisibleHostIds: readonly (string | null)[]
+  pinnedHostId?: string | null
+  knownHostIds: readonly string[]
+}): string | null {
+  const isKnown = (id: string | null): boolean => id === null || input.knownHostIds.includes(id)
+  if (input.pinnedHostId !== undefined && isKnown(input.pinnedHostId)) {
+    return input.pinnedHostId
+  }
+  if (
+    input.pick.pickedHostId !== undefined &&
+    input.pick.forSidebarFilter === input.sidebarHostFilter &&
+    isKnown(input.pick.pickedHostId)
+  ) {
+    return input.pick.pickedHostId
+  }
+  if (input.sidebarVisibleHostIds.length === 1) {
+    const single = input.sidebarVisibleHostIds[0]!
+    return isKnown(single) ? single : null
+  }
+  return null
+}
+
+/** Minimum computer count at which the rail computer menu shows its name filter input. */
+export const RAIL_PICKER_FILTER_THRESHOLD = 9
+
+/**
+ * Orders computers for the Marketplace rail picker:
+ * this computer first, then online computers (most things needing attention first, then by name),
+ * then offline computers by most recently seen (`lastOnlineAt` desc, then by name).
+ */
+export function orderRailComputers<T extends ComputerFacts>(
+  computers: readonly T[],
+  needsByHost: ReadonlyMap<string | null, number>,
+): T[] {
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  return [...computers].sort((a, b) => {
+    if (a.thisComputer !== b.thisComputer) return a.thisComputer ? -1 : 1
+    const aReachable = a.online || a.connecting
+    const bReachable = b.online || b.connecting
+    if (aReachable !== bReachable) return aReachable ? -1 : 1
+    if (aReachable && bReachable) {
+      if (a.online !== b.online) return a.online ? -1 : 1
+      const aNeeds = needsByHost.get(a.id) ?? 0
+      const bNeeds = needsByHost.get(b.id) ?? 0
+      if (aNeeds !== bNeeds) return bNeeds - aNeeds
+      return collator.compare(a.name, b.name)
+    }
+    const aSeen = a.lastOnlineAt ?? -1
+    const bSeen = b.lastOnlineAt ?? -1
+    if (aSeen !== bSeen) return bSeen - aSeen
+    return collator.compare(a.name, b.name)
+  })
+}
+
+/** Filters ordered rail computers by name (case-insensitive substring match). */
+export function filterRailComputers<T extends Pick<ComputerFacts, 'name'>>(
+  computers: readonly T[],
+  query: string,
+): T[] {
+  const needle = query.trim().toLocaleLowerCase()
+  if (!needle) return [...computers]
+  return computers.filter((computer) => computer.name.toLocaleLowerCase().includes(needle))
+}
+
+/** One item present on other online computers that is not yet on the chosen computer. */
+export interface OtherComputerItem {
+  key: string
+  thing: ComputerThing
+  /** Online other computers (including this computer when another is chosen) that hold it. */
+  hostIds: (string | null)[]
+  /** Number of online other computers that have this item. */
+  count: number
+  /** True when Kettu can install it onto the chosen computer from here. */
+  installable: boolean
+}
+
+/**
+ * Computes items on other online computers (plus this computer) that are missing from `chosenId`
+ * and can run on `chosenId`. Sorted by how many computers have the item (desc), then installable
+ * items ahead of self-only ones, then by name. Offline computers do not count toward it.
+ */
+export function computeOnOtherComputers(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  chosenId: string | null,
+  kind?: MatrixKind,
+): OtherComputerItem[] {
+  const chosen = computers.find((computer) => computer.id === chosenId)
+  if (!chosen) return []
+  const chosenKeys = new Set((thingsByComputer.get(chosen.id) ?? []).map((thing) => thing.key))
+  const byKey = new Map<string, { thing: ComputerThing; hostIds: (string | null)[] }>()
+
+  for (const computer of computers) {
+    if (computer.id === chosen.id) continue
+    if (!computer.owned || (!computer.thisComputer && !computer.online)) continue
+    for (const thing of thingsByComputer.get(computer.id) ?? []) {
+      if (kind && thing.kind !== kind) continue
+      if (chosenKeys.has(thing.key)) continue
+      if (!canRunOn(chosen, thing)) continue
+      const existing = byKey.get(thing.key)
+      if (existing) {
+        if (!existing.hostIds.includes(computer.id)) existing.hostIds.push(computer.id)
+        if (!existing.thing.portable && thing.portable) existing.thing = thing
+      } else {
+        byKey.set(thing.key, { thing, hostIds: [computer.id] })
+      }
+    }
+  }
+
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  return [...byKey.values()]
+    .map(({ thing, hostIds }): OtherComputerItem => ({
+      key: thing.key,
+      thing,
+      hostIds,
+      count: hostIds.length,
+      installable:
+        thing.portable &&
+        chosen.owned &&
+        (thing.remoteInstallable !== false || chosen.thisComputer),
+    }))
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        (a.installable === b.installable ? 0 : a.installable ? -1 : 1) ||
+        collator.compare(a.thing.name, b.thing.name),
+    )
+}
+
+/**
+ * Picks the best default source computer for "Set up <target> like <source>": the online computer
+ * (other than `targetId`) with the most installable missing items for `targetId`.
+ */
+export function pickBestSourceForTarget(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  targetId: string | null,
+): string | null {
+  const target = computers.find((computer) => computer.id === targetId)
+  const others = computers.filter((computer) => computer.id !== targetId)
+  if (!target || others.length === 0) return others[0]?.id ?? null
+  const targetThings = thingsByComputer.get(target.id) ?? []
+  let bestId: string | null | undefined
+  let bestMissing = -1
+  let bestTotal = -1
+  for (const from of others) {
+    if (!from.thisComputer && !from.online) continue
+    const fromThings = thingsByComputer.get(from.id) ?? []
+    const missing = missingOn(fromThings, targetThings, target).length
+    if (missing > bestMissing || (missing === bestMissing && fromThings.length > bestTotal)) {
+      bestId = from.id
+      bestMissing = missing
+      bestTotal = fromThings.length
+    }
+  }
+  return bestId !== undefined ? bestId : others[0]!.id
+}
+
+export const MIN_COMPARE_COMPUTERS = 2
+export const MAX_COMPARE_COMPUTERS = 4
+
+function computerDifferenceCount(
+  aThings: readonly ComputerThing[],
+  bThings: readonly ComputerThing[],
+): number {
+  const aMap = new Map(aThings.map((thing) => [thing.key, thing.state]))
+  const bMap = new Map(bThings.map((thing) => [thing.key, thing.state]))
+  let diffs = 0
+  for (const [key, state] of aMap) {
+    if (bMap.get(key) !== state) diffs += 1
+  }
+  for (const key of bMap.keys()) {
+    if (!aMap.has(key)) diffs += 1
+  }
+  return diffs
+}
+
+/**
+ * Picks the default computers for Compare (2 to 3 computers, max 4):
+ * this computer, the chosen computer, and the online computer(s) with the most differences
+ * relative to the chosen computer. Falls back to offline computers only if fewer than 2 computers
+ * would otherwise be selected.
+ */
+export function pickDefaultCompareIds(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  chosenId: string | null,
+): (string | null)[] {
+  if (computers.length <= MIN_COMPARE_COMPUTERS) return computers.map((computer) => computer.id)
+  const picked: (string | null)[] = []
+  const add = (id: string | null) => {
+    if (!picked.includes(id) && computers.some((computer) => computer.id === id)) picked.push(id)
+  }
+  const local = computers.find((computer) => computer.thisComputer)
+  if (local) add(local.id)
+  add(chosenId)
+
+  const chosenThings = thingsByComputer.get(chosenId) ?? []
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+  const onlineCandidates = computers
+    .filter(
+      (computer) => !picked.includes(computer.id) && (computer.thisComputer || computer.online),
+    )
+    .map((computer) => ({
+      id: computer.id,
+      name: computer.name,
+      diffs: computerDifferenceCount(chosenThings, thingsByComputer.get(computer.id) ?? []),
+    }))
+    .sort((a, b) => b.diffs - a.diffs || collator.compare(a.name, b.name))
+
+  const targetCount = Math.min(3, computers.length)
+  for (const candidate of onlineCandidates) {
+    if (picked.length >= targetCount) break
+    picked.push(candidate.id)
+  }
+  if (picked.length < MIN_COMPARE_COMPUTERS) {
+    for (const computer of computers) {
+      if (picked.length >= MIN_COMPARE_COMPUTERS) break
+      add(computer.id)
+    }
+  }
+  return picked.slice(0, MAX_COMPARE_COMPUTERS)
+}
+
+/** Whether a compare row is identical across every compared computer (all have it cleanly). */
+export function isIdenticalCompareRow(
+  row: MatrixRow,
+  comparedIds: readonly (string | null)[],
+): boolean {
+  if (comparedIds.length === 0) return true
+  let commonState: ThingState | null = null
+  for (const id of comparedIds) {
+    const cell = row.cells.get(id)
+    if (!cell || cell.kind !== 'has') return false
+    if (isAttention(cell.state) || cell.state === 'update') return false
+    if (commonState === null) commonState = cell.state
+    else if (cell.state !== commonState) return false
+  }
+  return true
+}
+
+/** Filters compare matrix groups when "Only differences" is toggled, returning shown and hidden counts. */
+export function filterCompareGroups(
+  groups: readonly MatrixGroup[],
+  comparedIds: readonly (string | null)[],
+  onlyDifferences: boolean,
+): { groups: MatrixGroup[]; shownCount: number; hiddenCount: number } {
+  let shownCount = 0
+  let hiddenCount = 0
+  const filtered: MatrixGroup[] = []
+  for (const group of groups) {
+    const rows = onlyDifferences
+      ? group.rows.filter((row) => {
+          const same = isIdenticalCompareRow(row, comparedIds)
+          if (same) hiddenCount += 1
+          return !same
+        })
+      : group.rows
+    if (rows.length > 0) {
+      shownCount += rows.length
+      filtered.push({ kind: group.kind, rows })
+    }
+  }
+  return { groups: filtered, shownCount, hiddenCount }
+}
+
+/** One non-Marketplace item matching a search query only on another computer. */
+export interface OtherComputerSearchMatch {
+  hostId: string | null
+  hostName: string
+  hostOnline: boolean
+  thingKey: string
+  thingName: string
+  kind: MatrixKind
+}
+
+/**
+ * Counts how many owned computers hold each item key, and how many computers other than `chosenId`
+ * hold it (for the quiet "on N of your computers" note on search rows).
+ */
+export function buildItemPresenceCounts(
+  computers: readonly ComputerFacts[],
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>,
+  chosenId: string | null,
+): Map<string, { total: number; otherCount: number }> {
+  const hostsByKey = new Map<string, Set<string | null>>()
+  for (const computer of computers) {
+    if (!computer.owned) continue
+    for (const thing of thingsByComputer.get(computer.id) ?? []) {
+      let set = hostsByKey.get(thing.key)
+      if (!set) {
+        set = new Set()
+        hostsByKey.set(thing.key, set)
+      }
+      set.add(computer.id)
+    }
+  }
+  const out = new Map<string, { total: number; otherCount: number }>()
+  for (const [key, set] of hostsByKey) {
+    const hasChosen = set.has(chosenId)
+    out.set(key, { total: set.size, otherCount: set.size - (hasChosen ? 1 : 0) })
+  }
+  return out
+}
+
+/**
+ * Finds non-Marketplace items (manually added servers, local skills, local plugins, custom
+ * workflows) matching `query` on other computers that are not present on `chosenId` or in the
+ * Marketplace results.
+ */
+export function findOtherComputerOnlyMatches(input: {
+  query: string
+  chosenId: string | null
+  computers: readonly ComputerFacts[]
+  thingsByComputer: ReadonlyMap<string | null, readonly ComputerThing[]>
+  marketplaceKeys?: ReadonlySet<string>
+}): OtherComputerSearchMatch[] {
+  const needle = input.query.trim().toLocaleLowerCase()
+  if (!needle) return []
+  const chosenKeys = new Set(
+    (input.thingsByComputer.get(input.chosenId) ?? []).map((thing) => thing.key),
+  )
+  const out: OtherComputerSearchMatch[] = []
+  for (const computer of input.computers) {
+    if (computer.id === input.chosenId || !computer.owned) continue
+    for (const thing of input.thingsByComputer.get(computer.id) ?? []) {
+      if (thing.portable) continue
+      if (chosenKeys.has(thing.key)) continue
+      if (input.marketplaceKeys?.has(thing.key)) continue
+      const hay = `${thing.name} ${thing.meta}`.toLocaleLowerCase()
+      if (!hay.includes(needle)) continue
+      out.push({
+        hostId: computer.id,
+        hostName: computer.name,
+        hostOnline: computer.thisComputer || computer.online,
+        thingKey: thing.key,
+        thingName: thing.name,
+        kind: thing.kind,
+      })
+    }
+  }
+  return out
 }

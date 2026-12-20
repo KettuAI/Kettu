@@ -46,6 +46,8 @@ export const PERMISSION_AUTO_ALLOW_VARIABLE = 'KETTU_PERMISSION_AUTO_ALLOW'
 export const PERMISSION_GATE_SYMBOL_KEY = 'kettu.permissionGate'
 /** Optional Kettu-authoritative project trust decision (`yes` | `no`) for Pi 1.8+. */
 export const PROJECT_TRUST_VARIABLE = 'KETTU_PROJECT_TRUST'
+/** Path to a per-session JSON manifest listing skill root folders for `resources_discover`. */
+export const SKILL_ROOTS_FILE_VARIABLE = 'KETTU_SKILL_ROOTS_FILE'
 /** Internal confirm dialog title reserved for Kettu's tool permission gate. */
 export const PERMISSION_TITLE = '__kettu_permission__'
 /** Internal confirm dialog title used in `before_agent_start` to check whether Plan mode is active. */
@@ -176,7 +178,8 @@ export function piServers(servers: readonly McpServer[]): PiServer[] {
  * `globalThis` for a `/reload`, which loads the extension again in the same process. Without
  * `registerMcpServer` (pi before 1.0.0) it registers nothing.
  */
-export const PI_EXTENSION_SOURCE = `// Written by Kettu: gives Pi's Kettu sessions Kettu's MCP servers and reports their model scope.
+export const PI_EXTENSION_SOURCE = `// Written by Kettu: gives Pi's Kettu sessions Kettu's MCP servers, skill roots, and reports their model scope.
+import { readFileSync, unlinkSync } from 'node:fs'
 const HELD = Symbol.for('kettu.session')
 const GATE_STATE = Symbol.for(${JSON.stringify(PERMISSION_GATE_SYMBOL_KEY)})
 
@@ -186,6 +189,21 @@ function parse(text) {
     return Array.isArray(list) ? list : []
   } catch {
     return []
+  }
+}
+
+function readSkillPaths(file) {
+  if (typeof file !== 'string' || file === '') return []
+  try {
+    const raw = readFileSync(file, 'utf8')
+    return parse(raw).filter((entry) => typeof entry === 'string' && entry !== '')
+  } catch (error) {
+    console.error('Kettu could not read skill roots file ' + file + ': ' + error)
+    return []
+  } finally {
+    try {
+      unlinkSync(file)
+    } catch {}
   }
 }
 
@@ -327,9 +345,11 @@ function sanitizeProviderPayload(payload) {
 
 export default function kettu(pi) {
   const env = process.env
+  const skillRootsFile = env.${SKILL_ROOTS_FILE_VARIABLE}
   const held = globalThis[HELD] ?? {
     servers: parse(env.${SERVERS_VARIABLE}),
     providers: parse(env.${PROVIDERS_VARIABLE}),
+    skillPaths: readSkillPaths(skillRootsFile),
     scope: env.${SCOPE_VARIABLE} === '1',
     scopeSent: false,
     treeNav: env.${NAVIGATE_VARIABLE} === '1',
@@ -350,6 +370,7 @@ export default function kettu(pi) {
   globalThis[HELD] = held
   delete env.${SERVERS_VARIABLE}
   delete env.${PROVIDERS_VARIABLE}
+  delete env.${SKILL_ROOTS_FILE_VARIABLE}
   delete env.${SCOPE_VARIABLE}
   delete env.${NAVIGATE_VARIABLE}
   delete env.${PERMISSION_GATE_VARIABLE}
@@ -367,6 +388,9 @@ export default function kettu(pi) {
   }
   if (typeof pi.on === 'function') {
     pi.on('before_provider_request', (event) => sanitizeProviderPayload(event?.payload))
+  }
+  if (Array.isArray(held.skillPaths) && held.skillPaths.length > 0 && typeof pi.on === 'function') {
+    pi.on('resources_discover', () => ({ skillPaths: [...held.skillPaths] }))
   }
   if (held.projectTrust !== null && typeof pi.on === 'function') {
     pi.on('project_trust', () => ({ trusted: held.projectTrust, remember: false }))
@@ -674,5 +698,19 @@ async function ensureFile(file: string, contents: string, mode: number): Promise
 export async function piExtension(dir: string): Promise<string> {
   const file = path.join(dir, `kettu-${digest(PI_EXTENSION_SOURCE)}.mjs`)
   await ensureFile(file, PI_EXTENSION_SOURCE, 0o644)
+  return file
+}
+
+/**
+ * Writes a per-session JSON manifest of skill root folders for Kettu's Pi extension to read via
+ * `resources_discover`, avoiding Windows `cmd.exe` (8,191) and `CreateProcessW` (32,767) argv limits.
+ */
+export async function writePiSkillRootsFile(
+  dir: string,
+  skillRoots: readonly string[],
+): Promise<string> {
+  await mkdir(dir, { recursive: true })
+  const file = path.join(dir, `skill-roots-${process.pid}-${randomBytes(6).toString('hex')}.json`)
+  await writeFile(file, JSON.stringify(skillRoots), { mode: 0o600 })
   return file
 }

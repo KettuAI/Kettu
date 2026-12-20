@@ -691,6 +691,51 @@ export class RoutinesManager {
     return view
   }
 
+  /**
+   * Turns off every routine bound to `botId`, refreshes the scheduler so its timers stop,
+   * cancels any queued or pre-session starting runs for those routines before they can hit a
+   * missing Bot, and flushes the disabled state to disk.
+   */
+  async disableForBot(botId: string): Promise<void> {
+    if (!this.loaded) await this.load()
+    const now = this.now()
+    const disabledIds: string[] = []
+    const boundIds = new Set<string>()
+    for (const routine of this.routines.values()) {
+      if (routine.botId !== botId || this.deleting.has(routine.id)) continue
+      boundIds.add(routine.id)
+      if (!routine.enabled) continue
+      const next: Routine = { ...routine, enabled: false, updatedAt: now }
+      this.routines.set(routine.id, next)
+      disabledIds.push(routine.id)
+    }
+    if (disabledIds.length > 0) {
+      this.save()
+      this.scheduler.refresh()
+    }
+    // Synchronously dequeue queued runs and abort pre-session starting runs for this Bot
+    // before settling any of them, so `startNext()` cannot launch another run of the same Bot.
+    const queuedToCancel: LiveRun[] = []
+    for (const [runId, live] of [...this.runs]) {
+      if (!boundIds.has(live.run.routineId)) continue
+      if (live.run.status === 'queued') {
+        this.dequeue(runId)
+        queuedToCancel.push(live)
+      } else if (live.run.status === 'starting' && !live.run.sessionId) {
+        live.intent = 'cancelled'
+        live.abort?.abort()
+        this.stopClock(live)
+      }
+    }
+    for (const live of queuedToCancel) {
+      this.finish(live, 'cancelled', {})
+    }
+    if (disabledIds.length > 0) {
+      await this.deps.file.flush()
+      await Promise.allSettled(disabledIds.map((id) => this.publish(id)))
+    }
+  }
+
   async delete(routineId: string): Promise<void> {
     if (!this.loaded) await this.load()
     const inFlight = this.deleting.get(routineId)

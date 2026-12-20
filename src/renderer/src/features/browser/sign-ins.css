@@ -9,23 +9,16 @@
 }
 .ksi-head {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
   gap: 8px;
-  padding: 16px 12px 0 20px;
+  min-width: 0;
 }
 .ksi-head__title {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
-}
-.ksi-head__title > h2 {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--shell-ink);
 }
 .ksi-steps {
   display: flex;
@@ -70,21 +63,20 @@
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  padding: 16px 20px;
   animation: ksi-rise 300ms var(--ease-out-quint) both;
 }
 .ksi-lead {
   margin: 0;
   font-size: 13px;
-  line-height: 19px;
+  line-height: 20px;
   color: var(--shell-text);
 }
 .ksi-foot {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 12px 16px 16px 20px;
-  border-top: var(--hairline) solid var(--shell-line-soft);
+  padding-top: 2px;
 }
 .ksi-note {
   display: inline-flex;

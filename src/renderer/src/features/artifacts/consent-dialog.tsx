@@ -1,6 +1,4 @@
 import { useEffect, useState } from 'react'
-import { Folder01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactConsentAsk } from '@shared/artifact-capabilities'
 import {
@@ -10,10 +8,10 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
-  AlertDialogMedia,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
@@ -83,13 +81,6 @@ export function ArtifactConsentDialog() {
         {ask && (
           <>
             <AlertDialogHeader>
-              <AlertDialogMedia>
-                <HugeiconsIcon
-                  aria-hidden
-                  icon={ask.capability === 'files' ? Folder01Icon : SparklesIcon}
-                  strokeWidth={1.9}
-                />
-              </AlertDialogMedia>
               <AlertDialogTitle>
                 {ask.capability === 'files'
                   ? t('consent.filesTitle', { title: ask.title, project })
@@ -100,10 +91,15 @@ export function ArtifactConsentDialog() {
                   ? t('consent.filesBody')
                   : t('consent.sampleBody', { agent })}
               </AlertDialogDescription>
+              <DialogSub>
+                {ask.capability === 'files'
+                  ? t('consent.filesSub')
+                  : t('consent.sampleSub', { agent })}
+              </DialogSub>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel disabled={busy}>{t('consent.deny')}</AlertDialogCancel>
-              <Button size="dialog" disabled={busy} onClick={() => void answer(true)}>
+              <Button size="md" disabled={busy} onClick={() => void answer(true)}>
                 {t('consent.allow')}
               </Button>
             </AlertDialogFooter>

@@ -1,12 +1,15 @@
-// Cua Driver as computer use runs it: `cua-driver mcp --direct`, a child of this host spoken to
-// over stdio, started on the first call and ended when idle, on Stop and at shutdown. As a direct
-// child it is in Kettu's responsibility chain, so macOS answers its permission checks with
+// Cua Driver as computer use runs it: `cua-driver mcp --direct --legacy-mcp`, a child of this host
+// spoken to over stdio, started on the first call and ended when idle, on Stop and at shutdown. As
+// a direct child it is in Kettu's responsibility chain, so macOS answers its permission checks with
 // Kettu's grants, and in embedded mode it never prompts or relaunches itself.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ComputerPermissions } from '@shared/computer-use'
 import { processControl, toolLimits } from '../process-tree'
 import type { LogFn } from '../storage'
+
+/** CLI arguments for direct embedded stdio MCP using the per-tool legacy surface. */
+export const DRIVER_MCP_ARGS = ['mcp', '--direct', '--legacy-mcp'] as const
 
 /** An idle driver ends after this; the next call starts it again. */
 export const DRIVER_IDLE_MS = 5 * 60_000
@@ -405,7 +408,7 @@ export class ComputerDriver {
     const sdk = await loadClient()
     const transport = new sdk.StdioClientTransport({
       command: this.deps.path,
-      args: ['mcp', '--direct'],
+      args: [...DRIVER_MCP_ARGS],
       env: driverEnv(this.deps.env ?? process.env),
       stderr: 'pipe',
     })

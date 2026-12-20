@@ -43,7 +43,12 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  botDeliveryPr,
+  type BotDelivery,
+  type BotDeliveryAction,
+} from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
@@ -2226,26 +2231,37 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
+  const merged = botDeliveryMerged(delivery)
+  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const pr = botDeliveryPr(delivery)
   out.push({
     state: discarded
       ? 'bad'
-      : steps.some((step) => step.state === 'failed')
-        ? 'bad'
-        : steps.length > 0 && steps.every((step) => step.state === 'done')
-          ? 'done'
-          : steps.some((step) => step.state === 'running')
-            ? 'run'
-            : 'todo',
+      : passed
+        ? 'done'
+        : steps.some((step) => step.state === 'failed')
+          ? 'bad'
+          : steps.length > 0 && steps.every((step) => step.state === 'done')
+            ? 'done'
+            : steps.some((step) => step.state === 'running')
+              ? 'run'
+              : 'todo',
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')
-      : delivery.choice === 'merge'
-        ? t('delivery.merge', { base: delivery.base ?? '' })
-        : delivery.choice === 'push_pr'
-          ? t('delivery.pushPr')
-          : delivery.rule !== null
-            ? delivery.rule
-            : t('delivery.noRule', { project }),
+      : passed
+        ? t('delivery.handledInChat')
+        : delivery.choice === 'merge'
+          ? t('delivery.merge', { base: delivery.base ?? '' })
+          : delivery.choice === 'push_pr'
+            ? t('delivery.pushPr')
+            : delivery.rule !== null
+              ? delivery.rule
+              : pr !== null
+                ? t('delivery.outcome.prOpen', { number: pr })
+                : steps.length > 0
+                  ? t('delivery.steps.push')
+                  : t('delivery.noRule', { project }),
   })
   const cleanup = delivery.steps.some((step) => step.kind === 'cleanup')
   if (cleanup || discarded || delivery.cleanedAt !== undefined) {

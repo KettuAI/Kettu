@@ -16,16 +16,18 @@ import {
   type SshCredentialUpsertInput,
 } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { isMac } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { SetButton } from '../controls'
 import { formatServerAddress } from './ssh-format'
 import './ssh-servers.css'
 
@@ -230,8 +232,8 @@ function SshCredentialQuickDialogBody({
     'h-(--button-height) w-full min-w-0 rounded-lg border border-input bg-card px-2.75 py-1 text-control shadow-field outline-none focus:border-(--control-on) focus:shadow-[0_0_0_3px_var(--control-on-tint)] disabled:opacity-60'
 
   return (
-    <DialogContent className={kind === 'password' ? 'sm:max-w-[440px]' : 'sm:max-w-[480px]'}>
-      <form onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
+    <DialogContent showCloseButton={false}>
+      <form onSubmit={(e) => void handleSubmit(e)} className="contents">
         <DialogHeader>
           <DialogTitle>
             {kind === 'password'
@@ -350,28 +352,21 @@ function SshCredentialQuickDialogBody({
           </div>
         )}
 
-        <div className="ss-dialog-footer">
-          <div className="ss-dialog-btns">
-            <SetButton
-              type="button"
-              variant="secondary"
-              size="md"
-              disabled={saving}
-              onClick={() => onOpenChange(false)}
-            >
-              {t('sshServers.actions.cancel')}
-            </SetButton>
-            <SetButton
-              type="submit"
-              variant="primary"
-              size="md"
-              loading={saving}
-              disabled={!canSubmit}
-            >
-              {submitLabel}
-            </SetButton>
-          </div>
-        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            disabled={saving}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('sshServers.actions.cancel')}
+          </Button>
+          <Button type="submit" size="md" disabled={!canSubmit || saving}>
+            {saving && <Spinner data-icon="inline-start" />}
+            {submitLabel}
+          </Button>
+        </DialogFooter>
       </form>
     </DialogContent>
   )

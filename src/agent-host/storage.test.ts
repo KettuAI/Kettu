@@ -935,20 +935,30 @@ describe('the host files', () => {
     const bot = { id: 'b1', name: 'Dev', level: 'write' as const }
     const kept: SessionRecord = {
       ...session,
-      pendingInterSession: [{ ...item, from: { ...from, bot } }],
+      pendingInterSession: [
+        { ...item, from: { ...from, bot }, interSessionKind: 'directive' },
+        { ...item, id: 'q2', from, interSessionKind: 'notification' },
+      ],
       botTurnRestore: { optionId: 'mode', value: 'bypassPermissions', applied: 'default' },
     }
     expect(parseSessionsFile({ sessions: [kept] })).toEqual({ version: 1, sessions: [kept] })
+    // Invalid interSessionKind values are stripped on load while valid entries remain intact.
     expect(
       parseSessionsFile({
         sessions: [
           {
             ...session,
-            pendingInterSession: [{ ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } }],
+            pendingInterSession: [
+              { ...item, from, interSessionKind: 'unknown' },
+              { ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } },
+            ],
           },
         ],
       }),
-    ).toEqual({ version: 1, sessions: [session] })
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, pendingInterSession: [{ ...item, from }] }],
+    })
   })
 
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
@@ -1314,6 +1324,35 @@ describe('the host files', () => {
     })
     for (const config of [null, 'auto', ['auto'], {}, { bad: 1 }]) {
       expect(parseSessionsFile({ sessions: [{ ...session, config }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+
+    // Persisted stepAllowedPaths normalizes valid relative paths, drops invalid ones, and stays omitted when empty.
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            stepAllowedPaths: [
+              './docs/guide.md',
+              'docs\\sub\\',
+              'docs/guide.md',
+              '../escape.ts',
+              '/etc/passwd',
+              '',
+              42,
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, stepAllowedPaths: ['docs/guide.md', 'docs/sub/'] }],
+    })
+    for (const stepAllowedPaths of [null, 'docs/guide.md', [], ['../escape.ts', '/abs']]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, stepAllowedPaths }] })).toEqual({
         version: 1,
         sessions: [session],
       })

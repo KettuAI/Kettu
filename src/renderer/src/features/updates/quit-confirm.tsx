@@ -13,10 +13,10 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { folderOf, nameOf } from '@renderer/features/files/paths'
-import { cn } from '@renderer/lib/utils'
 import { saveAll } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { confirmUnsavedGuards } from '@renderer/stores/unsaved-guard'
@@ -69,56 +69,50 @@ export function QuitConfirmView({
         ? t('quit.titleRestart')
         : reason === 'close'
           ? t('quit.titleClose')
-          : busy
-            ? sessions.length > 0
-              ? t('quit.sessionsRunning', { count: sessions.length })
-              : t('quit.terminalsRunning', { count: terminals.length })
-            : t('quit.titleQuit')
+          : t('quit.titleQuit')
+
+  const keepRunningDesc =
+    sessions.length > 0
+      ? remote
+        ? t('quit.keepRunningSessionsRemote', { count: sessions.length })
+        : t('quit.keepRunningSessions', { count: sessions.length })
+      : t('quit.keepRunningTerminals', { count: terminals.length })
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && !saving && onAnswer(false)}>
       <AlertDialogContent
         initialFocus={keepRunning ? keepRef : whenIdle ? waitRef : true}
-        className="flex flex-col gap-0 overflow-hidden px-0 pt-5 pb-4.5 data-[size=default]:sm:max-w-[440px]"
+        className="flex max-h-[calc(100%-64px)] flex-col overflow-hidden"
       >
-        <AlertDialogHeader className="shrink-0 px-5.5">
+        <AlertDialogHeader className="shrink-0">
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          {!keepRunning && (
-            <AlertDialogDescription>
-              {busy
+          <AlertDialogDescription>
+            {keepRunning
+              ? keepRunningDesc
+              : busy
                 ? whenIdle
-                  ? t('quit.stillWorking')
+                  ? t(notWaited ? 'quit.stillWorking' : 'quit.stillWorkingClean')
                   : restarts
                     ? t('quit.stopsUpdate')
                     : t('quit.stopsQuit')
                 : t('quit.unsavedFiles')}
-            </AlertDialogDescription>
-          )}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {hasBody && (
           <div
             data-slot="quit-confirm-body"
-            className={cn(busy ? 'mt-3.5' : 'mt-3', 'min-h-0 flex-1 overflow-y-auto px-5.5')}
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto"
           >
-            {busy && (
-              <RunningWorkList
-                sessions={sessions}
-                terminals={terminals}
-                now={now}
-                className="mt-0"
-              />
-            )}
+            {busy && <RunningWorkList sessions={sessions} terminals={terminals} now={now} />}
             {busy && unsaved.length > 0 && (
-              <p className="mt-3 text-control leading-normal text-secondary">
-                {t('quit.unsavedFiles')}
-              </p>
+              <p className="text-control leading-normal text-secondary">{t('quit.unsavedFiles')}</p>
             )}
             {unsaved.length > 0 && (
-              <ul className={cn(busy && 'mt-3', 'rounded-code bg-subtle py-0.5 text-ui')}>
+              <ul className="divide-y divide-border-soft rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui">
                 {unsaved.map((file) => (
                   <li
                     key={`${file.projectPath}\0${file.path}`}
-                    className="flex h-8 shrink-0 items-center gap-2 px-2.5"
+                    className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5"
                     title={file.path}
                   >
                     <FileTypeIcon path={file.path} className="size-3.5 shrink-0" />
@@ -132,51 +126,29 @@ export function QuitConfirmView({
               </ul>
             )}
             {saveFailed ? (
-              <p
-                className={cn(
-                  (busy || unsaved.length > 0) && 'mt-3',
-                  'text-control leading-normal text-danger',
-                )}
-              >
-                {t('quit.saveFailed')}
-              </p>
-            ) : keepRunning ? (
-              <AlertDialogDescription
-                className={cn(
-                  (busy || unsaved.length > 0) && 'mt-3',
-                  'text-control leading-normal text-secondary',
-                )}
-              >
-                {remote ? t('quit.keepRunningRemote') : t('quit.keepRunning')}
-              </AlertDialogDescription>
-            ) : (
-              busy && (
-                <p className="mt-3 text-control leading-normal text-secondary">
-                  {whenIdle
-                    ? `${t('quit.waitHint')}${notWaited ? t('quit.notWaited') : ''}`
-                    : restarts
-                      ? t('quit.comeBackUpdate')
-                      : t('quit.comeBackQuit')}
-                </p>
-              )
-            )}
+              <DialogNote tone="danger">{t('quit.saveFailed')}</DialogNote>
+            ) : !keepRunning && busy ? (
+              <DialogNote tone="info">
+                {whenIdle || restarts ? t('quit.comeBackUpdate') : t('quit.comeBackQuit')}
+              </DialogNote>
+            ) : null}
           </div>
         )}
-        <AlertDialogFooter className="mt-4.5 shrink-0 items-center px-5.5">
-          <AlertDialogCancel variant="ghost" disabled={saving} onClick={() => onAnswer(false)}>
-            {t('common:actions.cancel')}
-          </AlertDialogCancel>
-          <span aria-hidden className="hidden flex-1 sm:block" />
+        <AlertDialogFooter className="shrink-0">
           {unsaved.length > 0 ? (
             <>
               <Button
                 variant="outline"
-                size="dialog"
+                size="md"
+                className="sm:mr-auto"
                 disabled={saving}
                 onClick={() => onAnswer(true)}
               >
                 {t('quit.dontSave')}
               </Button>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
               <AlertDialogAction disabled={saving} onClick={onSaveThenAnswer}>
                 {saving && <Spinner />}
                 {restarts
@@ -188,26 +160,47 @@ export function QuitConfirmView({
             </>
           ) : keepRunning ? (
             <>
-              <Button variant="outline" size="dialog" onClick={() => onAnswer(true)}>
+              <Button
+                variant="outline"
+                size="md"
+                className="sm:mr-auto"
+                onClick={() => onAnswer(true)}
+              >
                 {t('quit.stopAndQuit')}
               </Button>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
               <AlertDialogAction ref={keepRef} onClick={() => onAnswer('background')}>
                 {t('quit.keepRunningAction')}
               </AlertDialogAction>
             </>
           ) : whenIdle ? (
             <>
-              <Button variant="outline" size="dialog" onClick={() => onAnswer(true)}>
+              <Button
+                variant="outline"
+                size="md"
+                className="sm:mr-auto"
+                onClick={() => onAnswer(true)}
+              >
                 {t('quit.restartNow')}
               </Button>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
               <AlertDialogAction ref={waitRef} onClick={() => onAnswer('when-idle')}>
                 {t('quit.restartWhenIdle')}
               </AlertDialogAction>
             </>
           ) : (
-            <AlertDialogAction onClick={() => onAnswer(true)}>
-              {restarts ? t('quit.restart') : t('quit.quit')}
-            </AlertDialogAction>
+            <>
+              <AlertDialogCancel disabled={saving} onClick={() => onAnswer(false)}>
+                {t('common:actions.cancel')}
+              </AlertDialogCancel>
+              <AlertDialogAction onClick={() => onAnswer(true)}>
+                {restarts ? t('quit.restart') : t('quit.quit')}
+              </AlertDialogAction>
+            </>
           )}
         </AlertDialogFooter>
       </AlertDialogContent>

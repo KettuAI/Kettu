@@ -142,6 +142,7 @@ export function useProvidersSection(): SectionDef {
             .test({
               providerId: added.id,
               ...(input.balanceSpec !== undefined ? { balanceSpec: input.balanceSpec } : {}),
+              ...(input.quotaSpec !== undefined ? { quotaSpec: input.quotaSpec } : {}),
             })
             .then(() => actions.refresh())
             .catch(() => {})

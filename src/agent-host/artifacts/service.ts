@@ -205,7 +205,9 @@ import {
 } from '../next-message'
 import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
+  GET_TASK_TOOL,
   isWorkflowToolName,
+  LIST_TASKS_TOOL,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
@@ -391,6 +393,8 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'suggest_workflow',
   REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
+  LIST_TASKS_TOOL,
+  GET_TASK_TOOL,
   ...STEP_TOOL_NAMES,
   'answer_work_request',
   'escalate_work_request',
@@ -422,7 +426,7 @@ function externalInstructions(flags: GuideFlags): string {
   const capabilities: string[] = []
   if (sessionsOn) {
     capabilities.push(
-      'orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session)',
+      'orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, switch_session_agent, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session)',
     )
   }
   if (artifactsOn && memoryOn) {
@@ -446,7 +450,7 @@ function externalInstructions(flags: GuideFlags): string {
   }
   if (sessionsOn) {
     notes.push(
-      'Ownership boundary: send_message, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
+      'Ownership boundary: send_message, switch_session_agent, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
       'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
     )
   }

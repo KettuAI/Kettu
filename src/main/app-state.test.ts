@@ -94,6 +94,39 @@ describe('AppStateStore local rollout and beta fields', () => {
     await store3.flush()
   })
 
+  it('persists and reloads lastSignedOut and drops malformed values safely', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-signout-'))
+    tempDirs.push(dir)
+
+    const store1 = await AppStateStore.load(dir)
+    expect(store1.get().lastSignedOut).toBeNull()
+    store1.update({ lastSignedOut: { reason: 'reused', at: 1_700_000_000_000 } })
+    await store1.flush()
+
+    const store2 = await AppStateStore.load(dir)
+    expect(store2.get().lastSignedOut).toEqual({ reason: 'reused', at: 1_700_000_000_000 })
+    store2.update({ lastSignedOut: null })
+    await store2.flush()
+
+    const store3 = await AppStateStore.load(dir)
+    expect(store3.get().lastSignedOut).toBeNull()
+    await store3.flush()
+
+    await writeFile(
+      join(dir, 'app-state.json'),
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.85',
+        dismissedUpdate: null,
+        lastSignedOut: { reason: 'unknown-reason', at: 1_700_000_000_000 },
+      }),
+      'utf8',
+    )
+    const store4 = await AppStateStore.load(dir)
+    expect(store4.get().lastSignedOut).toBeNull()
+    await store4.flush()
+  })
+
   it('drops malformed versionActiveMinutes and regenerates invalid rolloutSeed safely', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-app-state-malformed-'))
     tempDirs.push(dir)

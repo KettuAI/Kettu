@@ -38,8 +38,8 @@ export interface MarketAddDialogsProps {
   onImportHostIdChange: (next: string | null | undefined) => void
   mcpDialog: { open: boolean; initialText: string }
   onMcpDialogChange: (next: { open: boolean; initialText: string }) => void
-  localSkillFolder: string | null
-  onLocalSkillFolderChange: (next: string | null) => void
+  localSkillFolders: readonly string[]
+  onLocalSkillFoldersChange: (next: string[]) => void
   localBundlePlan: BundlePlan | null
   onLocalBundlePlanChange: (next: BundlePlan | null) => void
   themeConflict: Conflict | null
@@ -60,8 +60,8 @@ export function MarketAddDialogs({
   onImportHostIdChange,
   mcpDialog,
   onMcpDialogChange,
-  localSkillFolder,
-  onLocalSkillFolderChange,
+  localSkillFolders,
+  onLocalSkillFoldersChange,
   localBundlePlan,
   onLocalBundlePlanChange,
   themeConflict,
@@ -126,11 +126,11 @@ export function MarketAddDialogs({
         </Suspense>
       )}
 
-      {localSkillFolder !== null && (
+      {localSkillFolders.length > 0 && (
         <Suspense fallback={null}>
           <LocalSkillPreviewDialog
-            folder={localSkillFolder}
-            onClose={() => onLocalSkillFolderChange(null)}
+            folders={localSkillFolders}
+            onClose={() => onLocalSkillFoldersChange([])}
             onAdded={() => setMarketplaceTab('installed', 'skills')}
           />
         </Suspense>

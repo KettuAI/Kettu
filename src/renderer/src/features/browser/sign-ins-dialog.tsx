@@ -2,12 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
-  Cancel01Icon,
   CheckmarkCircle02Icon,
   InformationCircleIcon,
   Search01Icon,
   SquareLock02Icon,
-  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -21,7 +19,15 @@ import type {
 } from '@shared/signins'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
-import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,10 +65,7 @@ export function SignInsDialog() {
   }
   return (
     <Dialog protected surface="sign-in" open={!!dialog} onOpenChange={(open) => !open && close()}>
-      <DialogContent
-        showCloseButton={false}
-        className="ksi gap-0 p-0 sm:max-w-[min(560px,calc(100vw-48px))]"
-      >
+      <DialogContent showCloseButton className="ksi">
         {shown?.mode === 'all' && <BringAll key={shown.id} onClose={close} />}
         {shown?.mode === 'one' && <BringOne key={shown.id} request={shown} onClose={close} />}
       </DialogContent>
@@ -75,44 +78,13 @@ type Step = 'source' | 'sites' | 'import'
 /** What bringing ended in, as the last step shows it; null while it runs. */
 type Outcome = SignInResult | null
 
-const STEPS: Step[] = ['source', 'sites', 'import']
-
-function Head({ title, step, onClose }: { title: string; step: Step | null; onClose: () => void }) {
+function Head({ title, step }: { title: string; step: Step | null }) {
   const { t } = useTranslation('browser')
-  const at = step ? STEPS.indexOf(step) : -1
   return (
-    <header className="ksi-head">
-      <span className="ksi-head__title">
-        <DialogTitle>{title}</DialogTitle>
-        {step && (
-          <ol className="ksi-steps" aria-label={t('signIns.steps.label', { step: at + 1 })}>
-            {STEPS.map((name, i) => (
-              <li
-                key={name}
-                data-on={i === at || undefined}
-                data-done={i < at || undefined}
-                aria-current={i === at ? 'step' : undefined}
-              >
-                {i < at ? (
-                  <HugeiconsIcon icon={Tick02Icon} size={11} strokeWidth={1.9} aria-hidden />
-                ) : (
-                  <i aria-hidden>{i + 1}</i>
-                )}
-                {t(`signIns.steps.${name === 'source' ? 'browser' : name}`)}
-              </li>
-            ))}
-          </ol>
-        )}
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={t('signIns.actions.close')}
-        onClick={onClose}
-      >
-        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} />
-      </Button>
-    </header>
+    <DialogHeader>
+      <DialogTitle>{title}</DialogTitle>
+      {step && <DialogDescription>{t(`signIns.stepDesc.${step}`)}</DialogDescription>}
+    </DialogHeader>
   )
 }
 
@@ -197,7 +169,7 @@ function BringAll({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <Head title={t('signIns.title')} step={done ? null : step} onClose={onClose} />
+      <Head title={t('signIns.title')} step={done ? null : step} />
       <div className="ksi-body" key={step + (outcome ? 'end' : '')}>
         {step === 'source' && (
           <Sources
@@ -255,36 +227,39 @@ function BringAll({ onClose }: { onClose: () => void }) {
             )
           }
         >
-          <Button size="sm" variant="outline" onClick={onClose}>
-            {t('signIns.actions.cancel')}
-          </Button>
-          <Button size="sm" disabled={!choice} onClick={toSites}>
+          <Button size="md" disabled={!choice} onClick={toSites}>
             {t('signIns.actions.continue')}
           </Button>
         </Foot>
       )}
       {step === 'sites' && (
-        <Foot
-          note={
-            listed && (
+        <>
+          {listed && (
+            <DialogNote tone="info">
               <span>
                 <Trans
                   t={t}
                   i18nKey={keychain ? 'signIns.pickedKeychain' : 'signIns.picked'}
                   values={{ picked: picked.size, total: listed.length }}
-                  components={{ b: <b /> }}
+                  components={{ b: <b className="font-semibold text-primary tabular-nums" /> }}
                 />
               </span>
-            )
-          }
-        >
-          <Button size="sm" variant="outline" onClick={() => setStep('source')}>
-            {t('signIns.actions.back')}
-          </Button>
-          <Button size="sm" disabled={picked.size === 0} onClick={bring}>
-            {t('signIns.bring', { count: picked.size })}
-          </Button>
-        </Foot>
+            </DialogNote>
+          )}
+          <DialogFooter>
+            <Button
+              size="md"
+              variant="outline"
+              className="sm:mr-auto"
+              onClick={() => setStep('source')}
+            >
+              {t('signIns.actions.back')}
+            </Button>
+            <Button size="md" disabled={picked.size === 0} onClick={bring}>
+              {t('signIns.bring', { count: picked.size })}
+            </Button>
+          </DialogFooter>
+        </>
       )}
       {step === 'import' && outcome === null && (
         <Foot
@@ -296,7 +271,7 @@ function BringAll({ onClose }: { onClose: () => void }) {
           }
         >
           <Button
-            size="sm"
+            size="md"
             variant="outline"
             onClick={() => void window.kettu.signIns.cancel().catch(() => {})}
           >
@@ -306,17 +281,14 @@ function BringAll({ onClose }: { onClose: () => void }) {
       )}
       {step === 'import' && outcome?.ok && (
         <Foot note={t('signIns.done.note')}>
-          <Button size="sm" onClick={onClose}>
+          <Button size="md" onClick={onClose}>
             {t('signIns.actions.done')}
           </Button>
         </Foot>
       )}
       {step === 'import' && outcome && !outcome.ok && (
         <Foot>
-          <Button size="sm" variant="outline" onClick={onClose}>
-            {t('signIns.actions.close')}
-          </Button>
-          <Button size="sm" onClick={bring}>
+          <Button size="md" onClick={bring}>
             {t('signIns.actions.tryAgain')}
           </Button>
         </Foot>
@@ -796,7 +768,7 @@ function BringOne({
 
   return (
     <>
-      <Head title={t('signIns.titleOne', { browser })} step={null} onClose={onClose} />
+      <Head title={t('signIns.titleOne', { browser })} step={null} />
       <div className="ksi-body" key={outcome ? 'end' : `wait-${tries}`}>
         {outcome ? (
           <End outcome={outcome} browser={browser} />
@@ -810,12 +782,14 @@ function BringOne({
       </div>
       {outcome ? (
         <Foot>
-          <Button size="sm" variant="outline" onClick={onClose}>
-            {sessionId ? t('signIns.actions.signInHere') : t('signIns.actions.close')}
-          </Button>
+          {sessionId && (
+            <Button size="md" variant="outline" onClick={onClose}>
+              {t('signIns.actions.signInHere')}
+            </Button>
+          )}
           {!outcome.ok && (
             <Button
-              size="sm"
+              size="md"
               onClick={() => {
                 setOutcome(null)
                 setTries((n) => n + 1)
@@ -834,7 +808,7 @@ function BringOne({
             </>
           }
         >
-          <Button size="sm" variant="outline" onClick={onClose}>
+          <Button size="md" variant="outline" onClick={onClose}>
             {t('signIns.actions.cancel')}
           </Button>
         </Foot>

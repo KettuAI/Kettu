@@ -3,6 +3,7 @@ import { SquareLock02Icon, ViewIcon, ViewOffSlashIcon } from '@hugeicons/core-fr
 import { useTranslation } from 'react-i18next'
 import type { WebLockTimeoutMinutes } from '@shared/ipc'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -11,6 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { formatShortcut } from '@renderer/lib/platform'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
@@ -20,15 +23,7 @@ import {
   WEB_LOCK_TIMEOUTS,
   WebLockError,
 } from '@renderer/web/lock'
-import {
-  CONFIRM,
-  ControlError,
-  DangerButton,
-  FIELD_LABEL,
-  Segmented,
-  SetButton,
-  SetInput,
-} from './controls'
+import { ControlError, DangerButton, FIELD_LABEL, Segmented, SetButton, SetInput } from './controls'
 
 type ModalKind = 'enable' | 'change' | 'disable' | null
 
@@ -186,8 +181,8 @@ export function WebLockPasswordRow() {
       </div>
 
       <Dialog open={modal !== null} onOpenChange={(open) => !open && closeModal()}>
-        <DialogContent className={CONFIRM}>
-          <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
+        <DialogContent showCloseButton={false}>
+          <form onSubmit={(e) => void handleSubmit(e)} className="contents">
             <DialogHeader>
               <DialogTitle>
                 {modal === 'enable'
@@ -277,25 +272,28 @@ export function WebLockPasswordRow() {
                 </div>
               )}
 
-              <ControlError error={error} wrap />
+              {error && <DialogNote tone="danger">{error}</DialogNote>}
             </div>
 
             <DialogFooter>
-              <SetButton type="button" disabled={busy} onClick={closeModal}>
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                disabled={busy}
+                onClick={closeModal}
+              >
                 {t('pair.cancel')}
-              </SetButton>
+              </Button>
               {modal === 'disable' ? (
-                <DangerButton
-                  type="submit"
-                  busy={busy}
-                  disabled={busy || currentPassword.length === 0}
-                >
+                <Button type="submit" size="md" disabled={busy || currentPassword.length === 0}>
+                  {busy && <Spinner data-icon="inline-start" />}
                   {t('lock.dialogs.disable.confirm')}
-                </DangerButton>
+                </Button>
               ) : (
-                <SetButton
+                <Button
                   type="submit"
-                  variant="primary"
+                  size="md"
                   disabled={
                     busy ||
                     (modal === 'change' && currentPassword.length === 0) ||
@@ -303,10 +301,11 @@ export function WebLockPasswordRow() {
                     confirmPassword.length === 0
                   }
                 >
+                  {busy && <Spinner data-icon="inline-start" />}
                   {modal === 'enable'
                     ? t('lock.dialogs.enable.confirm')
                     : t('lock.dialogs.change.confirm')}
-                </SetButton>
+                </Button>
               )}
             </DialogFooter>
           </form>

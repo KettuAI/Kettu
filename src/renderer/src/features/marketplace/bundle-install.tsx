@@ -30,6 +30,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
+import { useHostAway } from '@renderer/stores/window-host'
 import { installServer, updateCommunityServer, type AgentChoice } from './actions'
 import { useInstalling } from './hooks'
 import { AgentPicker, InputLabel } from './install'
@@ -338,6 +339,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
   const { t, i18n } = useTranslation('marketplace')
   const name = communityName(listing, i18n.language)
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const installing = useInstalling(kettuId(listing.id))
   const [preparing, setPreparing] = useState(false)
   const [plan, setPlan] = useState<BundlePlan | null>(null)
@@ -364,6 +366,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
   return (
     <span className="ui-as-anchor">
       <Button
+        disabled={offline}
         loading={busy}
         aria-expanded={plan !== null}
         onClick={() => !busy && plan === null && void start()}
@@ -406,6 +409,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
 export function BundleUpdateButton({ kept, version }: { kept: MarketServer; version: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? EMPTY_BUNDLE_KEYS)
   const listingId = kept.id.slice('kettu:'.length)
   const [busy, setBusy] = useState(false)
@@ -442,7 +446,11 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
   }
   return (
     <span className="ui-as-anchor">
-      <Button loading={busy} onClick={() => !busy && plan === null && void start()}>
+      <Button
+        disabled={offline}
+        loading={busy}
+        onClick={() => !busy && plan === null && void start()}
+      >
         {busy ? t('community.updating') : t('community.update', { version })}
       </Button>
       <Popover

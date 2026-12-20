@@ -362,19 +362,25 @@
       "description_other": "{{count}} commits go straight to {{branch}}, the default branch, without a pull request.",
       "descriptionUncounted": "This branch goes straight to {{branch}}, the default branch, without a pull request.",
       "tagsTitle": "Push {{branch}} with tags?",
-      "tagsDescription_one": "Unpushed commits on {{branch}} include {{count}} local tag not yet on {{remote}}.",
-      "tagsDescription_other": "Unpushed commits on {{branch}} include {{count}} local tags not yet on {{remote}}.",
-      "action": "Push to {{branch}}"
+      "tagsDescription_one": "Unpushed commits on {{branch}} have 1 local tag not yet on {{remote}}.",
+      "tagsDescription_other": "Unpushed commits on {{branch}} have {{count}} local tags not yet on {{remote}}.",
+      "action": "Push",
+      "tagsTitle_one": "Push {{branch}} and 1 tag?",
+      "tagsTitle_other": "Push {{branch}} and {{count}} tags?"
     },
     "pushTags": {
       "detected_one": "{{count}} local tag to push",
       "detected_other": "{{count}} local tags to push",
       "atomicNote": "Atomic push sends the branch and these tags together, so either all succeed or none update.",
       "checking": "Checking local tags...",
-      "pushWithTags": "Push branch & tags",
+      "pushWithTags": "Push branch and tags",
       "pushBranchOnly": "Push branch only",
-      "publishWithTags": "Publish with tags",
-      "publishBranchOnly": "Publish branch only"
+      "publishWithTags": "Publish branch and tags",
+      "publishBranchOnly": "Publish branch only",
+      "atomicSub": "Pushed together so either everything updates or nothing does.",
+      "localTag": "Local tag",
+      "publishNote_one": "1 unpushed local tag found. Atomic push sends the branch and tag together so either all succeed or nothing updates.",
+      "publishNote_other": "{{count}} unpushed local tags found. Atomic push sends the branch and tags together so either all succeed or nothing updates."
     },
     "publish": {
       "title": "Publish to GitHub",
@@ -439,29 +445,32 @@
       "empty": "No output"
     },
     "discard": {
-      "titleOne": "Discard the changes to {{name}}?",
+      "titleOne": "Discard changes to “{{name}}”?",
       "title_one": "Discard the changes to {{count}} file?",
       "title_other": "Discard the changes to {{count}} files?",
-      "description_one": "The file goes back to how the last commit has it, or is deleted if it is new. This can’t be undone.",
-      "description_other": "The files go back to how the last commit has them, and new files are deleted. This can’t be undone.",
+      "description_one": "The file reverts to the last commit, and new files are deleted permanently.",
+      "description_other": "Files revert to the last commit, and new files are deleted permanently.",
       "action": "Discard"
     },
     "dropStash": {
       "title": "Drop {{ref}}?",
-      "description": "This removes the stashed changes permanently and can’t be undone.",
-      "descriptionWithMessage": "“{{message}}” will be removed permanently and can’t be undone.",
+      "description": "This stash and its saved changes will be permanently deleted.",
+      "descriptionWithMessage": "“{{message}}” and its saved changes will be permanently deleted.",
       "action": "Drop"
     },
     "dirtyConflict": {
-      "switchTitle": "Local changes block switching to {{branch}}",
-      "pullTitle": "Local changes block pulling",
-      "description": "Git stopped because uncommitted changes would be overwritten. Stash them to continue safely, and restore anytime from the Stash section.",
+      "switchTitle": "Stash changes and switch to {{branch}}?",
+      "pullTitle": "Stash changes and pull?",
+      "description": "Git stopped because uncommitted changes would be overwritten. Stash them now and restore any time from Stash.",
       "messageLabel": "Stash message (optional)",
       "messagePlaceholder": "Leave blank to use Git’s default note",
       "alreadyStashed": "Your previous changes were stashed safely, but the next step still stopped:",
-      "stashAndContinue": "Stash & continue",
+      "stashAndContinue": "Stash and switch",
       "stashing": "Stashing…",
-      "continuing": "Continuing…"
+      "continuing": "Continuing…",
+      "descriptionSwitch": "Git stopped the switch because uncommitted changes would be overwritten. Stash them now and restore any time from Stash.",
+      "stashAndSwitch": "Stash and switch",
+      "stashAndPull": "Stash and pull"
     },
     "commit": {
       "message": "Message",

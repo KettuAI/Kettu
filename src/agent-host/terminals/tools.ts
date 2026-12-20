@@ -605,13 +605,18 @@ export class TerminalTools {
       case 'closed':
         return reply('The terminal is closed.', { closed: true })
       case 'held': {
+        if (result.waiting === 'password') {
+          const status =
+            'The user has taken this terminal over while it waits for a password. Call again to keep waiting until they enter it and hand the terminal back.'
+          return reply(status, { held: true, password: true, status })
+        }
         const status =
           'The user has taken this terminal over and still uses it. Call again to keep waiting until they hand it back.'
         return reply(status, { held: true, status })
       }
       case 'password': {
         const status =
-          'The user is still typing a password into this terminal. Call again to keep waiting.'
+          'This terminal is waiting for the user to enter a password. Call again to keep waiting.'
         return reply(status, { password: true, status })
       }
     }

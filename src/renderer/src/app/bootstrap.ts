@@ -60,6 +60,11 @@ import {
   forgetSessionMedia,
   invalidateMediaForSession,
 } from '@renderer/features/session/media/grants'
+import {
+  botPreparedHostRestarted,
+  botPreparedRemoved,
+  receiveBotPrepared,
+} from '@renderer/features/bots/bot-prepared'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   hostRestarted,
@@ -168,6 +173,7 @@ import {
   loadHostModelProviders,
   receiveAgentProviderHostEvent,
 } from '@renderer/stores/agent-providers'
+import { receiveExternalQuotasChanged } from '@renderer/stores/external-quotas'
 import { hostScopeEvent, hostScopeOpened } from '@renderer/stores/host-scope'
 import {
   fleetHostClosed,
@@ -257,9 +263,13 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       receiveBatch(event.batch)
       return
     case 'session.summary': {
-      // A prepared session is New session's alone until its first message.
+      // A prepared session belongs to New session or BotEmptyComposer alone until its first message.
       if (event.summary.prepared) {
-        receivePrepared(event.summary, hostId)
+        if (event.summary.origin === 'bot_main' || event.summary.bot !== null) {
+          receiveBotPrepared(event.summary, hostId)
+        } else {
+          receivePrepared(event.summary, hostId)
+        }
         return
       }
       observeInboxSessionSummary(event.summary)
@@ -298,7 +308,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
       invalidateFilePreviewCache({ sessionId: event.sessionId })
-      if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
+      if (!preparedRemoved(event.sessionId) && !botPreparedRemoved(event.sessionId)) {
+        sessionRemoved(event.sessionId)
+      }
       if (hostId !== null) forgetSessionHost(event.sessionId)
       if (!prevSummary || prevSummary.archivedAt !== null) {
         scheduleArchivedStatsRefresh(hostId)
@@ -436,6 +448,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveArtifactEvent(event, hostId)
   if (receivePluginProjectAddEvent(event, hostId)) return
   receiveAgentProviderHostEvent(hostId, event)
+  if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
@@ -859,6 +872,7 @@ export function bootstrap(): Promise<unknown> {
     suggestionsHostOpened(null)
     inboxHostOpened(null)
     hostRestarted(null)
+    botPreparedHostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
     showFront(true)
     rewatchGit(null)
@@ -969,6 +983,7 @@ export function bootstrap(): Promise<unknown> {
         fleetHostOpened(hostId)
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
+        botPreparedHostRestarted(hostId)
         hostLoadOpened(hostId)
         refreshHostPlugins(hostId, { loadSurfaces: true })
         void loadPendingPluginProjectAdds(hostId)

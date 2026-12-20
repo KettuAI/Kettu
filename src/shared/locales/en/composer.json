@@ -94,11 +94,11 @@
     "summarizeHint": "{{agent}} reads the earlier conversation and sums it up before it carries on, on its own usage.",
     "undo": "Undo",
     "stopTitle": "Stop background work and switch to {{agent}}?",
-    "stopBody": "These run in {{current}} and stop when the session switches:",
+    "stopBody": "These run in {{current}} and stop when you switch:",
     "stopConfirm": "Stop and switch",
-    "stopUnknownTitle": "Switch to {{agent}} without checking background work?",
-    "stopUnknownBody": "Kettu couldn’t check whether {{current}} still has background work running. Switching stops any running work.",
-    "stopUnknownConfirm": "Switch anyway"
+    "stopUnknownTitle": "Switch to {{agent}}?",
+    "stopUnknownBody": "Kettu couldn’t check whether {{current}} still has background work. If it does, switching stops it.",
+    "stopUnknownConfirm": "Switch"
   },
   "agentPicker": {
     "label": "Agent and model: {{agent}}, {{model}}",
@@ -189,6 +189,7 @@
       "title": "Context",
       "used": "Context used",
       "summary": "{{percent}}% used · {{used}} / {{size}}",
+      "autoCompactAt": "Auto-compacts at {{size}}",
       "session": "This session",
       "input": "Input",
       "output": "Output",
@@ -404,8 +405,8 @@
     "remoteFilePicker": {
       "title": "Select files from {{host}}",
       "titleUnnamed": "Select remote files",
-      "description": "Browse files on {{host}}. Selected files stay on {{host}} and are not uploaded from this computer.",
-      "descriptionUnnamed": "Browse files on the remote host. Selected files stay there and are not uploaded from this computer.",
+      "description": "Selected files stay on {{host}} and aren’t uploaded through this computer.",
+      "descriptionUnnamed": "Selected files stay on the remote host and aren’t uploaded through this computer.",
       "up": "Up one folder",
       "pathLabel": "Folder path",
       "pathPlaceholder": "Enter a path and press Enter…",
@@ -447,7 +448,11 @@
       "hostNoteUnnamed": "Files stay on the remote host",
       "attachEmpty": "Attach files",
       "attach_one": "Attach 1 file",
-      "attach_other": "Attach {{count}} files"
+      "attach_other": "Attach {{count}} files",
+      "selectedNote_one": "{{count}} file selected; you can add up to {{remaining}} more",
+      "selectedNote_other": "{{count}} files selected; you can add up to {{remaining}} more",
+      "selectedNoteFull_one": "{{count}} file selected (limit reached)",
+      "selectedNoteFull_other": "{{count}} files selected (limit reached)"
     },
     "attachArtifact": "Attach artifact…",
     "screenshot": "Screenshot of the browser",
@@ -757,7 +762,7 @@
     "menuItem": "Delegate to another computer…",
     "allOffline": "No paired computers online",
     "dialogTitle": "Delegate to another computer",
-    "dialogDescription": "Start a normal visible session on a paired computer under the same Kettu account. Its result or failure reports back here.",
+    "dialogDescription": "Starts a visible session on a paired computer under your account. Its result or failure comes back here.",
     "hostLabel": "Target computer",
     "noPairedHosts": "No paired computers under your Kettu account are available.",
     "hostOnline": "Online",

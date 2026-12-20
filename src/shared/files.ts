@@ -71,13 +71,125 @@ export interface FileWritten {
 export interface FileMatch {
   path: string
   line: number // 1-based
-  text: string // the line, cut to FILE_MATCH_CHARS
+  text: string // the line, windowed to FILE_MATCH_CHARS around the first match
 }
 
 export interface FileSearch {
   matches: FileMatch[]
   /** More lines match than FILE_SEARCH_LIMIT. */
   truncated: boolean
+}
+
+export interface RootFileSearchMatch<Root> extends FileMatch {
+  root: Root
+}
+
+export interface MergedRootFileSearch<Root> {
+  matches: RootFileSearchMatch<Root>[]
+  truncated: boolean
+}
+
+export type RootFileSearchState<Root> =
+  | { status: 'idle' }
+  | { status: 'searching'; query: string; scopeKey?: string }
+  | {
+      status: 'done'
+      query: string
+      scopeKey?: string
+      result: MergedRootFileSearch<Root>
+      partialError: boolean
+    }
+  | { status: 'failed'; query: string; scopeKey?: string; error: string }
+
+export type FileSearchView<Root> =
+  | { kind: 'hint' }
+  | { kind: 'searching' }
+  | { kind: 'failed'; error: string }
+  | { kind: 'empty'; partialError: boolean }
+  | {
+      kind: 'results'
+      matches: RootFileSearchMatch<Root>[]
+      truncated: boolean
+      partialError: boolean
+    }
+
+/** Merges content search results returned from parallel `files.search` calls across workspace roots. */
+export function mergeRootFileSearchResults<Root>(
+  results: readonly { root: Root; result: FileSearch }[],
+): MergedRootFileSearch<Root> {
+  const matches: RootFileSearchMatch<Root>[] = []
+  let truncated = false
+  for (const entry of results) {
+    if (entry.result.truncated) truncated = true
+    for (const match of entry.result.matches) {
+      matches.push({ ...match, root: entry.root })
+    }
+  }
+  return { matches, truncated }
+}
+
+/**
+ * Reduces parallel `files.search` outcomes across workspace roots into a terminal search state.
+ * Fails only when every root rejects; otherwise merges surviving results and preserves
+ * `partialError` even when the surviving roots return zero matches.
+ */
+export function resolveSettledFileSearch<Root>(
+  query: string,
+  settled: readonly PromiseSettledResult<{ root: Root; result: FileSearch }>[],
+  formatError: (reason: unknown) => string,
+  scopeKey?: string,
+): Extract<RootFileSearchState<Root>, { status: 'done' | 'failed' }> {
+  const succeeded: { root: Root; result: FileSearch }[] = []
+  let hasError = false
+  let firstError: unknown = null
+  for (const outcome of settled) {
+    if (outcome.status === 'fulfilled') {
+      succeeded.push(outcome.value)
+    } else if (!hasError) {
+      hasError = true
+      firstError = outcome.reason
+    }
+  }
+  if (succeeded.length === 0 && hasError) {
+    return {
+      status: 'failed',
+      query,
+      ...(scopeKey !== undefined ? { scopeKey } : {}),
+      error: formatError(firstError),
+    }
+  }
+  return {
+    status: 'done',
+    query,
+    ...(scopeKey !== undefined ? { scopeKey } : {}),
+    result: mergeRootFileSearchResults(succeeded),
+    partialError: hasError,
+  }
+}
+
+/**
+ * Resolves the presentation state for content search results so partial root failures remain
+ * visible alongside zero-match empty states as well as non-empty match lists.
+ */
+export function resolveFileSearchView<Root>(
+  query: string,
+  state: RootFileSearchState<Root>,
+  scopeKey?: string,
+): FileSearchView<Root> {
+  if (!query) return { kind: 'hint' }
+  if (state.status === 'idle' || state.query !== query) return { kind: 'searching' }
+  if (scopeKey !== undefined && state.scopeKey !== scopeKey) return { kind: 'searching' }
+  if (state.status === 'failed') return { kind: 'failed', error: state.error }
+  if (state.status !== 'done') return { kind: 'searching' }
+  if (state.result.matches.length === 0) {
+    return { kind: 'empty', partialError: state.partialError }
+  }
+  return {
+    kind: 'results',
+    matches: state.result.matches,
+    truncated: state.result.truncated,
+    partialError: state.partialError,
+  }
 }
 
 export const FILE_LIST_LIMIT = 50_000
@@ -88,6 +200,156 @@ export const HTML_PREVIEW_LIMIT = 10_000_000
 export const HTML_PREVIEW_WARN_BYTES = 2_000_000
 export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
+
+const FILE_MATCH_ELLIPSIS = '…'
+// Keep a short lead before the first match so the keyword stays visible inside narrow one-line rows.
+const FILE_MATCH_LEAD_CHARS = 24
+const WHITESPACE_CHAR = /\s/
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
+}
+
+function findFirstMatch(text: string, query: string): { start: number; end: number } | null {
+  if (query === '') return null
+  const lowerQuery = query.toLowerCase()
+  if (lowerQuery === '') return null
+  const lowerText = text.toLowerCase()
+  const matchAt = lowerText.indexOf(lowerQuery)
+  if (matchAt < 0) return null
+  if (lowerText.length === text.length) {
+    return { start: matchAt, end: Math.min(text.length, matchAt + lowerQuery.length) }
+  }
+  // Map offsets back to `text` when case folding changes UTF-16 length (e.g. U+0130 -> "i\u0307").
+  let lowerOffset = 0
+  let start = -1
+  let end = text.length
+  const matchEndInLower = matchAt + lowerQuery.length
+  for (let i = 0; i < text.length;) {
+    const code = text.codePointAt(i)!
+    const step = code > 0xffff ? 2 : 1
+    const foldedLen = text.slice(i, i + step).toLowerCase().length
+    const nextLowerOffset = lowerOffset + foldedLen
+    if (start < 0 && nextLowerOffset > matchAt) start = i
+    if (start >= 0 && nextLowerOffset >= matchEndInLower) {
+      end = i + step
+      break
+    }
+    lowerOffset = nextLowerOffset
+    i += step
+  }
+  return start >= 0 ? { start, end } : null
+}
+
+/**
+ * Formats a content-search match line within `maxChars` UTF-16 code units.
+ * Lines already within `maxChars` (after stripping a trailing CR) are returned unchanged.
+ * Longer lines are windowed around the first case-insensitive literal match of `query`, keeping
+ * UTF-16 surrogate pairs intact, skipping redundant leading whitespace after a leading cut, and
+ * marking omitted ends with U+2026.
+ */
+export function formatFileMatchPreview(
+  line: string,
+  query: string,
+  maxChars = FILE_MATCH_CHARS,
+): string {
+  const text = line.endsWith('\r') ? line.slice(0, -1) : line
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  if (maxChars === 1) return FILE_MATCH_ELLIPSIS
+
+  const match = findFirstMatch(text, query)
+  if (match === null) {
+    let end = maxChars - 1
+    if (
+      end > 0 &&
+      end < text.length &&
+      isLowSurrogate(text.charCodeAt(end)) &&
+      isHighSurrogate(text.charCodeAt(end - 1))
+    ) {
+      end--
+    }
+    return `${text.slice(0, end)}${FILE_MATCH_ELLIPSIS}`
+  }
+
+  const matchLen = match.end - match.start
+  const remainingAfterMatch = text.length - match.end
+  const maxBodyWithLeadingOnly = maxChars - 1
+  const maxBodyWithBoth = Math.max(0, maxChars - 2)
+  const balancedLead =
+    matchLen >= maxBodyWithBoth
+      ? 0
+      : Math.min(FILE_MATCH_LEAD_CHARS, Math.floor((maxBodyWithBoth - matchLen) / 2))
+  const tailFitsLead = Math.min(
+    FILE_MATCH_LEAD_CHARS,
+    Math.max(0, maxBodyWithLeadingOnly - matchLen - remainingAfterMatch),
+  )
+  const lead = Math.max(balancedLead, tailFitsLead)
+
+  // Keep start at 0 when the match fits comfortably near the beginning without wasting a leading ellipsis.
+  let start =
+    match.start <= lead + 1 && match.end <= maxChars - 1 ? 0 : Math.max(0, match.start - lead)
+
+  if (
+    start > 0 &&
+    start < text.length &&
+    isLowSurrogate(text.charCodeAt(start)) &&
+    isHighSurrogate(text.charCodeAt(start - 1))
+  ) {
+    start = start < match.start ? start + 1 : start - 1
+  }
+
+  if (start > 0) {
+    while (start < match.start && WHITESPACE_CHAR.test(text[start]!)) {
+      start++
+    }
+  }
+
+  const hasLeading = start > 0
+  const available = maxChars - (hasLeading ? 1 : 0)
+  let hasTrailing = text.length - start > available
+  let bodyLimit = available
+  if (hasTrailing && available >= 2) {
+    bodyLimit = available - 1
+  } else if (hasTrailing) {
+    // Keep one content code unit instead of returning two adjacent ellipses when `maxChars === 2`.
+    hasTrailing = false
+  }
+
+  let end = hasTrailing ? Math.min(text.length, start + bodyLimit) : text.length
+  if (
+    end > start &&
+    end < text.length &&
+    isLowSurrogate(text.charCodeAt(end)) &&
+    isHighSurrogate(text.charCodeAt(end - 1))
+  ) {
+    end--
+  }
+  if (end === start && hasTrailing) {
+    hasTrailing = false
+    end = Math.min(text.length, start + available)
+    if (
+      end > start &&
+      end < text.length &&
+      isLowSurrogate(text.charCodeAt(end)) &&
+      isHighSurrogate(text.charCodeAt(end - 1))
+    ) {
+      end--
+    }
+  }
+  if (hasTrailing) {
+    const minEnd = Math.min(end, match.end)
+    while (end > minEnd && WHITESPACE_CHAR.test(text[end - 1]!)) {
+      end--
+    }
+  }
+
+  return `${hasLeading ? FILE_MATCH_ELLIPSIS : ''}${text.slice(start, end)}${hasTrailing ? FILE_MATCH_ELLIPSIS : ''}`
+}
 
 const HTML_EXTENSION = /\.html?$/i
 const MARKDOWN_EXTENSION = /\.(md|markdown|mdx)$/i
@@ -699,4 +961,86 @@ export function shouldReloadHostBrowserDir(
     current.hostId === target.hostId &&
     current.currentPath === target.dir
   )
+}
+
+function normalizeRelativeTreePath(value: string): string {
+  return value
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+    .join('/')
+}
+
+/**
+ * Finds the first source path in a batch copy/move that contains `folder` (either equal to
+ * `folder` or an ancestor directory of it), returning null when no source self-contains `folder`.
+ */
+export function findSelfContainedBatchTarget(
+  paths: readonly string[],
+  folder: string,
+): string | null {
+  const target = normalizeRelativeTreePath(folder)
+  if (target === '') return null
+  for (const source of paths) {
+    const normalized = normalizeRelativeTreePath(source)
+    if (normalized === '') continue
+    if (target === normalized || target.startsWith(`${normalized}/`)) return source
+  }
+  return null
+}
+
+/**
+ * Finds the first destination path claimed by two distinct source entries in a batch move into
+ * `folder`, returning null when every source maps to a unique destination path.
+ */
+export function findDuplicateBatchMoveTarget(
+  paths: readonly string[],
+  folder: string,
+): string | null {
+  const targetFolder = normalizeRelativeTreePath(folder)
+  const seenSources = new Set<string>()
+  const seenTargets = new Set<string>()
+  for (const source of paths) {
+    const normalized = normalizeRelativeTreePath(source)
+    if (normalized === '' || seenSources.has(normalized)) continue
+    seenSources.add(normalized)
+    const name = normalized.slice(normalized.lastIndexOf('/') + 1)
+    const target = targetFolder === '' ? name : `${targetFolder}/${name}`
+    if (seenTargets.has(target)) return target
+    seenTargets.add(target)
+  }
+  return null
+}
+
+/**
+ * Pairs original batch source paths with the destination paths reported by `files.move`, excluding
+ * entries already located directly inside `folder`.
+ */
+export function resolveMovedPairs(
+  paths: readonly string[],
+  folder: string,
+  arrived: readonly string[],
+): { from: string; to: string }[] {
+  if (arrived.length === 0) return []
+  const targetFolder = normalizeRelativeTreePath(folder)
+  const arrivedSet = new Set(arrived)
+  const moves: { from: string; to: string }[] = []
+  for (const from of paths) {
+    const normalized = normalizeRelativeTreePath(from)
+    if (normalized === '') continue
+    const name = normalized.slice(normalized.lastIndexOf('/') + 1)
+    const to = targetFolder === '' ? name : `${targetFolder}/${name}`
+    if (to !== normalized && arrivedSet.has(to)) moves.push({ from, to })
+  }
+  return moves
+}
+
+/**
+ * Whether a cut clipboard should be restored after a paste attempt: true only when the move
+ * failed without relocating any entry on disk.
+ */
+export function shouldRestoreCutClipboard(outcome: {
+  moved: readonly string[]
+  failed: boolean
+}): boolean {
+  return outcome.failed && outcome.moved.length === 0
 }

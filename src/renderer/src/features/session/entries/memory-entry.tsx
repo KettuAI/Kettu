@@ -2,7 +2,12 @@ import { memo, useState } from 'react'
 import { Undo02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import {
+  activateMemoryStepTarget,
+  resolveMemoryStepActivation,
+} from '@shared/memory-step-activation'
 import { isMemoryProposal, type MemoryWriteEntry } from '@shared/thread'
+import { openBotColumn, openBotMemoryDoc } from '@renderer/stores/bot-panel'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -18,7 +23,7 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { memoryErrorText, memoryRefusal } from '@renderer/lib/memory-errors'
 import { cn } from '@renderer/lib/utils'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { openBot } from '@renderer/stores/view'
+import { openBot, useViewStore } from '@renderer/stores/view'
 import { Clamp } from '../clamp'
 import { Markdown } from '../markdown'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -88,9 +93,10 @@ type StepCardProps = Pick<
 > & { labels: Partial<ToolCallLabels> }
 
 /**
- * A project memory write on its step's row: what it did and the entry's title, which opens the
- * entry in Settings, and Undo at the end while the write stands. An undone write says so where
- * the time would be; the host refuses an undo once the entry changed again, and the toast says why.
+ * A direct project or Bot memory write on its step's row: what it did and the entry's title,
+ * which opens the Bot memory document/column or the project entry in Settings, and Undo at the end
+ * while the write stands. An undone write says so where the time would be; the host refuses an undo
+ * once the entry changed again, and the toast says why.
  */
 export function MemoryStep({
   sessionId,
@@ -105,25 +111,32 @@ export function MemoryStep({
   const session = useSessionsStore((s) => s.byId[sessionId] ?? null)
   const projectPath = session?.projectPath ?? null
   const [undoing, setUndoing] = useState(false)
-  const undone = entry.status === 'undone'
-  // The entry is there after a remember or an update that stands, or a forget taken back.
-  const exists = entry.action === 'forget' ? undone : !undone
-  const memoryId = entry.memoryId
   const botId = session?.bot?.botId ?? null
   const botWorkReadOnly = useBotWorkReadOnly(session)
-  const open =
-    exists && entry.layer === 'bot'
-      ? botId !== null
-        ? () => openBot(botId)
-        : undefined
-      : exists && entry.layer === 'project' && memoryId !== null && projectPath !== null
-        ? () =>
+  const target = resolveMemoryStepActivation({ entry, botId, projectPath })
+  const open = target
+    ? () =>
+        activateMemoryStepTarget(target, {
+          getBotView: () => {
+            const { main, settings, botManage } = useViewStore.getState()
+            return {
+              mainKind: main.kind,
+              mainBotId: main.kind === 'bot' ? main.botId : null,
+              settingsOpen: settings.open,
+              botManageOpen: botManage !== null,
+            }
+          },
+          openBot,
+          openBotMemoryDoc,
+          openBotMemoryColumn: (id) => openBotColumn(id, 'memory'),
+          openProjectMemory: (path, memoryId) =>
             openMemoryItem(
-              hostOfPath(projectPath),
-              { layer: 'project', project: hostPath(projectPath) },
+              hostOfPath(path),
+              { layer: 'project', project: hostPath(path) },
               memoryId,
-            )
-        : undefined
+            ),
+        })
+    : undefined
 
   const undo = async (): Promise<void> => {
     setUndoing(true)

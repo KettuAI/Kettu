@@ -1,9 +1,12 @@
 // A project's files for the Files pane: listed, read and searched through git when the project
 // is in a repository, and through a bounded walk of the folder when it is not.
 
+import { execFile, type ExecFileException } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import {
+  access,
+  chmod,
   copyFile,
   cp,
   lstat,
@@ -27,6 +30,7 @@ import {
   FILE_SEARCH_LIMIT,
   HTML_PREVIEW_LIMIT,
   fileReadLimit,
+  formatFileMatchPreview,
   type DeviceFileContent,
   type FileContent,
   type FileList,
@@ -102,6 +106,8 @@ export interface FilesServiceDeps {
   chmodHandle?(handle: FileHandle, mode: number): Promise<void>
   /** Wraps the open FileHandle used during in-place writes, for tests. */
   wrapInPlaceHandle?(handle: FileHandle): InPlaceHandle
+  /** Overrides macOS extended-attribute detection and migration during atomic replacement, for tests. */
+  macosExtendedAttributes?: MacosExtendedAttributesOps
 }
 
 function byCodeUnit(a: string, b: string): number {
@@ -301,6 +307,145 @@ export async function preserveFileMode(
   }
 }
 
+// Attached automatically by the macOS 13+ kernel to newly created files and immutable from
+// user space, so its sole presence does not require seeding the replacement temp file from `real`.
+const KERNEL_MANAGED_MACOS_XATTRS: ReadonlySet<string> = new Set(['com.apple.provenance'])
+
+const MACOS_XATTR_TIMEOUT_MS = 30_000
+const MACOS_XATTR_MAX_BUFFER = 4 * 1024 * 1024
+
+// Error signatures emitted by `/usr/bin/xattr` on volumes without extended-attribute support
+// (e.g. NFSv3 or FUSE mounts).
+const XATTR_UNSUPPORTED_PATTERN =
+  /\b(?:ENOTSUP|EOPNOTSUPP|ENOSYS)\b|\[Errno (?:45|78)\]|Operation not supported|Function not implemented/i
+
+export type RunSystemCommand = (
+  file: string,
+  args: readonly string[],
+  options: { timeoutMs: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+) => Promise<{ stdout: string; stderr: string }>
+
+export interface MacosExtendedAttributesOps {
+  /**
+   * Returns whether `sourcePath` has extended attributes (Finder tags, resource forks, Finder
+   * info, custom xattrs, etc.) that must be migrated onto the atomic replacement temp file.
+   */
+  hasExtendedAttributes(sourcePath: string): Promise<boolean>
+  /**
+   * Copies extended attributes from `sourcePath` onto the already-created `tempPath` without
+   * replacing `tempPath`'s inode. Throws if attributes cannot be preserved safely.
+   */
+  copyExtendedAttributes(sourcePath: string, tempPath: string): Promise<void>
+}
+
+function runSystemCommand(
+  file: string,
+  args: readonly string[],
+  options: { timeoutMs: number; maxBuffer: number; env: NodeJS.ProcessEnv },
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      {
+        encoding: 'utf8',
+        timeout: options.timeoutMs,
+        maxBuffer: options.maxBuffer,
+        env: options.env,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const err = error as ExecFileException & { stdout?: string; stderr?: string }
+          err.stdout = stdout
+          err.stderr = stderr
+          reject(err)
+          return
+        }
+        resolve({ stdout, stderr })
+      },
+    )
+  })
+}
+
+/**
+ * Parses `/usr/bin/xattr -s` output into attribute names that require migration onto a newly
+ * created replacement file, excluding kernel-managed `com.apple.provenance`.
+ */
+export function parsePreservableMacosXattrs(stdout: string): string[] {
+  return stdout
+    .split('\n')
+    .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+    .filter((line) => line !== '' && !KERNEL_MANAGED_MACOS_XATTRS.has(line))
+}
+
+function isXattrUnsupportedError(error: unknown): boolean {
+  const err = error as (NodeJS.ErrnoException & { stderr?: string }) | undefined
+  const code = typeof err?.code === 'string' ? err.code : ''
+  if (code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') return true
+  const detail = `${err?.stderr ?? ''}\n${err?.message ?? ''}`
+  return XATTR_UNSUPPORTED_PATTERN.test(detail)
+}
+
+/**
+ * macOS extended-attribute preservation helpers backed by `/usr/bin/xattr` and `/bin/cp`.
+ * Using `/bin/cp -- src tmp` delegates to Apple's kernel-backed `fcopyfile(COPYFILE_XATTR)` so
+ * arbitrarily large binary resource forks, Finder tag plists, FinderInfo, compressed files, and
+ * kernel-protected attributes (such as `com.apple.macl`) are handled safely without `ARG_MAX`
+ * limits or shell interpolation.
+ */
+export function createMacosExtendedAttributesOps(
+  runCommand: RunSystemCommand = runSystemCommand,
+): MacosExtendedAttributesOps {
+  return {
+    async hasExtendedAttributes(sourcePath: string): Promise<boolean> {
+      try {
+        const { stdout, stderr } = await runCommand('/usr/bin/xattr', ['-s', '--', sourcePath], {
+          timeoutMs: MACOS_XATTR_TIMEOUT_MS,
+          maxBuffer: MACOS_XATTR_MAX_BUFFER,
+          env: { ...process.env, LC_ALL: 'C' },
+        })
+        if (stderr.trim() !== '') {
+          throw new Error(`Failed to inspect macOS extended attributes: ${stderr.trim()}`)
+        }
+        return parsePreservableMacosXattrs(stdout).length > 0
+      } catch (error) {
+        if (isXattrUnsupportedError(error)) return false
+        const detail =
+          (error as { stderr?: string } | undefined)?.stderr?.trim() ||
+          (error instanceof Error ? error.message : String(error))
+        throw new Error(
+          `Unable to inspect macOS extended attributes before replacing file: ${detail}`,
+          { cause: error },
+        )
+      }
+    },
+
+    async copyExtendedAttributes(sourcePath: string, tempPath: string): Promise<void> {
+      try {
+        const { stderr } = await runCommand('/bin/cp', ['--', sourcePath, tempPath], {
+          timeoutMs: MACOS_XATTR_TIMEOUT_MS,
+          maxBuffer: MACOS_XATTR_MAX_BUFFER,
+          env: { ...process.env, LC_ALL: 'C' },
+        })
+        if (stderr.trim() !== '') {
+          throw new Error(`macOS extended attributes copy reported a warning: ${stderr.trim()}`)
+        }
+      } catch (error) {
+        const detail =
+          (error as { stderr?: string } | undefined)?.stderr?.trim() ||
+          (error instanceof Error ? error.message : String(error))
+        throw new Error(
+          `Unable to preserve macOS extended attributes before replacing file: ${detail}`,
+          { cause: error },
+        )
+      }
+    },
+  }
+}
+
+const DEFAULT_MACOS_XATTR_OPS = createMacosExtendedAttributesOps()
+
 function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
 }
@@ -482,17 +627,8 @@ async function writeNew(at: string, bytes: Uint8Array): Promise<void> {
   await handle.close()
 }
 
-/** A line as a match shows it: without its line end and cut to `chars` characters. */
-function cutLine(line: string, chars: number): string {
-  const text = line.endsWith('\r') ? line.slice(0, -1) : line
-  if (text.length <= chars) return text
-  // Do not leave half of a surrogate pair at the cut.
-  const end = /[\uD800-\uDBFF]/.test(text[chars - 1] ?? '') ? chars - 1 : chars
-  return text.slice(0, end)
-}
-
 /** Parses `git grep -z -n` output: `path NUL line NUL text LF`, in that order. */
-function parseGrep(output: string, limit: number, chars: number): FileSearch {
+function parseGrep(output: string, query: string, limit: number, chars: number): FileSearch {
   const matches: FileMatch[] = []
   let at = 0
   while (at < output.length) {
@@ -507,7 +643,7 @@ function parseGrep(output: string, limit: number, chars: number): FileSearch {
     matches.push({
       path: output.slice(at, pathEnd),
       line: Number(output.slice(pathEnd + 1, lineEnd)),
-      text: cutLine(output.slice(lineEnd + 1, textEnd), chars),
+      text: formatFileMatchPreview(output.slice(lineEnd + 1, textEnd), query, chars),
     })
     at = textEnd + 1
   }
@@ -1141,13 +1277,24 @@ export class FilesService {
     const source = this.editable(from)
     const target = this.editable(to)
     if (source === target) return
+    const top = await this.realRoot(root)
     const real = await this.entry(root, source)
     const info = await this.entryStat(real, source)
-    if (info.isDirectory() && target.startsWith(`${source}/`)) {
-      throw invalidParams(t('files.moveIntoItself', { path: source }))
+    let realDir: string | null = null
+    if (info.isDirectory()) {
+      if (target.startsWith(`${source}/`)) {
+        throw invalidParams(t('files.moveIntoItself', { path: source }))
+      }
+      realDir = await realpath(real).catch((error: unknown) => {
+        throw this.fsError(error, source)
+      })
+      if (!this.within(top, realDir)) {
+        throw invalidParams(t('files.outsideProject', { path: source }))
+      }
     }
+    await this.precheckParentFolders(top, folderOf(target), realDir, source)
     const parent = await this.makeFolders(root, folderOf(target))
-    if (info.isDirectory() && this.within(real, parent)) {
+    if (realDir !== null && this.within(realDir, parent)) {
       throw invalidParams(t('files.moveIntoItself', { path: source }))
     }
     const destination = this.paths.join(parent, nameOf(target))
@@ -1170,31 +1317,266 @@ export class FilesService {
   }
 
   /**
+   * Moves each of `relativePaths` into `folder` ('' for the project's own), keeping each entry's
+   * name. Links are moved themselves, never what they point to. Entries already directly inside
+   * `folder` are left in place and omitted from the result. All sources and destinations are
+   * validated before any filesystem mutation so an invalid batch target leaves zero partial moves.
+   */
+  async move(root: string, relativePaths: string[], folder: string): Promise<string[]> {
+    const into = this.normalizeFolder(folder)
+    if (into.split('/').includes('.git')) throw invalidParams(t('files.insideGit', { path: into }))
+    const top = await this.realRoot(root)
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const initialParent = await this.folder(root, into)
+      const parentLock = this.lockKey(initialParent)
+      const lockKeys = [parentLock]
+      for (const relativePath of relativePaths) {
+        const source = this.editable(relativePath)
+        const real = await this.entry(root, source)
+        lockKeys.push(
+          this.lockKey(real),
+          this.lockKey(this.paths.join(initialParent, nameOf(source))),
+        )
+      }
+      const lockKeySet = new Set(lockKeys)
+
+      const result = await this.locks.run(lockKeys, async () => {
+        const parent = await this.folder(root, into)
+        if (this.lockKey(parent) !== parentLock) return null
+        const parentKey = pathKey(parent, this.deps.platform)
+
+        // Pass 1: validate every source (syntax, confinement, existence, self/descendant containment).
+        const validated: Array<{
+          source: string
+          real: string
+          sourceParent: string
+          destination: string
+          target: string
+          isDirectory: boolean
+          realDir: string | null
+          noOp: boolean
+        }> = []
+
+        for (const relativePath of relativePaths) {
+          const source = this.editable(relativePath)
+          const real = await this.entry(root, source)
+          const info = await this.entryStat(real, source)
+          const isDirectory = info.isDirectory()
+          const name = nameOf(source)
+          const target = into === '' ? name : `${into}/${name}`
+          const destination = this.paths.join(parent, name)
+          if (!lockKeySet.has(this.lockKey(real)) || !lockKeySet.has(this.lockKey(destination))) {
+            return null
+          }
+          let realDir: string | null = null
+          if (isDirectory) {
+            realDir = await realpath(real).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+            if (!this.within(top, realDir)) {
+              throw invalidParams(t('files.outsideProject', { path: source }))
+            }
+            if (target.startsWith(`${source}/`) || this.within(realDir, parent)) {
+              throw invalidParams(t('files.moveIntoItself', { path: source }))
+            }
+          }
+          const sourceParent = this.paths.dirname(real)
+          const noOp = pathKey(sourceParent, this.deps.platform) === parentKey
+          validated.push({
+            source,
+            real,
+            sourceParent,
+            destination,
+            target,
+            isDirectory,
+            realDir,
+            noOp,
+          })
+        }
+
+        // Pass 2: check overlapping sources, destination conflicts, and POSIX permissions.
+        const seenSources = new Set<string>()
+        const seenDestinations = new Set<string>()
+        const movedDirs: string[] = []
+        const plan: typeof validated = []
+        for (const item of validated) {
+          if (item.noOp) continue
+          const sourceKey = this.lockKey(item.real)
+          if (seenSources.has(sourceKey)) continue
+          seenSources.add(sourceKey)
+
+          if (movedDirs.some((dir) => this.within(dir, item.real))) {
+            throw invalidParams(t('files.moveIntoItself', { path: item.source }))
+          }
+
+          const destinationKey = this.lockKey(item.destination)
+          if (seenDestinations.has(destinationKey)) {
+            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+          }
+          seenDestinations.add(destinationKey)
+
+          const there = await lstat(item.destination).catch((error: unknown) => {
+            if (isGone(error)) return null
+            throw this.fsError(error, item.target)
+          })
+          if (there !== null) {
+            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+          }
+
+          if (item.isDirectory && item.realDir !== null) movedDirs.push(item.realDir)
+          plan.push(item)
+        }
+
+        if (plan.length === 0) return []
+
+        if (this.deps.platform !== 'win32') {
+          await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+            throw this.fsError(error, into || root)
+          })
+          const checkedParents = new Set<string>()
+          for (const item of plan) {
+            const srcParentKey = this.lockKey(item.sourceParent)
+            if (!checkedParents.has(srcParentKey)) {
+              checkedParents.add(srcParentKey)
+              await access(item.sourceParent, constants.W_OK | constants.X_OK).catch(
+                (error: unknown) => {
+                  throw this.fsError(error, folderOf(item.source) || root)
+                },
+              )
+            }
+            if (item.isDirectory) {
+              await access(item.real, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+                throw this.fsError(error, item.source)
+              })
+            }
+          }
+        }
+
+        // Pass 3: execute renames and roll back in reverse order on unexpected I/O failure.
+        const moved: Array<{ from: string; to: string; target: string }> = []
+        try {
+          for (const item of plan) {
+            await rename(item.real, item.destination)
+            moved.push({ from: item.real, to: item.destination, target: item.target })
+          }
+        } catch (error) {
+          for (let i = moved.length - 1; i >= 0; i--) {
+            const done = moved[i]!
+            await rename(done.to, done.from).catch(() => {})
+          }
+          throw error
+        }
+        return moved.map((m) => m.target)
+      })
+      if (result !== null) return result
+    }
+    throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
+  }
+
+  /**
    * Copies each of `relativePaths` into `folder` ('' for the project's own), naming a copy whose
-   * name is taken there `name copy.ext`. Links are copied as links. The copies' paths, in order.
+   * name is taken there `name copy.ext`. Links are copied as links. All sources and destinations
+   * are validated before any filesystem mutation so an invalid batch target leaves zero partial
+   * copies on disk.
    */
   async copy(root: string, relativePaths: string[], folder: string): Promise<string[]> {
     const into = this.normalizeFolder(folder)
     if (into.split('/').includes('.git')) throw invalidParams(t('files.insideGit', { path: into }))
-    const parent = await this.folder(root, into)
-    const copies: string[] = []
-    for (const relativePath of relativePaths) {
-      const source = this.editable(relativePath)
-      const real = await this.entry(root, source)
-      const info = await this.entryStat(real, source)
-      if (info.isDirectory() && this.within(real, parent)) {
-        throw invalidParams(t('files.copyIntoItself', { path: source }))
-      }
-      const name = await this.freeName(parent, nameOf(source), info.isDirectory())
-      await cp(real, this.paths.join(parent, name), {
-        recursive: true,
-        errorOnExist: true,
-        force: false,
-        verbatimSymlinks: true,
+    const top = await this.realRoot(root)
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const initialParent = await this.folder(root, into)
+      const parentLock = this.lockKey(initialParent)
+      const result = await this.locks.run([parentLock], async () => {
+        const parent = await this.folder(root, into)
+        if (this.lockKey(parent) !== parentLock) return null
+
+        // Pass 1: validate every source before allocating names or mutating the filesystem.
+        const sources: Array<{ source: string; real: string; isDirectory: boolean }> = []
+        for (const relativePath of relativePaths) {
+          const source = this.editable(relativePath)
+          const real = await this.entry(root, source)
+          const info = await this.entryStat(real, source)
+          const isDirectory = info.isDirectory()
+          const isLink = info.isSymbolicLink()
+          if (!isDirectory && !isLink && !info.isFile()) {
+            throw invalidParams(t('files.notFileOrFolder', { path: source }))
+          }
+          if (isDirectory) {
+            const realDir = await realpath(real).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+            if (!this.within(top, realDir)) {
+              throw invalidParams(t('files.outsideProject', { path: source }))
+            }
+            if (this.within(realDir, parent)) {
+              throw invalidParams(t('files.copyIntoItself', { path: source }))
+            }
+          }
+          if (isLink) {
+            await readlink(real).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+          } else if (this.deps.platform !== 'win32') {
+            const mode = isDirectory ? constants.R_OK | constants.X_OK : constants.R_OK
+            await access(real, mode).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+          }
+          sources.push({ source, real, isDirectory })
+        }
+
+        if (sources.length === 0) return []
+
+        if (this.deps.platform !== 'win32') {
+          await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+            throw this.fsError(error, into || root)
+          })
+        }
+
+        // Pass 2: reserve free destination names for the entire batch before writing anything.
+        const reserved = new Set<string>()
+        const plan: Array<{ real: string; name: string }> = []
+        for (const item of sources) {
+          const name = await this.freeName(parent, nameOf(item.source), item.isDirectory, reserved)
+          plan.push({ real: item.real, name })
+        }
+
+        // Pass 3: execute copies and roll back newly created targets on unexpected I/O failure.
+        const copies: string[] = []
+        const created: string[] = []
+        try {
+          for (const item of plan) {
+            const dest = this.paths.join(parent, item.name)
+            try {
+              await cp(item.real, dest, {
+                recursive: true,
+                errorOnExist: true,
+                force: false,
+                verbatimSymlinks: true,
+              })
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException | undefined)?.code
+              if (code !== 'EEXIST' && code !== 'ERR_FS_CP_EEXIST') {
+                await this.removeCreated(dest)
+              }
+              throw error
+            }
+            created.push(dest)
+            copies.push(into === '' ? item.name : `${into}/${item.name}`)
+          }
+        } catch (error) {
+          for (let i = created.length - 1; i >= 0; i--) {
+            await this.removeCreated(created[i]!)
+          }
+          throw error
+        }
+        return copies
       })
-      copies.push(into === '' ? name : `${into}/${name}`)
+      if (result !== null) return result
     }
-    return copies
+    throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
   }
 
   /**
@@ -1420,7 +1802,7 @@ export class FilesService {
     ])
     if (result.failure === 'max-buffer') {
       return {
-        ...parseGrep(result.stdout, this.limits.search, this.limits.matchChars),
+        ...parseGrep(result.stdout, query, this.limits.search, this.limits.matchChars),
         truncated: true,
       }
     }
@@ -1428,7 +1810,7 @@ export class FilesService {
     if (result.failure === null && result.code === 1) return EMPTY_SEARCH
     const output = gitOutput('git grep', result)
     if (output === null) return this.scan(root, query)
-    return parseGrep(output, this.limits.search, this.limits.matchChars)
+    return parseGrep(output, query, this.limits.search, this.limits.matchChars)
   }
 
   private git(root: string, args: string[]): Promise<ExecResult> {
@@ -1678,7 +2060,9 @@ export class FilesService {
     const matches: FileMatch[] = []
     for (let from = 0; from < paths.length; from += SCAN_BATCH) {
       const batch = await Promise.all(
-        paths.slice(from, from + SCAN_BATCH).map((file) => this.scanFile(root, file, needle)),
+        paths
+          .slice(from, from + SCAN_BATCH)
+          .map((file) => this.scanFile(root, file, query, needle)),
       )
       for (const found of batch) {
         for (const match of found) {
@@ -1691,7 +2075,12 @@ export class FilesService {
   }
 
   /** Up to one more match than the search limit, so the caller can tell it was exceeded. */
-  private async scanFile(root: string, relative: string, needle: string): Promise<FileMatch[]> {
+  private async scanFile(
+    root: string,
+    relative: string,
+    query: string,
+    needle: string,
+  ): Promise<FileMatch[]> {
     let bytes: Buffer
     try {
       const real = await this.resolveInside(root, relative)
@@ -1708,7 +2097,11 @@ export class FilesService {
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index]!
       if (!line.toLowerCase().includes(needle)) continue
-      found.push({ path: relative, line: index + 1, text: cutLine(line, this.limits.matchChars) })
+      found.push({
+        path: relative,
+        line: index + 1,
+        text: formatFileMatchPreview(line, query, this.limits.matchChars),
+      })
       if (found.length > this.limits.search) break
     }
     return found
@@ -1783,6 +2176,61 @@ export class FilesService {
     }
   }
 
+  /**
+   * Verifies any already-existing prefix of `relative` before `makeFolders` creates missing
+   * directories, preventing `rename` from creating nested folders inside `forbiddenDir` via symlinks.
+   */
+  private async precheckParentFolders(
+    top: string,
+    relative: string,
+    forbiddenDir: string | null,
+    forbiddenSource: string,
+  ): Promise<void> {
+    let current = top
+    for (const segment of relative === '' ? [] : relative.split('/')) {
+      const next = this.paths.join(current, segment)
+      let resolved: string
+      try {
+        resolved = await realpath(next)
+      } catch (error) {
+        if (isGone(error)) return
+        throw error
+      }
+      if (!this.within(top, resolved)) {
+        throw invalidParams(t('files.outsideProject', { path: relative }))
+      }
+      if (!(await stat(resolved)).isDirectory()) {
+        throw invalidParams(t('files.notFolder', { path: relative }))
+      }
+      if (forbiddenDir !== null && this.within(forbiddenDir, resolved)) {
+        throw invalidParams(t('files.moveIntoItself', { path: forbiddenSource }))
+      }
+      current = resolved
+    }
+  }
+
+  /** Removes a path created during an aborted copy, relaxing copied read-only directories on POSIX. */
+  private async removeCreated(target: string): Promise<void> {
+    try {
+      await rm(target, { recursive: true, force: true })
+    } catch {
+      if (this.deps.platform === 'win32') return
+      await this.makeWritableTree(target).catch(() => {})
+      await rm(target, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  private async makeWritableTree(target: string): Promise<void> {
+    const info = await lstat(target)
+    if (!info.isDirectory()) return
+    await chmod(target, (info.mode & 0o7777) | 0o700).catch(() => {})
+    for (const entry of await readdir(target, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await this.makeWritableTree(this.paths.join(target, entry.name)).catch(() => {})
+      }
+    }
+  }
+
   /** The real path of `relative`, a folder of the project, making the folders that are missing. */
   private async makeFolders(root: string, relative: string): Promise<string> {
     const top = await this.realRoot(root)
@@ -1804,14 +2252,25 @@ export class FilesService {
     return real
   }
 
-  /** `name`, or the first of its copy names that nothing in `folder` has. */
-  private async freeName(folder: string, name: string, isFolder: boolean): Promise<string> {
+  /** `name`, or the first of its copy names that nothing in `folder` has (and not in `reserved`). */
+  private async freeName(
+    folder: string,
+    name: string,
+    isFolder: boolean,
+    reserved?: Set<string>,
+  ): Promise<string> {
     for (let n = 0; n <= COPY_NAMES; n++) {
       const candidate = n === 0 ? name : copyName(name, n, isFolder)
+      const full = this.paths.join(folder, candidate)
+      const key = this.lockKey(full)
+      if (reserved?.has(key)) continue
       try {
-        await lstat(this.paths.join(folder, candidate))
+        await lstat(full)
       } catch (error) {
-        if (isGone(error)) return candidate
+        if (isGone(error)) {
+          reserved?.add(key)
+          return candidate
+        }
         throw error
       }
     }
@@ -1875,6 +2334,12 @@ export class FilesService {
     }
   }
 
+  private macosXattrs(): MacosExtendedAttributesOps | null {
+    if (this.deps.platform !== 'darwin') return null
+    if (this.deps.macosExtendedAttributes) return this.deps.macosExtendedAttributes
+    return process.platform === 'darwin' ? DEFAULT_MACOS_XATTR_OPS : null
+  }
+
   /** Writes beside the file and renames over it, so a crash leaves one whole file or the other. */
   private async replace(
     real: string,
@@ -1887,9 +2352,33 @@ export class FilesService {
       `.${this.paths.basename(real)}.${randomBytes(4).toString('hex')}.kettu-tmp`,
     )
     const fileMode = mode & 0o7777
-    const handle = await open(temp, 'wx', fileMode || 0o666)
+    const xattrOps = this.macosXattrs()
+    const preserveXattrs = xattrOps !== null && (await xattrOps.hasExtendedAttributes(real))
+    // When seeding macOS extended attributes onto the temporary file, keep it owner-writable even
+    // if the source is read-only (e.g. 0o444); `preserveFileMode` restores `fileMode` before sync.
+    const openMode = preserveXattrs ? (fileMode || 0o666) | 0o600 : fileMode || 0o666
+    const handle = await open(temp, 'wx', openMode)
     try {
-      await handle.writeFile(bytes)
+      if (preserveXattrs && xattrOps) {
+        if (((await handle.stat()).mode & 0o600) !== 0o600) {
+          await preserveFileMode(handle, openMode, this.deps.platform)
+        }
+        await xattrOps.copyExtendedAttributes(real, temp)
+        const [handleInfo, tempInfo] = await Promise.all([handle.stat(), lstat(temp)])
+        if (
+          !tempInfo.isFile() ||
+          tempInfo.ino !== handleInfo.ino ||
+          tempInfo.dev !== handleInfo.dev
+        ) {
+          throw new Error(
+            `Temporary file identity changed while preserving extended attributes: ${temp}`,
+          )
+        }
+        await handle.truncate(0)
+        await writeAll(handle, bytes, 0)
+      } else {
+        await handle.writeFile(bytes)
+      }
       // The mode given to open is reduced by the umask.
       const chmodTarget = this.deps.chmodHandle
         ? { chmod: (nextMode: number) => this.deps.chmodHandle!(handle, nextMode) }

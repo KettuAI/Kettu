@@ -1,12 +1,12 @@
 // Centered Marketplace install sheets:
 // - McpInstallDialog: opened only when sign-in or input values are required.
 //   Sign-in flows through Confirm -> Code/Browser waiting panel -> Ready (with "Try it").
-//   Key/input flows render service-named fields, inline validation with cause, agent cards,
-//   and hide "Install on" when only a single computer is paired.
+//   Key/input flows render service-named fields, inline validation with cause, and agent cards
+//   for the chosen computer.
 // - InstallReadyDialog: standalone Ready confirmation with "Try it" prompt.
 // - QuickAgentsHost: handles "Change agents" clicks from one-click install toasts.
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   Alert02Icon,
   ArrowUpRight01Icon,
@@ -33,11 +33,9 @@ import {
   stripUrlScheme,
   urlHost,
 } from '@shared/marketplace-item'
-import { resolveComputerChoices, thingKey, type ComputerFacts } from '@shared/marketplace-computers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog } from '@renderer/components/ui/dialog'
-import { toast } from '@renderer/components/ui/toast'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
@@ -46,7 +44,6 @@ import {
   hostScope,
   HostScopeContext,
   LOCAL_SCOPE,
-  scopeOfHost,
   useHostScope,
   type HostScope,
 } from '@renderer/stores/host-scope'
@@ -62,33 +59,18 @@ import {
   reopenConnect,
   type AgentChoice,
 } from './actions'
-import { ComputerCard } from './computers'
 import { AgentsDialog, SkillAgentsDialog } from './dialogs'
 import { useConnection } from './hooks'
 import { AgentPicker } from './install'
 import {
-  mcpInstallHostKey as hostKey,
-  resolveMcpInstallAgents,
   resolveMcpInstallEffectiveStage,
   resolveMcpInstallOAuthView,
-  resolveMcpInstallReadyHostId,
-  resolveMcpInstallTargetHostId,
-  type McpInstallSignInState,
   type McpInstallStage,
-  type SignInOutcome,
 } from './install-dialog-state'
-import { usePickedComputers } from './computer-picks'
-import { AgentsNote, SheetComputers } from './install-picker'
 import { mcpExamplePrompts } from './item-page-model'
 import { PromptRow } from './item-page-parts'
 import { oauthFlow } from './model'
-import {
-  formatHostList,
-  runBatchHostInstall,
-  useComputerFacts,
-  useMarketplaceScopeInfo,
-  useMultiHostMcpStatus,
-} from './multi-host'
+import { useMarketplaceScopeInfo } from './multi-host'
 import { subscribeQuickAgents, type QuickAgentsTarget } from './quick-agents'
 import { serverSubject } from './tile-art'
 import { ItemTile } from './tiles'
@@ -167,24 +149,22 @@ function CopyCodeButton({ text, label }: { text: string; label: string }) {
 
 function SheetHeader({
   server,
+  hostLabel,
   onClose,
-  progress,
 }: {
   server: CatalogServer
+  hostLabel?: string | null
   onClose: () => void
-  /** Replaces the line under the title, such as how far several sign-ins have come. */
-  progress?: string
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
-  const subtitle =
-    progress ??
-    [
-      server.publisher ? formatCatalogPublisher(server.publisher) : null,
-      t('kind.mcp'),
-      server.version || null,
-    ]
-      .filter(Boolean)
-      .join(' · ')
+  const subtitle = [
+    server.publisher ? formatCatalogPublisher(server.publisher) : null,
+    t('kind.mcp'),
+    server.version || null,
+    hostLabel || null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   return (
     <header className="mx-sheet-head">
       <ItemTile subject={serverSubject(server)} />
@@ -230,15 +210,12 @@ function ReadySheetView({
   agents,
   targetHostId,
   onClose,
-  several,
 }: {
   server: CatalogServer | MarketServer
   account: string | null
   agents: AgentChoice
   targetHostId: string | null
   onClose: () => void
-  /** The names of the computers it is ready on, and of those it could not be put on. */
-  several?: { ready: string[]; failed: string[] }
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const prompts = mcpExamplePrompts(server.id, server.title, t)
@@ -249,15 +226,13 @@ function ReadySheetView({
       : new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
           agents.map((id) => agentName(id, targetHostId)),
         )
-  const bodyText = several
-    ? t('computers.sheet.readyOn', { hosts: formatHostList(several.ready) })
-    : account
-      ? agentsText
-        ? t('installSheet.readySignedInSome', { account, agents: agentsText })
-        : t('installSheet.readySignedInAll', { account })
-      : agentsText
-        ? t('installSheet.readyInstalledSome', { agents: agentsText })
-        : t('installSheet.readyInstalledAll')
+  const bodyText = account
+    ? agentsText
+      ? t('installSheet.readySignedInSome', { account, agents: agentsText })
+      : t('installSheet.readySignedInAll', { account })
+    : agentsText
+      ? t('installSheet.readyInstalledSome', { agents: agentsText })
+      : t('installSheet.readyInstalledAll')
 
   return (
     <>
@@ -279,11 +254,6 @@ function ReadySheetView({
         </div>
         <h2>{t('redesign.ready.title', { name: server.title })}</h2>
         <p>{bodyText}</p>
-        {several && several.failed.length > 0 && (
-          <p className="mx-install-done__warn">
-            {t('computers.sheet.notOn', { hosts: formatHostList(several.failed) })}
-          </p>
-        )}
       </div>
       {samplePrompt && (
         <div className="mx-install-done__try">
@@ -315,47 +285,10 @@ function ReadySheetView({
   )
 }
 
-/** Signing in on several computers, one after another: who is done, who is up, who is next. */
-function SignInSteps({
-  computers,
-  order,
-  outcome,
-  nowId,
-  failed,
-}: {
-  computers: readonly ComputerFacts[]
-  order: readonly (string | null)[]
-  outcome: Record<string, SignInOutcome>
-  nowId: string | null | undefined
-  failed: boolean
-}) {
-  const { t } = useTranslation('marketplace')
-  return (
-    <div className="mx-pcards" data-cols={order.length >= 3 ? '3' : undefined}>
-      {order.map((id) => {
-        const facts = computers.find((computer) => computer.id === id)
-        if (!facts) return null
-        const step =
-          outcome[hostKey(id)] ?? (id === nowId ? (failed ? 'failed' : 'now') : ('next' as const))
-        return (
-          <ComputerCard
-            key={hostKey(id)}
-            facts={facts}
-            picked={false}
-            step={step}
-            subtitle={t(`computers.step.${step}`)}
-          />
-        )
-      })}
-    </div>
-  )
-}
-
 /**
  * Centered install sheet for MCP servers that require sign-in or input values.
  * Sign-in flows through confirm -> code/browser waiting -> ready; key/input flows validate
- * inline with causes under missing required fields. With several computers, the keys are typed
- * once and kept on each, and a sign-in is made on one computer after another.
+ * inline with causes under missing required fields. Installs onto the chosen computer.
  */
 export function McpInstallDialog({
   server,
@@ -366,7 +299,7 @@ export function McpInstallDialog({
   server: CatalogServer
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The computers picked when the sheet opens; absent means the one the page shows. */
+  /** The target computer when the sheet opens; absent means the chosen computer on the page. */
   initialHostIds?: readonly (string | null)[]
 }) {
   return (
@@ -395,122 +328,40 @@ function McpInstallBody({
 }) {
   const { t } = useTranslation(['marketplace', 'common'])
   const currentScope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
   const fieldLabels = useTextFieldLabels()
   const hostName = useHostName()
   const idPrefix = useId()
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
-  const computers = useComputerFacts()
-  const status = useMultiHostMcpStatus(server.id, server.spec, isMultiHost)
-  const choices = resolveComputerChoices(computers, {}, new Set(status.summary.installedHostIds))
-  const { picked, toggle, pickAll, pickableCount } = usePickedComputers(choices, initialHostIds)
-  // Where it goes: the computers picked, in the order shown; the one the page shows when only
-  // one computer is on view.
-  const ownHostId = initialHostIds?.length ? (initialHostIds[0] ?? null) : currentScope.hostId
-  const targets: (string | null)[] = isMultiHost
-    ? computers.map((computer) => computer.id).filter((id) => picked.has(id))
-    : [ownHostId]
-  const several = targets.length > 1
+  const targetHostId = initialHostIds?.length ? (initialHostIds[0] ?? null) : currentScope.hostId
+  const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
 
-  const [chosenAgents, setAgents] = useState<AgentChoice>('all')
+  const [agents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
   const [revealed, setRevealed] = useState<Record<string, boolean>>({})
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [formError, setFormError] = useState<string | null>(null)
   const [stage, setStage] = useState<McpInstallStage>('form')
   const [reopening, setReopening] = useState(false)
-  const [installingMany, setInstallingMany] = useState(false)
-  // Pins the target host of a single-computer submit so marking it installed in multi-host mode
-  // does not drop it from `targets` and flip `targetScope` back to LOCAL_SCOPE mid-OAuth or on Ready.
-  const [submittedHostId, setSubmittedHostId] = useState<string | null | undefined>(undefined)
-  // Several computers: the order they sign in, and what became of each.
-  const [signIn, setSignIn] = useState<McpInstallSignInState | null>(null)
-  const started = useRef(new Set<string>())
-  // What several computers installed at once came to, when no sign-in is involved.
-  const [batchReady, setBatchReady] = useState<{
-    ready: string[]
-    failed: string[]
-    targetHostId: string | null
-  } | null>(null)
-  // Agent ids belong to one computer, so a choice only counts while one computer is picked.
-  const agents: AgentChoice = resolveMcpInstallAgents({
-    several,
-    signIn,
-    batchReady: batchReady !== null,
-    chosenAgents,
-  })
-
-  // The computer the sheet works with now: the next one to sign in, or the only one.
-  const nowId = signIn?.order.find((id) => !signIn.outcome[hostKey(id)])
-  const targetHostId = resolveMcpInstallTargetHostId({
-    signIn,
-    nowId,
-    submittedHostId,
-    targets,
-  })
-  const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
 
   const oauth = oauthFlow(server.spec)
   const inputs = specInputs(server.spec)
   const flow = targetScope.useMarketplaceStore((s) => s.connecting[server.id] ?? null)
   const connection = targetScope.useMarketplaceStore((s) => s.connections?.[server.id] ?? null)
-  const installingHere = targetScope.useMarketplaceStore((s) => s.busy.includes(`mcp:${server.id}`))
-  const installing = installingHere || installingMany
-
-  // Every computer settled: the ready sheet for those that signed in, or nothing left to show.
-  const settledIds =
-    signIn && nowId === undefined
-      ? signIn.order.filter((id) => signIn.outcome[hostKey(id)] === 'done')
-      : null
-  const nothingReady = settledIds !== null && settledIds.length === 0
-  const signInReady =
-    signIn && settledIds && settledIds.length > 0
-      ? {
-          ready: settledIds.map((id) => hostName(id)),
-          failed: signIn.order
-            .filter((id) => signIn.outcome[hostKey(id)] === 'skipped')
-            .map((id) => hostName(id)),
-          targetHostId: resolveMcpInstallReadyHostId(settledIds),
-        }
-      : null
-  const readyOn = signInReady ?? batchReady
+  const installing = targetScope.useMarketplaceStore((s) => s.busy.includes(`mcp:${server.id}`))
 
   const effectiveStage = resolveMcpInstallEffectiveStage({
     stage,
-    signIn,
-    signInReady: signInReady !== null,
+    signIn: null,
+    signInReady: false,
     flow,
     connection,
   })
 
   const remoteBrowser = oauth === 'browser' && opensBrowserOnHost(targetScope, server.spec)
   const targetHostLabel = hostName(targetHostId)
+  const headerHostLabel = hasMultipleComputers || targetHostId !== null ? targetHostLabel : null
   const siteHost = server.spec.type === 'http' ? urlHost(server.spec.url) : null
-
-  // One computer's sign-in under way: it ends done, or leaves a failure the sheet shows.
-  const signInOn = useCallback(
-    (id: string | null) => {
-      const scope = scopeOfHost(id)
-      void connectServer(scope, server, agents, { silentToast: true }).then((connected) => {
-        if (!connected) return
-        setSignIn((prev) =>
-          prev && !prev.outcome[hostKey(id)]
-            ? { ...prev, outcome: { ...prev.outcome, [hostKey(id)]: 'done' } }
-            : prev,
-        )
-      })
-    },
-    [server, agents],
-  )
-  useEffect(() => {
-    if (!signIn || nowId === undefined || started.current.has(hostKey(nowId))) return
-    started.current.add(hostKey(nowId))
-    signInOn(nowId)
-  }, [signIn, nowId, signInOn])
-  useEffect(() => {
-    if (nothingReady) onClose()
-  }, [nothingReady, onClose])
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -532,67 +383,19 @@ function McpInstallBody({
       return
     }
     setFieldErrors({})
-    if (targets.length === 0) {
-      setFormError(t('computers.sheet.pickOne'))
-      return
-    }
-    setFormError(null)
 
     if (oauth) {
       setStage('oauth')
-      if (several) setSignIn({ order: targets, outcome: {} })
-      else {
-        setSubmittedHostId(targetHostId)
-        void connectServer(targetScope, server, agents)
-      }
+      void connectServer(targetScope, server, agents)
       return
     }
     const trimmed = Object.fromEntries(
       Object.entries(values).map(([key, value]) => [key, value.trim()]),
     )
-    if (!several) {
-      const submitted = targetHostId
-      const ok = await installServer(targetScope, server, agents, trimmed, {
-        silentToast: true,
-      })
-      if (ok) {
-        setSubmittedHostId(submitted)
-        setStage('ready')
-      }
-      return
-    }
-    setInstallingMany(true)
-    const results = await runBatchHostInstall(
-      server.title,
-      targetHosts,
-      targets,
-      (scope, _host, fail) =>
-        installServer(scope, server, 'all', trimmed, {
-          silentToast: true,
-          silentError: true,
-          onError: fail,
-        }),
-      { key: thingKey('mcp', server.id), kind: 'mcp' },
-      { silentToast: true },
-    )
-    setInstallingMany(false)
-    const ready = results.filter((result) => result.ok)
-    if (ready.length === 0) {
-      setFormError(
-        t('computers.sheet.noneInstalled', {
-          hosts: formatHostList(results.map((result) => result.hostName)),
-          error: results.find((result) => result.error)?.error ?? '',
-        }),
-      )
-      return
-    }
-    const readyHostIds = ready.map((result) => result.hostId)
-    setBatchReady({
-      ready: ready.map((result) => result.hostName),
-      failed: results.filter((result) => !result.ok).map((result) => result.hostName),
-      targetHostId: resolveMcpInstallReadyHostId(readyHostIds),
+    const ok = await installServer(targetScope, server, agents, trimmed, {
+      silentToast: true,
     })
-    setStage('ready')
+    if (ok) setStage('ready')
   }
 
   // Closing leaves no half-made sign-in behind on the computer it was waiting on.
@@ -606,32 +409,6 @@ function McpInstallBody({
     onClose()
   }
 
-  // Finishing later keeps the computers already signed in, says which they are, and closes.
-  const finishLater = () => {
-    if (nowId !== undefined) void cancelConnect(scopeOfHost(nowId), server.id, server.title)
-    const ready = signIn?.order.filter((id) => signIn.outcome[hostKey(id)] === 'done') ?? []
-    if (ready.length > 0) {
-      toast(
-        t('computers.toast.ready', {
-          name: server.title,
-          hosts: formatHostList(ready.map((id) => hostName(id))),
-        }),
-        undefined,
-        { tone: 'success' },
-      )
-    }
-    onClose()
-  }
-
-  // Skipping a computer lets its sign-in go and moves on to the next one.
-  const skipNow = () => {
-    if (nowId === undefined) return
-    void cancelConnect(scopeOfHost(nowId), server.id, server.title)
-    setSignIn((prev) =>
-      prev ? { ...prev, outcome: { ...prev.outcome, [hostKey(nowId)]: 'skipped' } } : prev,
-    )
-  }
-
   if (effectiveStage === 'ready') {
     const account = connection?.state === 'connected' ? connection.account : null
     return (
@@ -639,8 +416,7 @@ function McpInstallBody({
         server={server}
         account={account}
         agents={agents}
-        targetHostId={readyOn ? readyOn.targetHostId : targetHostId}
-        several={readyOn ?? undefined}
+        targetHostId={targetHostId}
         onClose={handleClose}
       />
     )
@@ -664,26 +440,10 @@ function McpInstallBody({
       <>
         <SheetHeader
           server={server}
-          onClose={signIn ? finishLater : flow?.phase === 'failed' ? handleClose : cancelOAuth}
-          progress={
-            signIn
-              ? t('computers.signIn.progress', {
-                  count: signIn.order.length,
-                  done: signIn.order.filter((id) => signIn.outcome[hostKey(id)]).length,
-                })
-              : undefined
-          }
+          hostLabel={headerHostLabel}
+          onClose={flow?.phase === 'failed' ? handleClose : cancelOAuth}
         />
         <div className="mx-sheet-body">
-          {signIn && (
-            <SignInSteps
-              computers={computers}
-              order={signIn.order}
-              outcome={signIn.outcome}
-              nowId={nowId}
-              failed={flow?.phase === 'failed'}
-            />
-          )}
           {oauthView === 'device' && flow?.start?.kind === 'device' ? (
             <div className="mx-codepanel" role="status">
               <span className="mx-codepanel__lbl">
@@ -747,14 +507,7 @@ function McpInstallBody({
                 <Icon icon={Alert02Icon} size={16} />
               </span>
               <div className="mx-errbox__body">
-                <b>
-                  {signIn
-                    ? t('computers.signIn.failedOn', {
-                        name: server.title,
-                        computer: targetHostLabel,
-                      })
-                    : t('installSheet.signInFailedTitle', { name: server.title })}
-                </b>
+                <b>{t('installSheet.signInFailedTitle', { name: server.title })}</b>
                 <p data-selectable="">{flow.error}</p>
               </div>
             </div>
@@ -770,29 +523,10 @@ function McpInstallBody({
         <div className="mx-sheet-foot">
           <span className="mx-sheet-foot__note">
             <Icon icon={InformationCircleIcon} size={14} />
-            <span>{signIn ? t('computers.signIn.each') : t('installSheet.kettuKeepsSignIn')}</span>
+            <span>{t('installSheet.kettuKeepsSignIn')}</span>
           </span>
           <div className="mx-sheet-foot__acts">
-            {signIn ? (
-              <>
-                <Button size="md" variant="ghost" onClick={skipNow}>
-                  {t('computers.signIn.skip', { computer: targetHostLabel })}
-                </Button>
-                <Button size="md" variant="secondary" onClick={finishLater}>
-                  {t('computers.signIn.finishLater')}
-                </Button>
-                {flow?.phase === 'failed' && (
-                  <Button
-                    size="md"
-                    variant="primary"
-                    icon={<Icon icon={RefreshIcon} size={14} />}
-                    onClick={() => signInOn(targetHostId)}
-                  >
-                    {t('common:actions.retry')}
-                  </Button>
-                )}
-              </>
-            ) : oauthView === 'failed' && flow?.phase === 'failed' ? (
+            {oauthView === 'failed' && flow?.phase === 'failed' ? (
               <>
                 <Button size="md" variant="ghost" onClick={handleClose}>
                   {t('common:actions.close')}
@@ -822,18 +556,8 @@ function McpInstallBody({
 
   return (
     <form onSubmit={(event) => void submit(event)} noValidate>
-      <SheetHeader server={server} onClose={handleClose} />
+      <SheetHeader server={server} hostLabel={headerHostLabel} onClose={handleClose} />
       <div className="mx-sheet-body">
-        {isMultiHost && (
-          <SheetComputers
-            computers={computers}
-            choices={choices}
-            picked={picked}
-            pickableCount={pickableCount}
-            onToggle={toggle}
-            onPickAll={pickAll}
-          />
-        )}
         {oauth ? (
           <div className="mx-sheet-sec">
             <div className="mx-sheet-lbl">
@@ -846,29 +570,23 @@ function McpInstallBody({
                 </span>
                 <div>
                   <div className="mx-sheet-li__t">
-                    {several
-                      ? t('computers.sheet.signInEachTitle', { name: server.title })
-                      : oauth === 'device'
-                        ? t('installSheet.deviceStepTitle', { name: server.title })
-                        : t('installSheet.browserStepTitle', { name: server.title })}
+                    {oauth === 'device'
+                      ? t('installSheet.deviceStepTitle', { name: server.title })
+                      : t('installSheet.browserStepTitle', { name: server.title })}
                   </div>
                   <div className="mx-sheet-li__s">
-                    {several
-                      ? oauth === 'device'
-                        ? t('computers.sheet.signInEachDevice')
-                        : t('computers.sheet.signInEachBrowser')
-                      : oauth === 'device'
-                        ? deviceVerifyHint
-                          ? t('installSheet.deviceStepDetail', { url: deviceVerifyHint })
-                          : t('installSheet.deviceStepDetailGeneric')
-                        : remoteBrowser
-                          ? t('installSheet.browserStepDetailOnHost', {
-                              host: siteHost ?? server.title,
-                              computer: targetHostLabel,
-                            })
-                          : t('installSheet.browserStepDetail', {
-                              host: siteHost ?? server.title,
-                            })}
+                    {oauth === 'device'
+                      ? deviceVerifyHint
+                        ? t('installSheet.deviceStepDetail', { url: deviceVerifyHint })
+                        : t('installSheet.deviceStepDetailGeneric')
+                      : remoteBrowser
+                        ? t('installSheet.browserStepDetailOnHost', {
+                            host: siteHost ?? server.title,
+                            computer: targetHostLabel,
+                          })
+                        : t('installSheet.browserStepDetail', {
+                            host: siteHost ?? server.title,
+                          })}
                   </div>
                 </div>
               </div>
@@ -878,15 +596,9 @@ function McpInstallBody({
                 </span>
                 <div>
                   <div className="mx-sheet-li__t">
-                    {several
-                      ? t('computers.sheet.nothingRunsTitle')
-                      : t('installSheet.remoteThroughKettu', { name: server.title })}
+                    {t('installSheet.remoteThroughKettu', { name: server.title })}
                   </div>
-                  <div className="mx-sheet-li__s">
-                    {several
-                      ? t('computers.sheet.nothingRunsDetail', { name: server.title })
-                      : t('installSheet.remoteThroughKettuDetail')}
-                  </div>
+                  <div className="mx-sheet-li__s">{t('installSheet.remoteThroughKettuDetail')}</div>
                 </div>
               </div>
             </div>
@@ -901,9 +613,7 @@ function McpInstallBody({
                 <div className="mx-sheet-li__t">
                   {server.spec.type === 'http'
                     ? t('installSheet.connectsToHost', { host: siteHost ?? server.spec.url })
-                    : several
-                      ? t('computers.sheet.runsOnEach')
-                      : t('installSheet.localThroughKettu')}
+                    : t('installSheet.localThroughKettu')}
                 </div>
                 <div
                   className={
@@ -913,9 +623,7 @@ function McpInstallBody({
                   }
                 >
                   {server.spec.type === 'http'
-                    ? several
-                      ? t('computers.sheet.nothingRunsThese')
-                      : t('installSheet.nothingRunsHere')
+                    ? t('installSheet.nothingRunsHere')
                     : [server.spec.command, ...server.spec.args].join(' ')}
                 </div>
               </div>
@@ -1013,48 +721,23 @@ function McpInstallBody({
           )
         })}
 
-        {several ? (
-          !oauth && (
-            <p className="mx-field-help">
-              <span>{t('computers.sheet.keysEach')}</span>
-            </p>
-          )
-        ) : (
-          <HostScopeContext.Provider value={targetScope}>
-            <AgentPicker
-              value={agents}
-              onChange={setAgents}
-              label={t('redesign.install.whoCanUse')}
-              showHeader
-            />
-          </HostScopeContext.Provider>
-        )}
-
-        {formError && (
-          <div className="mx-errbox" role="alert">
-            <span className="mx-errbox__ic" aria-hidden="true">
-              <Icon icon={Alert02Icon} size={16} />
-            </span>
-            <div className="mx-errbox__body">
-              <p data-selectable="">{formError}</p>
-            </div>
-          </div>
-        )}
+        <HostScopeContext.Provider value={targetScope}>
+          <AgentPicker
+            value={agents}
+            onChange={setAgents}
+            label={t('redesign.install.whoCanUse')}
+            showHeader
+          />
+        </HostScopeContext.Provider>
       </div>
 
       <div className="mx-sheet-foot">
-        {several ? (
-          <AgentsNote label={t('computers.sheet.allAgents')} max={3} />
-        ) : (
-          <span className="mx-sheet-foot__note">
-            <Icon icon={oauth ? InformationCircleIcon : Key01Icon} size={14} />
-            <span>
-              {oauth
-                ? t('installSheet.nothingAddedUntilSignIn')
-                : t('installSheet.keysGoToKeychain')}
-            </span>
+        <span className="mx-sheet-foot__note">
+          <Icon icon={oauth ? InformationCircleIcon : Key01Icon} size={14} />
+          <span>
+            {oauth ? t('installSheet.nothingAddedUntilSignIn') : t('installSheet.keysGoToKeychain')}
           </span>
-        )}
+        </span>
         <div className="mx-sheet-foot__acts">
           <Button size="md" variant="ghost" onClick={handleClose}>
             {t('common:actions.cancel')}
@@ -1064,15 +747,9 @@ function McpInstallBody({
             variant="primary"
             type="submit"
             loading={installing}
-            iconRight={oauth && !several ? <Icon icon={ArrowUpRight01Icon} size={14} /> : undefined}
+            iconRight={oauth ? <Icon icon={ArrowUpRight01Icon} size={14} /> : undefined}
           >
-            {oauth
-              ? several
-                ? t('computers.sheet.continueMany', { count: targets.length })
-                : t('redesign.install.continueTo', { name: server.title })
-              : several
-                ? t('computers.picker.installOn', { count: targets.length })
-                : t('row.install')}
+            {oauth ? t('redesign.install.continueTo', { name: server.title }) : t('row.install')}
           </Button>
         </div>
       </div>

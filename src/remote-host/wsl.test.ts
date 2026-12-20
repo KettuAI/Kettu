@@ -1,10 +1,19 @@
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { remotePackageFile } from './ssh'
 import {
   decodeWslBuffer,
   isWslUnsupportedInstallOutput,
   parseWslSetupReport,
+  relayInstallOverWsl,
+  runWsl,
   WSL_CIRCUIT_MAX_EXITS,
+  wslExecArgs,
   WslForward,
   WslKeepalive,
   wslProblem,
@@ -60,10 +69,16 @@ describe('remote-host/wsl', () => {
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
     const port = (server.address() as net.AddressInfo).port
 
-    // Fake wsl.exe using Node that ignores `-d <distro> --cd ~ -- sh -c <cmd>` and bridges stdio to loopback port.
+    // Fake wsl.exe using Node that verifies `-d <distro> --cd ~ --exec sh -c <cmd>` and bridges stdio to loopback port.
     const fakeScript = `
       const net = require('node:net');
-      const cmd = process.argv[process.argv.length - 1];
+      const args = process.argv.slice(1);
+      const execIdx = args.indexOf('--exec');
+      if (execIdx === -1 || args.includes('--') || args[execIdx + 1] !== 'sh' || args[execIdx + 2] !== '-c') {
+        process.stderr.write('unexpected wsl args: ' + JSON.stringify(args) + '\\n');
+        process.exit(2);
+      }
+      const cmd = args[execIdx + 3];
       const match = /bridge\\s+(\\d+)/.exec(cmd);
       const sock = net.createConnection({ host: '127.0.0.1', port: Number(match[1]) });
       sock.on('connect', () => {
@@ -99,7 +114,10 @@ describe('remote-host/wsl', () => {
     let nowMs = 1_000
 
     // Fake wsl.exe that exits immediately with code 1 to simulate external `wsl --terminate`.
-    const immediateExit: WslProgram = { command: process.execPath, args: ['-e', 'process.exit(1)'] }
+    const immediateExit: WslProgram = {
+      command: process.execPath,
+      args: ['-e', 'process.exit(1)', '--'],
+    }
     const keepalive = new WslKeepalive({
       program: immediateExit,
       distro: 'Kali',
@@ -568,4 +586,150 @@ describe('remote-host/wsl', () => {
       expect(onUnexpectedExit).not.toHaveBeenCalled()
     },
   )
+
+  it('invokes wsl.exe with --exec (never --) across runWsl, relayInstallOverWsl, WslForward, and WslKeepalive', async () => {
+    expect(wslExecArgs({ args: [] }, 'Ubuntu', ['sh', '-s'])).toEqual([
+      '-d',
+      'Ubuntu',
+      '--cd',
+      '~',
+      '--exec',
+      'sh',
+      '-s',
+    ])
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-wsl-args-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const fileName = remotePackageFile({ os: 'Linux', arch: 'x86_64' })!
+    const logPath = path.join(dir, 'invocations.jsonl')
+    const recorderPath = path.join(dir, 'record-wsl.cjs')
+    writeFileSync(
+      recorderPath,
+      `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + '\\n');
+const execIdx = args.indexOf('--exec');
+if (args.includes('/bin/sleep')) {
+  process.exit(0);
+}
+if (execIdx !== -1 && args[execIdx + 1] === 'sh' && args[execIdx + 2] === '-c') {
+  const cmd = args[execIdx + 3] || '';
+  if (cmd.includes('kettu-ssh-install')) {
+    process.stdin.resume();
+    process.stdin.on('end', () => {
+      process.stdout.write('kettu-ssh archive /tmp/kettu-ssh-install.test/' + ${JSON.stringify(fileName)} + '\\n');
+      process.exit(0);
+    });
+    return;
+  }
+  process.exit(0);
+}
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
+`,
+      'utf8',
+    )
+    const program: WslProgram = { command: process.execPath, args: [recorderPath] }
+    const readInvocations = (): string[][] =>
+      readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as string[])
+
+    // 1. runWsl -> --exec sh -s
+    const runResult = await runWsl(program, 'Ubuntu', 'echo ok\n', { timeoutMs: 5_000 })
+    expect(runResult?.code).toBe(0)
+
+    // 2. relayInstallOverWsl -> pipeFileToWsl (--exec sh -c ...) then runWsl (--exec sh -s)
+    const archiveBytes = Buffer.from('fake-kettu-tarball-content')
+    const archiveSha = createHash('sha256').update(archiveBytes).digest('hex')
+    const checksums = `${archiveSha}  ${fileName}\n`
+    const relayResult = await relayInstallOverWsl({
+      program,
+      distro: 'Ubuntu',
+      version: '0.1.86',
+      system: { os: 'Linux', arch: 'x86_64' },
+      checksums,
+      requests: {
+        userAgent: 'kettu-test',
+        fetch: async () => new Response(archiveBytes, { status: 200 }),
+      },
+      signal: new AbortController().signal,
+      tmpDir: dir,
+    })
+    expect(relayResult?.code).toBe(0)
+
+    // 3. WslForward -> --exec sh -c "... exec \"$k\" bridge <port>"
+    const forward = new WslForward(program, 'Ubuntu')
+    const transport = await forward.connect(
+      { host: '127.0.0.1', port: 43210 },
+      new AbortController().signal,
+    )
+    transport.close()
+
+    // 4. WslKeepalive (systemd) -> --exec /bin/sleep infinity (no shell `exec` builtin)
+    const systemdKeepalive = new WslKeepalive({
+      program,
+      distro: 'Ubuntu',
+      managedRun: false,
+      platform: 'linux',
+    })
+    systemdKeepalive.ensure()
+    await systemdKeepalive.waitForLiveExits()
+
+    // 5. WslKeepalive (managedRun) -> --exec sh -c "... exec \"$k\" run"
+    const managedKeepalive = new WslKeepalive({
+      program,
+      distro: 'Ubuntu',
+      managedRun: true,
+      platform: 'linux',
+    })
+    managedKeepalive.ensure()
+    await managedKeepalive.waitForLiveExits()
+
+    const calls = readInvocations()
+    expect(calls).toHaveLength(6)
+    for (const args of calls) {
+      expect(args.slice(0, 5)).toEqual(['-d', 'Ubuntu', '--cd', '~', '--exec'])
+      expect(args).not.toContain('--')
+    }
+    expect(calls[0]!.slice(5)).toEqual(['sh', '-s'])
+    expect(calls[1]!.slice(5, 7)).toEqual(['sh', '-c'])
+    expect(calls[1]![7]).toContain('kettu-ssh-install')
+    expect(calls[2]!.slice(5)).toEqual(['sh', '-s'])
+    expect(calls[3]!.slice(5, 7)).toEqual(['sh', '-c'])
+    expect(calls[3]![7]).toContain('exec "$k" bridge 43210')
+    expect(calls[4]!.slice(5)).toEqual(['/bin/sleep', 'infinity'])
+    expect(calls[5]!.slice(5, 7)).toEqual(['sh', '-c'])
+    expect(calls[5]![7]).toContain('exec "$k" run')
+
+    // On POSIX hosts, verify the actual `sh -c` bridge/run command resolves `$HOME/.local/bin/kettu`
+    // and reports a clear error (exit 127) when kettu is absent instead of `exec: : Permission denied`.
+    if (process.platform !== 'win32') {
+      const fakeHome = path.join(dir, 'home')
+      const localBin = path.join(fakeHome, '.local', 'bin')
+      mkdirSync(localBin, { recursive: true })
+      const fakeKettu = path.join(localBin, 'kettu')
+      writeFileSync(fakeKettu, '#!/bin/sh\nprintf "ok:%s:%s\\n" "$1" "$2"\n', 'utf8')
+      chmodSync(fakeKettu, 0o755)
+
+      const found = spawnSync('/bin/sh', ['-c', calls[3]![7]!], {
+        env: { HOME: fakeHome, PATH: '/usr/bin:/bin' },
+        encoding: 'utf8',
+      })
+      expect(found.status).toBe(0)
+      expect(found.stdout.trim()).toBe('ok:bridge:43210')
+
+      const missingHome = path.join(dir, 'empty-home')
+      mkdirSync(missingHome, { recursive: true })
+      const missing = spawnSync('/bin/sh', ['-c', calls[3]![7]!], {
+        env: { HOME: missingHome, PATH: '/usr/bin:/bin' },
+        encoding: 'utf8',
+      })
+      expect(missing.status).toBe(127)
+      expect(missing.stderr).toContain('kettu: command not found')
+    }
+  })
 })

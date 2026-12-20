@@ -3,7 +3,14 @@ import { useTranslation } from 'react-i18next'
 import type { AttachmentBytes } from '@shared/agent-host'
 import { lineCount } from '@shared/attachments'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { bytes as formatBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -26,7 +33,7 @@ export function TextDialog({
 }) {
   return (
     <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="w-2xl max-w-[90vw] gap-3 sm:max-w-[90vw]">
+      <DialogContent size="wide" showCloseButton>
         {target && <FullText target={target} onClose={onClose} />}
       </DialogContent>
     </Dialog>
@@ -62,14 +69,14 @@ function FullText({ target, onClose }: { target: TextDialogTarget; onClose: () =
   const paste = target.pasteAsText
   return (
     <>
-      <div className="min-w-0 pr-8">
-        <DialogTitle className="truncate font-sans text-ui font-medium">{target.name}</DialogTitle>
+      <DialogHeader>
+        <DialogTitle className="truncate">{target.name}</DialogTitle>
         {loaded.state === 'ready' && (
-          <p className="text-meta text-tertiary tabular">
+          <DialogDescription className="tabular">
             {t('attachments.lines', { count: lineCount(loaded.text) })} · {formatBytes(loaded.size)}
-          </p>
+          </DialogDescription>
         )}
-      </div>
+      </DialogHeader>
       {loaded.state === 'ready' ? (
         <pre
           data-selectable=""
@@ -88,6 +95,7 @@ function FullText({ target, onClose }: { target: TextDialogTarget; onClose: () =
       {paste && (
         <DialogFooter>
           <Button
+            size="md"
             disabled={loaded.state !== 'ready'}
             onClick={() => {
               if (loaded.state !== 'ready') return

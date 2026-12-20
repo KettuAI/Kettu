@@ -526,8 +526,8 @@ const BotRow = memo(function BotRow({
   )
 
   const line = useMemo(
-    () => botRowLine(bot, requests, undefined, liveState),
-    [bot, liveState, requests],
+    () => botRowLine(bot, requests, undefined, liveState, home),
+    [bot, home, liveState, requests],
   )
   const idleSummary = useMemo(
     () => botIdleSummary(bot, openChats, chatSummaries, requests),
@@ -720,7 +720,6 @@ const BotRow = memo(function BotRow({
           </span>
         </span>
         <BotRowSub
-          home={home}
           line={line}
           idleSummary={idleSummary}
           away={away}
@@ -858,7 +857,6 @@ const BotRow = memo(function BotRow({
 
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
-  home,
   line,
   idleSummary,
   away,
@@ -866,7 +864,6 @@ function BotRowSub({
   unread,
   onOpenNeedsYou,
 }: {
-  home: string | null
   line: BotLine
   idleSummary: BotIdleSummary
   away: boolean
@@ -877,7 +874,9 @@ function BotRowSub({
   const { t } = useTranslation('bots')
   const lineHost =
     line.kind === 'working' ? line.host : line.kind === 'waiting-host' ? line.host : null
-  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name, home)
+  // `lineHost.hostId` comes from renderer-stored `BotRequest.targetHostId` (`seenFrom`-translated),
+  // where `null` always means this computer rather than the Bot's remote home host.
+  const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
   if (away && homeName) {
@@ -1120,7 +1119,10 @@ function BotSubChats({
     for (const reply of bot.channelReplies ?? []) waiting.add(reply.chatId)
     for (const req of requests) {
       if (req.archivedAt !== null) continue
-      const sid = botRequestChatSession(bot, req)
+      const sid =
+        req.status === 'waiting_user'
+          ? (req.escalatedSessionId ?? botRequestChatSession(bot, req))
+          : botRequestChatSession(bot, req)
       const matched = openChats.find((c) => c.sessionId !== null && c.sessionId === sid)
       if (!matched) continue
       if (req.status === 'waiting_user') waiting.add(matched.id)

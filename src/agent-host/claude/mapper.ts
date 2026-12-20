@@ -64,6 +64,7 @@ import type {
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
+import type { ResolvedContextWindow } from './compact-window'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
 /** When a main-thread request went out and started its output, and its output tokens. */
@@ -279,8 +280,11 @@ export class ClaudeMapper {
     /** The session's own id, Claude Code's. */
     readonly sessionId: string,
     private readonly cwd: string,
-    /** The context window Claude Code runs a model in, as far as it is known. */
-    private readonly windowOf: (model: string) => number | null = () => null,
+    /** The context window and auto-compact threshold of a model, as far as they are known. */
+    private readonly windowOf: (model: string, main: boolean) => ResolvedContextWindow = () => ({
+      size: null,
+      autoCompactWindow: null,
+    }),
     /** The folder Claude Code keeps its Plan mode plans in, outside the project; null if unknown. */
     private readonly plans: string | null = null,
   ) {}
@@ -371,8 +375,13 @@ export class ClaudeMapper {
         // The first content block arrives with message_start, so it times the first output.
         this.timing = { startedAt: Date.now(), sentAt: this.lastSentAt, tokens: 0 }
         const usage = event.message?.usage
+        const model =
+          event.message?.model && event.message.model !== SYNTHETIC_MODEL
+            ? event.message.model
+            : null
+        const window = model ? this.windowOf(model, true) : null
         const sentAt = this.lastSentAt
-        return [{ sessionId, map: (ctx) => this.request(ctx, usage, sentAt) }]
+        return [{ sessionId, map: (ctx) => this.request(ctx, usage, sentAt, window) }]
       }
       case 'content_block_start': {
         const block = event.content_block
@@ -480,6 +489,7 @@ export class ClaudeMapper {
         }
       | undefined,
     sentAt: number | null = null,
+    window: ResolvedContextWindow | null = null,
   ): MapperOutput {
     const out = output()
     if (ctx.replaying) return out
@@ -491,12 +501,15 @@ export class ClaudeMapper {
     const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
+    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used: used ?? previous?.used ?? 0,
-          size: previous?.size ?? DEFAULT_CONTEXT_WINDOW,
+          size,
+          ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
           ...(counts
@@ -594,12 +607,15 @@ export class ClaudeMapper {
     }
     const usage = message.message.usage
     if (!replaying && usage) {
-      // A subagent's own requests fill its own context, in the window of the model it runs on.
-      const model = sessionId === this.sessionId ? null : message.message.model
-      if (model) this.subagentModels.set(sessionId, model)
-      const window = model ? this.windowOf(model) : null
+      const isMain = sessionId === this.sessionId
+      const model =
+        message.message.model && message.message.model !== SYNTHETIC_MODEL
+          ? message.message.model
+          : null
+      if (!isMain && model) this.subagentModels.set(sessionId, model)
+      const window = model ? this.windowOf(model, isMain) : null
       deliveries.push({ sessionId, map: (ctx) => this.contextUsed(ctx, usage, window) })
-      if (sessionId === this.sessionId) {
+      if (isMain) {
         deliveries.push({ sessionId, map: (ctx) => this.lastRequestInput(ctx, usage) })
       }
     }
@@ -613,15 +629,23 @@ export class ClaudeMapper {
   resized(): Delivery[] {
     const deliveries: Delivery[] = []
     for (const [sessionId, model] of this.subagentModels) {
-      const size = this.windowOf(model)
-      if (size === null) continue
+      const resolved = this.windowOf(model, false)
       deliveries.push({
         sessionId,
         map: (ctx) => {
           const out = output()
           const usage = ctx.thread.session.usage
-          if (usage && usage.size !== size) {
-            out.patches.push({ op: 'session.update', changes: { usage: { ...usage, size } } })
+          if (!usage) return out
+          const size = resolved.size ?? usage.size
+          const autoCompactWindow = effectiveAutoCompact(resolved, usage, size)
+          if (usage.size !== size || usage.autoCompactWindow !== autoCompactWindow) {
+            const nextUsage = { ...usage, size }
+            if (autoCompactWindow !== undefined) nextUsage.autoCompactWindow = autoCompactWindow
+            else delete nextUsage.autoCompactWindow
+            out.patches.push({
+              op: 'session.update',
+              changes: { usage: nextUsage },
+            })
           }
           return out
         },
@@ -696,7 +720,7 @@ export class ClaudeMapper {
   private contextUsed(
     ctx: MapperContext,
     usage: NonNullable<AssistantMessage['message']['usage']>,
-    window: number | null = null,
+    window: ResolvedContextWindow | null = null,
   ): MapperOutput {
     const out = output()
     const previous = ctx.thread.session.usage
@@ -704,14 +728,22 @@ export class ClaudeMapper {
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
     if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return out
     const used = counted + (usage.output_tokens ?? 0)
-    const size = window ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
-    if (previous?.used === used && previous.size === size) return out
+    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const autoCompactWindow = effectiveAutoCompact(window, previous, size)
+    if (
+      previous?.used === used &&
+      previous.size === size &&
+      previous.autoCompactWindow === autoCompactWindow
+    ) {
+      return out
+    }
     out.patches.push({
       op: 'session.update',
       changes: {
         usage: {
           used,
           size,
+          ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
           ...(previous?.cache ? { cache: previous.cache } : {}),
@@ -1876,6 +1908,16 @@ function planning(ctx: MapperContext): boolean {
 
 /** The context window Claude Code's models have unless it says otherwise. */
 export const DEFAULT_CONTEXT_WINDOW = 200_000
+
+function effectiveAutoCompact(
+  window: ResolvedContextWindow | null,
+  previous: { autoCompactWindow?: number } | null | undefined,
+  size: number,
+): number | undefined {
+  const candidate =
+    window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
+  return candidate !== null && candidate > 0 && candidate < size ? candidate : undefined
+}
 
 /** Names the model a subagent's request ran on, on the subagent's own session. */
 function subagentModel(ctx: MapperContext, model: string): MapperOutput {

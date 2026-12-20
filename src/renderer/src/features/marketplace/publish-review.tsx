@@ -586,19 +586,27 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   }
 
   const convert = async () => {
+    if (converting) return
     const target = (getPublishFlow(id) ?? latest.current).folder
     setConverting(true)
     setFailure(null)
     try {
       const converted = await scope.request('market.convertFolder', { path: target })
-      applyConvertedPublishFlow(id, converted.path, homeShort(converted.path), discardStaged)
+      applyConvertedPublishFlow(
+        id,
+        converted.path,
+        homeShort(converted.path),
+        discardStaged,
+        converted.staged === true,
+      )
+      if (!alive.current) return
       setPlan(null)
       setChecking(true)
       setAttempt((n) => n + 1)
     } catch (error) {
-      setFailure({ message: errorMessage(error), problems: [] })
+      if (alive.current) setFailure({ message: errorMessage(error), problems: [] })
     } finally {
-      setConverting(false)
+      if (alive.current) setConverting(false)
     }
   }
 

@@ -26,7 +26,7 @@ class FakeAutoUpdater extends EventEmitter {
   disableDifferentialDownload = false
   disableWebInstaller = false
   netSession = { setProxy: vi.fn(async () => {}) }
-  downloadPromise: Promise<string[]> | null = null
+  downloadPromise: Promise<unknown> | null = null
   setFeedURL = vi.fn()
   checkForUpdates = vi.fn(async () => {
     this.emit('update-available', {
@@ -238,26 +238,28 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     })
 
     let rejectZombie!: (err: Error) => void
-    let resolveFallback!: (files: string[]) => void
+    let resolveFallback!: (result: { updateFile: string }) => void
 
+    // Mirrors electron-updater >= 6.8.11 where `downloadPromise` holds the raw
+    // DownloadExecutorResult promise while `downloadUpdate()` returns a derived string[] promise.
     auto.downloadUpdate
       .mockImplementationOnce(() => {
-        const p = new Promise<string[]>((_resolve, reject) => {
+        const inner = new Promise<{ updateFile: string }>((_resolve, reject) => {
           rejectZombie = reject
         }).finally(() => {
           auto.downloadPromise = null
         })
-        auto.downloadPromise = p
-        return p
+        auto.downloadPromise = inner
+        return inner.then(({ updateFile }) => [updateFile])
       })
       .mockImplementationOnce(() => {
-        const p = new Promise<string[]>((resolve) => {
+        const inner = new Promise<{ updateFile: string }>((resolve) => {
           resolveFallback = resolve
         }).finally(() => {
           auto.downloadPromise = null
         })
-        auto.downloadPromise = p
-        return p
+        auto.downloadPromise = inner
+        return inner.then(({ updateFile }) => [updateFile])
       })
 
     await updater.check()
@@ -279,7 +281,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
 
     // Fallback finishes and transitions to ready.
     auto.emit('update-downloaded', { version: '0.1.82', releaseNotes: null })
-    resolveFallback(['pending/Kettu-0.1.82-x64-setup.exe'])
+    resolveFallback({ updateFile: 'pending/Kettu-0.1.82-x64-setup.exe' })
     await download
 
     expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
@@ -381,7 +383,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
           removeTempDirIfAny: () => Promise<void>,
         ) => Promise<void>
         done?: (event: unknown) => Promise<void>
-      }) => Promise<string[]>
+      }) => Promise<{ updateFile: string }>
     }
 
     guardableAuto.httpExecutor = {
@@ -410,13 +412,13 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         throw error
       }
       await taskOptions.done?.({ version: '0.1.82', releaseNotes: null })
-      return ['pending/Kettu-0.1.82-x64-setup.exe']
+      return { updateFile: 'pending/Kettu-0.1.82-x64-setup.exe' }
     }
 
     let attemptIndex = 0
     auto.downloadUpdate.mockImplementation(() => {
       const idx = ++attemptIndex
-      const p = guardableAuto
+      const inner = guardableAuto
         .executeDownload({
           task: async () => {
             if (idx <= 2) {
@@ -441,8 +443,8 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
         .finally(() => {
           auto.downloadPromise = null
         })
-      auto.downloadPromise = p
-      return p
+      auto.downloadPromise = inner
+      return inner.then(({ updateFile }) => [updateFile])
     })
 
     auto.checkForUpdates.mockImplementationOnce(async () => {

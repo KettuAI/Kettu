@@ -664,7 +664,11 @@
       "terminal": "在终端里登录"
     },
     "sessionFolderMissing": "会话的文件夹 {{folder}} 不存在",
-    "noSessionFlag": "这个智能体没有用来启动会话的参数"
+    "noSessionFlag": "这个智能体没有用来启动会话的参数",
+    "crowMcpMissingModule": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 启动失败（crow-cli mcp 报 ModuleNotFoundError: No module named 'crow_cli.mcp.execute'）。这是 crow-cli macOS 构建版的已知打包问题。在官方发布修复版本前，可在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp（会话将正常运行，但暂不含 crow-cli 内置工具）。",
+    "crowMcpBinaryNotOnPath": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 启动失败，因为在 PATH 中找不到 \"crow-cli\"。请将 crow-cli 所在目录加入 PATH 并在设置中重新加载环境，或在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp。",
+    "crowMcpConnectFailedMacos": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 连接失败。crow-cli 的 macOS 构建版存在已知问题，会导致 \"crow-cli mcp\" 启动失败。在官方发布修复版本前，可在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp（会话将正常运行，但暂不含 crow-cli 内置工具）。",
+    "crowMcpConnectFailed": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 连接失败。请检查 \"crow-cli mcp\" 能否正常运行，或在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp。"
   },
   "detect": {
     "noVersion": "没有适合这台电脑的 {{agent}} 版本，所以无法安装。",
@@ -686,6 +690,8 @@
     "opencodeInstallNotice": "Kettu 运行的是 OpenCode 2。OpenCode 1 用同一个命令，所以安装前请先卸载用 Homebrew 或 npm 装的 OpenCode 1；用安装脚本装会直接替换它。",
     "geminiAudience": "Gemini CLI 供 Gemini Code Assist Standard 和 Enterprise、Code Assist for GitHub 以及付费的 Gemini API 或 Vertex AI key 使用。自 2026 年 6 月 18 日起，Google 把个人 Google 账号（免费版和 Google AI Pro、Ultra）转到了 Google Antigravity。",
     "hermesInstallNotice": "官方安装程序会修改你的 Shell 配置文件，将 ~/.local/bin 加入 PATH。安装包含 ACP，会跳过浏览器和 computer-use 组件。",
+    "crowMacosMcpNoteTitle": "macOS 已知问题：默认 crow-mcp 服务器启动失败",
+    "crowMacosMcpNoteBody": "crow-cli 的 macOS 构建版自带的 `crow-cli mcp` 子命令缺少 `crow_cli.mcp.execute` 模块，会导致使用默认 `crow-mcp` 配置时无法启动会话。在官方发布修复版本前，可在 `~/.agents/crow/config.yaml` 中设置 `mcpServers: {}` 以正常启动会话（暂不含内置工具）。",
     "hint": {
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",
@@ -1577,7 +1583,8 @@
     },
     "start": {
       "failed": "Pi 还没应答就退出了",
-      "failedWith": "Pi 还没应答就退出了：{{reason}}"
+      "failedWith": "Pi 还没应答就退出了：{{reason}}",
+      "commandTooLong": "Pi 启动命令行超出 Windows 长度上限（{{length}} 字符，上限 {{limit}}）。请减少启用的 Skill 数量，或将 Pi 升级至 1.0.0 及以上以通过扩展加载 Skill。"
     },
     "fork": {
       "noReply": "Pi 的会话里没有这条回复",
@@ -1952,6 +1959,7 @@
     "channelsNeedScript": "它的渠道 {{channel}} 没有脚本来接收通知，包里需要一个脚本。",
     "syncBackendNeedsScript": "它的云同步存储后端 {{id}} 没有脚本来读写加密数据，包里需要一个脚本。",
     "memoryBackendNeedsScript": "它的记忆后端 {{id}} 没有脚本来读写记忆数据，包里需要一个脚本。",
+    "quotaSourceNeedsScript": "它的额度数据源 {{id}} 没有脚本来读取额度，包里需要一个脚本。",
     "unsafePath": "它写了一个包外面的路径：{{path}}。",
     "link": "{{path}} 是一个链接，插件里不能有链接。",
     "tooLarge": "它超过了 {{files}} 个文件或 {{mb}} MB。",
@@ -1998,6 +2006,7 @@
       "channelField": "渠道 {{channel}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "syncBackendField": "云同步存储后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "memoryBackendField": "记忆后端 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
+      "quotaSourceField": "额度数据源 {{id}} 有一个这个 Kettu 不认识的字段：{{field}}。已忽略。",
       "item": "没有带上 {{path}}：{{reason}}",
       "server": "没有带上 MCP 服务器 {{name}}：{{reason}}",
       "cwd": "MCP 服务器 {{name}} 要在 {{cwd}} 里启动，智能体会在会话的文件夹里启动它。",
@@ -2277,7 +2286,11 @@
     "modeKind": "必须是 auto、input、collab 或 review",
     "outputKind": "必须是 note 或 document",
     "limitsMapping": "必须是包含 send_back、max_rounds 或 max_minutes 的映射",
-    "optionsMapping": "必须是包含 review_of、tools、host、project、role 或 model_hint 的映射",
+    "optionsMapping": "必须是包含 review_of、tools、host、project、role、model_hint、permission 或 allowed_paths 的映射",
+    "permissionKind": "必须是 read-only、ask、accept-edits 或 auto（工作流文件不能授予完全访问权限）",
+    "allowedPathsList": "必须是相对文件或目录路径列表",
+    "tooManyAllowedPaths": "允许的路径不能超过 {{max}} 个",
+    "allowedPathText": "必须是无 .. 与绝对根目录的相对路径，最多 {{max}} 个字符",
     "inputMapping": "必须是包含 placeholder、allow_attachments、required 或 choices 的映射",
     "inputOnlyMode": "仅在 mode 为 input 时才允许配置 input",
     "inputNoDocument": "input 步骤不能设置 output: document",

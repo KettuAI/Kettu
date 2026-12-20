@@ -651,4 +651,83 @@ describe('selectPlanLimitReads (#6321)', () => {
     })
     expect(selected.size).toBe(0)
   })
+
+  it('keeps unidentified token-auth Claude Code agents separate from identified accounts and from each other (#8060)', () => {
+    const accountA = makeReadAgent('claude-code', 'claude-code', {
+      account: { kind: 'account', label: 'Claude Max', email: 'alice@example.com', tier: '5x' },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 19,
+          resetsAt: 2_000_000,
+          state: 'ok',
+          observedAt: 2000,
+        },
+      ],
+    })
+    const tokenB = makeReadAgent('claude-code~token-b', 'claude-code', {
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 87,
+          resetsAt: 3_000_000,
+          state: 'ok',
+          observedAt: 1000,
+        },
+      ],
+    })
+    const tokenC = makeReadAgent('claude-code~token-c', 'claude-code', {
+      account: { kind: 'account', label: 'Claude', email: null },
+      limits: [
+        {
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 42,
+          resetsAt: 4_000_000,
+          state: 'ok',
+          observedAt: 3000,
+        },
+      ],
+    })
+
+    expect(planAccountKey(accountA)).toBe('claude-code\nalice@example.com\nClaude Max\n5x')
+    expect(planAccountKey(tokenB)).toBeNull()
+    expect(planAccountKey(tokenC)).toBeNull()
+
+    const places = collectAccountPlaces([
+      {
+        hostId: null,
+        agents: [
+          { ...accountA, name: 'Claude Code' },
+          { ...tokenB, name: 'Claude Token B' },
+          { ...tokenC, name: 'Claude Token C' },
+        ],
+      },
+    ])
+    expect([...places.keys()]).toEqual([planAccountKey(accountA)!])
+    expect(places.get(planAccountKey(accountA)!)).toEqual([
+      { hostId: null, agentId: 'claude-code', agentName: 'Claude Code' },
+    ])
+
+    const shownHosts: PlanLimitReadHostList[] = [
+      { hostId: null, agents: [accountA, tokenB, tokenC] },
+    ]
+    const waysByKey = buildWays(shownHosts)
+    const selected = selectPlanLimitReads({
+      away: false,
+      shownHosts,
+      readings: new Map(),
+      used: {},
+      waysByKey,
+      requested: EMPTY_REQUESTED_PLAN_LIMITS,
+    })
+    expect([...selected.keys()]).toEqual([
+      planAccountCardKey(planAccountKey(accountA)!),
+      planOwnKey(null, 'claude-code~token-b'),
+      planOwnKey(null, 'claude-code~token-c'),
+    ])
+  })
 })

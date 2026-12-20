@@ -156,9 +156,9 @@ function OpenView({
             <AlertDialogTitle>
               {t('confirm.title', { label: confirming?.action.label ?? '' })}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {confirming?.action.confirm ?? t('confirm.default')}
-            </AlertDialogDescription>
+            {confirming?.action.confirm && (
+              <AlertDialogDescription>{confirming.action.confirm}</AlertDialogDescription>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>

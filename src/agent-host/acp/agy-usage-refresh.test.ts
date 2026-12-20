@@ -105,6 +105,7 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
   const promptCalls: Array<{ sessionId: string; text: string }> = []
   const observedLimits: PlanLimit[][] = []
   const observedBalances: ProviderBalance[][] = []
+  const observedAdminManaged: number[] = []
 
   const app = agent({ name: 'Antigravity ACP Server' })
     .onRequest(methods.agent.initialize, () => ({
@@ -152,6 +153,9 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     limitsObserved: (limits) => {
       observedLimits.push(limits)
     },
+    limitsAdminManaged: (now) => {
+      observedAdminManaged.push(now)
+    },
     balances: (balances) => {
       observedBalances.push(balances)
     },
@@ -162,7 +166,14 @@ function connectMockAgy(options: { version: string; usageReplies: string[] }) {
     name: 'Google Antigravity',
   })
 
-  return { connection, newSessionParams, promptCalls, observedLimits, observedBalances }
+  return {
+    connection,
+    newSessionParams,
+    promptCalls,
+    observedLimits,
+    observedBalances,
+    observedAdminManaged,
+  }
 }
 
 describe('AcpConnection agy 1.5.31+ /usage integration', () => {
@@ -276,12 +287,43 @@ describe('AcpConnection agy 1.5.31+ /usage integration', () => {
 
     const teamLimits = await mock.connection.readLiveLimits!()
     expect(teamLimits).toEqual([])
+    expect(mock.observedAdminManaged).toHaveLength(1)
 
     const creditLimits = await mock.connection.readLiveLimits!()
     expect(creditLimits).toEqual([])
     expect(mock.observedBalances).toEqual([
       [{ label: 'Workspace AI Credits', amount: 500, currency: 'credits' }],
     ])
+
+    mock.connection.close()
+  })
+
+  it('notifies limitsAdminManaged for live Workspace Team Standard ACP /usage in both readLiveLimits and passive /usage (#7411)', async () => {
+    const liveWorkspaceReply = [
+      '### Session',
+      '- Context: 2,048 / 1,048,576 tokens (0%)',
+      '- Total tokens: 2,048',
+      '',
+      '### Quota',
+      '- **Gemini Models**: Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.',
+      '- **Third-Party Models**: Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.',
+    ].join('\n')
+    const mock = connectMockAgy({
+      version: '1.6.0',
+      usageReplies: [liveWorkspaceReply, liveWorkspaceReply],
+    })
+    await mock.connection.initialize('1.0.0')
+    const { target } = makeTarget()
+    const main = await mock.connection.newSession('/repo', {})
+    mock.connection.register(main.sessionId, target)
+
+    expect(await mock.connection.readLiveLimits!()).toEqual([])
+    expect(mock.observedLimits).toEqual([])
+    expect(mock.observedAdminManaged).toHaveLength(1)
+
+    await mock.connection.prompt(main.sessionId, [{ type: 'text', text: '/usage' }])
+    expect(mock.observedLimits).toEqual([])
+    expect(mock.observedAdminManaged).toHaveLength(2)
 
     mock.connection.close()
   })
@@ -386,6 +428,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     authStateMethod?: string
     timings?: { limitsMs?: number; limitsBackgroundMs?: number }
     readLiveLimits?: (existing?: readonly PlanLimit[]) => Promise<PlanLimit[] | null>
+    onHooks?: (hooks: ConnectionHooks) => void
     runProgram?: (opts: ProgramOptions) => Promise<ProgramRun>
   }) {
     const root = await tempFolder('kettu-agy-refresh-')
@@ -462,6 +505,7 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       kind: 'process',
       connect: (_transport, ctx) => {
         emitSignInShown = ctx.hooks.signInShown
+        options.onHooks?.(ctx.hooks)
         return fakeConnection
       },
     }
@@ -566,6 +610,62 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     expect(readLiveLimits).toHaveBeenCalledTimes(1)
     expect(runProgram).not.toHaveBeenCalled()
     expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(42)
+    await agents.stopAll()
+  })
+
+  it('clears stale limits and marks administrator-managed when busy ACP /usage triggers limitsAdminManaged (#7411)', async () => {
+    const busyRef = { count: 1 }
+    const liveRef = { count: 1 }
+    const runProgram = vi.fn<(_: ProgramOptions) => Promise<ProgramRun>>()
+    let connectionHooks: ConnectionHooks | undefined
+    const readLiveLimits = vi.fn(async () => {
+      connectionHooks?.limitsAdminManaged?.(Date.now())
+      return []
+    })
+
+    const agents = await createAgyManager({
+      version: '1.6.0',
+      busyRef,
+      liveRef,
+      signInShown: null,
+      authStateMethod: 'oauth-personal',
+      readLiveLimits,
+      onHooks: (hooks) => {
+        connectionHooks = hooks
+      },
+      runProgram,
+    })
+
+    // Seed an earlier cached limit to verify limitsAdminManaged drops it cleanly.
+    connectionHooks?.limitsObserved?.(
+      [
+        {
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 12,
+          resetsAt: Date.now() + 3600_000,
+          state: 'ok',
+          observedAt: Date.now() - 120_000,
+        },
+      ],
+      Date.now() - 120_000,
+    )
+    expect(agents.status('antigravity').limits).toHaveLength(1)
+    expect(readLiveLimits).not.toHaveBeenCalled()
+
+    await agents.refreshLimits('antigravity', { force: true, probePlan: false })
+    expect(readLiveLimits).toHaveBeenCalledTimes(1)
+    expect(runProgram).not.toHaveBeenCalled()
+
+    const status = agents.status('antigravity')
+    expect(status.limits).toEqual([])
+    expect(status.limitsReason).toBe('administrator-managed')
+    expect(status.capabilities.reports).toBe(false)
+
+    // Subsequent non-forced refresh skips polling because the slot is now administrator-managed.
+    await agents.refreshLimits('antigravity')
+    expect(readLiveLimits).toHaveBeenCalledTimes(1)
+
     await agents.stopAll()
   })
 

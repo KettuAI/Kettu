@@ -10,6 +10,8 @@ export interface SettingsOwner {
   desktop: boolean
   /** What the owner reads beyond the file; never a secret's value. */
   facts(): SettingFacts
+  /** Runs before committing a change patch (e.g. disk checks or OS login-item sync). */
+  beforeChange?(patch: unknown, options: { plugins: boolean }): Promise<void> | void
   /** A change was applied, for the action records. */
   changed?(patch: unknown): void
 }
@@ -18,13 +20,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export function answerSettingsCall(call: unknown, owner: SettingsOwner): SettingsCallAnswer {
+export async function answerSettingsCall(
+  call: unknown,
+  owner: SettingsOwner,
+): Promise<SettingsCallAnswer> {
   if (!isRecord(call) || (call.kind !== 'read' && call.kind !== 'change')) {
     return { error: 'Not a settings call.' }
   }
   if (call.kind === 'change') {
+    const plugins = call.plugins === true
     try {
-      owner.settings.update(call.patch, { plugins: call.plugins === true })
+      await owner.beforeChange?.(call.patch, { plugins })
+      owner.settings.update(call.patch, { plugins })
     } catch (error) {
       return { error: (error as Error).message }
     }

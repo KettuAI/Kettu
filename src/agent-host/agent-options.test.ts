@@ -595,4 +595,52 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(kept).toEqual([])
     expect(store.rememberedOf('codex')).toEqual({ 'fast-mode': false })
   })
+
+  it('drops stale remembered mode when externalConfigChanged updates the observed default mode (#7378)', async () => {
+    const root = await tempFolder('kettu-codex-mode-refresh-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    const codexMode = (value: string): ConfigOption => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'read-only', name: 'Read-only' },
+        { value: 'workspace-write', name: 'Workspace' },
+        { value: 'agent', name: 'Auto review' },
+        { value: 'agent-full-access', name: 'Full access' },
+      ],
+    })
+
+    store.started('codex', [codexMode('agent')], '/repo')
+    store.chose('codex', codexMode('agent'), 'read-only', [codexMode('read-only')])
+    expect(store.rememberedOf('codex')).toEqual({ mode: 'read-only' })
+
+    // Without externalConfigChanged, the user's remembered mode stays intact.
+    expect(store.started('codex', [codexMode('agent-full-access')], '/repo')).toEqual([])
+    expect(store.rememberedOf('codex')).toEqual({ mode: 'read-only' })
+
+    // When config.toml changes externally and shifts the observed default mode, stale remembered mode drops.
+    store.started('codex', [codexMode('agent')], '/repo')
+    store.chose('codex', codexMode('agent'), 'read-only', [codexMode('read-only')])
+    const replaced = store.started(
+      'codex',
+      [codexMode('agent-full-access')],
+      '/repo',
+      undefined,
+      undefined,
+      { externalConfigChanged: true },
+    )
+    expect(store.rememberedOf('codex')).toEqual({})
+    expect(replaced).toEqual([
+      {
+        option: codexMode('agent-full-access'),
+        wanted: 'read-only',
+      },
+    ])
+  })
 })

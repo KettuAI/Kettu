@@ -1,14 +1,23 @@
 // Assignment-mode AgentModelPicker wrapper and standalone native Permission Mode panels:
 // - `ModelAssignPopover`: opens Kettu's native `AgentModelPicker` (left agent rail + profile dots +
 //   models + ratings + side-opening More models + Thinking Level) with an extra Permission mode row
-//   directly below Thinking Level (hidden in Bot chats). Clicking Permission mode opens Kettu's
-//   standalone native Permission Mode menu docked beside the picker (mutually exclusive with More
-//   models). Follows Option A confirm cadence: single-click selects a model without closing;
-//   double-click, Enter, or clicking the footer Insert/Update button commits the inline chip.
+//   directly below Thinking Level (hidden in Bot chats). Hovering or clicking Permission mode opens
+//   Kettu's native Permission Mode menu docked beside the picker (matching More models flyout
+//   cadence and mutually exclusive with it). Follows Option A confirm cadence: single-click selects
+//   a model without closing; double-click, Enter, or clicking the footer Insert/Update button
+//   commits the inline chip.
 // - `ModelChipModePopover`: standalone native Permission Mode menu anchored directly to an inline
 //   chip's trailing mode badge for one-click permission mode editing.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -33,17 +42,37 @@ import {
 } from './model-mentions'
 import { MODE_GLYPH, modeLook, nextMode } from './modes'
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    document.documentElement.dataset.reduceMotion === 'always' ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
 /** Standalone native Kettu Permission Mode list body shared by side-docked and chip-anchored popovers. */
 function PermissionModePanelBody({
   modes,
   selectedModeId,
   onPick,
   onClose,
+  standalone = false,
+  flySide,
+  focusOnMount = false,
+  showActiveOnMount = false,
 }: {
   modes: TargetAgentModes
   selectedModeId: string | null
   onPick: (choice: ModelMentionModeChoice) => void
-  onClose: () => void
+  onClose: (restoreFocus?: boolean) => void
+  /** True when rendered as a standalone popover (e.g. chip mode badge); enables arrow/Enter navigation immediately. */
+  standalone?: boolean
+  /** Side of the parent picker this panel is docked to, used for Escape/Arrow back navigation. */
+  flySide?: 'left' | 'right'
+  /** Focus the listbox container on mount (e.g. opened via click or keyboard from the Permission mode row). */
+  focusOnMount?: boolean
+  /** Immediately reveal the active-row gliding fill on mount (used when opened via keyboard). */
+  showActiveOnMount?: boolean
 }) {
   const { t } = useTranslation('composer')
   const allowedIds = useMemo(
@@ -52,14 +81,97 @@ function PermissionModePanelBody({
   )
   const enabledChoices = modes.allowedModes
   const hasRestricted = modes.allModes.some((m) => !allowedIds.has(m.id))
+  const enabledIndices = useMemo(
+    () =>
+      modes.allModes.reduce<number[]>((acc, m, idx) => {
+        if (allowedIds.has(m.id)) acc.push(idx)
+        return acc
+      }, []),
+    [modes.allModes, allowedIds],
+  )
+
+  const panelRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const fillRef = useRef<HTMLSpanElement>(null)
+  const fillShownRef = useRef(false)
+
+  const initialIndex = useMemo(() => {
+    const sel = modes.allModes.findIndex((m) => m.id === selectedModeId && allowedIds.has(m.id))
+    return sel >= 0 ? sel : (enabledIndices[0] ?? -1)
+  }, [modes.allModes, selectedModeId, allowedIds, enabledIndices])
+
+  const [pointedIndex, setPointedIndex] = useState<number | null>(null)
+  const [pointing, setPointing] = useState<boolean>(showActiveOnMount)
+
+  const activeIndex =
+    pointedIndex !== null &&
+    pointedIndex >= 0 &&
+    pointedIndex < modes.allModes.length &&
+    allowedIds.has(modes.allModes[pointedIndex]!.id)
+      ? pointedIndex
+      : initialIndex
 
   useEffect(() => {
+    if (focusOnMount || standalone) {
+      panelRef.current?.focus({ preventScroll: true })
+    }
+  }, [focusOnMount, standalone])
+
+  // Glide one shared fill layer behind the hovered or keyboard-active mode row, matching Kettu's
+  // native PopMenu and ModelPicker flyout hover motion.
+  useLayoutEffect(() => {
+    const fill = fillRef.current
+    if (!fill) return
+    if (!pointing || activeIndex < 0) {
+      fill.style.opacity = '0'
+      fillShownRef.current = false
+      return
+    }
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-mode-index="${activeIndex}"]`)
+    if (!row) {
+      fill.style.opacity = '0'
+      fillShownRef.current = false
+      return
+    }
+    fill.setAttribute('data-glide', String(fillShownRef.current && !prefersReducedMotion()))
+    fill.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`
+    fill.style.width = `${row.offsetWidth}px`
+    fill.style.height = `${row.offsetHeight}px`
+    fill.style.opacity = '1'
+    fillShownRef.current = true
+  }, [pointing, activeIndex, modes.allModes.length])
+
+  useEffect(() => {
+    const stepEnabled = (delta: 1 | -1) => {
+      if (enabledIndices.length === 0) return
+      setPointing(true)
+      setPointedIndex((cur) => {
+        const base = cur !== null ? cur : initialIndex
+        const pos = enabledIndices.indexOf(base)
+        if (pos < 0)
+          return delta > 0 ? enabledIndices[0]! : enabledIndices[enabledIndices.length - 1]!
+        return enabledIndices[(pos + delta + enabledIndices.length) % enabledIndices.length]!
+      })
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        onClose()
+        onClose(true)
         return
+      }
+      if (flySide) {
+        const backKey = flySide === 'right' ? 'ArrowLeft' : 'ArrowRight'
+        if (
+          event.key === backKey &&
+          (panelRef.current?.contains(document.activeElement) || pointing)
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          onClose(true)
+          return
+        }
       }
       if (event.key === 'Tab' && event.shiftKey && enabledChoices.length > 1) {
         event.preventDefault()
@@ -79,15 +191,68 @@ function PermissionModePanelBody({
           event.preventDefault()
           event.stopPropagation()
           onPick(item)
+          return
+        }
+      }
+      const panelFocused = Boolean(panelRef.current?.contains(document.activeElement))
+      if (!standalone && !panelFocused && !pointing) return
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        event.stopPropagation()
+        stepEnabled(1)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        event.stopPropagation()
+        stepEnabled(-1)
+        return
+      }
+      if (event.key === 'Home' && enabledIndices.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        setPointing(true)
+        setPointedIndex(enabledIndices[0]!)
+        return
+      }
+      if (event.key === 'End' && enabledIndices.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        setPointing(true)
+        setPointedIndex(enabledIndices[enabledIndices.length - 1]!)
+        return
+      }
+      if ((event.key === 'Enter' || event.key === ' ') && pointing && activeIndex >= 0) {
+        const item = modes.allModes[activeIndex]
+        if (item && allowedIds.has(item.id)) {
+          event.preventDefault()
+          event.stopPropagation()
+          onPick(item)
         }
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [modes.allModes, allowedIds, enabledChoices, selectedModeId, onPick, onClose])
+  }, [
+    modes.allModes,
+    allowedIds,
+    enabledChoices,
+    enabledIndices,
+    selectedModeId,
+    onPick,
+    onClose,
+    standalone,
+    flySide,
+    pointing,
+    activeIndex,
+    initialIndex,
+  ])
 
   return (
     <div
+      ref={panelRef}
+      tabIndex={-1}
       data-kettu-keep-picker-open=""
       data-model-assign-mode-panel=""
       role="listbox"
@@ -95,14 +260,19 @@ function PermissionModePanelBody({
       className="kettu-assign-mode-panel outline-none"
     >
       <div className="kettu-assign-mode-panel__head">
-        <span className="font-medium">{t('controls.permissionMode')}</span>
+        <span className="kettu-assign-mode-panel__title">{t('controls.permissionMode')}</span>
         {enabledChoices.length > 1 && (
-          <span className="text-caption">
+          <span className="kettu-assign-mode-panel__keys">
             {formatShortcut('Shift')} {formatShortcut('Tab')} {t('controls.cyclesModes')}
           </span>
         )}
       </div>
-      <div className="kettu-assign-mode-panel__list">
+      <div
+        ref={listRef}
+        className="kettu-assign-mode-panel__list"
+        onPointerLeave={() => setPointing(false)}
+      >
+        <span ref={fillRef} className="kettu-assign-mode-panel__fill" aria-hidden="true" />
         {modes.allModes.map((choice, index) => {
           const disabled = !allowedIds.has(choice.id)
           const selected = choice.id === selectedModeId
@@ -114,36 +284,44 @@ function PermissionModePanelBody({
               key={choice.id}
               type="button"
               role="option"
+              data-mode-index={index}
+              data-checked={selected ? '' : undefined}
+              data-active={pointing && activeIndex === index ? '' : undefined}
               aria-selected={selected}
               aria-disabled={disabled || undefined}
               disabled={disabled}
               data-tone={isFull ? 'alert' : undefined}
+              onPointerEnter={() => {
+                if (disabled) {
+                  setPointing(false)
+                  return
+                }
+                setPointedIndex(index)
+                setPointing(true)
+              }}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 if (!disabled) onPick(choice)
               }}
               className="kettu-assign-mode-panel__item"
             >
-              <span
-                className={cn(
-                  'inline-flex size-4 shrink-0 items-center justify-center',
-                  isFull ? 'text-danger' : 'text-icon',
-                )}
-              >
-                <Glyph icon={MODE_GLYPH[look]} className="size-3.75" />
+              <span className="kettu-assign-mode-panel__icon" aria-hidden="true">
+                <Glyph icon={MODE_GLYPH[look]} size={15} />
               </span>
-              <span className="min-w-0 flex-1 truncate font-medium">{choice.name}</span>
-              {isInherited && !disabled && (
-                <span className="kettu-assign-mode-panel__badge">
-                  {t('mentions.modelAssignInherited')}
-                </span>
-              )}
-              {selected && (
-                <Glyph icon={Tick02Icon} className="size-3.5 shrink-0 text-control-on" />
-              )}
+              <span className="kettu-assign-mode-panel__text">
+                <span className="kettu-assign-mode-panel__name">{choice.name}</span>
+                {isInherited && !disabled && (
+                  <span className="kettu-assign-mode-panel__note">
+                    {t('mentions.modelAssignInherited')}
+                  </span>
+                )}
+              </span>
               {!disabled && index < 9 && (
                 <kbd className="kettu-assign-mode-panel__kbd">{index + 1}</kbd>
               )}
+              <span className="kettu-assign-mode-panel__check" aria-hidden="true">
+                <Glyph icon={Tick02Icon} size={15} />
+              </span>
             </button>
           )
         })}
@@ -227,8 +405,73 @@ export function ModelAssignPopover({
   }))
   const [viewedAgentId, setViewedAgentId] = useState<AgentId>(fallbackAgentId)
   const [modeByAgent, setModeByAgent] = useState<Partial<Record<AgentId, string | null>>>({})
-  const [modePanelOpen, setModePanelOpen] = useState(false)
+  const [modeOpenTrigger, setModeOpenTrigger] = useState<'hover' | 'click' | 'keyboard' | null>(
+    null,
+  )
+  const modePanelOpen = modeOpenTrigger !== null
   const [closeFlyToken, setCloseFlyToken] = useState(0)
+
+  const modeTimerRef = useRef<number | undefined>(undefined)
+  const modeRowRef = useRef<HTMLButtonElement>(null)
+  const modeSideRef = useRef<HTMLDivElement>(null)
+
+  const clearModeTimer = useCallback(() => {
+    window.clearTimeout(modeTimerRef.current)
+    modeTimerRef.current = undefined
+  }, [])
+
+  const openModePanel = useCallback(
+    (trigger: 'hover' | 'click' | 'keyboard') => {
+      clearModeTimer()
+      setCloseFlyToken((n) => n + 1)
+      setModeOpenTrigger(trigger)
+    },
+    [clearModeTimer],
+  )
+
+  const closeModePanel = useCallback(
+    (restoreFocus = false) => {
+      clearModeTimer()
+      setModeOpenTrigger(null)
+      if (restoreFocus) {
+        modeRowRef.current?.focus({ preventScroll: true })
+      }
+    },
+    [clearModeTimer],
+  )
+
+  const openModeSoon = useCallback(() => {
+    clearModeTimer()
+    if (modePanelOpen) return
+    modeTimerRef.current = window.setTimeout(() => {
+      modeTimerRef.current = undefined
+      openModePanel('hover')
+    }, 90)
+  }, [clearModeTimer, modePanelOpen, openModePanel])
+
+  const closeModeSoon = useCallback(() => {
+    clearModeTimer()
+    if (modeOpenTrigger !== 'hover') return
+    modeTimerRef.current = window.setTimeout(() => {
+      modeTimerRef.current = undefined
+      setModeOpenTrigger((cur) => (cur === 'hover' ? null : cur))
+    }, 220)
+  }, [clearModeTimer, modeOpenTrigger])
+
+  useEffect(() => () => clearModeTimer(), [clearModeTimer])
+
+  // Close a click/keyboard-pinned mode panel when the user clicks elsewhere inside the picker.
+  useEffect(() => {
+    if (!modePanelOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (modeRowRef.current?.contains(target) || modeSideRef.current?.contains(target)) return
+      closeModePanel(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [modePanelOpen, closeModePanel])
 
   const wasOpen = useRef(false)
   useEffect(() => {
@@ -241,13 +484,13 @@ export function ModelAssignPopover({
       })
       setViewedAgentId(startAgent)
       setModeByAgent(initialValue?.mode ? { [startAgent]: initialValue.mode } : {})
-      setModePanelOpen(false)
+      closeModePanel(false)
     }
     if (!open && wasOpen.current) {
-      setModePanelOpen(false)
+      closeModePanel(false)
     }
     wasOpen.current = open
-  }, [open, fallbackAgentId, initialValue])
+  }, [open, fallbackAgentId, initialValue, closeModePanel])
 
   const activeAgentForMode: AgentId = viewedAgentId || choice.agentId
   const targetModes = useMemo(
@@ -294,7 +537,7 @@ export function ModelAssignPopover({
         providerConfig: hostProviderConfigs[agent.id],
         targetModes: modesForCommitted,
       })
-      setModePanelOpen(false)
+      closeModePanel(false)
       onOpenChange(false)
       onCommit(resolved)
     },
@@ -309,31 +552,36 @@ export function ModelAssignPopover({
       modeByAgent,
       hostProviders,
       hostProviderConfigs,
+      closeModePanel,
       onOpenChange,
       onCommit,
     ],
   )
 
-  const handleOpenModePanel = () => {
-    if (modePanelOpen) {
-      setModePanelOpen(false)
+  const handleToggleModePanel = useCallback(() => {
+    // Clicking while opened by hover pins the panel instead of slamming it shut under the click;
+    // clicking again while pinned closes it.
+    if (modeOpenTrigger === 'click' || modeOpenTrigger === 'keyboard') {
+      closeModePanel(false)
       return
     }
-    setCloseFlyToken((n) => n + 1)
-    setModePanelOpen(true)
-  }
+    openModePanel('click')
+  }, [modeOpenTrigger, closeModePanel, openModePanel])
 
-  const handleFlyOpenChange = useCallback((flyOpen: boolean) => {
-    if (flyOpen) setModePanelOpen(false)
-  }, [])
+  const handleFlyOpenChange = useCallback(
+    (flyOpen: boolean) => {
+      if (flyOpen) closeModePanel(false)
+    },
+    [closeModePanel],
+  )
 
   const handleEscape = useCallback(() => {
     if (modePanelOpen) {
-      setModePanelOpen(false)
+      closeModePanel(true)
       return true
     }
     return false
-  }, [modePanelOpen])
+  }, [modePanelOpen, closeModePanel])
 
   const showModeRow = !inBotChat && targetModes.allModes.length > 0
   const modeLookKind = effectiveMode ? modeLook(effectiveMode.id) : 'asks'
@@ -341,42 +589,100 @@ export function ModelAssignPopover({
     ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id)
     : false
 
-  const extraSettings = showModeRow ? (
-    <button
-      type="button"
-      data-model-assign-mode-row=""
-      aria-haspopup="listbox"
-      aria-expanded={modePanelOpen}
-      onClick={handleOpenModePanel}
-      className="kettu-assign-mode-row"
-    >
-      <span className={cn('ui-mdpc__toggle-icon', modeIsFull ? 'text-danger' : 'text-icon')}>
-        <Glyph icon={MODE_GLYPH[modeLookKind]} className="size-3.75" />
-      </span>
-      <span className="ui-mdpc__toggle-label text-secondary">{t('controls.permissionMode')}</span>
-      <span className="kettu-assign-mode-pill" data-tone={modeIsFull ? 'alert' : undefined}>
-        <span className="max-w-28 truncate">{effectiveMode?.name ?? ''}</span>
-        <Glyph icon={ArrowRight01Icon} className="size-3 shrink-0 text-tertiary" />
-      </span>
-    </button>
-  ) : undefined
+  const renderExtraSettings = useCallback(
+    (flySide: 'left' | 'right') => (
+      <button
+        ref={modeRowRef}
+        type="button"
+        data-model-assign-mode-row=""
+        data-open={modePanelOpen ? '' : undefined}
+        data-side={flySide}
+        aria-haspopup="listbox"
+        aria-expanded={modePanelOpen}
+        onClick={handleToggleModePanel}
+        onPointerEnter={(event) => {
+          if (event.pointerType === 'mouse') openModeSoon()
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === 'mouse') closeModeSoon()
+        }}
+        onKeyDown={(event) => {
+          const toward = flySide === 'right' ? 'ArrowRight' : 'ArrowLeft'
+          if (event.key !== toward && event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          event.stopPropagation()
+          openModePanel('keyboard')
+        }}
+        className="kettu-assign-mode-row"
+      >
+        <span
+          className={cn(
+            'ui-mdpc__toggle-icon kettu-assign-mode-row__icon',
+            modeIsFull && 'kettu-assign-mode-row__icon--alert',
+          )}
+        >
+          <Glyph icon={MODE_GLYPH[modeLookKind]} size={16} />
+        </span>
+        <span className="ui-mdpc__toggle-label">{t('controls.permissionMode')}</span>
+        <span className="kettu-assign-mode-value" data-tone={modeIsFull ? 'alert' : undefined}>
+          {effectiveMode?.name ?? ''}
+        </span>
+        <span className="kettu-assign-mode-chev" aria-hidden="true">
+          <Glyph icon={ArrowRight01Icon} size={13} />
+        </span>
+      </button>
+    ),
+    [
+      modePanelOpen,
+      handleToggleModePanel,
+      openModeSoon,
+      closeModeSoon,
+      openModePanel,
+      modeIsFull,
+      modeLookKind,
+      t,
+      effectiveMode?.name,
+    ],
+  )
 
   const sidePanel = useCallback(
     (flySide: 'left' | 'right') =>
       showModeRow && modePanelOpen ? (
-        <div data-kettu-keep-picker-open="" data-side={flySide} className="kettu-assign-mode-side">
+        <div
+          ref={modeSideRef}
+          data-kettu-keep-picker-open=""
+          data-side={flySide}
+          className="kettu-assign-mode-side"
+          onPointerEnter={clearModeTimer}
+          onPointerLeave={(event) => {
+            if (event.pointerType === 'mouse') closeModeSoon()
+          }}
+        >
           <PermissionModePanelBody
             modes={targetModes}
             selectedModeId={effectiveMode?.id ?? null}
+            flySide={flySide}
+            focusOnMount={modeOpenTrigger === 'click' || modeOpenTrigger === 'keyboard'}
+            showActiveOnMount={modeOpenTrigger === 'keyboard'}
             onPick={(picked) => {
               setModeByAgent((prev) => ({ ...prev, [activeAgentForMode]: picked.id }))
-              setModePanelOpen(false)
+              closeModePanel(modeOpenTrigger === 'keyboard')
             }}
-            onClose={() => setModePanelOpen(false)}
+            onClose={(restoreFocus) => closeModePanel(restoreFocus)}
           />
         </div>
       ) : null,
-    [showModeRow, modePanelOpen, targetModes, effectiveMode?.id, activeAgentForMode],
+    [
+      showModeRow,
+      modePanelOpen,
+      modeOpenTrigger,
+      clearModeTimer,
+      closeModeSoon,
+      targetModes,
+      effectiveMode?.id,
+      activeAgentForMode,
+      closeModePanel,
+    ],
   )
 
   const footerAction = (
@@ -421,14 +727,14 @@ export function ModelAssignPopover({
       onBackToMenu={onBackToMenu}
       onViewedAgentChange={(nextAgent) => {
         setViewedAgentId(nextAgent)
-        setModePanelOpen(false)
+        closeModePanel(false)
       }}
       onBotChange={(next) => {
         setChoice(next)
         setViewedAgentId(next.agentId)
       }}
       onConfirmPick={commitChoice}
-      extraSettings={extraSettings}
+      extraSettings={showModeRow ? renderExtraSettings : undefined}
       sidePanel={sidePanel}
       footerAction={footerAction}
       onFlyOpenChange={handleFlyOpenChange}
@@ -502,6 +808,7 @@ export function ModelChipModePopover({
               <PermissionModePanelBody
                 modes={modes}
                 selectedModeId={selectedModeId}
+                standalone
                 onPick={(picked) => {
                   onSelectMode(picked)
                   onOpenChange(false)

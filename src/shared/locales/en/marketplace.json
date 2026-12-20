@@ -272,7 +272,7 @@
     },
     "uninstall": {
       "title": "Uninstall {{name}}?",
-      "body": "New sessions start without it, and its keys are deleted from this computer.",
+      "body": "New sessions won’t include it, and its keys will be deleted from this computer.",
       "confirm": "Uninstall"
     },
     "add": {
@@ -316,9 +316,9 @@
     },
     "failed": "It didn’t work: {{error}}",
     "removeSkill": {
-      "title": "Remove {{name}}?",
-      "body": "Agents’ new sessions start without it, and its files are deleted from this computer.",
-      "confirm": "Remove"
+      "title": "Uninstall {{name}}?",
+      "body": "New sessions won’t include it, and its files will be deleted from this computer.",
+      "confirm": "Uninstall"
     },
     "skill": {
       "title": "Add a skill from GitHub",
@@ -331,7 +331,7 @@
     },
     "remove": {
       "title": "Remove {{name}}?",
-      "body": "New sessions start without it, and Kettu signs out of it on this computer.",
+      "body": "New sessions won’t include it, and Kettu will sign out of it on this computer.",
       "confirm": "Remove"
     }
   },
@@ -413,6 +413,18 @@
       "dev": "Dev craft",
       "security": "Security"
     }
+  },
+  "pagination": {
+    "nav": "Pagination",
+    "summary": "{{start}}–{{end}} of {{total}}",
+    "summaryOpen": "{{start}}–{{end}} of {{total}}+",
+    "total": "{{total}} items",
+    "totalOpen": "{{total}}+ items",
+    "pageLabel": "Page {{page}}",
+    "previous": "Previous page",
+    "next": "Next page",
+    "loadError": "Could not load this page.",
+    "retry": "Retry"
   },
   "mcpPage": {
     "categoriesLabel": "Filter MCP servers by category",
@@ -523,6 +535,10 @@
         "name": "View screen and control mouse & keyboard",
         "description": "Capture displays and inject mouse, scroll, and keyboard input on this computer when remote desktop is explicitly enabled."
       },
+      "providersRead": {
+        "name": "See configured Model APIs",
+        "description": "Read sanitized summaries of your Model Providers (name, endpoints and enabled models), never API keys or custom headers."
+      },
       "usageRead": {
         "name": "Read subscription usage limits",
         "description": "Read cached subscription quota snapshots (account keys, plan labels, usage percentages and reset times), without email addresses, credentials or extra provider requests."
@@ -587,6 +603,8 @@
       "actionsNote": "Listed in Search",
       "syncBackend": "Cloud sync backend: {{title}}",
       "syncBackendNote": "Choose it as your encrypted storage backend in Settings › Cloud sync",
+      "quotaSource": "External quota source: {{title}}",
+      "quotaSourceNote": "Shows read-only plan quotas in Usage › Plan quota and the sidebar plan ring",
       "memoryBackend": "Memory provider: {{title}}",
       "memoryBackendNote": "Supports {{layers}} memory; choose it in Settings › Memory",
       "connects": "Where it connects",
@@ -639,7 +657,7 @@
       "urlHint": "A repository, or a folder in one, on github.com.",
       "urlInvalid": "Enter an address on github.com.",
       "urlPlaceholder": "https://github.com/owner/repo",
-      "githubSubmit": "Continue"
+      "githubSubmit": "Next"
     },
     "toast": {
       "inspectFailed": "Couldn’t read the plugin: {{error}}",
@@ -715,8 +733,8 @@
     },
     "remove": {
       "title": "Uninstall {{name}}?",
-      "body": "It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.",
-      "memoryGuard": "Currently providing {{layers}} memory. Uninstalling will automatically switch those layers back to Kettu built-in (Markdown) without deleting your local files or remote data.",
+      "body": "Its skills, commands, roles, MCP servers, and Workflows will be deleted.",
+      "memoryGuard": "It’s currently providing {{layers}} memory. Uninstalling switches back to Kettu’s built-in Markdown without deleting your local files or remote data.",
       "confirm": "Uninstall"
     },
     "memoryLayer": {
@@ -782,6 +800,9 @@
       "sync": "Settings › Cloud sync",
       "syncProvider": "Cloud sync backend",
       "openSync": "Settings › Cloud sync",
+      "quota": "Usage › Plan quota",
+      "quotaSource": "External quota source",
+      "openQuota": "Open Plan quota",
       "memory": "Settings › Memory",
       "memoryProvider": "Memory provider",
       "memoryProviderNote": "{{title}} · {{layers}}",
@@ -981,8 +1002,8 @@
     },
     "remove": {
       "menu": "Delete…",
-      "title": "Delete {{name}}?",
-      "body": "Its file and its pins are removed. Tasks already running through it carry on with their own copy.",
+      "title": "Delete “{{name}}”?",
+      "body": "Its file and pins will be deleted; tasks already running continue with their own copies.",
       "confirm": "Delete"
     },
     "approval": {
@@ -1285,7 +1306,7 @@
       "viewAsOthers": "View as others",
       "viewAsOthersLine": "Its page as other people see it",
       "viewAsOthersPrivate": "Only you can see it",
-      "unlist": "Unlist…",
+      "unlist": "Unlist",
       "unlistLine": "People who have it keep it",
       "listAgain": "List again",
       "delete": "Delete…",
@@ -1311,7 +1332,7 @@
     "toast": {
       "published": "Published {{name}} {{version}}",
       "held": "{{name}} {{version}} is waiting for review",
-      "unlisted": "Unlisted {{name}}",
+      "unlisted": "Unlisted “{{name}}”",
       "listed": "{{name}} is listed again",
       "deleted": "Deleted {{name}}",
       "withdrawn": "Withdrew {{version}} of {{name}}",
@@ -1357,20 +1378,20 @@
         "lineKept": "Longer than {{count}} characters; it stays until you edit it."
       },
       "unlist": {
-        "title": "Unlist {{name}}?",
-        "body_zero": "It leaves the Marketplace and gets no new installs. Nobody has installed it yet.",
-        "body_one": "It leaves the Marketplace and gets no new installs. The person who has it keeps it and its updates.",
-        "body_other": "It leaves the Marketplace and gets no new installs. The {{count}} people who have it keep it and its updates.",
+        "title": "Unlist “{{name}}”?",
+        "body_zero": "It leaves the Marketplace with no new installs; nobody has installed it yet.",
+        "body_one": "It leaves the Marketplace with no new installs; the 1 person who installed it keeps using it and receiving updates.",
+        "body_other": "It leaves the Marketplace with no new installs; the {{count}} people who installed it keep using it and receiving updates.",
         "confirm": "Unlist"
       },
       "delete": {
-        "title": "Delete {{name}}?",
-        "body": "It leaves the Marketplace for good and can’t be downloaded again; its files are deleted. Everyone who installed it keeps their copy.",
+        "title": "Delete “{{name}}”?",
+        "body": "It leaves the Marketplace permanently, its files are deleted, and it can’t be downloaded again; existing users keep their copies.",
         "confirm": "Delete"
       },
       "withdraw": {
-        "title": "Withdraw {{version}}?",
-        "body": "Its files are deleted, and people who have it move to {{current}} at their next update.",
+        "title": "Withdraw “{{name}}” {{version}}?",
+        "body": "This version’s files will be deleted, and existing users move to {{current}} on their next update.",
         "confirm": "Withdraw"
       },
       "files": {
@@ -2120,7 +2141,39 @@
     "localPreview": {
       "title": "Add skill from folder",
       "checking": "Checking folder and SKILL.md…",
-      "files": "Files to copy ({{count}})"
+      "files": "Files to copy ({{count}})",
+      "batchTitle": "Add {{count}} skills from folders",
+      "batchSubtitle": "Review the selected local skills before copying them into Kettu.",
+      "checkingBatch": "Checking folders and SKILL.md ({{done}}/{{total}})…",
+      "batchSummary_one": "{{count}} skill ready · {{files}} files ({{size}})",
+      "batchSummary_other": "{{count}} skills ready · {{files}} files ({{size}})",
+      "batchPreviewErrors_one": "{{count}} folder could not be read and will be skipped.",
+      "batchPreviewErrors_other": "{{count}} folders could not be read and will be skipped.",
+      "itemFiles_one": "{{count}} file",
+      "itemFiles_other": "{{count}} files",
+      "duplicateNameTag": "Duplicate name",
+      "statusInstalling": "Installing…",
+      "statusInstalled": "Installed",
+      "statusRenamed": "Installed as {{name}}",
+      "statusReplaced": "Replaced",
+      "statusFailed": "Failed",
+      "batchConflictExisting_one": "{{count}} selected skill already exists in Kettu. Choose whether to keep both (rename) or replace existing skills.",
+      "batchConflictExisting_other": "{{count}} selected skills already exist in Kettu. Choose whether to keep both (rename) or replace existing skills.",
+      "batchConflictDuplicate_one": "{{count}} selected skill shares a name with another skill in this batch and will be renamed automatically so all are kept.",
+      "batchConflictDuplicate_other": "{{count}} selected skills share a name with other skills in this batch and will be renamed automatically so all are kept.",
+      "batchConflictBoth": "{{existing}} selected skills already exist in Kettu, and {{duplicates}} share a name within this batch (batch duplicates will be renamed automatically).",
+      "installBatch_one": "Install {{count}} skill",
+      "installBatch_other": "Install {{count}} skills",
+      "installingBatch": "Installing {{current}}/{{total}}…",
+      "retryFailed_one": "Retry failed ({{count}})",
+      "retryFailed_other": "Retry failed ({{count}})",
+      "batchInstalled_one": "Installed {{count}} skill",
+      "batchInstalled_other": "Installed {{count}} skills",
+      "batchPartial": "Installed {{installed}} skills, {{failed}} failed.",
+      "batchFailed_one": "Could not install {{count}} skill.",
+      "batchFailed_other": "Could not install {{count}} skills.",
+      "unexpectedConflict": "A skill named {{name}} already exists (from {{from}}).",
+      "installFailedGeneric": "Could not install this skill."
     },
     "conflict": {
       "title": "{{name}} already exists in Kettu",
@@ -2277,10 +2330,12 @@
     },
     "remove": {
       "title": "Uninstall {{name}}?",
-      "bodyIsland": "This stops Dynamic Island immediately, removes {{size}} of plugin files, and automatically restores macOS system notifications.",
-      "bodyRemoteDesktop": "This disconnects active viewers immediately, removes {{size}} of helper files including the isolated app bundle, and disables remote desktop access.",
-      "bodyGeneric": "This stops {{name}} immediately and removes {{size}} of plugin files.",
-      "confirm": "Uninstall"
+      "bodyIsland": "Dynamic Island stops immediately, {{size}} of plugin files are deleted, and system notifications are restored.",
+      "bodyRemoteDesktop": "Active remote connections disconnect immediately, and {{size}} of helper files and the isolated app bundle are deleted.",
+      "bodyGeneric": "It stops immediately, and {{size}} of plugin files are deleted.",
+      "confirm": "Uninstall",
+      "titleSpaced": "Uninstall {{name}}?",
+      "subRemoteDesktop": "The Remote Desktop toggle turns off automatically."
     },
     "toast": {
       "installed": "{{name}} installed and ready",
@@ -3744,7 +3799,67 @@
       "heading": "Install {{name}} on",
       "allAgents": "All agents on each",
       "installOn_one": "Install on {{count}}",
-      "installOn_other": "Install on {{count}}"
+      "installOn_other": "Install on {{count}}",
+      "switchComputer": "Switch computer",
+      "findByName": "Find a computer by name",
+      "addComputer": "Add computer…",
+      "noMatch": "No computer matches “{{query}}”.",
+      "matchFootnote": "{{matched}} of {{total}} computers match “{{query}}”"
+    },
+    "offline": {
+      "bar": "{{name}} went offline. Install when it is back.",
+      "barSince": "{{name}} went offline · since {{time}}. Install when it is back."
+    },
+    "discover": {
+      "subtitle": "Installs on {{name}}. Every agent there can use it. Change the computer at the bottom left.",
+      "footerNote": "“Installed” shows what is on {{name}}. Switch computers at the bottom left."
+    },
+    "kind": {
+      "installsOn": "Installs on {{name}}"
+    },
+    "notOnPlatform": "Not on {{system}}",
+    "installedItemsCount_one": "{{count}} item",
+    "installedItemsCount_other": "{{count}} items",
+    "needYouCount_one": "{{count}} needs you",
+    "needYouCount_other": "{{count}} need you",
+    "onComputerHeading_one": "{{count}} item on {{name}}",
+    "onComputerHeading_other": "{{count}} items on {{name}}",
+    "otherNotHere": {
+      "heading": "On your other computers, not on {{name}}",
+      "sub": "Install puts it on {{name}} only",
+      "installAll": "Install all {{count}}",
+      "installItself": "Install on {{name}} itself",
+      "onCount_one": "On 1 other computer",
+      "onCount_other": "On {{count}} other computers",
+      "signInAfter": "Sign in once on {{name}} after installing",
+      "ownTokenAfter": "{{name}} needs its own bot token",
+      "desktopOnlyNote": "Desktop app · install on {{name}} itself",
+      "addedOnComputer": "Added by you on {{computer}}",
+      "showMore": "Show {{count}} more"
+    },
+    "search": {
+      "subtitle": "{{total}} in the Marketplace · {{installed}} installed on {{name}}",
+      "subtitleInstallTail": "Install puts it on {{name}}",
+      "installedOn": "Installed on {{name}}",
+      "installedSub": "Includes items you added that aren’t in the Marketplace",
+      "onYourComputers": "on {{count}} of your computers",
+      "otherOnlyOne": "1 more match on another computer: {{item}} on {{computer}}.",
+      "otherOnlyMany": "{{count}} more matches on other computers, including {{item}} on {{computer}}.",
+      "switchToSee": "Switch to {{computer}} to see it."
+    },
+    "compare": {
+      "button": "Compare",
+      "title": "Compare computers",
+      "subtitle": "Pick 2 to 4 computers to compare side by side. Starts with {{name}}, this computer, and the online computer with the most differences.",
+      "subtitleLocal": "Pick 2 to 4 computers to compare side by side. Starts with {{name}} and the online computers with the most differences.",
+      "label": "Comparing",
+      "addComputer": "Add computer",
+      "remove": "Remove {{name}} from comparison",
+      "onlyDifferences": "Only differences",
+      "diffSummary": "{{shown}} differences · {{hidden}} identical hidden",
+      "allSame_one": "The {{count}} item is identical on these computers.",
+      "allSame_other": "All {{count}} items are identical on these computers.",
+      "footerNote": "“—” means an item can’t run on that computer or must be installed there directly. Up to 4 computers at a time; switch computers at the bottom left to view another."
     },
     "picked": "{{count}} picked",
     "pickAllOnline": "Pick all online",
@@ -3906,9 +4021,22 @@
       "notInstalled": "Not installed",
       "notInstalledShort": "not installed",
       "installedShort": "installed",
-      "openOn": "Open on {{computer}}",
+      "manageOn": "Manage on {{computer}}",
+      "removeFrom": "Remove from {{computer}}…",
+      "uninstallFrom": "Uninstall from {{computer}}…",
+      "deleteFrom": "Delete from {{computer}}…",
       "more": "More for {{computer}}",
-      "retry": "Try installing on {{computer}} again"
+      "retry": "Try installing on {{computer}} again",
+      "confirm": {
+        "removeTitle": "Remove {{name}} from {{computer}}?",
+        "uninstallTitle": "Uninstall {{name}} from {{computer}}?",
+        "deleteTitle": "Delete {{name}} from {{computer}}?",
+        "skillBody": "Agents on {{computer}} will no longer use this skill. You can install it again anytime.",
+        "mcpBody": "New sessions on {{computer}} will stop using it, and any keys saved for it on {{computer}} will be removed.",
+        "mcpOauthBody": "New sessions on {{computer}} will stop using it, and Kettu will sign it out on {{computer}} and delete its token.",
+        "pluginBody": "Everything it added on {{computer}} will be removed with it: skills, MCP servers, commands, roles, and workflows.",
+        "workflowBody": "Removes it from {{computer}}’s workflow library; running tasks are not affected."
+      }
     },
     "fact": {
       "signInEach": "Once per computer"
@@ -4108,17 +4236,17 @@
     "usedByBots": "Used by {{count}} Bots · {{avatars}} avatars",
     "unusedPack": "{{avatars}} avatars · {{states}} states · Unused",
     "apply": "Apply",
-    "applyNamed": "Apply {{name}} to a Bot",
+    "applyNamed": "Apply to Bot",
     "applyTitle": "Apply {{name}} to a Bot",
     "applyDesc": "Copies {{count}} expression states from {{pack}} into the chosen Bot.",
-    "applyToBot": "Apply to {{bot}}",
+    "applyToBot": "Apply to “{{bot}}”",
     "useInBots": "Use in Bots",
     "chooseBot": "Choose an existing Bot",
     "onePicked": "1 picked",
     "createNewBot": "Create a new Bot",
     "createNewBotDesc": "Opens New Bot with installed packs ready",
     "clickToInspect": "Click any character to inspect sizes",
-    "selectedChar": "Selected",
+    "selectedChar": "Selected:",
     "installFromFolder": "Install pack from folder",
     "removePack": "Remove avatar pack",
     "removeSafeNote": "Removing an avatar pack keeps existing Bots intact because picked avatars are copied into each Bot.",
@@ -4188,5 +4316,111 @@
     "usedAt": "used {{when}}",
     "todayLower": "today",
     "yesterdayLower": "yesterday"
+  },
+  "inbox": {
+    "title": "Needs you",
+    "viewLabel": "Group by",
+    "justNow": "Just now",
+    "onlyHost": "Only {{host}}",
+    "computersCount_one": "{{count}} computer",
+    "computersCount_other": "{{count}} computers",
+    "itemsCount_one": "{{count}} item",
+    "itemsCount_other": "{{count}} items",
+    "hostsAndMore": "{{hosts}} and {{count}} more",
+    "showMore": "Show {{count}} more",
+    "moreOnOthers_one": "{{count}} more on other computers · See all",
+    "moreOnOthers_other": "{{count}} more on other computers · See all",
+    "moreComputers_one": "{{count}} more computer",
+    "moreComputers_other": "{{count}} more computers",
+    "emptyTitle": "All handled",
+    "emptyHostTitle": "All handled on {{host}}",
+    "emptyBodyMany": "Nothing waits on your {{count}} computers. New items show up here; anything that blocks agents will remind you once at the bottom of the screen.",
+    "emptyBodyOne": "Nothing waits for you. New items show up here; anything that blocks agents will remind you once at the bottom of the screen.",
+    "mode": {
+      "byThing": "By thing",
+      "byComputer": "By computer"
+    },
+    "filter": {
+      "all": "All",
+      "sign-in": "Sign in",
+      "not-installed": "Not installed",
+      "review": "Review",
+      "setup": "Set up"
+    },
+    "group": {
+      "blocking": "Agents can’t use these now",
+      "waiting": "Waiting for you"
+    },
+    "action": {
+      "signInEach": "Sign in on each",
+      "goThrough": "Go through them",
+      "reviewAll": "Review all"
+    },
+    "sub": {
+      "fromToast": "Opened from the notice, focused on what just came up",
+      "onlyComputer": "Showing only {{host}}",
+      "byComputer": "{{items}} across {{computers}} · most first",
+      "byThingMany": "{{computers}} computers · blocking agents first · handled items move out",
+      "byThingOne": "Blocking agents first · handled items move out"
+    },
+    "foot": {
+      "onlyComputer": "Click × on the filter chip to see every computer.",
+      "byComputer": "“Go through them” walks through that computer’s items one after another in one panel.",
+      "byThingMany": "The same thing across several computers counts once. Sign-ins are handled on each computer.",
+      "byThingOne": "Handled items clear automatically and stay in Handled for 7 days."
+    },
+    "hover": {
+      "blocking_one": "{{count}} blocks agents:",
+      "blocking_other": "{{count}} block agents:",
+      "waiting_one": "{{count}} waiting for you:",
+      "waiting_other": "{{count}} waiting for you:",
+      "more": "+{{count}} more",
+      "clickToSeeAll": "Click to see all"
+    },
+    "later": {
+      "button": "Later",
+      "buttonNamed": "Remind later about {{name}}",
+      "title": "Remind later about {{name}}",
+      "inOneHour": "In 1 hour",
+      "tomorrowMorning": "Tomorrow morning",
+      "nextCheck": "At the next check"
+    },
+    "snooze": {
+      "inMinutes_one": "Back in {{count}} min",
+      "inMinutes_other": "Back in {{count}} min",
+      "untilTomorrow": "Back tomorrow at {{time}}",
+      "untilNextCheck": "Back at the next check"
+    },
+    "snoozed": {
+      "heading": "Snoozed",
+      "bringBack": "Bring back"
+    },
+    "handled": {
+      "heading": "Handled · last 7 days"
+    },
+    "toast": {
+      "goToIt": "Go to it",
+      "signInMany": "{{name}} sign-in expired on {{count}} computers",
+      "signInOneHost": "{{name}} sign-in expired on {{host}}",
+      "signInOne": "{{name}} sign-in expired",
+      "installFailedMany": "{{name}} didn’t install on {{count}} computers",
+      "installFailedOneHost": "{{name}} didn’t install on {{host}}",
+      "installFailedOne": "{{name}} didn’t install",
+      "cantConnectMany": "{{name}} can’t connect on {{count}} computers",
+      "cantConnectOneHost": "{{name}} can’t connect on {{host}}",
+      "cantConnectOne": "{{name}} can’t connect",
+      "agentsCantUseMany": "Agents on those computers can’t use it for now",
+      "agentsCantUseHost": "Agents on that computer can’t use it for now",
+      "agentsCantUse": "Agents can’t use it for now"
+    },
+    "step": {
+      "signInEachTitle": "Sign in to {{name}}",
+      "progress": "{{current}} of {{total}} · {{done}} done",
+      "skip": "Skip",
+      "openPage": "Open details",
+      "resolvedItem": "{{name}} is handled",
+      "finishedTitle": "Done going through this list",
+      "finishedBody": "{{done}} of {{total}} handled."
+    }
   }
 }

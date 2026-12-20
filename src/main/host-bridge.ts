@@ -16,6 +16,7 @@ import {
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
+  type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
@@ -460,10 +461,12 @@ export async function handleHostBridgeCall(params: {
           )) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
-          // 兼容尚未支持 from / remoteStartedBy / permissionMode 字段的旧版目标主机。
+          // Retry without newer fields on older hosts that reject them, but never strip
+          // `allowedPaths` or retry without permission restrictions when an allowlist is set.
           if (
             isPortError(error) &&
             error.code === 'invalid_params' &&
+            call.params.allowedPaths === undefined &&
             (call.params.from !== undefined ||
               call.params.remoteStartedBy !== undefined ||
               call.params.permissionMode !== undefined)
@@ -732,6 +735,34 @@ export async function handleHostBridgeCall(params: {
               attention: 'none',
               when: 'now',
             } satisfies RemoteToolMarkReadResult,
+          }
+        }
+      }
+      case 'switch_session_agent': {
+        try {
+          const outcome = (await callHost(call.hostId, 'sessions.toolSwitchAgent', {
+            sessionId: call.sessionId,
+            agentId: call.agentId,
+            ...(call.options !== undefined ? { options: call.options } : {}),
+            ...(call.mode !== undefined ? { mode: call.mode } : {}),
+            ...(call.maxRank !== undefined ? { maxRank: call.maxRank } : {}),
+            ...(call.summarize === true ? { summarize: true } : {}),
+            ...(call.text !== undefined ? { text: call.text } : {}),
+            ...(call.from !== undefined ? { from: call.from } : {}),
+            ...(call.botUserSession === true ? { botUserSession: true } : {}),
+          })) as RemoteToolSwitchAgentResult
+          return { ok: true, data: outcome }
+        } catch (error) {
+          const isSessionNotFound =
+            isPortError(error) &&
+            error.code === 'not_found' &&
+            !/unknown method|method not found|not implemented|no handler/i.test(error.message)
+          if (isSessionNotFound || !isUnsupportedMethodError(error)) throw error
+          return {
+            ok: false,
+            code: 'failed',
+            message:
+              'That computer runs a Kettu too old to switch a session agent in place via session tools; update Kettu there first.',
           }
         }
       }

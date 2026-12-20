@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ZCODE } from '../agents/zcode'
 import { AgentRequestError, type ConnectionHooks, type SessionOptions } from '../connection'
 import type { HostedSpawn, HostedSpawnOptions } from '../driver'
@@ -285,8 +285,12 @@ describe('a ZCode session on a model API', () => {
     await connection.closeSession(first.sessionId)
     expect(await readdir(runs)).toHaveLength(1)
     connection.close()
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(await readdir(runs)).toHaveLength(0)
+    await vi.waitFor(
+      async () => {
+        expect(await readdir(runs)).toHaveLength(0)
+      },
+      { timeout: 2000, interval: 20 },
+    )
   })
 
   it('fails as a refusal of the API, never as the user being signed out, and never names the key', async () => {

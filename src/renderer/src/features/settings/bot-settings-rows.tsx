@@ -30,7 +30,7 @@ export function BotManageRow({ text }: { text: ReactNode }) {
   useEffect(() => {
     if (hostId === null) return
     const state = useBotsStore.getState()
-    if (hostId in state.syncedAt) return
+    if (hostId in state.loadedHosts || hostId in state.loadingHosts) return
     void state.load(hostId)
   }, [hostId])
 

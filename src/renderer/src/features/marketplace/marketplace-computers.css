@@ -99,6 +99,14 @@
   height: 7px;
 }
 
+.mx-htile[data-off] > svg {
+  opacity: 0.4;
+}
+
+.mx-htile[data-off] > i {
+  background: var(--thread-faint);
+}
+
 /* Computer cards: click to pick; picked is a light blue fill with blue text, no check */
 .mx-pcards {
   display: grid;
@@ -194,6 +202,15 @@
 .mx-pcard[data-step='skipped'] .mx-pcard__s,
 .mx-pcard[data-step='failed'] .mx-pcard__s {
   color: var(--attention);
+}
+
+.mx-pcard[data-static] {
+  cursor: default;
+}
+
+.mx-pcard[data-static]:hover {
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
 }
 
 .mx-pcard[data-menu] {

@@ -65,6 +65,16 @@ async function createDispatcher(options: {
     stopReason: string | null
     failureReason?: string
     retryAt?: number
+    pendingWork?: {
+      waitingRequests: number
+      descendantTurns?: number
+      commands?: number
+      tasks?: number
+      subagents?: number
+      monitors?: number
+      scheduled?: number
+      unnamed?: boolean
+    } | null
   }[] = []
   const delegations: RemoteDelegationRecordParams[] = []
   const storedDelegations: RemoteDelegationRecordParams[] = []
@@ -108,6 +118,7 @@ async function createDispatcher(options: {
         stopReason: report.stopReason,
         ...(report.failureReason !== undefined ? { failureReason: report.failureReason } : {}),
         ...(report.retryAt !== undefined ? { retryAt: report.retryAt } : {}),
+        ...(report.pendingWork !== undefined ? { pendingWork: report.pendingWork } : {}),
       })
     },
     createLocalSession: async () => {
@@ -1651,6 +1662,65 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
         multiRepo: true,
         repositories: repoNames,
         defaultWorktreeRepositories: 'explicit_required',
+      },
+    ])
+  })
+
+  it('forwards pending waiting requests and background work to deliverRemoteReport when a remote turn settles (#8042)', async () => {
+    let tick = 1000
+    const env = await createDispatcher({
+      now: () => (tick += 10),
+      bridge: async (call) => {
+        if (call.kind === 'create_session') {
+          return { ok: true, data: makeSummary('running', 0) }
+        }
+        if (call.kind === 'inspect_session') {
+          return {
+            ok: true,
+            data: {
+              summary: makeSummary('ready', 200, 'end_turn', { permissionCount: 1 }),
+              lastReply: 'Asked user a question.',
+              runningWork: [
+                {
+                  sessionId: 'child',
+                  agentId: 'codex',
+                  title: 'Remote Codex',
+                  turn: false,
+                  waiting: 1,
+                  commands: ['pnpm test'],
+                  tasks: [],
+                  subagents: [],
+                  scheduled: 0,
+                  unnamed: false,
+                },
+              ],
+            },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'codex',
+      agentName: 'Codex',
+      prompt: 'Run task',
+      report: true,
+    })
+
+    env.emitSummary(makeSummary('ready', 200, 'end_turn', { permissionCount: 1 }))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(env.reports).toEqual([
+      {
+        round: 1,
+        targetSessionId: 'child',
+        stopReason: 'end_turn',
+        pendingWork: { waitingRequests: 1, commands: 1 },
       },
     ])
   })

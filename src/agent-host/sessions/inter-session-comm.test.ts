@@ -3,18 +3,27 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlanLimit } from '@shared/agent-host'
-import type { PatchBatch, PendingInterSessionTask, StopReason, ThreadEntry } from '@shared/thread'
+import type {
+  InterSessionKind,
+  PatchBatch,
+  PendingInterSessionTask,
+  StopReason,
+  ThreadEntry,
+} from '@shared/thread'
 import type { AgentManager } from '../agents'
+import { userInputs } from '../codex/connection'
+import { isSubagentNotification } from '../codex/subagent-notification'
 import {
   AgentRequestError,
   type AgentConnection,
   type PromptBlock,
   type PromptOptions,
+  type SessionOptions,
   type SessionTarget,
 } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { Projects } from '../projects'
-import { combineReportTexts } from '../session-tools'
+import { combineReportTexts, SessionTools, type SessionToolsDeps } from '../session-tools'
 import { SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import type { ScratchFolders } from '../scratch'
@@ -45,13 +54,28 @@ function blocksText(blocks: readonly PromptBlock[]): string {
 function createFakeConnection(steering: boolean) {
   let seq = 0
   const targets = new Map<string, SessionTarget>()
+  const openedOptions: {
+    acpSessionId: string
+    cwd: string
+    options: SessionOptions | undefined
+  }[] = []
   const prompts: {
     acpSessionId: string
     text: string
+    blocks: readonly PromptBlock[]
     interSession: boolean | undefined
+    interSessionKind: InterSessionKind | undefined
+    options: PromptOptions | undefined
     done: Deferred<{ stopReason: StopReason }>
   }[] = []
-  const steers: { acpSessionId: string; text: string; interSession: boolean | undefined }[] = []
+  const steers: {
+    acpSessionId: string
+    text: string
+    blocks: readonly PromptBlock[]
+    interSession: boolean | undefined
+    interSessionKind: InterSessionKind | undefined
+    options: PromptOptions | undefined
+  }[] = []
   const cancels: string[] = []
   let steerOutcome: 'injected' | 'promptRequired' = 'injected'
   let steerError: Error | null = null
@@ -63,10 +87,12 @@ function createFakeConnection(steering: boolean) {
     unregister(acpSessionId: string) {
       targets.delete(acpSessionId)
     },
-    async newSession() {
+    async newSession(cwd: string, options?: SessionOptions) {
       seq += 1
+      const sessionId = `acp-${seq}`
+      openedOptions.push({ acpSessionId: sessionId, cwd, options })
       return {
-        sessionId: `acp-${seq}`,
+        sessionId,
         config: [
           {
             id: 'mode',
@@ -104,7 +130,10 @@ function createFakeConnection(steering: boolean) {
       prompts.push({
         acpSessionId,
         text: blocksText(blocks),
+        blocks,
         interSession: options?.interSession,
+        interSessionKind: options?.interSessionKind,
+        options,
         done,
       })
       return done.promise
@@ -113,7 +142,10 @@ function createFakeConnection(steering: boolean) {
       steers.push({
         acpSessionId,
         text: blocksText(blocks),
+        blocks,
         interSession: options?.interSession,
+        interSessionKind: options?.interSessionKind,
+        options,
       })
       if (steerError) throw steerError
       return steerOutcome
@@ -131,6 +163,7 @@ function createFakeConnection(steering: boolean) {
   return {
     connection,
     targets,
+    openedOptions,
     prompts,
     steers,
     cancels,
@@ -294,6 +327,7 @@ describe('independent inter-session communication channel', () => {
     expect(fake.prompts[1]!.interSession).toBeUndefined()
     expect(fake.steers[0]!.acpSessionId).toBe(callerPrompt.acpSessionId)
     expect(fake.steers[0]!.interSession).toBe(true)
+    expect(fake.steers[0]!.interSessionKind).toBe('notification')
     expect(fake.steers[0]!.text).toContain('3 sessions you started have finished')
     expect(fake.steers[0]!.text).toContain(c1)
     expect(fake.steers[0]!.text).toContain(c2)
@@ -477,6 +511,7 @@ describe('independent inter-session communication channel', () => {
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
     const phase2Prompt = fake.prompts[1]!
     expect(phase2Prompt.interSession).toBe(true)
+    expect(phase2Prompt.interSessionKind).toBe('directive')
 
     // Caller sends an ordinary follow-up (`now: false`, `report` omitted => true) while child runs.
     const delivery = await sessions.sendFromTool(
@@ -489,6 +524,7 @@ describe('independent inter-session communication channel', () => {
     expect(fake.steers).toHaveLength(1)
     expect(fake.steers[0]!.acpSessionId).toBe(phase2Prompt.acpSessionId)
     expect(fake.steers[0]!.interSession).toBe(true)
+    expect(fake.steers[0]!.interSessionKind).toBe('directive')
     expect(fake.steers[0]!.text).toContain('Check edge case B')
 
     // User queue on child remains untouched and paused.
@@ -501,6 +537,7 @@ describe('independent inter-session communication channel', () => {
     phase2Prompt.done.resolve({ stopReason: 'end_turn' })
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
     expect(fake.prompts[2]!.interSession).toBe(true)
+    expect(fake.prompts[2]!.interSessionKind).toBe('notification')
     expect(fake.prompts[2]!.text).toContain(childId)
     const afterSnap = await sessions.open(childId)
     expect(afterSnap.session.queuePaused).toBe(true)
@@ -569,6 +606,7 @@ describe('independent inter-session communication channel', () => {
     expect(fake.cancels).toHaveLength(1)
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
     expect(fake.prompts[1]!.interSession).toBe(true)
+    expect(fake.prompts[1]!.interSessionKind).toBe('directive')
     expect(fake.prompts[1]!.text).toBe('Urgent course correction')
     // User's queued message stays safely in session.queue without being lost or overwritten.
     expect((await sessions.open(childId)).session.queue).toHaveLength(1)
@@ -1024,6 +1062,7 @@ describe('user prompt priority over queued Bot subtask completion reports (#5475
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
     expect(fake.prompts[2]!.interSession).toBe(true)
+    expect(fake.prompts[2]!.interSessionKind).toBe('notification')
     expect(fake.prompts[2]!.text).toContain('3 sessions you started have finished')
     expect(fake.prompts[2]!.text).toContain('req-1')
     expect(fake.prompts[2]!.text).toContain('req-2')
@@ -1287,5 +1326,415 @@ describe('sub-session failure reporting with allowlisted reasons and retryAt (#7
     expect(reports[1]?.kind === 'user' && reports[1].from?.ended?.retryAt).toBeUndefined()
 
     fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+  })
+})
+
+describe('inter-session directive vs passive notification framing (#8045)', () => {
+  it('routes send_message directives unwrapped on Codex while keeping completion reports, stall notices, and workflow reports wrapped', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+
+    const caller = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      title: 'Parent Orchestrator',
+    })
+    const childId = await sessions.startFromTool(caller.id, {
+      prompt: 'Round 1: inspect module A',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+
+    // Round-1 initial prompt is not marked interSession and stays unwrapped on Codex.
+    expect(fake.prompts[0]!.interSession).toBeUndefined()
+    const round1Wire = userInputs(fake.prompts[0]!.blocks, fake.prompts[0]!.options)
+    expect(round1Wire[0]).toMatchObject({ type: 'text', text: 'Round 1: inspect module A' })
+    expect(isSubagentNotification((round1Wire[0] as { text: string }).text)).toBe(false)
+
+    // Child finishes round 1 -> passive report wakes idle parent wrapped in <subagent_notification>.
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.interSession).toBe(true)
+    expect(fake.prompts[1]!.interSessionKind).toBe('notification')
+    const reportWire = userInputs(fake.prompts[1]!.blocks, fake.prompts[1]!.options)
+    expect(isSubagentNotification((reportWire[0] as { text: string }).text)).toBe(true)
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(caller.id)).session.status).toBe('ready'),
+    )
+
+    // Wire up SessionTools.send_message against SessionManager.sendFromTool.
+    const send: SessionToolsDeps['send'] = (sessionId, text, from, now) =>
+      sessions.sendFromTool(sessionId, text, from, now)
+    const tools = new SessionTools({
+      info: (id: string) => {
+        const summary = sessions.summary(id)
+        return {
+          id: summary.id,
+          title: summary.title,
+          agentId: summary.agentId,
+          status: summary.status,
+          updatedAt: summary.updatedAt,
+          createdAt: summary.createdAt,
+          parentId: summary.parentId ?? null,
+          startedBy: summary.parentId ?? null,
+          archived: summary.archivedAt !== null,
+          projectPath: summary.projectPath,
+        }
+      },
+      name: (id: string) => sessions.summary(id).title,
+      send,
+    } as unknown as SessionToolsDeps)
+
+    // 1. Parent calls send_message to idle child -> directive, UNWRAPPED for Codex.
+    const sent = await tools.call({ sessionId: caller.id, project: '/repo' }, 'send_message', {
+      id: childId,
+      text: 'Round 2: commit all 40 modified files now',
+      report: false,
+    })
+    expect(sent.isError).toBeUndefined()
+    expect(sent.structuredContent).toEqual({ id: childId, delivered: 'sent' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.prompts[2]!.interSession).toBe(true)
+    expect(fake.prompts[2]!.interSessionKind).toBe('directive')
+    const round2Wire = userInputs(fake.prompts[2]!.blocks, fake.prompts[2]!.options)
+    expect(round2Wire[0]).toMatchObject({
+      type: 'text',
+      text: 'Round 2: commit all 40 modified files now',
+    })
+    expect(isSubagentNotification((round2Wire[0] as { text: string }).text)).toBe(false)
+
+    // 2. Parent steers another send_message while child is running -> directive, UNWRAPPED.
+    const steered = await tools.call({ sessionId: caller.id, project: '/repo' }, 'send_message', {
+      id: childId,
+      text: 'Include the migration test too',
+      report: false,
+    })
+    expect(steered.isError).toBeUndefined()
+    expect(steered.structuredContent).toEqual({ id: childId, delivered: 'steered' })
+    expect(fake.steers).toHaveLength(1)
+    expect(fake.steers[0]!.interSession).toBe(true)
+    expect(fake.steers[0]!.interSessionKind).toBe('directive')
+    const steerWire = userInputs(fake.steers[0]!.blocks, fake.steers[0]!.options)
+    expect(steerWire[0]).toMatchObject({ type: 'text', text: 'Include the migration test too' })
+    expect(isSubagentNotification((steerWire[0] as { text: string }).text)).toBe(false)
+
+    // 3. Non-directive Bot stall notice via deliverBotReport (even without from.ended) stays a
+    // passive notification and wraps in <subagent_notification>.
+    const stallDelivered = await sessions.deliverBotReport(
+      caller.id,
+      'Child session appears stalled with no output.',
+      { sessionId: childId, title: 'Worker', report: false },
+    )
+    expect(stallDelivered).toBe(true)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    expect(fake.prompts[3]!.interSession).toBe(true)
+    expect(fake.prompts[3]!.interSessionKind).toBe('notification')
+    const stallWire = userInputs(fake.prompts[3]!.blocks, fake.prompts[3]!.options)
+    expect(isSubagentNotification((stallWire[0] as { text: string }).text)).toBe(true)
+    fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(caller.id)).session.status).toBe('ready'),
+    )
+
+    // 4. Workflow completion report stays a passive notification and wraps in <subagent_notification>.
+    await sessions.deliverWorkflowReport(caller.id, 'Workflow completed cleanly.', {
+      sessionId: 'wf-step-1',
+      title: 'Release workflow',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 10 },
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    expect(fake.prompts[4]!.interSession).toBe(true)
+    expect(fake.prompts[4]!.interSessionKind).toBe('notification')
+    const workflowWire = userInputs(fake.prompts[4]!.blocks, fake.prompts[4]!.options)
+    expect(isSubagentNotification((workflowWire[0] as { text: string }).text)).toBe(true)
+    fake.prompts[4]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(caller.id)).session.status).toBe('ready'),
+    )
+
+    // 5. Retrying a failed send_message directive turn preserves directive semantics (unwrapped).
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+    await sessions.sendFromTool(
+      childId,
+      'Round 3: flaky follow-up task',
+      { sessionId: caller.id, title: 'Parent Orchestrator', report: false },
+      false,
+    )
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(6))
+    expect(fake.prompts[5]!.interSession).toBe(true)
+    expect(fake.prompts[5]!.interSessionKind).toBe('directive')
+    fake.prompts[5]!.done.reject(new AgentRequestError('agent_error', 'Transient network drop'))
+    await vi.waitFor(async () =>
+      expect((await sessions.open(childId)).session.status).toBe('ready'),
+    )
+
+    await sessions.retry(childId)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(7))
+    expect(fake.prompts[6]!.interSession).toBe(true)
+    expect(fake.prompts[6]!.interSessionKind).toBe('directive')
+    const retriedDirectiveWire = userInputs(fake.prompts[6]!.blocks, fake.prompts[6]!.options)
+    expect(isSubagentNotification((retriedDirectiveWire[0] as { text: string }).text)).toBe(false)
+    fake.prompts[6]!.done.resolve({ stopReason: 'end_turn' })
+
+    // 6. Retrying a failed report turn preserves notification semantics (wrapped).
+    await sessions.deliverBotReport(caller.id, 'Transient report failure', {
+      sessionId: childId,
+      title: 'Worker',
+      ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 20 },
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(8))
+    expect(fake.prompts[7]!.interSession).toBe(true)
+    expect(fake.prompts[7]!.interSessionKind).toBe('notification')
+    fake.prompts[7]!.done.reject(new AgentRequestError('agent_error', 'Transient report drop'))
+    await vi.waitFor(async () =>
+      expect((await sessions.open(caller.id)).session.status).toBe('ready'),
+    )
+
+    await sessions.retry(caller.id)
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(9))
+    expect(fake.prompts[8]!.interSession).toBe(true)
+    expect(fake.prompts[8]!.interSessionKind).toBe('notification')
+    const retriedNotifWire = userInputs(fake.prompts[8]!.blocks, fake.prompts[8]!.options)
+    expect(isSubagentNotification((retriedNotifWire[0] as { text: string }).text)).toBe(true)
+    fake.prompts[8]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('marks sendFromBot directives as directive and idle Bot auto-reports as notification', async () => {
+    const { sessions, fake } = setup(false)
+    await sessions.load()
+
+    const userSession = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      title: 'User Codex session',
+    })
+    const botDelivery = await sessions.sendFromBot(
+      userSession.id,
+      'Bot follow-up task instruction',
+      {
+        sessionId: 'bot-main-1',
+        title: 'DevBot',
+        report: false,
+        bot: { id: 'bot-1', name: 'DevBot', level: 'full' },
+      },
+    )
+    expect(botDelivery).toEqual({ delivered: 'sent' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(fake.prompts[0]!.interSession).toBe(true)
+    expect(fake.prompts[0]!.interSessionKind).toBe('directive')
+    expect(
+      isSubagentNotification(
+        (userInputs(fake.prompts[0]!.blocks, fake.prompts[0]!.options)[0] as { text: string }).text,
+      ),
+    ).toBe(false)
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(userSession.id)).session.status).toBe('ready'),
+    )
+
+    // Idle Bot auto-report sent via queue({ kettu: true, from: { ended } }) is marked notification.
+    await sessions.queue(
+      userSession.id,
+      [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
+      undefined,
+      undefined,
+      undefined,
+      {
+        kettu: true,
+        from: {
+          sessionId: 'work-1',
+          title: 'Work 1',
+          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: 30 },
+        },
+      },
+    )
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.interSession).toBe(true)
+    expect(fake.prompts[1]!.interSessionKind).toBe('notification')
+    expect(
+      isSubagentNotification(
+        (userInputs(fake.prompts[1]!.blocks, fake.prompts[1]!.options)[0] as { text: string }).text,
+      ),
+    ).toBe(true)
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('disables default-mode user input on delegated child sessions and surfaces dangling async questions in parent reports and get_session (#8042)', async () => {
+    const { sessions, fake } = setup(false)
+    await sessions.load()
+
+    // 1. Top-level user session keeps default-mode user input enabled.
+    const parent = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      title: 'Parent Codex',
+      prompt: [{ type: 'text', text: 'Coordinate work' }],
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    expect(fake.openedOptions[0]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(parent.id)).session.status).toBe('ready'),
+    )
+
+    // 2. Detached top-level session also keeps default-mode user input enabled.
+    const detachedId = await sessions.startFromTool(parent.id, {
+      prompt: 'Independent top-level chat',
+      options: {},
+      report: false,
+      detach: true,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.openedOptions[1]?.options?.disableDefaultModeRequestUserInput).toBeUndefined()
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(detachedId)).session.status).toBe('ready'),
+    )
+
+    // 3. Delegated child sessions (local start_session and cross-host remoteStartedBy) receive
+    //    disableDefaultModeRequestUserInput: true.
+    const remoteChild = await sessions.create({
+      agentId: 'codex',
+      projectPath: '/repo',
+      prompt: [{ type: 'text', text: 'Remote delegated task' }],
+      remoteStartedBy: { hostId: 'peer-1', sessionId: 'remote-parent' },
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
+    expect(fake.openedOptions[2]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await sessions.open(remoteChild.id)).session.status).toBe('ready'),
+    )
+
+    const childId = await sessions.startFromTool(parent.id, {
+      prompt: 'Inspect workspace',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(4))
+    const childPrompt = fake.prompts[3]!
+    expect(fake.openedOptions[3]?.options?.disableDefaultModeRequestUserInput).toBe(true)
+
+    // 4. Even if a delegated child leaves a non-blocking async user-input card open when its turn
+    //    ends, the parent wake-up report and get_session/list_sessions warn that it is not idle.
+    const childTarget = fake.targets.get(childPrompt.acpSessionId)!
+    const questionController = new AbortController()
+    const questionPromise = childTarget.requestPermission(
+      {
+        toolCallId: 'async-q-1',
+        toolEntryId: 't:async-q-1',
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 't:async-q-1',
+                title: 'request_user_input_async',
+                toolKind: 'other',
+                status: 'completed',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+                question: 'Which approach should I take?',
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [{ id: 'cancel', name: 'Skip', kind: 'reject_once' }],
+        questions: [
+          {
+            question: 'Which approach should I take?',
+            header: 'Approach',
+            multiSelect: false,
+            allowsText: true,
+            secret: false,
+            options: [{ label: 'Option A' }, { label: 'Option B' }],
+          },
+        ],
+        nonBlocking: true,
+      },
+      questionController.signal,
+    )
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+
+    // Parent wakes with a report warning that child-1 is NOT idle and has 1 request waiting.
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(5))
+    const parentReport = fake.prompts[4]!.text
+    expect(parentReport).toContain(`Codex session ${childId} for has ended, but it is not idle`)
+    expect(parentReport).toContain('1 request waiting for the user')
+    expect(parentReport).toContain('stop_session (cascade: true)')
+    fake.prompts[4]!.done.resolve({ stopReason: 'end_turn' })
+
+    // SessionTools.get_session, list_sessions, and archive_session agree on the waiting state.
+    const tools = new SessionTools({
+      info: (id) => sessions.sessionInfo(id),
+      list: (projectPath) => sessions.toolSessions(projectPath),
+      lastReply: (id) => sessions.lastReply(id),
+      history: async () => ({ total: 0, turns: [], moreBefore: null }),
+      rename: () => {},
+      work: (id) => sessions.runningWork([id]),
+      archiveAfterTurn: () => {},
+      archiveNow: async (id, byAgent) => {
+        await sessions.archiveByAgent(id, byAgent)
+      },
+      unarchive: async () => {},
+      markRead: () => ({ cleared: false, attention: 'none', when: 'now' }),
+      start: async () => 'unused',
+      carried: () => ({}),
+      agentOptions: () => null,
+      readOptions: async () => {},
+      choices: (id) => sessions.toolChoices(id),
+      held: (id) => sessions.firstHeld(id),
+      send: async () => ({ delivered: 'sent' }),
+      stop: (id, cascade) => sessions.stopFromTool(id, cascade),
+      started: (id) => sessions.startedBy(id),
+      limits: () => ({ working: null, reports: null, unarchived: null }),
+      name: (id) => sessions.toolName(id),
+      agentName: (id) => sessions.agentName(id),
+      agentLabel: () => 'Codex',
+      agents: () => [],
+      roles: async () => [],
+      role: async () => null,
+      mode: (id) => sessions.toolMode(id),
+      starterRank: () => 4,
+      startMode: () => undefined,
+    } as SessionToolsDeps)
+
+    const parentCaller = { sessionId: parent.id, project: '/repo' }
+    const got = await tools.call(parentCaller, 'get_session', { id: childId })
+    expect(got.isError).toBeUndefined()
+    expect(got.structuredContent).toMatchObject({
+      id: childId,
+      status: 'ready',
+      waiting_requests: 1,
+      running_work: ['1 request waiting for the user'],
+    })
+    expect((got.content[0] as { text: string }).text).toContain(
+      'Still runs 1 request waiting for the user (not idle).',
+    )
+
+    const archiveDenied = await tools.call(parentCaller, 'archive_session', { id: childId })
+    expect(archiveDenied.isError).toBe(true)
+    expect(archiveDenied.structuredContent).toMatchObject({ code: 'busy' })
+
+    // Once the pending async question is withdrawn/settled, get_session clears waiting_requests
+    // and archive_session succeeds.
+    questionController.abort(new Error('withdrawn'))
+    await expect(questionPromise).rejects.toThrow('withdrawn')
+
+    const gotAfter = await tools.call(parentCaller, 'get_session', { id: childId })
+    expect(gotAfter.structuredContent).not.toHaveProperty('waiting_requests')
+    expect(gotAfter.structuredContent).not.toHaveProperty('running_work')
+
+    const archiveOk = await tools.call(parentCaller, 'archive_session', { id: childId })
+    expect(archiveOk.isError).toBeUndefined()
   })
 })

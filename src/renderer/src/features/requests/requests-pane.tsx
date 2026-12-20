@@ -24,6 +24,7 @@ import {
   cacheHitShare,
   foldedBytes,
   inputTotal,
+  requestsSummaryMetric,
   type LastRequest,
   type ModelRequest,
   type RequestActionKind,
@@ -519,6 +520,7 @@ function Totals({
   const totals = sessionTokens(recorded, session)
   const input = totals ? inputTotal(totals) : null
   const hit = totals ? cacheHitShare(totals) : null
+  const metric = requestsSummaryMetric({ source, costUsd, tokens: totals })
   const cell = (label: string, value: ReactNode) => (
     <div>
       <small>{label}</small>
@@ -531,12 +533,12 @@ function Totals({
       {cell(t('totals.input'), input === null ? null : tokens(input, tokenUnit))}
       {cell(t('totals.cached'), hit === null ? null : share(hit))}
       {cell(t('totals.output'), totals?.output == null ? null : tokens(totals.output, tokenUnit))}
-      {source === 'codex' ? (
+      {metric.kind === 'reasoning' ? (
         cell(
           t('totals.reasoning'),
-          totals?.reasoning == null ? null : tokens(totals.reasoning, tokenUnit),
+          metric.tokens === null ? null : tokens(metric.tokens, tokenUnit),
         )
-      ) : costUsd !== null ? (
+      ) : metric.costUsd !== null ? (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -544,7 +546,7 @@ function Totals({
                 <small>{t('totals.cost')}</small>
                 <b className="tabular kr-totals__cost">
                   <span>
-                    {'\u2248'} {usd(costUsd)}
+                    {'\u2248'} {usd(metric.costUsd)}
                   </span>
                   <em>{t('totals.api')}</em>
                 </b>

@@ -24,11 +24,18 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
-import { isBotRequestSourceKind, isBotWorkVisibility, type BotSessionRef } from '@shared/bots'
+import {
+  isBotGrantLevel,
+  isBotRequestSourceKind,
+  isBotWorkVisibility,
+  type BotGrantLevel,
+  type BotSessionRef,
+} from '@shared/bots'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   isTaskPermissionPolicy,
   isWorkflowPermissionMode,
+  type ModeRank,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
 import type {
@@ -46,7 +53,7 @@ import {
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
-import { isStepMode, type SessionTaskRef } from '@shared/workflow'
+import { isStepMode, parseStepAllowedPaths, type SessionTaskRef } from '@shared/workflow'
 import {
   isAgentId,
   isQueuedComments,
@@ -54,6 +61,7 @@ import {
   parseFromChannel,
   parseFromSession,
   type AgentId,
+  type InterSessionKind,
   type PromptCache,
   type QueuedPrompt,
   type SessionInterrupted,
@@ -585,6 +593,12 @@ export interface ProjectsFile {
 export const MAX_SESSION_PULL_REQUESTS = 20
 export const MAX_DISMISSED_REFERENCES = 200
 
+/** Enforced Bot work permission ceiling persisted on `bot_work` sessions. */
+export interface BotWorkPermissionRecord {
+  level: BotGrantLevel
+  requestedMode?: string
+}
+
 /** A role a session started as; `name` is the role's own name, `title` what the user sees. */
 export interface SessionRole {
   name: string
@@ -623,9 +637,13 @@ export interface SessionRecord {
    * session inherit the right ceiling even after an idle release or host restart.
    */
   permissionPolicy?: TaskPermissionPolicy
+  /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
+  stepAllowedPaths?: string[]
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
+  /** Effective Bot work permission ceiling captured at dispatch time; cleared if user switches native mode. */
+  botWorkPermission?: BotWorkPermissionRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
   /** That session's change as last reported, with the user's answers its home sent back. */
@@ -805,6 +823,8 @@ export interface PendingCarry {
   summarize?: boolean
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
+  /** Server-authoritative permission ceiling enforced when the takeover opens (from tool switches). */
+  maxRank?: ModeRank
 }
 
 /** An agent that had a session before another took it over, and its own session for it. */
@@ -1362,14 +1382,19 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, ...kept } = item as QueuedPrompt & {
+  const { from, comments, channel, interSessionKind, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
     channel?: unknown
+    interSessionKind?: unknown
   }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
-  const rest = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
+  const withChannel = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
+  const rest: QueuedPrompt =
+    interSessionKind === 'notification' || interSessionKind === 'directive'
+      ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
+      : withChannel
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
@@ -1535,6 +1560,20 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
       runId: value.runId,
       trigger: value.trigger,
       scheduledFor: value.scheduledFor,
+    },
+  }
+}
+
+function botWorkPermissionOf(value: unknown): { botWorkPermission?: BotWorkPermissionRecord } {
+  if (!isRecord(value) || !isBotGrantLevel(value.level)) return {}
+  const requestedMode =
+    isString(value.requestedMode) && value.requestedMode.trim() !== ''
+      ? value.requestedMode.trim()
+      : undefined
+  return {
+    botWorkPermission: {
+      level: value.level,
+      ...(requestedMode ? { requestedMode } : {}),
     },
   }
 }
@@ -1762,12 +1801,17 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const maxRank =
+    value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
+      ? (value.maxRank as ModeRank)
+      : undefined
   return {
     carry: {
       entryId: value.entryId,
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(maxRank !== undefined ? { maxRank } : {}),
     },
   }
 }
@@ -1978,10 +2022,14 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
         : {}),
+      ...(parseStepAllowedPaths(item.stepAllowedPaths)
+        ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
+        : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }
         : {}),
       ...botRefOf(item.bot),
+      ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }

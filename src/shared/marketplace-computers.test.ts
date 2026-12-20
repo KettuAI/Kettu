@@ -1,26 +1,45 @@
 import { describe, expect, it } from 'vitest'
 import {
+  INITIAL_MARKETPLACE_COMPUTER_PICK,
   beginThingAskBatch,
+  buildItemPresenceCounts,
   buildMatrix,
+  buildPluginInstallRetry,
   canRunOn,
   collectNeedsYou,
+  combinePluginInstallRetries,
+  computeOnOtherComputers,
   countMatrix,
   countUpdates,
+  createPluginRetryRegistry,
   createThingAskQueue,
   defaultPickedIds,
   defaultSetUpPicks,
   endThingAskBatch,
   enqueueThingAsk,
+  executePluginInspect,
+  filterCompareGroups,
+  filterRailComputers,
+  findOtherComputerOnlyMatches,
   finishThingAsk,
+  isIdenticalCompareRow,
   missingOn,
+  orderRailComputers,
+  pickBestSourceForTarget,
+  pickDefaultCompareIds,
+  pickMarketplaceComputer,
   pickSetUpGap,
+  reconcileMarketplaceComputerPick,
   resolveComputerChoices,
+  resolveMultiHostPluginBatchOutcome,
+  resolveMarketplaceComputer,
   shapeRailRow,
   shouldLandAfterPluginInstall,
   shouldStayAfterPluginAsk,
   summarizePresence,
   type ComputerFacts,
   type ComputerThing,
+  type PluginInstallRetryParams,
   type RailInput,
 } from './marketplace-computers'
 
@@ -564,5 +583,640 @@ describe('Set up like ask queue and plugin landing', () => {
     const cleared = finishThingAsk(queue, item.entry.id)
     expect(cleared.entries).toEqual([])
     expect(finishThingAsk(cleared, item.entry.id)).toBe(cleared)
+  })
+})
+
+describe('Multi-host plugin failure retry and plan token lifecycle', () => {
+  it('builds pure JSON-serializable plugin retry params without closures', () => {
+    const stayFn = () => true
+    const retry = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+      stay: stayFn,
+    })
+
+    expect(retry).toEqual({
+      kind: 'plugin',
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+      stay: true,
+    })
+    expect(JSON.parse(JSON.stringify(retry))).toEqual(retry)
+
+    const minimal = buildPluginInstallRetry({
+      source: { kind: 'github', url: 'https://github.com/acme/helper' },
+      targetHostId: null,
+    })
+    expect(minimal).toEqual({
+      kind: 'plugin',
+      source: { kind: 'github', url: 'https://github.com/acme/helper' },
+      targetHostId: null,
+      meta: {},
+    })
+    expect('stay' in minimal).toBe(false)
+  })
+
+  it('routes cross-page retries to the currently mounted host and skips inspect when unmounted', async () => {
+    const registry = createPluginRetryRegistry()
+    const retry = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'box',
+      meta: { publisher: 'acme', official: false },
+    })
+
+    // No host mounted yet: dispatch fails cleanly without inspecting any remote host.
+    expect(registry.hasHost()).toBe(false)
+    expect(await registry.dispatch(retry)).toBe(false)
+
+    // Originating view mounts, records a failure, then unmounts when navigating to Installed.
+    const callsFromPage1: PluginInstallRetryParams[] = []
+    const unmountPage1 = registry.register((params) => {
+      callsFromPage1.push(params)
+      return true
+    })
+    unmountPage1()
+    expect(registry.hasHost()).toBe(false)
+    expect(await registry.dispatch(retry)).toBe(false)
+    expect(callsFromPage1).toEqual([])
+
+    // Live Marketplace host mounts (e.g. Installed view or re-entered detail page) and adopts retry.
+    const callsFromLiveHost: PluginInstallRetryParams[] = []
+    const unmountLive = registry.register((params) => {
+      callsFromLiveHost.push(params)
+      return true
+    })
+    expect(registry.hasHost()).toBe(true)
+    expect(await registry.dispatch(retry)).toBe(true)
+    expect(callsFromPage1).toEqual([])
+    expect(callsFromLiveHost).toEqual([retry])
+
+    // Overlapping mount (StrictMode/re-mount) keeps the newest host active when older unregisters.
+    const callsFromNextHost: PluginInstallRetryParams[] = []
+    const unmountNext = registry.register((params) => {
+      callsFromNextHost.push(params)
+      return true
+    })
+    unmountLive()
+    expect(registry.hasHost()).toBe(true)
+    expect(await registry.dispatch(retry)).toBe(true)
+    expect(callsFromNextHost).toEqual([retry])
+
+    unmountNext()
+    expect(registry.hasHost()).toBe(false)
+  })
+
+  it('never leaks plan.token when unmounted before inspect, mid-inspect, or when adoption fails', async () => {
+    const staged = new Set<string>()
+    const inFlight = new Set<string>()
+    const errors: unknown[] = []
+
+    // 1. Already unmounted before inspect starts: no remote plugins.inspect call at all.
+    let inspectCalls = 0
+    const beforeMountOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => false,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => {
+        inspectCalls += 1
+        staged.add('tok-never')
+        return { token: 'tok-never' }
+      },
+      adopt: () => true,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(beforeMountOk).toBe(false)
+    expect(inspectCalls).toBe(0)
+    expect(staged.size).toBe(0)
+    expect(inFlight.size).toBe(0)
+
+    // 2. Host unmounts while plugins.inspect is in flight: staged token is immediately discarded.
+    let mounted = true
+    let resolveInspect!: (plan: { token: string }) => void
+    const adopted: string[] = []
+    const midInspectPromise = executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => mounted,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: () =>
+        new Promise<{ token: string }>((resolve) => {
+          resolveInspect = resolve
+        }),
+      adopt: (plan) => {
+        adopted.push(plan.token)
+        return true
+      },
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+
+    // Duplicate concurrent read for the same key is deduplicated while the first is in flight.
+    const dupOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => mounted,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => ({ token: 'tok-dup' }),
+      adopt: () => true,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(dupOk).toBe(false)
+
+    // Navigate away (unmount) before inspect resolves.
+    mounted = false
+    staged.add('tok-mid-unmount')
+    resolveInspect({ token: 'tok-mid-unmount' })
+    expect(await midInspectPromise).toBe(false)
+    expect(adopted).toEqual([])
+    expect(staged.has('tok-mid-unmount')).toBe(false)
+    expect(inFlight.size).toBe(0)
+
+    // 3. UI refuses adoption even while mounted: staged token is immediately discarded.
+    staged.add('tok-unadopted')
+    const unadoptedOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => true,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => ({ token: 'tok-unadopted' }),
+      adopt: () => false,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(unadoptedOk).toBe(false)
+    expect(staged.has('tok-unadopted')).toBe(false)
+    expect(inFlight.size).toBe(0)
+
+    // 4. Inspect failure reports error and clears in-flight read lock.
+    const boom = new Error('network down')
+    const failedOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => true,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => {
+        throw boom
+      },
+      adopt: () => true,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(failedOk).toBe(false)
+    expect(errors).toEqual([boom])
+    expect(inFlight.size).toBe(0)
+  })
+
+  it('keeps initial host plan.token intact on all-failed multi-host install so re-selecting it succeeds', () => {
+    const stagedByHost = new Map<string | null, Set<string>>([[null, new Set(['tok-local'])]])
+    const discard = (hostId: string | null, token: string) =>
+      stagedByHost.get(hostId)?.delete(token)
+    const install = (hostId: string | null, token: string) => {
+      const tokens = stagedByHost.get(hostId)
+      if (!tokens?.has(token)) throw new Error('plan token not found')
+      tokens.delete(token)
+    }
+
+    // Problem B repro: initial inspected host (null) is unchecked, host 'mini' is picked and fails.
+    const allFailedUnchecked = resolveMultiHostPluginBatchOutcome(null, [
+      { hostId: 'mini', ok: false },
+    ])
+    expect(allFailedUnchecked).toEqual({
+      allFailed: true,
+      shouldDiscardInitialPlan: false,
+      shouldClose: false,
+    })
+    if (allFailedUnchecked.shouldDiscardInitialPlan) discard(null, 'tok-local')
+
+    // Initial host's token must still be staged so re-checking local host and installing succeeds.
+    expect(stagedByHost.get(null)?.has('tok-local')).toBe(true)
+    expect(() => install(null, 'tok-local')).not.toThrow()
+    expect(stagedByHost.get(null)?.size).toBe(0)
+
+    // All-failed when initial host was also picked still keeps its token alive while modal stays open.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: false },
+        { hostId: 'mini', ok: false },
+      ]),
+    ).toEqual({
+      allFailed: true,
+      shouldDiscardInitialPlan: false,
+      shouldClose: false,
+    })
+
+    // Unchecked initial host + another host succeeds: modal closes and unused initial token is discarded.
+    expect(resolveMultiHostPluginBatchOutcome(null, [{ hostId: 'mini', ok: true }])).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: true,
+      shouldClose: true,
+    })
+
+    // Partial success where initial host succeeded and B failed: token already consumed by install.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: true },
+        { hostId: 'mini', ok: false },
+      ]),
+    ).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: false,
+      shouldClose: true,
+    })
+
+    // Partial success where initial host failed and B succeeded: discard unconsumed initial token.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: false },
+        { hostId: 'mini', ok: true },
+      ]),
+    ).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: true,
+      shouldClose: true,
+    })
+
+    // All targets succeed including initial host: modal closes, no redundant discard.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: true },
+        { hostId: 'mini', ok: true },
+      ]),
+    ).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: false,
+      shouldClose: true,
+    })
+  })
+
+  it('retries failed multi-host plugin install after navigating away without leaking plan.token', async () => {
+    const registry = createPluginRetryRegistry()
+    const stagedByHost = new Map<string | null, Set<string>>([['mini', new Set()]])
+    const openedDialogs: { hostId: string | null; token: string; publisher?: string }[] = []
+    let tokenSeq = 0
+
+    // Simulate a failed multi-host install on Discover recording serializable retry params.
+    const recordedRetry = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+    })
+
+    // User switches to Marketplace > Installed: live Marketplace host is mounted.
+    let liveMounted = true
+    const inFlight = new Set<string>()
+    const unregisterLive = registry.register((retry) =>
+      executePluginInspect(
+        `${retry.targetHostId ?? ''}|kettu:${retry.source.kind === 'kettu' ? retry.source.id : ''}`,
+        {
+          isMounted: () => liveMounted,
+          beginRead: (key) => {
+            if (inFlight.has(key)) return false
+            inFlight.add(key)
+            return true
+          },
+          endRead: (key) => inFlight.delete(key),
+          inspect: async () => {
+            const token = `tok-${++tokenSeq}`
+            stagedByHost.get(retry.targetHostId)?.add(token)
+            return { token }
+          },
+          adopt: (plan) => {
+            if (!liveMounted) return false
+            openedDialogs.push({
+              hostId: retry.targetHostId,
+              token: plan.token,
+              publisher: retry.meta.publisher,
+            })
+            return true
+          },
+          discard: (token) => stagedByHost.get(retry.targetHostId)?.delete(token),
+          onError: () => {},
+        },
+      ),
+    )
+
+    // Clicking Retry on Installed opens the consent dialog on the live host with the staged token.
+    expect(await registry.dispatch(recordedRetry)).toBe(true)
+    expect(openedDialogs).toEqual([{ hostId: 'mini', token: 'tok-1', publisher: 'acme' }])
+    expect(stagedByHost.get('mini')?.has('tok-1')).toBe(true)
+
+    // Leaving Marketplace unmounts the live host: further retries neither inspect nor leak tokens.
+    liveMounted = false
+    unregisterLive()
+    expect(await registry.dispatch(recordedRetry)).toBe(false)
+    expect(tokenSeq).toBe(1)
+  })
+
+  it('combines multi-host plugin retries for grouped inbox retry with deduplicated hosts', () => {
+    expect(combinePluginInstallRetries([])).toBeNull()
+
+    const retryMini = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+    })
+    const retryBox = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'box',
+      meta: { publisher: 'acme', official: true },
+    })
+    const retryLocal = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: null,
+      meta: { publisher: 'acme', official: true },
+    })
+
+    expect(combinePluginInstallRetries([retryMini])).toEqual(retryMini)
+    expect(combinePluginInstallRetries([retryMini, retryBox, retryMini, retryLocal])).toEqual({
+      kind: 'plugin',
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      otherHostIds: ['box', null],
+      meta: { publisher: 'acme', official: true },
+    })
+  })
+})
+
+describe('Marketplace chosen computer (default, explicit pick, and sidebar reset)', () => {
+  it('defaults to the sidebar single computer, or this computer when sidebar shows all computers', () => {
+    expect(
+      resolveMarketplaceComputer({
+        pick: INITIAL_MARKETPLACE_COMPUTER_PICK,
+        sidebarHostFilter: 'mini',
+        sidebarVisibleHostIds: ['mini'],
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBe('mini')
+
+    expect(
+      resolveMarketplaceComputer({
+        pick: INITIAL_MARKETPLACE_COMPUTER_PICK,
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini', 'box'],
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBeNull()
+  })
+
+  it('keeps an explicit Marketplace pick (including when offline) until the sidebar scope changes', () => {
+    const picked = pickMarketplaceComputer('studio', null)
+    expect(
+      resolveMarketplaceComputer({
+        pick: picked,
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini', 'studio'],
+        knownHostIds: ['mini', 'studio'],
+      }),
+    ).toBe('studio')
+
+    // Changing the sidebar scope resets the explicit pick back to the new sidebar computer.
+    const reconciled = reconcileMarketplaceComputerPick(picked, 'mini')
+    expect(reconciled.pickedHostId).toBeUndefined()
+    expect(
+      resolveMarketplaceComputer({
+        pick: reconciled,
+        sidebarHostFilter: 'mini',
+        sidebarVisibleHostIds: ['mini'],
+        knownHostIds: ['mini', 'studio'],
+      }),
+    ).toBe('mini')
+  })
+
+  it('ignores stale explicit picks when sidebar scope differs without reconciliation yet', () => {
+    const picked = pickMarketplaceComputer('box', null)
+    expect(
+      resolveMarketplaceComputer({
+        pick: picked,
+        sidebarHostFilter: 'mini',
+        sidebarVisibleHostIds: ['mini'],
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBe('mini')
+  })
+
+  it('falls back to this computer when a picked host is removed, and honors a known pinnedHostId', () => {
+    const picked = pickMarketplaceComputer('removed-host', null)
+    expect(
+      resolveMarketplaceComputer({
+        pick: picked,
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini'],
+        knownHostIds: ['mini'],
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveMarketplaceComputer({
+        pick: pickMarketplaceComputer('mini', null),
+        sidebarHostFilter: null,
+        sidebarVisibleHostIds: [null, 'mini', 'box'],
+        pinnedHostId: 'box',
+        knownHostIds: ['mini', 'box'],
+      }),
+    ).toBe('box')
+  })
+})
+
+describe('orderRailComputers and filterRailComputers', () => {
+  it('orders this computer first, then online by attention desc then name, then offline by last seen desc', () => {
+    const build1: ComputerFacts = { ...BOX, id: 'b1', name: 'build-01' }
+    const build2: ComputerFacts = { ...BOX, id: 'b2', name: 'build-02' }
+    const offOld: ComputerFacts = { ...STUDIO, id: 'off-old', name: 'build-03', lastOnlineAt: 100 }
+    const offNew: ComputerFacts = { ...STUDIO, id: 'off-new', name: 'build-11', lastOnlineAt: 900 }
+    const needs = new Map<string | null, number>([
+      ['b2', 2],
+      ['mini', 1],
+    ])
+
+    const ordered = orderRailComputers([offOld, build1, offNew, MINI, build2, MACBOOK], needs)
+    expect(ordered.map((c) => c.id)).toEqual([null, 'b2', 'mini', 'b1', 'off-new', 'off-old'])
+  })
+
+  it('filters computers by case-insensitive name substring', () => {
+    const build1: ComputerFacts = { ...BOX, id: 'b1', name: 'build-01' }
+    const build2: ComputerFacts = { ...BOX, id: 'b2', name: 'Build-02' }
+    const list = [MACBOOK, MINI, build1, build2]
+    expect(filterRailComputers(list, 'BUILD').map((c) => c.id)).toEqual(['b1', 'b2'])
+    expect(filterRailComputers(list, '  ').map((c) => c.id)).toEqual([null, 'mini', 'b1', 'b2'])
+  })
+})
+
+describe('computeOnOtherComputers', () => {
+  const linear = thing({ key: 'mcp:linear', name: 'Linear' })
+  const notion = thing({ key: 'mcp:notion', name: 'Notion', ask: 'sign-in' })
+  const testing = thing({ key: 'skills:testing', kind: 'skills', name: 'Webapp testing' })
+  const island = thing({
+    key: 'plugins:native:island',
+    kind: 'plugins',
+    name: 'Dynamic Island',
+    desktopOnly: true,
+    platforms: ['darwin'],
+    remoteInstallable: false,
+  })
+  const manual = thing({
+    key: 'mcp:manual:local',
+    name: 'local-api',
+    portable: false,
+  })
+  const studioOnly = thing({ key: 'mcp:studio', name: 'Studio Only' })
+
+  const things = new Map<string | null, ComputerThing[]>([
+    [null, [linear, notion, testing, island, manual]],
+    ['mini', [linear]],
+    ['box', [linear, testing]],
+    ['studio', [studioOnly]],
+  ])
+
+  it('excludes already installed items, offline computers, and sorts by count desc then installable then name', () => {
+    const missing = computeOnOtherComputers(ALL, things, 'mini')
+    expect(missing.map((item) => [item.thing.name, item.count, item.installable])).toEqual([
+      ['Webapp testing', 2, true],
+      ['Notion', 1, true],
+      ['Dynamic Island', 1, false],
+      ['local-api', 1, false],
+    ])
+  })
+
+  it('skips items that cannot run on the chosen computer and respects kind filtering', () => {
+    const missingOnLinux = computeOnOtherComputers(ALL, things, 'box')
+    expect(missingOnLinux.some((item) => item.thing.name === 'Dynamic Island')).toBe(false)
+
+    const onlyMcp = computeOnOtherComputers(ALL, things, 'mini', 'mcp')
+    expect(onlyMcp.map((item) => item.thing.name)).toEqual(['Notion', 'local-api'])
+  })
+
+  it('marks self-only items as installable when targeting this computer', () => {
+    const miniIsland = new Map<string | null, ComputerThing[]>([
+      [null, []],
+      ['mini', [island]],
+    ])
+    const items = computeOnOtherComputers([MACBOOK, MINI], miniIsland, null)
+    expect(items).toHaveLength(1)
+    expect(items[0]!.installable).toBe(true)
+  })
+})
+
+describe('Compare helpers and pickBestSourceForTarget', () => {
+  const a = thing({ key: 'mcp:a', name: 'A' })
+  const b = thing({ key: 'mcp:b', name: 'B' })
+  const c = thing({ key: 'mcp:c', name: 'C' })
+  const things = new Map<string | null, ComputerThing[]>([
+    [null, [a, b, c]],
+    ['mini', [a, b]],
+    ['box', [a]],
+    ['studio', []],
+  ])
+
+  it('picks the best online source with the most installable missing items for a target', () => {
+    expect(pickBestSourceForTarget(ALL, things, 'box')).toBeNull()
+    expect(pickBestSourceForTarget(ALL, things, null)).toBe('mini')
+  })
+
+  it('picks default compare ids: this computer, chosen computer, and the most-different online computer', () => {
+    expect(pickDefaultCompareIds(ALL, things, 'mini')).toEqual([null, 'mini', 'box'])
+  })
+
+  it('hides identical clean rows when Only differences is on, while keeping updates and attention visible', () => {
+    const same = thing({ key: 'mcp:same', name: 'Same' })
+    const outdated = thing({ key: 'mcp:outdated', name: 'Outdated', state: 'update' })
+    const cleanOutdated = thing({ key: 'mcp:outdated', name: 'Outdated', state: 'ok' })
+    const matrix = buildMatrix(
+      [MACBOOK, MINI],
+      new Map<string | null, ComputerThing[]>([
+        [null, [same, outdated]],
+        ['mini', [same, cleanOutdated]],
+      ]),
+    )
+    const rows = matrix[0]!.rows
+    expect(
+      isIdenticalCompareRow(
+        rows.find((r) => r.name === 'Same')!,
+        [null, 'mini'],
+      ),
+    ).toBe(true)
+    expect(
+      isIdenticalCompareRow(
+        rows.find((r) => r.name === 'Outdated')!,
+        [null, 'mini'],
+      ),
+    ).toBe(false)
+
+    const filtered = filterCompareGroups(matrix, [null, 'mini'], true)
+    expect(filtered.hiddenCount).toBe(1)
+    expect(filtered.shownCount).toBe(1)
+    expect(filtered.groups[0]!.rows.map((r) => r.name)).toEqual(['Outdated'])
+  })
+})
+
+describe('Search presence counts and other-computer-only matches', () => {
+  const notion = thing({ key: 'mcp:notion', name: 'Notion' })
+  const localNotion = thing({
+    key: 'mcp:manual:notion-local',
+    name: 'notion-local',
+    portable: false,
+  })
+  const things = new Map<string | null, ComputerThing[]>([
+    [null, [notion]],
+    ['mini', [notion]],
+    ['box', [notion, localNotion]],
+  ])
+
+  it('counts total and other computers holding each item', () => {
+    const counts = buildItemPresenceCounts([MACBOOK, MINI, BOX], things, 'mini')
+    expect(counts.get('mcp:notion')).toEqual({ total: 3, otherCount: 2 })
+    expect(counts.get('mcp:manual:notion-local')).toEqual({ total: 1, otherCount: 1 })
+
+    const countsOnBox = buildItemPresenceCounts([MACBOOK, MINI, BOX], things, 'box')
+    expect(countsOnBox.get('mcp:manual:notion-local')).toEqual({ total: 1, otherCount: 0 })
+  })
+
+  it('finds non-Marketplace items on other computers not present on the chosen computer', () => {
+    const matches = findOtherComputerOnlyMatches({
+      query: 'notion',
+      chosenId: 'mini',
+      computers: [MACBOOK, MINI, BOX],
+      thingsByComputer: things,
+      marketplaceKeys: new Set(['mcp:notion']),
+    })
+    expect(matches).toEqual([
+      {
+        hostId: 'box',
+        hostName: 'build-box',
+        hostOnline: true,
+        thingKey: 'mcp:manual:notion-local',
+        thingName: 'notion-local',
+        kind: 'mcp',
+      },
+    ])
+
+    // When switched to build-box, notion-local is on the chosen computer so no other-only note appears.
+    const matchesOnBox = findOtherComputerOnlyMatches({
+      query: 'notion',
+      chosenId: 'box',
+      computers: [MACBOOK, MINI, BOX],
+      thingsByComputer: things,
+      marketplaceKeys: new Set(['mcp:notion']),
+    })
+    expect(matchesOnBox).toEqual([])
   })
 })

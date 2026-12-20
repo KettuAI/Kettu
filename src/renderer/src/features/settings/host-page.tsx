@@ -51,8 +51,8 @@ import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browse
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
 import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   IconAction,
@@ -1110,6 +1110,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const remove = async (): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     const failed = await changeHost(t, host, () => window.kettu.hosts.remove(host.id))
@@ -1118,27 +1119,35 @@ function RemoveHost({ host }: { host: HostStatus }) {
       setBusy(false)
       return
     }
-    setOpen(false)
     back()
   }
+  const name = hostDisplayName(host)
   return (
     <>
       <ControlError error={open ? null : error} />
-      <DangerButton onClick={() => setOpen(true)}>{t('hosts.page.remove.button')}</DangerButton>
+      <DangerButton busy={busy} onClick={() => setOpen(true)}>
+        {t('hosts.page.remove.button')}
+      </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('hosts.page.remove.title', { name: hostDisplayName(host) })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('hosts.page.remove.body', { name: hostDisplayName(host) })}
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('hosts.page.remove.body', { name })}</AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="text-xs text-danger">{error}</p>}
+          <DialogLedger
+            rows={[
+              {
+                label: t('common:dialog.stays'),
+                items: [
+                  t('hosts.page.remove.keepsHost', { name }),
+                  t('hosts.page.remove.keepsList', { name }),
+                ],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={busy} onClick={() => void remove()}>
+            <AlertDialogAction variant="destructive" onClick={() => void remove()}>
               {t('hosts.page.remove.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

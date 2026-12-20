@@ -6,6 +6,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  ArrowDataTransferHorizontalIcon,
+  ArrowDown01Icon,
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -27,6 +29,13 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
+import {
+  computeOnOtherComputers,
+  pickBestSourceForTarget,
+  type ComputerFacts,
+  type MatrixKind,
+  type OtherComputerItem,
+} from '@shared/marketplace-computers'
 import { summarizeListDescription } from '@shared/marketplace-discover'
 import {
   countInstalledOnComputer,
@@ -70,9 +79,18 @@ import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/ho
 import { busyKey } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceInstalledTab } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
+import { useHostAway, useHostName } from '@renderer/stores/window-host'
 import { setServerOn, updateCommunityServer } from './actions'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
+import { CompareComputersView } from './compare-computers'
+import { useComputerModelLine, useComputerStateLine } from './computer-text'
+import {
+  kindLabel,
+  openThing,
+  sourceRead,
+  useComputerThings,
+  type ThingRead,
+} from './computer-things'
 import {
   buildDiscoverAllSections,
   formatPublisherLabel,
@@ -80,9 +98,9 @@ import {
 } from './discover-model'
 import { DiscoverRowColumns, GetPill } from './discover-views'
 import { useAgentName, useBusy, useChoosableAgents, useKeptServers, useMcpState } from './hooks'
+import { HostInline } from './host-tile'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { cardKeyDown } from './installed-common'
-import { InstalledComputersView } from './installed-computers'
 import { InstalledSkillsTab } from './installed-skills'
 import { useEnrichedInstalledSkills } from './installed-skills-model'
 import { InstalledThemesSection, ThemeCard, ThemeStackTile } from './installed-themes'
@@ -100,9 +118,11 @@ import {
   updateFor,
   type Listing,
 } from './model'
-import { useMarketplaceScopeInfo } from './multi-host'
+import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { NeedsYouHeadButton } from './needs-inbox'
+import { openMarketInbox } from './needs-inbox-store'
 import {
   applyAvailablePluginUpdate,
   pluginBusy,
@@ -115,7 +135,10 @@ import { PluginUpdateDialog } from './plugin-install'
 import { openPluginPage } from './plugin-landing'
 import { missingWords, pluginDescription, pluginTitle } from './plugin-model'
 import { SkeletonRows } from './rows'
+import { SetUpLikeSheet } from './setup-like'
 import { useInstalledThemesForHost } from './theme-hooks'
+import { useThingInstaller, type ThingInstaller } from './thing-install'
+import { ThingTile } from './thing-parts'
 import { kettuPluginSubject, serverSubject, workflowSubject } from './tile-art'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog, WorkflowUpdateReviewDialog } from './update-dialogs'
@@ -299,9 +322,153 @@ export interface InstalledViewProps {
   onCheckAllUpdates?: () => void
 }
 
+const OTHER_COMPUTERS_PREVIEW = 6
+
+function OnOtherComputersSection({
+  items,
+  chosen,
+  computers,
+  reads,
+  refs,
+  installer,
+  offline,
+  first = false,
+  showInstallAll = false,
+  onInstallAll,
+}: {
+  items: readonly OtherComputerItem[]
+  chosen: ComputerFacts
+  computers: readonly ComputerFacts[]
+  reads: ReadonlyMap<string | null, readonly ThingRead[]>
+  refs: ReadonlyMap<string, ThingRead>
+  installer: ThingInstaller
+  offline: boolean
+  first?: boolean
+  showInstallAll?: boolean
+  onInstallAll?: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const [expanded, setExpanded] = useState(false)
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
+
+  if (items.length === 0) return null
+
+  const installableCount = items.filter((item) => item.installable).length
+  const visible = expanded ? items : items.slice(0, OTHER_COMPUTERS_PREVIEW)
+  const remaining = items.length - visible.length
+
+  const installOne = async (item: OtherComputerItem) => {
+    if (offline || !item.installable || busyKeys.has(item.key)) return
+    const read = sourceRead(computers, reads, item.key) ?? refs.get(item.key) ?? null
+    if (!read) return
+    setBusyKeys((prev) => new Set(prev).add(item.key))
+    try {
+      await installer.install(read, chosen)
+    } finally {
+      setBusyKeys((prev) => {
+        const next = new Set(prev)
+        next.delete(item.key)
+        return next
+      })
+    }
+  }
+
+  const rowSubtitle = (item: OtherComputerItem): string => {
+    const kind = kindLabel(item.thing.kind)
+    const parts: string[] = [kind]
+    if (!item.installable) {
+      if (item.thing.desktopOnly && item.thing.remoteInstallable === false) {
+        parts.push(t('computers.otherNotHere.desktopOnlyNote', { name: chosen.name }))
+      } else {
+        const holder = computers.find((c) => c.id === item.hostIds[0])
+        parts.push(
+          holder
+            ? t('computers.otherNotHere.addedOnComputer', { computer: holder.name })
+            : t('computers.thing.addedByYou'),
+        )
+      }
+      return parts.join(' · ')
+    }
+    parts.push(t('computers.otherNotHere.onCount', { count: item.count }))
+    if (item.thing.ask === 'sign-in') {
+      parts.push(t('computers.otherNotHere.signInAfter', { name: chosen.name }))
+    } else if (item.thing.ownToken) {
+      parts.push(t('computers.otherNotHere.ownTokenAfter', { name: chosen.name }))
+    }
+    return parts.join(' · ')
+  }
+
+  return (
+    <section className={first ? 'mk4-sec mk4-sec--first' : 'mk4-sec'}>
+      <div className="mk4-gh">
+        <h2>{t('computers.otherNotHere.heading', { name: chosen.name })}</h2>
+        <span className="mk4-gh__n">{items.length}</span>
+        <span className="mk4-gh__sub">
+          · {t('computers.otherNotHere.sub', { name: chosen.name })}
+        </span>
+        {showInstallAll && installableCount > 0 && onInstallAll && (
+          <span className="mk4-gh__end">
+            <Button size="sm" variant="secondary" disabled={offline} onClick={onInstallAll}>
+              {t('computers.otherNotHere.installAll', { count: installableCount })}
+            </Button>
+          </span>
+        )}
+      </div>
+      <div className="mk4-card">
+        {visible.map((item) => {
+          const read = sourceRead(computers, reads, item.key) ?? refs.get(item.key) ?? null
+          const busy = busyKeys.has(item.key)
+          const open = read ? () => openThing(read) : undefined
+          return (
+            <div
+              key={item.key}
+              className="mk4-r"
+              role={open ? 'link' : undefined}
+              tabIndex={open ? 0 : undefined}
+              onClick={open}
+              onKeyDown={open ? cardKeyDown(open) : undefined}
+            >
+              <ThingTile read={read} />
+              <div className="mk4-r__body">
+                <div className="mk4-r__n">{item.thing.name}</div>
+                <div className="mk4-r__s">
+                  <span>{rowSubtitle(item)}</span>
+                </div>
+              </div>
+              <div
+                className="mk4-r__end"
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                {item.installable ? (
+                  <GetPill
+                    state={busy ? 'busy' : 'install'}
+                    label={busy ? t('row.installing') : t('row.install')}
+                    ariaLabel={t('row.action', { action: t('row.install'), name: item.thing.name })}
+                    disabled={offline}
+                    onClick={() => void installOne(item)}
+                  />
+                ) : (
+                  <span className="mk4-cant">
+                    {t('computers.otherNotHere.installItself', { name: chosen.name })}
+                  </span>
+                )}
+              </div>
+            </div>
+          )
+        })}
+        {remaining > 0 && (
+          <button type="button" className="mk4-card-more" onClick={() => setExpanded(true)}>
+            <span>{t('computers.otherNotHere.showMore', { count: remaining })}</span>
+            <Icon icon={ArrowDown01Icon} size={13} />
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}
+
 export function InstalledView(props: InstalledViewProps) {
-  const { isMultiHost } = useMarketplaceScopeInfo()
-  if (isMultiHost) return <InstalledComputersView {...props} />
   return <HostInstalledView {...props} />
 }
 
@@ -319,6 +486,11 @@ function HostInstalledView({
 }: InstalledViewProps) {
   const { t, i18n } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
+  const { hasMultipleComputers } = useMarketplaceScopeInfo()
+  const chosen = useChosenComputerFacts()
+  const offline = useHostAway(scope.hostId) !== null
+  const modelLine = useComputerModelLine()
+  const stateLine = useComputerStateLine()
   const { useMcpStore, useMarketplaceStore, useSettingsStore } = scope
   const loadMcp = useMcpStore((s) => s.load)
   const locale = currentLocale()
@@ -326,6 +498,10 @@ function HostInstalledView({
   const hostName = useHostName()
   const pluginPublisher = usePluginPublisher()
   const themeReason = useReason()
+  const { computers, reads, things, refs } = useComputerThings(hasMultipleComputers)
+  const installer = useThingInstaller()
+  const [comparing, setComparing] = useState(false)
+  const [setUpFrom, setSetUpFrom] = useState<{ from: string | null } | null>(null)
 
   const hKey = avatarPackHostKey(scope.hostId)
   const installedAvatarPacks = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
@@ -968,8 +1144,20 @@ function HostInstalledView({
   const workflowsTabCount = allWorkflows.length
   const appearanceTabCount =
     (hasBuiltInTheme ? 1 : 0) + installedThemes.length + installedAvatarPacks.length
-  const headerTotalCount =
-    pluginsTabCount + mcpTabCount + skillsTabCount + workflowsTabCount + appearanceTabCount
+  const extensionsCount = pluginsTabCount + mcpTabCount + skillsTabCount + workflowsTabCount
+  const headerTotalCount = extensionsCount + appearanceTabCount
+
+  const otherItemsAll = useMemo(
+    () => (hasMultipleComputers ? computeOnOtherComputers(computers, things, chosen.id) : []),
+    [hasMultipleComputers, computers, things, chosen.id],
+  )
+  const otherItemsForKind = (kind: MatrixKind) =>
+    otherItemsAll.filter((item) => item.thing.kind === kind)
+  const openSetUpLike = () => {
+    if (!hasMultipleComputers || offline) return
+    const bestSource = pickBestSourceForTarget(computers, things, chosen.id)
+    setSetUpFrom({ from: bestSource })
+  }
 
   // Build up to 4 popular starter rows for the compact empty state.
   const starterEntries = useMemo<DiscoverEntry[]>(() => {
@@ -1029,6 +1217,10 @@ function HostInstalledView({
     return <SkeletonRows rows={4} />
   }
 
+  if (comparing && hasMultipleComputers) {
+    return <CompareComputersView onClose={() => setComparing(false)} />
+  }
+
   const reviewServer = reviewServerId
     ? (allKeptServers.find(({ server }) => server.id === reviewServerId)?.server ?? null)
     : null
@@ -1049,23 +1241,47 @@ function HostInstalledView({
           host: hostName(scope.hostId),
         })
 
-  const headSubtitle = (() => {
-    const parts: string[] = [installedCountLabel]
-    if (checkingUpdates) {
-      parts.push(t('marketplace:updates.checking'))
-    } else if (latestCheckedAt) {
-      parts.push(t('marketplace:installedView.checkedAgo', { time: mediumAgo(latestCheckedAt) }))
-    }
-    return parts.join(' · ')
-  })()
+  const checkedText = checkingUpdates
+    ? t('marketplace:updates.checking')
+    : latestCheckedAt
+      ? t('marketplace:installedView.checkedAgo', { time: mediumAgo(latestCheckedAt) })
+      : null
+
+  const headSubtitle: ReactNode = hasMultipleComputers ? (
+    <>
+      <HostInline facts={chosen} />
+      {' · '}
+      {modelLine(chosen)}
+      {' · '}
+      {stateLine(chosen)}
+      {' · '}
+      {t('marketplace:computers.installedItemsCount', { count: extensionsCount })}
+      {needsYou.visible.length > 0 && (
+        <>
+          {' · '}
+          <button
+            type="button"
+            className="mk4-sub-warn"
+            onClick={() => openMarketInbox({ hostId: chosen.id, source: 'host-link' })}
+          >
+            {t('marketplace:computers.needYouCount', { count: needsYou.visible.length })}
+          </button>
+        </>
+      )}
+      {checkedText && ` · ${checkedText}`}
+    </>
+  ) : (
+    [installedCountLabel, checkedText].filter((part): part is string => Boolean(part)).join(' · ')
+  )
 
   const headEnd = (
     <>
+      <NeedsYouHeadButton />
       {onCheckAllUpdates && (
         <button
           type="button"
           className="mk4-iconbtn"
-          disabled={checkingUpdates || checkUpdatesDisabled}
+          disabled={checkingUpdates || checkUpdatesDisabled || offline}
           title={t('marketplace:installedView.checkNow')}
           aria-label={t('marketplace:installedView.checkNow')}
           onClick={onCheckAllUpdates}
@@ -1075,12 +1291,22 @@ function HostInstalledView({
           </span>
         </button>
       )}
+      {hasMultipleComputers && (
+        <Button
+          size="md"
+          variant="secondary"
+          icon={<Icon icon={ArrowDataTransferHorizontalIcon} size={15} />}
+          onClick={() => setComparing(true)}
+        >
+          {t('marketplace:computers.compare.button')}
+        </Button>
+      )}
       {updates.length > 0 && (
         <Button
           size="md"
           variant="secondary"
           loading={updatingScope === 'summary'}
-          disabled={updatingScope !== null}
+          disabled={updatingScope !== null || offline}
           onClick={() => void runBatchUpdates(updates, 'summary')}
         >
           {t('marketplace:redesign.installed.updateAll')}
@@ -1089,11 +1315,12 @@ function HostInstalledView({
     </>
   )
 
-  // Compact empty state when nothing user-installed exists on this computer yet.
+  // Compact empty state when nothing user-installed exists on this computer (and nothing on others).
   if (
     subtab !== 'themes' &&
     counts.userInstalled === 0 &&
     installedAvatarPacks.length === 0 &&
+    otherItemsAll.length === 0 &&
     !query.trim()
   ) {
     return (
@@ -1101,7 +1328,6 @@ function HostInstalledView({
         <MarketPageHead
           title={t('marketplace:v2.spaces.installed')}
           subtitle={headSubtitle}
-          showScope
           end={headEnd}
         />
 
@@ -1118,6 +1344,7 @@ function HostInstalledView({
             <Button
               size="md"
               variant="secondary"
+              disabled={offline}
               icon={<Icon icon={Download04Icon} size={15} />}
               onClick={() => onOpenImport(scope.hostId)}
             >
@@ -1148,11 +1375,15 @@ function HostInstalledView({
       label: t('marketplace:installedView.tabs.workflows'),
       count: workflowsTabCount,
     },
-    {
-      id: 'themes',
-      label: t('marketplace:installedView.tabs.appearance'),
-      count: appearanceTabCount,
-    },
+    ...(!hasMultipleComputers
+      ? [
+          {
+            id: 'themes' as const,
+            label: t('marketplace:installedView.tabs.appearance'),
+            count: appearanceTabCount,
+          },
+        ]
+      : []),
   ]
 
   // Helper to format concise 1-line warning fragment for a kind's Overview card
@@ -1371,7 +1602,6 @@ function HostInstalledView({
       <MarketPageHead
         title={t('marketplace:v2.spaces.installed')}
         subtitle={headSubtitle}
-        showScope
         end={headEnd}
       />
 
@@ -1397,51 +1627,39 @@ function HostInstalledView({
 
       {subtab === 'overview' && (
         <>
-          {needsYou.visible.length > 0 && (
-            <section className="mk4-sec mk4-sec--first">
-              <div className="mk4-gh" data-tone="attention">
-                <h2>{t('marketplace:installedView.needsYou')}</h2>
-                <span className="mk4-gh__n">{needsYou.visible.length}</span>
-              </div>
-              <div className="mk4-card">
-                {needsYou.visible.map((entry) => (
-                  <div
-                    key={entry.itemKey}
-                    className="mk4-r"
-                    role="link"
-                    tabIndex={0}
-                    onClick={entry.meta.onOpen}
-                    onKeyDown={cardKeyDown(entry.meta.onOpen)}
-                  >
-                    {entry.meta.tile}
-                    <div className="mk4-r__body">
-                      <div className="mk4-r__n">{entry.meta.title}</div>
-                      <div className="mk4-r__s">
-                        <span className="mk4-r__warn">
-                          <Icon icon={Alert02Icon} size={13} />
-                          <span>{entry.meta.marker}</span>
-                        </span>
-                      </div>
-                      <div className="mk4-r__w">{entry.meta.note}</div>
-                    </div>
-                    <div
-                      className="mk4-r__end"
-                      onClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => event.stopPropagation()}
-                    >
-                      {entry.meta.action}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
+          {hasMultipleComputers && (
+            <OnOtherComputersSection
+              items={otherItemsAll}
+              chosen={chosen}
+              computers={computers}
+              reads={reads}
+              refs={refs}
+              installer={installer}
+              offline={offline}
+              first
+              showInstallAll
+              onInstallAll={openSetUpLike}
+            />
           )}
 
-          <section className={needsYou.visible.length > 0 ? 'mk4-sec' : 'mk4-sec mk4-sec--first'}>
+          <section
+            className={
+              hasMultipleComputers && otherItemsAll.length > 0
+                ? 'mk4-sec'
+                : 'mk4-sec mk4-sec--first'
+            }
+          >
             <div className="mk4-gh">
-              <h2>{t('marketplace:installedView.byKind')}</h2>
+              <h2>
+                {hasMultipleComputers
+                  ? t('marketplace:computers.onComputerHeading', {
+                      name: chosen.name,
+                      count: extensionsCount,
+                    })
+                  : t('marketplace:installedView.byKind')}
+              </h2>
             </div>
-            <div className="mk4-kinds">
+            <div className="mk4-kinds" data-cols={hasMultipleComputers ? '4' : undefined}>
               <KindOverviewCard
                 icon={PuzzleIcon}
                 title={t('marketplace:installedView.tabs.plugins')}
@@ -1478,15 +1696,17 @@ function HostInstalledView({
                 status={workflowStatus}
                 onOpen={() => onSubtabChange('workflows')}
               />
-              <KindOverviewCard
-                icon={PaintBoardIcon}
-                title={t('marketplace:installedView.tabs.appearance')}
-                count={appearanceTabCount}
-                tiles={appearanceStackTiles.slice(0, 5)}
-                moreCount={Math.max(0, appearanceStackTiles.length - 5)}
-                status={appearanceStatus}
-                onOpen={() => onSubtabChange('themes')}
-              />
+              {!hasMultipleComputers && (
+                <KindOverviewCard
+                  icon={PaintBoardIcon}
+                  title={t('marketplace:installedView.tabs.appearance')}
+                  count={appearanceTabCount}
+                  tiles={appearanceStackTiles.slice(0, 5)}
+                  moreCount={Math.max(0, appearanceStackTiles.length - 5)}
+                  status={appearanceStatus}
+                  onOpen={() => onSubtabChange('themes')}
+                />
+              )}
               {importSummary.total > 0 && (
                 <div className="mk4-kc" data-import="">
                   <div className="mk4-kc__h">
@@ -1516,12 +1736,23 @@ function HostInstalledView({
                         : t('marketplace:installedView.importCard.foundGeneric')}
                     </span>
                   </div>
-                  <Button size="sm" variant="secondary" onClick={() => onOpenImport(scope.hostId)}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={offline}
+                    onClick={() => onOpenImport(scope.hostId)}
+                  >
                     {t('marketplace:installedView.reviewAndImport')}
                   </Button>
                 </div>
               )}
             </div>
+            {hasMultipleComputers && (
+              <p className="mk4-note">
+                <Icon icon={InformationCircleIcon} size={14} />
+                <span>{t('marketplace:computers.matrix.themesNote')}</span>
+              </p>
+            )}
           </section>
         </>
       )}
@@ -1568,12 +1799,24 @@ function HostInstalledView({
                       key={plugin.id}
                       plugin={plugin}
                       attention={attentionByKey.get(`plugin:${plugin.id}`)}
+                      offline={offline}
                       onReviewHeld={(id) => setUpdatePluginId(id)}
                     />
                   ))}
                 </div>
               )}
             </>
+          )}
+          {hasMultipleComputers && (
+            <OnOtherComputersSection
+              items={otherItemsForKind('plugins')}
+              chosen={chosen}
+              computers={computers}
+              reads={reads}
+              refs={refs}
+              installer={installer}
+              offline={offline}
+            />
           )}
         </div>
       )}
@@ -1613,6 +1856,7 @@ function HostInstalledView({
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={offline}
                 icon={<Icon icon={PlusSignIcon} size={14} />}
                 onClick={onOpenAddMcp}
               >
@@ -1628,7 +1872,7 @@ function HostInstalledView({
                 text={t('marketplace:installedView.mcpTab.emptyBody')}
                 action={
                   onOpenAddMcp ? (
-                    <Button size="sm" variant="primary" onClick={onOpenAddMcp}>
+                    <Button size="sm" variant="primary" disabled={offline} onClick={onOpenAddMcp}>
                       {t('marketplace:installedView.mcpTab.addServer')}
                     </Button>
                   ) : (
@@ -1651,6 +1895,7 @@ function HostInstalledView({
                   server={server}
                   listing={listing}
                   attention={attentionByKey.get(`mcp:${server.id}`)}
+                  offline={offline}
                 />
               ))}
               {mcpDriftAttention.map((entry) => (
@@ -1689,16 +1934,40 @@ function HostInstalledView({
             <Icon icon={InformationCircleIcon} size={13} />
             <span>{t('marketplace:installedView.mcpTab.footerNote')}</span>
           </p>
+          {hasMultipleComputers && (
+            <OnOtherComputersSection
+              items={otherItemsForKind('mcp')}
+              chosen={chosen}
+              computers={computers}
+              reads={reads}
+              refs={refs}
+              installer={installer}
+              offline={offline}
+            />
+          )}
         </div>
       )}
 
       {subtab === 'skills' && (
-        <InstalledSkillsTab
-          items={enrichedSkills}
-          unusedCount={unusedSkillsCount}
-          now={skillsNow}
-          onOpenDiscover={onOpenDiscover}
-        />
+        <>
+          <InstalledSkillsTab
+            items={enrichedSkills}
+            unusedCount={unusedSkillsCount}
+            now={skillsNow}
+            onOpenDiscover={onOpenDiscover}
+          />
+          {hasMultipleComputers && (
+            <OnOtherComputersSection
+              items={otherItemsForKind('skills')}
+              chosen={chosen}
+              computers={computers}
+              reads={reads}
+              refs={refs}
+              installer={installer}
+              offline={offline}
+            />
+          )}
+        </>
       )}
 
       {subtab === 'workflows' && (
@@ -1737,12 +2006,24 @@ function HostInstalledView({
                       key={entry.id}
                       entry={entry}
                       attention={attentionByKey.get(`wf:${entry.id}`)}
+                      offline={offline}
                       onReviewUpdate={(inspected) => setReviewWorkflow(inspected)}
                     />
                   ))}
                 </div>
               )}
             </>
+          )}
+          {hasMultipleComputers && (
+            <OnOtherComputersSection
+              items={otherItemsForKind('workflows')}
+              chosen={chosen}
+              computers={computers}
+              reads={reads}
+              refs={refs}
+              installer={installer}
+              offline={offline}
+            />
           )}
         </div>
       )}
@@ -1798,6 +2079,18 @@ function HostInstalledView({
         />
       )}
       {driftRow && <DriftDialog row={driftRow} close={() => setDriftRow(null)} />}
+      {installer.dialogs}
+      {setUpFrom && hasMultipleComputers && (
+        <SetUpLikeSheet
+          open
+          from={setUpFrom.from}
+          to={chosen.id}
+          installer={installer}
+          onOpenChange={(open) => {
+            if (!open) setSetUpFrom(null)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -1928,10 +2221,12 @@ function RemoteInstalledThemesSection({
 function InstalledPluginRow({
   plugin,
   attention,
+  offline,
   onReviewHeld,
 }: {
   plugin: InstalledKettuPlugin
   attention?: NeedsYouCandidate<AttentionMeta>
+  offline: boolean
   onReviewHeld: (pluginId: string) => void
 }) {
   const { t } = useTranslation('marketplace')
@@ -2003,7 +2298,7 @@ function InstalledPluginRow({
           <button
             type="button"
             className="mk4-iconbtn"
-            disabled={busy}
+            disabled={busy || offline}
             title={t('plugin.menu.reload')}
             aria-label={t('plugin.menu.reload')}
             onClick={() => void reloadPlugin(scope, plugin)}
@@ -2018,13 +2313,14 @@ function InstalledPluginRow({
             state={busy ? 'busy' : 'update'}
             label={busy ? '' : t('workflow.update.button')}
             ariaLabel={`${t('workflow.update.button')} ${title}`}
+            disabled={offline}
             onClick={() => void applyAvailablePluginUpdate(scope, plugin, onReviewHeld)}
           />
         ) : plugin.previous ? (
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy}
+            disabled={busy || offline}
             onClick={() => void rollBackPlugin(scope, plugin)}
           >
             {t('updates.rollBackShort')}
@@ -2033,6 +2329,7 @@ function InstalledPluginRow({
         <SettingSwitch
           label={t('listing.switch', { name: title })}
           checked={plugin.enabled}
+          disabled={offline}
           onChange={(on) => void setPluginOn(scope, plugin, on)}
         />
         <span className="mk4-r__chev" aria-hidden="true">
@@ -2236,10 +2533,12 @@ function InstalledMcpRow({
   server,
   listing,
   attention,
+  offline,
 }: {
   server: MarketServer
   listing: Listing
   attention?: NeedsYouCandidate<AttentionMeta>
+  offline: boolean
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -2344,13 +2643,14 @@ function InstalledMcpRow({
             state={updatingMcp ? 'busy' : 'update'}
             label={updatingMcp ? '' : t('workflow.update.button')}
             ariaLabel={`${t('workflow.update.button')} ${server.title}`}
+            disabled={offline}
             onClick={() => void handleUpdateMcp()}
           />
         ) : null}
         <SettingSwitch
           label={t('listing.switch', { name: server.title })}
           checked={server.on}
-          disabled={pluginOff}
+          disabled={pluginOff || offline}
           onChange={(on) => void setServerOn(scope, server.id, on)}
         />
         <span className="mk4-r__chev" aria-hidden="true">
@@ -2364,10 +2664,12 @@ function InstalledMcpRow({
 function InstalledWorkflowRow({
   entry,
   attention,
+  offline,
   onReviewUpdate,
 }: {
   entry: WireWorkflowEntry
   attention?: NeedsYouCandidate<AttentionMeta>
+  offline: boolean
   onReviewUpdate: (inspected: InspectedWorkflowUpdate) => void
 }) {
   const { t } = useTranslation('marketplace')
@@ -2466,12 +2768,14 @@ function InstalledWorkflowRow({
             state={busy || inspecting ? 'busy' : 'update'}
             label={busy || inspecting ? '' : t('workflow.update.button')}
             ariaLabel={`${t('workflow.update.button')} ${name}`}
+            disabled={offline}
             onClick={() => void handleUpdate()}
           />
         ) : null}
         <SettingSwitch
           label={t('listing.switch', { name })}
           checked={!isOff}
+          disabled={offline}
           onChange={(on) => void setWorkflowEnabled(scope, entry.id, on)}
         />
         <span className="mk4-r__chev" aria-hidden="true">

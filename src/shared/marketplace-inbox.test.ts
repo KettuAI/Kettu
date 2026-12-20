@@ -1,0 +1,523 @@
+import { describe, expect, it } from 'vitest'
+import type { ComputerFacts } from './marketplace-computers'
+import {
+  categoryOfAttention,
+  computeSnoozeEntry,
+  countByCategory,
+  detectResolvedThings,
+  groupInboxByComputer,
+  INBOX_HANDLED_RETENTION_MS,
+  INBOX_SNOOZE_HOUR_MS,
+  INBOX_TOAST_COOLDOWN_MS,
+  inboxIssueId,
+  isSnoozeActive,
+  mergeInboxThings,
+  nextSnoozeWakeMs,
+  partitionSnoozed,
+  pickBlockingToast,
+  pruneHandled,
+  pruneSnoozed,
+  pruneToastedAt,
+  recordHandled,
+  severityOfCategory,
+  type HandledEntry,
+  type InboxOccurrence,
+  type SnoozeEntry,
+} from './marketplace-inbox'
+
+function makeComputer(overrides: Partial<ComputerFacts> = {}): ComputerFacts {
+  return {
+    id: null,
+    name: 'Mac mini',
+    platform: 'darwin',
+    thisComputer: true,
+    online: true,
+    connecting: false,
+    lastOnlineAt: null,
+    desktop: true,
+    owned: true,
+    ...overrides,
+  }
+}
+
+function makeOccurrence(overrides: Partial<InboxOccurrence> = {}): InboxOccurrence {
+  const why = overrides.why ?? 'sign-in'
+  const category = overrides.category ?? categoryOfAttention(why)
+  return {
+    thingKey: 'mcp:linear',
+    hostId: null,
+    hostName: 'Mac mini',
+    kind: 'mcp',
+    name: 'Linear',
+    meta: '',
+    why,
+    category,
+    notInstalled: false,
+    reason: null,
+    ...overrides,
+  }
+}
+
+describe('marketplace-inbox merging, deduplication, and counting', () => {
+  it('merges the same thing across multiple computers into one row and counts it once', () => {
+    const merged = mergeInboxThings([
+      makeOccurrence({ hostId: null, hostName: 'Mac mini', sinceAt: 2_000 }),
+      makeOccurrence({ hostId: 'build-01', hostName: 'build-01', sinceAt: 1_000 }),
+      makeOccurrence({ hostId: 'gpu-box', hostName: 'gpu-box', sinceAt: 3_000 }),
+    ])
+
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({
+      id: inboxIssueId('mcp:linear', 'sign-in'),
+      name: 'Linear',
+      category: 'sign-in',
+      severity: 'blocking',
+      sinceAt: 1_000,
+    })
+    expect(merged[0]!.occurrences.map((o) => o.hostName)).toEqual([
+      'Mac mini',
+      'build-01',
+      'gpu-box',
+    ])
+  })
+
+  it('deduplicates repeated occurrences for the same computer and thing', () => {
+    const merged = mergeInboxThings([
+      makeOccurrence({ hostId: 'build-01', hostName: 'build-01' }),
+      makeOccurrence({ hostId: 'build-01', hostName: 'build-01' }),
+    ])
+
+    expect(merged).toHaveLength(1)
+    expect(merged[0]!.occurrences).toHaveLength(1)
+  })
+
+  it('keeps the highest-priority category when the same thing has mixed states across hosts', () => {
+    const merged = mergeInboxThings([
+      makeOccurrence({
+        thingKey: 'mcp:github',
+        name: 'GitHub',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:github',
+        name: 'GitHub',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'sign-in',
+      }),
+    ])
+
+    expect(merged).toHaveLength(1)
+    expect(merged[0]!.category).toBe('sign-in')
+    expect(merged[0]!.severity).toBe('blocking')
+  })
+
+  it('orders blocking before waiting, then more affected computers first, and counts categories', () => {
+    const merged = mergeInboxThings([
+      makeOccurrence({
+        thingKey: 'plugins:ntfy',
+        kind: 'plugins',
+        name: 'ntfy',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:ntfy',
+        kind: 'plugins',
+        name: 'ntfy',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:ntfy',
+        kind: 'plugins',
+        name: 'ntfy',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:figma',
+        name: 'Figma MCP Server',
+        hostId: 'studio-pc',
+        hostName: 'Studio PC',
+        why: 'failed',
+        notInstalled: true,
+        reason: 'Node 20 not found',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:lark',
+        kind: 'plugins',
+        name: 'Lark Bot',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'setup',
+      }),
+    ])
+
+    expect(merged.map((t) => `${t.name}:${t.severity}`)).toEqual([
+      'Linear:blocking',
+      'Figma MCP Server:blocking',
+      'ntfy:waiting',
+      'Lark Bot:waiting',
+    ])
+
+    expect(countByCategory(merged)).toEqual({
+      all: 4,
+      'sign-in': 1,
+      'not-installed': 1,
+      review: 1,
+      setup: 1,
+    })
+  })
+
+  it('groups by computer sorted by item count descending, supports category and host filters', () => {
+    const computers = [
+      makeComputer({ id: null, name: 'Mac mini', thisComputer: true }),
+      makeComputer({ id: 'build-01', name: 'build-01', thisComputer: false }),
+      makeComputer({ id: 'gpu-box', name: 'gpu-box', thisComputer: false }),
+    ]
+    const merged = mergeInboxThings([
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:ntfy',
+        kind: 'plugins',
+        name: 'ntfy',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:pulse',
+        kind: 'plugins',
+        name: 'Pulse',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'setup',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:sentry',
+        name: 'Sentry',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'failed',
+      }),
+    ])
+
+    const allGroups = groupInboxByComputer(merged, computers)
+    expect(allGroups.map((g) => `${g.hostName}:${g.occurrences.length}`)).toEqual([
+      'build-01:3',
+      'Mac mini:1',
+      'gpu-box:1',
+    ])
+    // Within build-01, blocking sign-in appears before waiting review and setup.
+    expect(allGroups[0]!.occurrences.map((o) => o.name)).toEqual(['Linear', 'ntfy', 'Pulse'])
+
+    const onlyReview = groupInboxByComputer(merged, computers, { category: 'review' })
+    expect(onlyReview.map((g) => g.hostName)).toEqual(['build-01'])
+
+    const onlyLocal = groupInboxByComputer(merged, computers, { onlyHostId: null })
+    expect(onlyLocal.map((g) => g.hostName)).toEqual(['Mac mini'])
+  })
+
+  it('maps severities cleanly for all four categories', () => {
+    expect(severityOfCategory('sign-in')).toBe('blocking')
+    expect(severityOfCategory('not-installed')).toBe('blocking')
+    expect(severityOfCategory('review')).toBe('waiting')
+    expect(severityOfCategory('setup')).toBe('waiting')
+  })
+})
+
+describe('marketplace-inbox snooze scheduling and expiry', () => {
+  it('computes 1h, tomorrow morning (09:00 local), and next-check snooze entries', () => {
+    const base = new Date(2026, 11, 20, 15, 30, 0, 0).getTime()
+
+    const oneHour = computeSnoozeEntry('1h', base, 3)
+    expect(oneHour).toEqual({
+      mode: '1h',
+      snoozedAt: base,
+      dueAt: base + INBOX_SNOOZE_HOUR_MS,
+      checkEpoch: 3,
+    })
+
+    const tomorrow = computeSnoozeEntry('tomorrow', base, 3)
+    expect(tomorrow.dueAt).not.toBeNull()
+    const dueDate = new Date(tomorrow.dueAt!)
+    expect(dueDate.getFullYear()).toBe(2026)
+    expect(dueDate.getMonth()).toBe(11)
+    expect(dueDate.getDate()).toBe(21)
+    expect(dueDate.getHours()).toBe(9)
+    expect(dueDate.getMinutes()).toBe(0)
+
+    const nextCheck = computeSnoozeEntry('next-check', base, 3)
+    expect(nextCheck).toEqual({
+      mode: 'next-check',
+      snoozedAt: base,
+      dueAt: null,
+      checkEpoch: 3,
+    })
+  })
+
+  it('expires timed snoozes when due and next-check snoozes when checkEpoch advances', () => {
+    const t0 = 1_700_000_000_000
+    const hourEntry = computeSnoozeEntry('1h', t0, 1)
+    const checkEntry = computeSnoozeEntry('next-check', t0, 1)
+
+    expect(isSnoozeActive(hourEntry, t0 + INBOX_SNOOZE_HOUR_MS - 1, 1)).toBe(true)
+    expect(isSnoozeActive(hourEntry, t0 + INBOX_SNOOZE_HOUR_MS, 1)).toBe(false)
+
+    expect(isSnoozeActive(checkEntry, t0 + 10_000_000, 1)).toBe(true)
+    expect(isSnoozeActive(checkEntry, t0 + 10_000, 2)).toBe(false)
+  })
+
+  it('partitions active vs snoozed items and reports expired ids + earliest wake delay', () => {
+    const t0 = 1_700_000_000_000
+    const things = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+      makeOccurrence({ thingKey: 'plugins:ntfy', kind: 'plugins', name: 'ntfy', why: 'review' }),
+      makeOccurrence({ thingKey: 'plugins:lark', kind: 'plugins', name: 'Lark', why: 'setup' }),
+    ])
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const ntfyId = inboxIssueId('plugins:ntfy', 'review')
+    const larkId = inboxIssueId('plugins:lark', 'setup')
+
+    const snoozed: Record<string, SnoozeEntry> = {
+      [linearId]: computeSnoozeEntry('1h', t0, 0),
+      [ntfyId]: computeSnoozeEntry('next-check', t0, 0),
+    }
+
+    // Halfway through the hour: Linear & ntfy are snoozed, only Lark is active.
+    const mid = partitionSnoozed(things, snoozed, t0 + 30 * 60_000, 0)
+    expect(mid.active.map((t) => t.id)).toEqual([larkId])
+    expect(mid.snoozed.map((s) => s.thing.id)).toEqual([linearId, ntfyId])
+    expect(mid.expiredIds).toEqual([])
+    expect(nextSnoozeWakeMs(snoozed, t0 + 30 * 60_000)).toBe(30 * 60_000)
+
+    // After 1 hour (same checkEpoch): Linear returns to active; ntfy remains snoozed.
+    const afterHour = partitionSnoozed(things, snoozed, t0 + INBOX_SNOOZE_HOUR_MS, 0)
+    expect(afterHour.active.map((t) => t.id)).toEqual([linearId, larkId])
+    expect(afterHour.snoozed.map((s) => s.thing.id)).toEqual([ntfyId])
+    expect(afterHour.expiredIds).toEqual([linearId])
+
+    const pruned = pruneSnoozed(snoozed, t0 + INBOX_SNOOZE_HOUR_MS, 0)
+    expect(pruned.expiredIds).toEqual([linearId])
+    expect(Object.keys(pruned.next)).toEqual([ntfyId])
+    expect(nextSnoozeWakeMs(pruned.next, t0 + INBOX_SNOOZE_HOUR_MS)).toBeNull()
+
+    // After the next update check, ntfy expires too.
+    const afterCheck = pruneSnoozed(pruned.next, t0 + INBOX_SNOOZE_HOUR_MS + 1000, 1)
+    expect(afterCheck.expiredIds).toEqual([ntfyId])
+    expect(afterCheck.next).toEqual({})
+  })
+})
+
+describe('marketplace-inbox 24-hour once-only blocking toast rule', () => {
+  it('toasts only blocking items, never waiting items, and never while the inbox is open', () => {
+    const t0 = 1_700_000_000_000
+    const waitingOnly = mergeInboxThings([
+      makeOccurrence({ thingKey: 'plugins:ntfy', kind: 'plugins', name: 'ntfy', why: 'review' }),
+      makeOccurrence({ thingKey: 'plugins:lark', kind: 'plugins', name: 'Lark', why: 'setup' }),
+    ])
+    expect(pickBlockingToast(waitingOnly, { inboxOpen: false, toastedAt: {}, now: t0 })).toBeNull()
+
+    const mixed = mergeInboxThings([
+      makeOccurrence({ thingKey: 'plugins:ntfy', kind: 'plugins', name: 'ntfy', why: 'review' }),
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+    expect(pickBlockingToast(mixed, { inboxOpen: true, toastedAt: {}, now: t0 })).toBeNull()
+
+    const picked = pickBlockingToast(mixed, { inboxOpen: false, toastedAt: {}, now: t0 })
+    expect(picked?.id).toBe(inboxIssueId('mcp:linear', 'sign-in'))
+  })
+
+  it('suppresses repeat toasts for the same thing within 24 hours and allows again at >= 24 hours', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const figmaId = inboxIssueId('mcp:figma', 'not-installed')
+    const active = mergeInboxThings([
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:figma',
+        name: 'Figma',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'failed',
+        notInstalled: true,
+      }),
+    ])
+
+    const toastedAt: Record<string, number> = { [linearId]: t0 }
+
+    // 23h59m later: Linear is still cooled down, so Figma is picked instead.
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt,
+        now: t0 + INBOX_TOAST_COOLDOWN_MS - 60_000,
+      })?.id,
+    ).toBe(figmaId)
+
+    // With both toasted within 24h, nothing toasts.
+    const bothToasted = { [linearId]: t0, [figmaId]: t0 + 10_000 }
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: bothToasted,
+        now: t0 + INBOX_TOAST_COOLDOWN_MS - 1,
+      }),
+    ).toBeNull()
+
+    // Exactly 24h after Linear toasted, Linear is eligible again.
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: bothToasted,
+        now: t0 + INBOX_TOAST_COOLDOWN_MS,
+      })?.id,
+    ).toBe(linearId)
+  })
+
+  it('skips suppressed ids (such as snoozed items waking up) and prunes expired cooldown records', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const active = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressIds: new Set([linearId]),
+        now: t0,
+      }),
+    ).toBeNull()
+
+    const pruned = pruneToastedAt(
+      {
+        old: t0 - INBOX_TOAST_COOLDOWN_MS,
+        fresh: t0 - 1_000,
+      },
+      t0,
+    )
+    expect(pruned).toEqual({ fresh: t0 - 1_000 })
+  })
+})
+
+describe('marketplace-inbox handled ledger and resolution detection', () => {
+  it('retains handled records for 7 days newest first and deduplicates by issue id', () => {
+    const t0 = 1_700_000_000_000
+    const stale: HandledEntry = {
+      id: inboxIssueId('mcp:old', 'sign-in'),
+      thingKey: 'mcp:old',
+      name: 'Old',
+      kind: 'mcp',
+      category: 'sign-in',
+      hostCount: 1,
+      hostName: 'Mac mini',
+      handledAt: t0 - INBOX_HANDLED_RETENTION_MS - 1,
+    }
+    const existing: HandledEntry = {
+      id: inboxIssueId('mcp:linear', 'sign-in'),
+      thingKey: 'mcp:linear',
+      name: 'Linear',
+      kind: 'mcp',
+      category: 'sign-in',
+      hostCount: 1,
+      hostName: 'Mac mini',
+      handledAt: t0 - 60_000,
+    }
+    const updated: HandledEntry = {
+      ...existing,
+      hostCount: 3,
+      handledAt: t0,
+    }
+
+    const next = recordHandled([stale, existing], updated, t0)
+    expect(next).toEqual([updated])
+    expect(pruneHandled([stale], t0)).toEqual([])
+  })
+
+  it('detects resolved items on online hosts while ignoring offline hosts and snoozed items', () => {
+    const prev = mergeInboxThings([
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:figma',
+        name: 'Figma',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'failed',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:ntfy',
+        kind: 'plugins',
+        name: 'ntfy',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'review',
+      }),
+    ])
+
+    // All three disappeared from active:
+    // - Linear disappeared while Mac mini is online -> resolved!
+    // - Figma disappeared because build-01 went offline -> NOT resolved!
+    // - ntfy was snoozed -> NOT resolved!
+    const resolved = detectResolvedThings(
+      prev,
+      [],
+      new Set([null]),
+      new Set([inboxIssueId('plugins:ntfy', 'review')]),
+    )
+    expect(resolved.map((t) => t.name)).toEqual(['Linear'])
+  })
+})

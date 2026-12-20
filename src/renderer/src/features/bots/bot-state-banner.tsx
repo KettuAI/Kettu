@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogLedger, DialogSub } from '@renderer/components/ui/dialog-parts'
 import { InputGroup, InputGroupTextarea } from '@renderer/components/ui/input-group'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
@@ -90,10 +91,10 @@ export function BotStateBanner({
 
   const handleTakeover = async () => {
     if (takingOver) return
+    setTakeoverOpen(false)
     setTakingOver(true)
     try {
       const takenId = await takeoverBot(rawId, buildTakeoverFallback(bot))
-      setTakeoverOpen(false)
       openBot(takenId)
       toast(t('state.takeoverDone', { name: bot.name }), undefined, { tone: 'success' })
     } catch (error) {
@@ -113,7 +114,13 @@ export function BotStateBanner({
             {' · '}
             {t('state.offlineBody', { host: hostName, name: bot.name })}
           </span>
-          <Button type="button" size="sm" variant="outline" onClick={() => setTakeoverOpen(true)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={takingOver}
+            onClick={() => setTakeoverOpen(true)}
+          >
             <HostIcon platform={here.platform} className="size-3.5" />
             {t('state.takeoverHere')}
           </Button>
@@ -132,16 +139,27 @@ export function BotStateBanner({
               <AlertDialogDescription>
                 {t('state.takeoverBody', { name: bot.name, host: hostName })}
               </AlertDialogDescription>
+              <DialogSub>{t('state.takeoverSub', { host: hostName })}</DialogSub>
             </AlertDialogHeader>
+            <DialogLedger
+              rows={[
+                {
+                  label: t('state.takeoverLedgerRestore'),
+                  items: [t('state.takeoverLedgerRestoreItem')],
+                },
+                {
+                  label: t('delete.stays'),
+                  items: [t('state.takeoverLedgerStaysItem', { host: hostName })],
+                },
+                {
+                  label: t('state.takeoverLedgerReconnect'),
+                  items: [t('state.takeoverLedgerReconnectItem')],
+                },
+              ]}
+            />
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={takingOver}>{t('create.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                disabled={takingOver}
-                onClick={(event) => {
-                  event.preventDefault()
-                  void handleTakeover()
-                }}
-              >
+              <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void handleTakeover()}>
                 {t('state.takeoverConfirm')}
               </AlertDialogAction>
             </AlertDialogFooter>

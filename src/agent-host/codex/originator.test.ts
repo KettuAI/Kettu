@@ -27,6 +27,7 @@ import {
   fingerprintCodexCatalog,
   isOfficialOpenAIEndpoint,
   readCodexConfig,
+  readCodexDefaultMode,
   resolveCodexHome,
   usesCustomCodexEndpoint,
   withCodexOriginator,
@@ -1852,5 +1853,41 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
     } finally {
       await agents.stopAll()
     }
+  })
+
+  it('reads Codex default mode and updates catalog fingerprint when config.toml permissions change (#7378)', async () => {
+    const dir = await tempFolder('kettu-codex-default-mode-')
+    const env: Env = { CODEX_HOME: dir }
+
+    await expect(readCodexDefaultMode(env, { platform: 'darwin' })).resolves.toBe('agent')
+    const emptyFingerprint = await fingerprintCodexCatalog(env, { platform: 'darwin' })
+
+    await writeFile(
+      path.join(dir, 'config.toml'),
+      ['sandbox_mode = "danger-full-access"', 'approval_policy = "never"'].join('\n'),
+      'utf8',
+    )
+    await expect(readCodexDefaultMode(env, { platform: 'darwin' })).resolves.toBe(
+      'agent-full-access',
+    )
+    const fullAccessFingerprint = await fingerprintCodexCatalog(env, { platform: 'darwin' })
+    expect(fullAccessFingerprint).not.toBe(emptyFingerprint)
+
+    await writeFile(
+      path.join(dir, 'config.toml'),
+      [
+        'sandbox_mode = "danger-full-access"',
+        'approval_policy = "never"',
+        'profile = "safe"',
+        '',
+        '[profiles.safe]',
+        'sandbox_mode = "read-only"',
+        'approval_policy = "on-request"',
+      ].join('\n'),
+      'utf8',
+    )
+    await expect(readCodexDefaultMode(env, { platform: 'darwin' })).resolves.toBe('read-only')
+    const safeFingerprint = await fingerprintCodexCatalog(env, { platform: 'darwin' })
+    expect(safeFingerprint).not.toBe(fullAccessFingerprint)
   })
 })

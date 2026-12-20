@@ -16,9 +16,11 @@ import {
   canAnswerUpdateConfirmation,
   compareFleetVersions,
   containerManualUpdateCommand,
+  FLEET_CHANNEL_MISMATCH_ERROR,
   FLEET_CONFIRM_NOT_APPLIED_ERROR,
   FLEET_CONFIRM_TIMEOUT_ERROR,
   FLEET_RESTART_INCOMPLETE_ERROR,
+  FLEET_UPDATE_NOT_STARTED_ERROR,
   isActionableManualSkipReason,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
@@ -126,6 +128,8 @@ export function fleetErrorCause(error: string | null | undefined, t: TFunction<'
   if (error === FLEET_RESTART_INCOMPLETE_ERROR) return t('fleet.failedCauseRestartIncomplete')
   if (error === FLEET_CONFIRM_TIMEOUT_ERROR) return t('fleet.failedCauseConfirmTimeout')
   if (error === FLEET_CONFIRM_NOT_APPLIED_ERROR) return t('fleet.failedCauseConfirmNotApplied')
+  if (error === FLEET_UPDATE_NOT_STARTED_ERROR) return t('fleet.failedCauseUpdateNotStarted')
+  if (error === FLEET_CHANNEL_MISMATCH_ERROR) return t('fleet.failedCauseChannelMismatch')
   return error
 }
 

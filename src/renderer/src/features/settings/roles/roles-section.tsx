@@ -31,7 +31,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { CONFIRM, ControlError, IconAction, Pill, SetButton } from '../controls'
+import { ControlError, IconAction, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PlaceAction } from '../places'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
@@ -286,7 +286,7 @@ export function useRolesSection(): SectionDef {
         if (!open) setDeleteTarget(null)
       }}
     >
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('roles.deleteConfirm.title', { title: activeDeleteTarget?.title ?? '' })}

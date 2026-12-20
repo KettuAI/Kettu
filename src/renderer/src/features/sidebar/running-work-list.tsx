@@ -10,28 +10,30 @@ import type { WorkItem } from './running-work'
 export function RunningWorkList({ items, className }: { items: WorkItem[]; className?: string }) {
   const { t } = useTranslation('sidebar')
   return (
-    <ul className={cn('flex max-h-60 flex-col overflow-y-auto text-ui', className)}>
+    <ul
+      className={cn(
+        'flex max-h-60 flex-col divide-y divide-border-soft overflow-y-auto rounded-[8px] border border-border-soft bg-(--dialog-well) text-ui',
+        className,
+      )}
+    >
       {items.map((item) => {
         // A background command is named by what the agent said it does; a terminal by its command.
         const mono = item.kind === 'terminal'
         return (
-          <li
-            key={item.key}
-            className="flex h-8.5 shrink-0 items-center gap-2.5 border-b border-border-soft"
-          >
+          <li key={item.key} className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5">
             {item.kind === 'command' || item.kind === 'terminal' ? (
-              <Glyph icon={ComputerTerminal01Icon} className="text-icon" />
+              <Glyph icon={ComputerTerminal01Icon} size={14} className="shrink-0 text-icon" />
             ) : item.kind === 'task' ? (
-              <Glyph icon={ViewIcon} className="text-icon" />
+              <Glyph icon={ViewIcon} size={14} className="shrink-0 text-icon" />
             ) : item.kind === 'scheduled' ? (
-              <Glyph icon={Clock01Icon} className="text-icon" />
+              <Glyph icon={Clock01Icon} size={14} className="shrink-0 text-icon" />
             ) : (
-              item.agentId && <AgentMark agent={item.agentId} hostId={item.hostId} size={16} />
+              item.agentId && <AgentMark agent={item.agentId} hostId={item.hostId} size={15} />
             )}
             <span className={cn('min-w-0 flex-1 truncate', mono && 'font-mono text-xs')}>
               {item.name}
             </span>
-            <span className="flex shrink-0 items-center gap-2 text-small text-tertiary">
+            <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary">
               {item.kind === 'turn' && <RingSpinner aria-hidden />}
               {t(`work.${item.kind}`, { count: item.count })}
             </span>

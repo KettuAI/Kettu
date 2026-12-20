@@ -1,5 +1,5 @@
 // Reaching a local WSL 2 distribution on Windows through `wsl.exe`, mirroring `ssh.ts`:
-// short setup/install scripts run via `wsl.exe -d <distro> --cd ~ -- sh -s`, each encrypted
+// short setup/install scripts run via `wsl.exe -d <distro> --cd ~ --exec sh -s`, each encrypted
 // channel bridges stdio to the daemon's 127.0.0.1 loopback listener via `kettu bridge <port>`,
 // and `WslKeepalive` holds one lightweight hidden `wsl.exe` handle per active distribution so
 // Windows WSLService does not idle-stop the distribution when terminals close.
@@ -124,7 +124,23 @@ export function killWslChildTree(
   }
 }
 
-/** Runs a POSIX shell script inside a local WSL distribution via `wsl.exe -d <distro> --cd ~ -- sh -s`. */
+/**
+ * Builds `wsl.exe` arguments that bypass the distribution's default shell via `--exec`.
+ * Passing `--` instead of `--exec` hands the command line to the default Linux shell, which
+ * re-expands double-quoted `$var` references inside `sh -c "..."` before `/bin/sh` runs.
+ */
+export function wslExecArgs(
+  program: Pick<WslProgram, 'args'>,
+  distro: string,
+  command: readonly string[],
+): string[] {
+  return [...program.args, '-d', distro, '--cd', '~', '--exec', ...command]
+}
+
+const wslKettuCommand = (subcommand: string): string =>
+  `k="$HOME/.local/bin/kettu"; [ -x "$k" ] || k=$(command -v kettu 2>/dev/null || true); [ -n "$k" ] || { echo "kettu: command not found" >&2; exit 127; }; exec "$k" ${subcommand}`
+
+/** Runs a POSIX shell script inside a local WSL distribution via `wsl.exe -d <distro> --cd ~ --exec sh -s`. */
 export function runWsl(
   program: WslProgram,
   distro: string,
@@ -134,15 +150,11 @@ export function runWsl(
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve(null)
     const env = { ...(program.env ?? process.env), WSL_UTF8: '1' }
-    const child = spawn(
-      program.command,
-      [...program.args, '-d', distro, '--cd', '~', '--', 'sh', '-s'],
-      {
-        env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      },
-    )
+    const child = spawn(program.command, wslExecArgs(program, distro, ['sh', '-s']), {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
     let stdoutLen = 0
@@ -276,15 +288,11 @@ function pipeFileToWsl(
   return new Promise((resolve) => {
     if (options.signal?.aborted) return resolve(null)
     const env = { ...(program.env ?? process.env), WSL_UTF8: '1' }
-    const child = spawn(
-      program.command,
-      [...program.args, '-d', distro, '--cd', '~', '--', 'sh', '-c', command],
-      {
-        env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      },
-    )
+    const child = spawn(program.command, wslExecArgs(program, distro, ['sh', '-c', command]), {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
     let settled = false
@@ -485,7 +493,7 @@ export function isWslDownloadFailure(run: WslRun): boolean {
 export type WslPidListener = (pid: number, alive: boolean) => void
 
 /**
- * Each encrypted channel to a local WSL 2 daemon via `wsl.exe -d <distro> -- kettu bridge <port>`.
+ * Each encrypted channel to a local WSL 2 daemon via `wsl.exe -d <distro> --cd ~ --exec sh -c "... bridge <port>"`.
  * Direct twin of `SshForward`, speaking the same 2-byte length-prefixed `streamTransport`.
  */
 export class WslForward {
@@ -513,11 +521,11 @@ export class WslForward {
       if (signal.aborted) return reject(signal.reason)
       this.stderr = ''
       this.exitCode = null
-      const bridgeCmd = `k=$HOME/.local/bin/kettu; [ -x "$k" ] || k=$(command -v kettu); exec "$k" bridge ${address.port}`
+      const bridgeCmd = wslKettuCommand(`bridge ${address.port}`)
       const env = { ...(this.program.env ?? process.env), WSL_UTF8: '1' }
       const child = spawn(
         this.program.command,
-        [...this.program.args, '-d', this.distro, '--cd', '~', '--', 'sh', '-c', bridgeCmd],
+        wslExecArgs(this.program, this.distro, ['sh', '-c', bridgeCmd]),
         {
           env,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -599,8 +607,8 @@ interface WslKeepaliveHandle {
 
 /**
  * Maintains one lightweight hidden `wsl.exe` handle for an active local WSL 2 distribution:
- * - With systemd: `exec /bin/sleep infinity` (prevents WSLService idle shutdown when terminals close).
- * - Without systemd (`managedRun`): `exec "$k" run` (supervises the daemon and keeps WSL alive).
+ * - With systemd: `--exec /bin/sleep infinity` (prevents WSLService idle shutdown when terminals close).
+ * - Without systemd (`managedRun`): `--exec sh -c "... exec \"$k\" run"` (supervises the daemon and keeps WSL alive).
  *
  * Stopping only kills this instance's own child process tree -- never `wsl --shutdown` / `--terminate`.
  * Includes an external-termination circuit breaker (3 unexpected exits within 30s).
@@ -648,18 +656,8 @@ export class WslKeepalive {
     if (this.current) return
     const { program, distro } = this.options
     const args = this.managedRun
-      ? [
-          ...program.args,
-          '-d',
-          distro,
-          '--cd',
-          '~',
-          '--',
-          'sh',
-          '-c',
-          'k=$HOME/.local/bin/kettu; [ -x "$k" ] || k=$(command -v kettu); exec "$k" run',
-        ]
-      : [...program.args, '-d', distro, '--cd', '~', '--', 'exec', '/bin/sleep', 'infinity']
+      ? wslExecArgs(program, distro, ['sh', '-c', wslKettuCommand('run')])
+      : wslExecArgs(program, distro, ['/bin/sleep', 'infinity'])
 
     const child = spawn(program.command, args, {
       env: { ...(program.env ?? process.env), WSL_UTF8: '1' },

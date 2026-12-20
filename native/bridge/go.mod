@@ -2,10 +2,10 @@ module github.com/kettuai/kettu/native/bridge
 
 go 1.26.10
 
-require github.com/router-for-me/CLIProxyAPI/v8 v8.1.21
+require github.com/router-for-me/CLIProxyAPI/v8 v8.1.32
 
 require (
-	github.com/MoeForge/moego v0.1.0-alpha.5 // indirect
+	github.com/MoeForge/moego v0.1.0-alpha.6 // indirect
 	github.com/bytedance/sonic v1.11.6 // indirect
 	github.com/bytedance/sonic/loader v0.1.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

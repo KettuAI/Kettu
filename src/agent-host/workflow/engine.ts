@@ -19,6 +19,7 @@ import {
   normalizeAutoModelPool,
   stepIndex,
   stepModeOf,
+  stepPermissionCapMode,
   stepPrefixOf,
   workflowShortName,
   type AutoModelCandidate,
@@ -68,6 +69,7 @@ import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
   modeOptionIdFor,
+  narrowTaskPermissionPolicy,
   resolveStepPermissionPolicy,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
@@ -167,6 +169,8 @@ export interface TaskStepStart {
   task: SessionTaskRef
   /** The step's role, by its reference; its session is given the role's instructions. */
   role?: string
+  /** Optional relative file/folder allowlist constraining edits inside this step session. */
+  allowedPaths?: string[]
 }
 
 /** How a Kettu-originated prompt to a step session was handled. */
@@ -2886,6 +2890,9 @@ export class TaskEngine implements TaskSessionHooks {
               title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
               task: this.buildStepTaskRef(task, round),
               ...(step.role === undefined ? {} : { role: step.role }),
+              ...(step.allowedPaths && step.allowedPaths.length > 0
+                ? { allowedPaths: [...step.allowedPaths] }
+                : {}),
             },
           }
         },
@@ -4602,6 +4609,9 @@ export class TaskEngine implements TaskSessionHooks {
             projectPath: round.projectPath ?? null,
             options,
             ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
+            ...(step.allowedPaths && step.allowedPaths.length > 0
+              ? { allowedPaths: [...step.allowedPaths] }
+              : {}),
             prompt: [
               {
                 type: 'text' as const,
@@ -5974,16 +5984,56 @@ export class TaskEngine implements TaskSessionHooks {
     return next
   }
 
-  /** Says whether the steps an arrow reached start, wait for a join or wait for the user. */
+  /** Says whether the steps an arrow reached start, wait for a join/blocker, or wait for the user. */
   private nextOf(task: TaskRecord, next: CheckNext): CheckNext {
-    if (next.kind !== 'start') return next
-    const waiting = next.steps.filter((id) => task.waiting.some((w) => w.stepId === id))
-    if (waiting.length === next.steps.length) return { kind: 'wait', steps: next.steps }
+    if (next.kind !== 'start' || next.steps.length === 0) return next
+    const waitingRecords = next.steps
+      .map((id) => task.waiting.find((w) => w.stepId === id))
+      .filter((w): w is WaitingRecord => w !== undefined)
+    if (waitingRecords.length === next.steps.length) {
+      return this.waitNextOf(task, next.steps, waitingRecords)
+    }
     const person = next.steps.filter((id) =>
       task.rounds.some((r) => r.stepId === id && r.state === 'person'),
     )
     if (person.length === next.steps.length) return { kind: 'person', steps: next.steps }
     return next
+  }
+
+  private waitNextOf(
+    task: TaskRecord,
+    steps: string[],
+    waitingRecords: readonly WaitingRecord[],
+  ): Extract<CheckNext, { kind: 'wait' }> {
+    const tripped = task.circuitBreaker?.tripped ?? null
+    if (tripped) {
+      const reason =
+        tripped.kind === 'max_rounds'
+          ? `task reached its round limit (${tripped.limit}) and is paused for the user to extend or stop it`
+          : `task reached its duration limit (${tripped.limit}m) and is paused for the user to extend or stop it`
+      return { kind: 'wait', steps, reason, needsUser: true }
+    }
+    const blockedEntries = waitingRecords.filter(
+      (w): w is WaitingRecord & { blocked: BlockedReason } => w.blocked !== null,
+    )
+    if (blockedEntries.length === 0) {
+      return { kind: 'wait', steps }
+    }
+    const needsUser = blockedEntries.some((w) => w.blocked.kind !== 'picking')
+    const reasons =
+      waitingRecords.length === 1
+        ? [formatBlockedWaitReason(blockedEntries[0]!.blocked)]
+        : waitingRecords.map((w) =>
+            w.blocked !== null
+              ? `${w.stepId}: ${formatBlockedWaitReason(w.blocked)}`
+              : `${w.stepId}: waiting for other parallel branches to finish`,
+          )
+    return {
+      kind: 'wait',
+      steps,
+      reason: reasons.join('; '),
+      needsUser,
+    }
   }
 
   /**
@@ -7827,7 +7877,8 @@ export class TaskEngine implements TaskSessionHooks {
 
   /**
    * Resolves the effective permission policy for one step:
-   * task pin override > workflow pin override > task-level permission policy.
+   * task pin override > workflow pin override > task-level permission policy narrowed by any
+   * step-declared `options.permission` ceiling (which narrows only and never widens).
    */
   private stepPermissionOf(task: TaskRecord, stepId: string): TaskPermissionPolicy | null {
     const taskPin = task.pins[stepId]
@@ -7838,7 +7889,17 @@ export class TaskEngine implements TaskSessionHooks {
         : wfPin?.permissionMode !== undefined
           ? wfPin.permissionMode
           : null
-    return resolveStepPermissionPolicy(task.permission ?? null, override)
+    if (override !== null) {
+      return resolveStepPermissionPolicy(task.permission ?? null, override)
+    }
+    const step = stepOf(task.workflow, stepId)
+    if (step?.permission) {
+      return narrowTaskPermissionPolicy(task.permission ?? null, {
+        level: stepPermissionCapMode(step.permission),
+        ...(step.permission === 'read-only' ? { readOnly: true } : {}),
+      })
+    }
+    return resolveStepPermissionPolicy(task.permission ?? null, null)
   }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {
@@ -8142,4 +8203,62 @@ function formatAskingRejection(items: readonly PendingSessionRequest[]): string 
   const listed = items.slice(0, 3).map(formatPendingRequest).join('; ')
   const more = items.length > 3 ? ` (+${items.length - 3} more)` : ''
   return `A question or request is still waiting for the user (${listed}${more}). End your turn and wait for their reply before calling report_step.`
+}
+
+function formatBlockedWaitReason(blocked: BlockedReason): string {
+  switch (blocked.kind) {
+    case 'limit':
+      return blocked.resetsAt !== null
+        ? `agent ${blocked.agentId} hit its plan limit (resets at ${new Date(blocked.resetsAt).toISOString()})`
+        : `agent ${blocked.agentId} hit its plan limit`
+    case 'unusable':
+      switch (blocked.why) {
+        case 'disabled':
+          return `agent ${blocked.agentId} is disabled`
+        case 'removed':
+          return `agent ${blocked.agentId} is not installed or was removed`
+        case 'harness':
+          return `agent ${blocked.agentId} cannot run workflow steps`
+        case 'model':
+          return `the selected model for agent ${blocked.agentId} is unavailable`
+        case 'effort':
+          return `the selected effort for agent ${blocked.agentId} is unavailable`
+        case 'no_kettu':
+          return `agent ${blocked.agentId} does not have Kettu MCP enabled`
+        case 'not_ready':
+          return `agent ${blocked.agentId} is not ready`
+        default: {
+          const exhaustiveWhy: never = blocked.why
+          return `agent ${blocked.agentId} is unavailable (${String(exhaustiveWhy)})`
+        }
+      }
+    case 'tools':
+      return `required tools are missing (${blocked.missing.join(', ')})`
+    case 'no_agent':
+      return 'no eligible agent is available'
+    case 'no_picker':
+      return 'no agent is pinned or picked'
+    case 'picking':
+      return 'another step is still picking who runs it'
+    case 'host_offline':
+      return `target host "${blocked.host}" is offline`
+    case 'host_unknown':
+      return `target host "${blocked.host}" was not found or is not paired`
+    case 'project_unknown':
+      return `project "${blocked.project}" was not found on host "${blocked.host}"`
+    case 'pool_unavailable':
+      if (blocked.empty) return 'the Auto model pool is empty'
+      if (blocked.issues.length > 0 && blocked.issues.every((issue) => issue.why === 'limit')) {
+        return 'all candidates in the Auto model pool hit plan limits'
+      }
+      return 'no candidate in the Auto model pool is currently available'
+    case 'pool_conflict':
+      return blocked.conflict === 'review'
+        ? 'no eligible Auto pool candidate is available without sharing a model with the reviewed step'
+        : "the pinned model is outside the task's Auto model pool"
+    default: {
+      const exhaustive: never = blocked
+      return String(exhaustive)
+    }
+  }
 }

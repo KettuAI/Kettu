@@ -15,10 +15,10 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const VERSION = '0.38.0'
+const VERSION = '0.79.3'
 const RELEASE = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${VERSION}`
 /** The commit the release's tag names, for its license files. */
-const COMMIT = '85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19'
+const COMMIT = 'eef1c31fdd28bd0d842539c8e2a903ccd8b0619c'
 const SOURCE = `https://raw.githubusercontent.com/trycua/cua/${COMMIT}`
 
 /** @type {Record<string, { asset: string, sha256: string, lipo?: string }>} */
@@ -26,29 +26,29 @@ const PROGRAMS = {
   // One universal program for both Mac architectures, cut down to the target's.
   'darwin-arm64': {
     asset: `cua-driver-rs-${VERSION}-darwin-universal-binary.tar.gz`,
-    sha256: '2bb8dc4a7e69185ffd04c4a9c0eab590bd2c54b72c2c1be13ab675be4f487732',
+    sha256: '0988f1818c5c0f1be0cb559123842f2721e19a8af76c01ec3bd7a3472c6a44e8',
     lipo: 'arm64',
   },
   'darwin-x64': {
     asset: `cua-driver-rs-${VERSION}-darwin-universal-binary.tar.gz`,
-    sha256: '2bb8dc4a7e69185ffd04c4a9c0eab590bd2c54b72c2c1be13ab675be4f487732',
+    sha256: '0988f1818c5c0f1be0cb559123842f2721e19a8af76c01ec3bd7a3472c6a44e8',
     lipo: 'x86_64',
   },
   'linux-x64': {
     asset: `cua-driver-rs-${VERSION}-linux-x86_64-binary.tar.gz`,
-    sha256: '31ab9709dd91ce73677e49b9f3e75c6f0d3e4d9625c286c9e58262bfbea698dd',
+    sha256: '31b8f9d647087e6e6902b486f742610f17c8776c817e365085ddf71525389bb0',
   },
   'linux-arm64': {
     asset: `cua-driver-rs-${VERSION}-linux-arm64-binary.tar.gz`,
-    sha256: '80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d',
+    sha256: 'eaf1479eb9804438527b3f0d614f5dd3b42fc2bce2946177081a31de293334d4',
   },
   'win32-x64': {
     asset: `cua-driver-rs-${VERSION}-windows-x86_64-binary.zip`,
-    sha256: '5edaa74d0afa1b55a9668dbc4f32736507bd2bd4d75b18ca1dc8881bb12402b5',
+    sha256: '667966bce189e6fe86032096f5a632bdc05508064a04062476e77a15aa01c10d',
   },
   'win32-arm64': {
     asset: `cua-driver-rs-${VERSION}-windows-arm64-binary.zip`,
-    sha256: 'd25c8ebfffb34e4c095ea170baf47b87c35dc0d1116f42e46b39df2bcbff8700',
+    sha256: 'a8d774c838ab3aae1858012cc6c5e22884d52e145801f28f1aa8b15b192bf508',
   },
 }
 
@@ -61,7 +61,7 @@ const NOTICES = [
   {
     url: `${SOURCE}/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md`,
     file: 'THIRD_PARTY_NOTICES.md',
-    sha256: '82470c85cb48dd084fccbf192d4a9f0b9d0afe614ab9b63e0fceac0eb315f412',
+    sha256: '86c61ad1c9e8067994e6df89e50497dd70b83e8a82fd6d43b2e197814f4bd6fc',
   },
 ]
 

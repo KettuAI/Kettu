@@ -130,6 +130,16 @@ export const STEP_OUTPUTS = ['note', 'document'] as const
 /** Expected output artifact type for a workflow step (`format: 2`). */
 export type StepOutput = (typeof STEP_OUTPUTS)[number]
 
+/**
+ * Optional step-level permission ceiling declared in workflow YAML (`options.permission`).
+ * Intentionally excludes `'full-access'`: workflow files may narrow a step below the task
+ * permission policy, never widen or escalate privileges.
+ */
+export const STEP_PERMISSION_CAPS = ['read-only', 'ask', 'accept-edits', 'auto'] as const
+export type StepPermissionCap = (typeof STEP_PERMISSION_CAPS)[number]
+export const MAX_STEP_ALLOWED_PATHS = 20
+export const STEP_ALLOWED_PATH_CHARS = 260
+
 /** Optional input widget configuration for a `mode: 'input'` step. */
 export interface StepInputConfig {
   placeholder?: string
@@ -211,6 +221,10 @@ export interface WorkflowStep {
   host?: string
   /** Optional project path or name on the target host (used only with `host`). */
   project?: string
+  /** Optional step-level permission ceiling (`options.permission` in v2); narrows only, never widens. */
+  permission?: StepPermissionCap
+  /** Optional relative file/folder allowlist (`options.allowed_paths` in v2) constraining edits. */
+  allowedPaths?: string[]
 }
 
 /** A workflow's text, step names, prefixes and outcome names in another language. */
@@ -1007,7 +1021,14 @@ export type CheckNext =
   | { kind: 'review' } // the person reviews what it handed in
   | { kind: 'pick'; steps: string[] } // it picks who does these
   | { kind: 'start'; steps: string[] }
-  | { kind: 'wait'; steps: string[] } // these wait for other branches
+  | {
+      kind: 'wait'
+      steps: string[]
+      /** Why the step(s) did not start yet when blocked or paused (omitted for plain branch joins). */
+      reason?: string
+      /** Whether user intervention is required before the waiting step(s) can start. */
+      needsUser?: boolean
+    } // these wait for other branches, a circuit breaker, or a blocker
   | { kind: 'person'; steps: string[] }
   | { kind: 'end'; end: TaskEnd }
   | { kind: 'retry' } // refused: fix and report or pick again
@@ -1283,6 +1304,56 @@ export function isStepMode(value: unknown): value is StepMode {
 
 export function isStepOutput(value: unknown): value is StepOutput {
   return typeof value === 'string' && (STEP_OUTPUTS as readonly string[]).includes(value)
+}
+
+export function isStepPermissionCap(value: unknown): value is StepPermissionCap {
+  return typeof value === 'string' && (STEP_PERMISSION_CAPS as readonly string[]).includes(value)
+}
+
+/** Maps a step-level permission cap to the corresponding cross-harness workflow permission tier. */
+export function stepPermissionCapMode(cap: StepPermissionCap): WorkflowPermissionMode {
+  return cap === 'read-only' ? 'ask' : cap
+}
+
+/**
+ * Validates and normalizes one relative file/folder entry for a workflow step's `allowed_paths`.
+ * Rejects non-strings, empty or overly long entries, NUL/line breaks, absolute roots, and `..`.
+ */
+export function normalizeStepAllowedPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (
+    !raw ||
+    raw.length > STEP_ALLOWED_PATH_CHARS ||
+    raw.includes('\0') ||
+    /[\r\n\u2028\u2029]/u.test(raw) ||
+    raw.startsWith('/') ||
+    raw.startsWith('\\') ||
+    raw.startsWith('~') ||
+    /^[A-Za-z]:/.test(raw)
+  ) {
+    return null
+  }
+  const normalized = raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  const segments = normalized.split('/').filter((segment) => segment.length > 0 && segment !== '.')
+  if (segments.length === 0 || segments.some((segment) => segment === '..')) {
+    return null
+  }
+  return normalized.endsWith('/') ? `${segments.join('/')}/` : segments.join('/')
+}
+
+/**
+ * Normalizes and deduplicates a persisted `allowed_paths` list, dropping invalid entries.
+ * Returns undefined when no valid relative paths remain.
+ */
+export function parseStepAllowedPaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  for (const item of value.slice(0, MAX_STEP_ALLOWED_PATHS)) {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean && !out.includes(clean)) out.push(clean)
+  }
+  return out.length > 0 ? out : undefined
 }
 
 const STEP_INPUT_ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,128}$/

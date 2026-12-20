@@ -58,6 +58,7 @@ import {
   type ProviderSwitchMode,
   type SessionProviderTarget,
 } from '@shared/agent-providers'
+import { resolveModelPickerFillList } from '@shared/model-picker-fill'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import {
   resolveModelDisambiguators,
@@ -332,7 +333,7 @@ export interface AgentModelPickerProps {
   /** Notified whenever the viewed agent slot in the rail changes. */
   onViewedAgentChange?: (agentId: AgentId) => void
   /** Additional setting rows rendered directly beneath Thinking Level (e.g. Permission mode row). */
-  extraSettings?: ReactNode
+  extraSettings?: ReactNode | ((side: 'left' | 'right') => ReactNode)
   /** Custom footer action (e.g. Insert / Update button). */
   footerAction?: ReactNode
   /** Side-docked panel beside the picker (mutually exclusive with More models). */
@@ -2291,7 +2292,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           cardKey={viewed}
           cardEnter={cardEnter}
           cardBody={cardBody}
-          fillList={!isRolesView}
+          fillList={resolveModelPickerFillList({
+            isRolesView,
+            useGroupedMenu,
+            groupedHasFavorites: groupedSplit.hasFavorites,
+            flatHasFavorites: shownLists.hasFavorites,
+          })}
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView || !closeOnSelect}
           triggerMorphKey={triggerMorphKey}

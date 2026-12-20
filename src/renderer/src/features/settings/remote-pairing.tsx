@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -185,7 +186,7 @@ export function PairFlow({
   const ended = shown.kind === 'pairing' && shown.pairing.state === 'void'
   const failedRevoked = shown.kind === 'failed' && (shown.revoked === true || connectionRevoked)
   return (
-    <SettingsDialogContent className={confirm ? 'sm:max-w-110' : 'sm:max-w-115'}>
+    <SettingsDialogContent>
       {confirm ? (
         <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
       ) : (
@@ -554,7 +555,10 @@ export function Confirm({
       : t('remote.pair.confirm.body')
   return (
     <form className="contents" onSubmit={submit}>
-      <SettingsDialogHeader title={title}>{body}</SettingsDialogHeader>
+      <SettingsDialogHeader title={title} showCloseButton={false}>
+        {body}
+        <DialogSub className="mt-1 block">{t('remote.pair.confirm.rejectNote')}</DialogSub>
+      </SettingsDialogHeader>
       <SettingsDialogBody>
         <div className="k-inset kettu-sd__row">
           <DeviceTile large icon={<DeviceIcon device={device} />} />
@@ -609,7 +613,7 @@ export function Confirm({
             <SetButton
               size="md"
               type="button"
-              variant="ghost"
+              variant="secondary"
               disabled={answered}
               onClick={() => answer(false)}
             >

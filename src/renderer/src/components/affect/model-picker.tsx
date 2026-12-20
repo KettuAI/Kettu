@@ -16,6 +16,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  applyModelPickerFill,
   nextModelPickerFillState,
   type ModelPickerFillState,
 } from "@shared/model-picker-fill";
@@ -276,7 +277,7 @@ export type ModelPickerProps = {
   /** Kettu: pressing Enter in the model list when `closeOnSelect` is false commits the highlighted/selected model */
   onEnterConfirm?: (id: string) => void;
   /** Kettu: additional setting row(s) rendered directly beneath the effort control */
-  extraSettings?: ReactNode;
+  extraSettings?: ReactNode | ((side: "left" | "right") => ReactNode);
   /** Kettu: custom action rendered at the right side of the footer (e.g. Insert / Update button) */
   footerAction?: ReactNode;
   /** Kettu: external side panel docked beside the popover card (mutually exclusive with More models) */
@@ -911,19 +912,19 @@ export function ModelPicker({
     count: 0,
     phase: "done",
   });
-  const promoted =
-    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
-      ? Math.min(fillState.count, more.length)
-      : 0;
+  const rawPromoted =
+    fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig ? fillState.count : 0;
   const adaptiveHeight =
     fillList && isOpen && !busy && !cardBody && more.length > 0 && fillState.sig === fillSig
       ? (fillState.targetHeight ?? null)
       : null;
-  const place = order ? new Map(order.map((id, i) => [id, i])) : null;
-  const inOrder = (list: PickerModel[]) =>
-    place ? [...list].sort((a, b) => (place.get(a.id) ?? place.size) - (place.get(b.id) ?? place.size)) : list;
-  const visibleModels = inOrder(promoted > 0 ? models.concat(more.slice(0, promoted)) : models);
-  const remainingMore = inOrder(promoted > 0 ? more.slice(promoted) : more);
+  const { promoted, visibleModels, remainingMore } = applyModelPickerFill({
+    models,
+    more,
+    fillList,
+    promotedCount: rawPromoted,
+    order,
+  });
   const shownMore = remainingMore.filter((m) =>
     moreFilter
       ? moreFilter(m, q)
@@ -2212,7 +2213,7 @@ export function ModelPicker({
                         </div>
                       )
                     )}
-                    {extraSettings}
+                    {typeof extraSettings === "function" ? extraSettings(flySide) : extraSettings}
                     {selects?.map((s) => (
                       <PickerSelectRow
                         key={s.id}
