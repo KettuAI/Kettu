@@ -6466,4 +6466,51 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('preserves trailing Unicode and ASCII whitespace in fs.* paths while rejecting blank or non-absolute paths (#7218)', () => {
+    const fullwidthPosix = '/tmp/demo.txt\u3000'
+    const nbspPosix = '/tmp/demo.txt\u00a0'
+    const asciiSpacePosix = '/tmp/demo.txt '
+    const fullwidthWin = 'C:\\temp\\demo.txt\u3000'
+    const nbspWin = 'C:\\temp\\demo.txt\u00a0'
+
+    expect(posix['fs.listDir']({ path: '/tmp/dir\u3000' })).toEqual({ path: '/tmp/dir\u3000' })
+    expect(posix['fs.stat']({ path: fullwidthPosix })).toEqual({ path: fullwidthPosix })
+    expect(posix['fs.read']({ path: fullwidthPosix })).toEqual({ path: fullwidthPosix })
+    expect(posix['fs.write']({ path: nbspPosix, text: 'ok', version: null })).toEqual({
+      path: nbspPosix,
+      text: 'ok',
+      version: null,
+    })
+    expect(posix['fs.mkdir']({ path: '/tmp/dir\u00a0' })).toEqual({ path: '/tmp/dir\u00a0' })
+    expect(posix['fs.rename']({ from: fullwidthPosix, to: '/tmp/fresh.txt' })).toEqual({
+      from: fullwidthPosix,
+      to: '/tmp/fresh.txt',
+    })
+    expect(posix['fs.rename']({ from: asciiSpacePosix, to: '/tmp/fresh.txt' })).toEqual({
+      from: asciiSpacePosix,
+      to: '/tmp/fresh.txt',
+    })
+    expect(posix['fs.delete']({ paths: [fullwidthPosix, nbspPosix] })).toEqual({
+      paths: [fullwidthPosix, nbspPosix],
+    })
+    expect(posix['fs.read']({ path: '~/demo.txt\u3000' })).toEqual({ path: '~/demo.txt\u3000' })
+
+    expect(windows['fs.rename']({ from: fullwidthWin, to: 'C:\\temp\\fresh.txt' })).toEqual({
+      from: fullwidthWin,
+      to: 'C:\\temp\\fresh.txt',
+    })
+    expect(windows['fs.delete']({ paths: [fullwidthWin, nbspWin] })).toEqual({
+      paths: [fullwidthWin, nbspWin],
+    })
+
+    // Empty, whitespace-only, leading-space non-absolute, and NUL paths are still rejected.
+    rejects(() => posix['fs.read']({ path: '' }))
+    rejects(() => posix['fs.read']({ path: '   ' }))
+    rejects(() => posix['fs.read']({ path: '\u3000' }))
+    rejects(() => posix['fs.read']({ path: ' /tmp/demo.txt' }))
+    rejects(() => posix['fs.delete']({ paths: ['\u3000'] }))
+    rejects(() => windows['fs.rename']({ from: ' C:\\temp\\demo.txt', to: 'C:\\temp\\a.txt' }))
+    rejects(() => posix['fs.stat']({ path: '/tmp/bad\0path' }))
+  })
 })

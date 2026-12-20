@@ -21,15 +21,19 @@ import {
   hostFilePreviewReducer,
   initialFilesNarrowDrawerOpen,
   isHostFilePreviewDirty,
+  isHostPathWithin,
   isMarkdownPath,
   isMarkdownRendered,
   isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
   pruneClipboardPathsForRemoval,
+  remapHostPath,
   remapMovedRelativePath,
   resolveFileSearchTruncationNotice,
   resolveFileSearchView,
+  resolveHostPathDraftInput,
+  resolveHostRenameName,
   resolveMovedPairs,
   resolveOpenFileTarget,
   resolveSettledFileSearch,
@@ -1784,5 +1788,281 @@ describe('resolveTreeEditTarget (#7238)', () => {
       kind: 'path',
       path: 'src/new.ts',
     })
+  })
+})
+
+describe('host file browser path remapping, whitespace safety, and line endings (#7219, #7218, #7215)', () => {
+  it('matches and remaps POSIX and Windows host paths without sibling prefix leaks', () => {
+    expect(isHostPathWithin('/tmp/sub/f.txt', '/tmp/sub', 'linux')).toBe(true)
+    expect(isHostPathWithin('/tmp/sub/deep/f.txt', '/tmp/sub', 'linux')).toBe(true)
+    expect(isHostPathWithin('/tmp/sub2/f.txt', '/tmp/sub', 'linux')).toBe(false)
+    expect(isHostPathWithin('/tmp/Sub/f.txt', '/tmp/sub', 'linux')).toBe(false)
+    expect(isHostPathWithin('/tmp/Sub/f.txt', '/tmp/sub', 'darwin')).toBe(true)
+    expect(isHostPathWithin('/tmp/caf\u00e9/f.txt', '/tmp/cafe\u0301', 'darwin')).toBe(true)
+
+    expect(isHostPathWithin('C:\\Temp\\Sub\\f.txt', 'c:\\temp\\sub', 'win32')).toBe(true)
+    expect(isHostPathWithin('C:\\Temp\\Sub2\\f.txt', 'C:\\Temp\\Sub', 'win32')).toBe(false)
+    expect(isHostPathWithin('D:\\Temp\\Sub\\f.txt', 'C:\\Temp\\Sub', 'win32')).toBe(false)
+    expect(isHostPathWithin('\\\\SRV\\Share\\Sub\\f.txt', '\\\\srv\\share\\sub', 'win32')).toBe(
+      true,
+    )
+
+    expect(remapHostPath('/tmp/sub/f.txt', '/tmp/sub', '/tmp/sub2', 'linux')).toBe(
+      '/tmp/sub2/f.txt',
+    )
+    expect(remapHostPath('/tmp/sub/nested/f.txt', '/tmp/sub/', '/tmp/sub2/', 'linux')).toBe(
+      '/tmp/sub2/nested/f.txt',
+    )
+    expect(remapHostPath('/tmp/sub2/f.txt', '/tmp/sub', '/tmp/other', 'linux')).toBeNull()
+    expect(
+      remapHostPath('C:\\Temp\\Sub\\Nested\\F.txt', 'c:\\temp\\sub', 'C:\\Temp\\sub2', 'win32'),
+    ).toBe('C:\\Temp\\sub2\\Nested\\F.txt')
+    expect(remapHostPath('C:/Temp/sub/f.txt', 'C:\\Temp\\sub', 'C:\\Temp\\sub2', 'win32')).toBe(
+      'C:\\Temp\\sub2\\f.txt',
+    )
+    expect(
+      remapHostPath(
+        '\\\\SRV\\Share\\Sub\\f.txt',
+        '\\\\srv\\share\\sub',
+        '\\\\srv\\share\\sub2',
+        'win32',
+      ),
+    ).toBe('\\\\srv\\share\\sub2\\f.txt')
+
+    // Trailing Unicode whitespace in directory or file names is preserved verbatim.
+    expect(
+      remapHostPath('/tmp/sub\u3000/demo.txt\u00a0', '/tmp/sub\u3000', '/tmp/sub2', 'linux'),
+    ).toBe('/tmp/sub2/demo.txt\u00a0')
+    expect(remapHostPath('/tmp/sub/demo.txt', '/tmp/sub\u3000', '/tmp/sub2', 'linux')).toBeNull()
+  })
+
+  it('remaps open preview and preserves unsaved draft when renaming a parent directory on POSIX or Windows (#7219)', () => {
+    for (const scenario of [
+      {
+        platform: 'linux' as const,
+        from: '/tmp/sub',
+        to: '/tmp/sub2',
+        filePath: '/tmp/sub/f.txt',
+        remappedPath: '/tmp/sub2/f.txt',
+      },
+      {
+        platform: 'win32' as const,
+        from: 'C:\\work\\sub',
+        to: 'C:\\work\\sub2',
+        filePath: 'C:\\work\\sub\\f.txt',
+        remappedPath: 'C:\\work\\sub2\\f.txt',
+      },
+    ]) {
+      const entry: HostFsEntry = {
+        name: 'f.txt',
+        path: scenario.filePath,
+        kind: 'file',
+        size: 6,
+        mtimeMs: 1,
+        hidden: false,
+        readable: true,
+        writable: true,
+      }
+      let state = createHostFilePreviewState('host-1')
+      state = hostFilePreviewReducer(state, {
+        type: 'startRead',
+        seq: 1,
+        hostId: 'host-1',
+        entry,
+      })
+      state = hostFilePreviewReducer(state, {
+        type: 'finishRead',
+        seq: 1,
+        hostId: 'host-1',
+        path: entry.path,
+        content: {
+          kind: 'text',
+          path: entry.path,
+          size: 6,
+          text: 'before',
+          version: 'ver-1',
+          editable: true,
+        },
+      })
+      state = hostFilePreviewReducer(state, { type: 'editDraft', text: 'edited' })
+
+      // Parent folder renamed: selected path and preview path remap seamlessly with draft intact.
+      state = hostFilePreviewReducer(state, {
+        type: 'remapPath',
+        seq: 2,
+        hostId: 'host-1',
+        from: scenario.from,
+        to: scenario.to,
+        platform: scenario.platform,
+      })
+      expect(state.selected?.path).toBe(scenario.remappedPath)
+      expect(state.selected?.name).toBe('f.txt')
+      expect(state.preview?.path).toBe(scenario.remappedPath)
+      expect(state.draftText).toBe('edited')
+      expect(isHostFilePreviewDirty(state)).toBe(true)
+      expect(getHostFileSaveTarget(state, 'host-1')).toEqual({
+        seq: 2,
+        hostId: 'host-1',
+        path: scenario.remappedPath,
+        text: 'edited',
+        version: 'ver-1',
+      })
+
+      // Deleting the remapped ancestor clears preview so no stale save target remains.
+      state = hostFilePreviewReducer(state, {
+        type: 'clearIfPath',
+        seq: 3,
+        hostId: 'host-1',
+        path: scenario.to,
+        platform: scenario.platform,
+      })
+      expect(state.selected).toBeNull()
+      expect(state.preview).toBeNull()
+      expect(getHostFileSaveTarget(state, 'host-1')).toBeNull()
+    }
+  })
+
+  it('updates selected name on direct file rename and ignores unrelated directory deletes (#7219)', () => {
+    const entry: HostFsEntry = {
+      name: 'f.txt',
+      path: '/tmp/sub/f.txt',
+      kind: 'file',
+      size: 6,
+      mtimeMs: 1,
+      hidden: false,
+      readable: true,
+      writable: true,
+    }
+    let state = createHostFilePreviewState('host-1')
+    state = hostFilePreviewReducer(state, { type: 'startRead', seq: 1, hostId: 'host-1', entry })
+    state = hostFilePreviewReducer(state, {
+      type: 'finishRead',
+      seq: 1,
+      hostId: 'host-1',
+      path: entry.path,
+      content: {
+        kind: 'text',
+        path: entry.path,
+        size: 6,
+        text: 'before',
+        version: 'ver-1',
+        editable: true,
+      },
+    })
+    state = hostFilePreviewReducer(state, { type: 'editDraft', text: 'after' })
+    state = hostFilePreviewReducer(state, {
+      type: 'remapPath',
+      seq: 2,
+      hostId: 'host-1',
+      from: '/tmp/sub/f.txt',
+      to: '/tmp/sub/g.txt',
+      platform: 'linux',
+    })
+    expect(state.selected?.path).toBe('/tmp/sub/g.txt')
+    expect(state.selected?.name).toBe('g.txt')
+    expect(getHostFileSaveTarget(state, 'host-1')?.path).toBe('/tmp/sub/g.txt')
+
+    // Deleting a sibling directory does not clear the open file.
+    const unchanged = hostFilePreviewReducer(state, {
+      type: 'clearIfPath',
+      seq: 3,
+      hostId: 'host-1',
+      path: '/tmp/sub2',
+      platform: 'linux',
+    })
+    expect(unchanged).toBe(state)
+  })
+
+  it('guards inline rename drafts and address bar inputs against stripping Unicode whitespace (#7218)', () => {
+    expect(resolveHostRenameName('demo.txt\u3000', 'demo.txt\u3000')).toBeNull()
+    expect(resolveHostRenameName('demo.txt\u00a0', 'demo.txt\u00a0')).toBeNull()
+    expect(resolveHostRenameName(' leading.txt', ' leading.txt')).toBeNull()
+    expect(resolveHostRenameName('fresh.txt', 'demo.txt\u3000')).toBe('fresh.txt')
+    expect(resolveHostRenameName('   ', 'demo.txt\u3000')).toBeNull()
+    expect(resolveHostRenameName('.', 'demo.txt')).toBeNull()
+    expect(resolveHostRenameName('..', 'demo.txt')).toBeNull()
+    expect(resolveHostRenameName('nested/file.txt', 'demo.txt')).toBeNull()
+    expect(resolveHostRenameName('nested\\file.txt', 'demo.txt')).toBeNull()
+
+    expect(resolveHostPathDraftInput('/tmp/dir\u3000', '/tmp/dir\u3000')).toBe('/tmp/dir\u3000')
+    expect(resolveHostPathDraftInput('/tmp/dir ', '/tmp/dir ')).toBe('/tmp/dir ')
+    expect(resolveHostPathDraftInput('  /tmp/dir\u3000  ', '/tmp')).toBe('/tmp/dir\u3000')
+    expect(resolveHostPathDraftInput('  /tmp/dir\u00a0\n', '/tmp')).toBe('/tmp/dir\u00a0')
+    expect(resolveHostPathDraftInput('   ', '/tmp')).toBeNull()
+    expect(resolveHostPathDraftInput('\u3000', '/tmp')).toBeNull()
+  })
+
+  it('preserves CRLF, CR, and LF line endings in getHostFileSaveTarget across textarea edits (#7215)', () => {
+    const entry: HostFsEntry = {
+      name: 'win.txt',
+      path: 'C:\\temp\\win.txt',
+      kind: 'file',
+      size: 12,
+      mtimeMs: 1,
+      hidden: false,
+      readable: true,
+      writable: true,
+    }
+
+    for (const tc of [
+      {
+        initial: 'L1\r\nL2\r\nL3\r\n',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expectedSaved: 'L1\r\nX2\r\nL3\r\n',
+        expectedBytes: 12,
+      },
+      {
+        initial: 'L1\nL2\nL3\n',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expectedSaved: 'L1\nX2\nL3\n',
+        expectedBytes: 9,
+      },
+      {
+        initial: 'L1\rL2\rL3\r',
+        editedTextarea: 'L1\nX2\nL3\n',
+        expectedSaved: 'L1\rX2\rL3\r',
+        expectedBytes: 9,
+      },
+    ]) {
+      let state = createHostFilePreviewState('host-win')
+      state = hostFilePreviewReducer(state, {
+        type: 'startRead',
+        seq: 1,
+        hostId: 'host-win',
+        entry,
+      })
+      state = hostFilePreviewReducer(state, {
+        type: 'finishRead',
+        seq: 1,
+        hostId: 'host-win',
+        path: entry.path,
+        content: {
+          kind: 'text',
+          path: entry.path,
+          size: tc.initial.length,
+          text: tc.initial,
+          version: 'v1',
+          editable: true,
+        },
+      })
+      state = hostFilePreviewReducer(state, { type: 'editDraft', text: tc.editedTextarea })
+      expect(isHostFilePreviewDirty(state)).toBe(true)
+
+      const target = getHostFileSaveTarget(state, 'host-win')
+      expect(target).not.toBeNull()
+      expect(target?.text).toBe(tc.expectedSaved)
+      expect(Buffer.byteLength(target!.text, 'utf8')).toBe(tc.expectedBytes)
+
+      state = hostFilePreviewReducer(state, {
+        type: 'finishSave',
+        seq: target!.seq,
+        hostId: target!.hostId,
+        path: target!.path,
+        savedText: target!.text,
+        version: 'v2',
+      })
+      expect(isHostFilePreviewDirty(state)).toBe(false)
+      expect(state.preview?.kind === 'text' ? state.preview.text : null).toBe(tc.expectedSaved)
+    }
   })
 })
