@@ -430,7 +430,14 @@ function useReconciledPlanCards(
 }
 
 /** The current account's plan windows or balance, with a popover for all accounts. */
-export function PlanRing() {
+export function PlanRing({
+  placement = 'footer',
+  tabIndex,
+}: {
+  placement?: 'footer' | 'activity-bar'
+  tabIndex?: number
+} = {}) {
+  const inBar = placement === 'activity-bar'
   const { t } = useTranslation(['sidebar', 'composer', 'usage'])
   const now = useNow()
   const shownTarget = useShownPlanTarget()
@@ -547,7 +554,7 @@ export function PlanRing() {
   }
 
   return (
-    <span className="kettu-plan-ring">
+    <span className={inBar ? 'ui-as-anchor kettu-ab-ring-anchor' : 'kettu-plan-ring'}>
       <HoverCard
         open={hoverOpen && !open}
         onOpenChange={(next) => setHoverOpen(open ? false : next)}
@@ -558,13 +565,18 @@ export function PlanRing() {
           render={
             <button
               type="button"
+              data-ab-item={inBar ? 'planRing' : undefined}
+              tabIndex={tabIndex}
               aria-label={t('sidebar:account.ringButton', { limit: label })}
               aria-expanded={open}
               aria-haspopup="dialog"
+              data-open={inBar && open ? '' : undefined}
               onClick={toggle}
               className={cn(
-                'ui-as-icon-btn ui-as-user-action kettu-plan-ring__button',
-                balance && 'kettu-plan-ring__button--amount',
+                inBar
+                  ? 'kettu-ab-btn kettu-ab-ring'
+                  : 'ui-as-icon-btn ui-as-user-action kettu-plan-ring__button',
+                balance && (inBar ? 'kettu-ab-ring--amount' : 'kettu-plan-ring__button--amount'),
               )}
             />
           }
@@ -586,10 +598,10 @@ export function PlanRing() {
           )}
         </HoverCardTrigger>
         <HoverCardContent
-          side="top"
-          align="center"
+          side={inBar ? 'right' : 'top'}
+          align={inBar ? 'end' : 'center'}
           alignOffset={0}
-          sideOffset={8}
+          sideOffset={inBar ? 10 : 8}
           collisionPadding={8}
           className="w-77 max-w-[calc(100vw-16px)] p-3"
         >
@@ -599,8 +611,11 @@ export function PlanRing() {
       <Popover
         open={open}
         onClose={() => setOpen(false)}
-        side="top"
-        className="ui-as-user-pop kettu-plan-ring__pop"
+        side={inBar ? 'right' : 'top'}
+        className={cn(
+          'ui-as-user-pop kettu-plan-ring__pop',
+          inBar && 'kettu-ab-pop kettu-ab-plan-pop',
+        )}
       >
         {open && <PlanPopover currentKey={card.key} close={() => setOpen(false)} />}
       </Popover>

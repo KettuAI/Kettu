@@ -639,9 +639,23 @@
       "description": "让 Kettu 主窗口始终悬浮在其他应用之上。按 {{shortcut}} 可随时切换。",
       "keywords": "窗口置顶 置顶 悬浮 固定 顶层 图钉 always on top pin float window topmost"
     },
+    "sidebarStyle": {
+      "name": "侧边栏样式",
+      "description": "选择侧边栏显示页面入口的方式。",
+      "keywords": "侧边栏 样式 活动栏 图标栏 经典 sidebar style activity bar",
+      "classic": {
+        "name": "经典",
+        "description": "页面列在侧边栏顶部"
+      },
+      "activity": {
+        "name": "活动栏",
+        "description": "页面在左边一列图标里，侧边栏只放 Bot 和项目"
+      }
+    },
     "sidebarHover": {
       "name": "悬停显示侧边栏",
       "description": "收起侧边栏后，鼠标移到它的按钮上，侧边栏会浮在页面上方显示，鼠标移开后收回。",
+      "descriptionActivity": "收起侧边栏后，鼠标移到它的按钮上，侧边栏会浮在页面上方显示，鼠标移开后收回。活动栏一直留着。",
       "keywords": "侧边栏 收起 展开 悬停 悬浮 sidebar hover"
     },
     "sidebarAutoFollow": {
@@ -667,6 +681,10 @@
       "global": "全局顶部"
     },
     "sidebarPages": {
+      "headingClassic": "侧边栏里的页面",
+      "headingActivity": "活动栏里的页面",
+      "descriptionClassic": "列在侧边栏顶部，拖动调整先后。隐藏后仍能从搜索打开。",
+      "descriptionActivity": "显示为活动栏的图标，拖动调整先后。隐藏后仍能从搜索打开。新建会话固定在最上面。",
       "overview": "总览",
       "artifacts": "产物",
       "routines": "定时任务",

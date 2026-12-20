@@ -26,6 +26,7 @@ import {
   normalizeToolbarSettings,
   readSidebarOrder,
   readSidebarPages,
+  readSidebarStyle,
   readUsageIndicators,
   type SettingsFile,
   type SettingsPatch,
@@ -284,6 +285,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     conversationWidth: isConversationWidth(next.appearance.conversationWidth)
       ? next.appearance.conversationWidth
       : DEFAULT_SETTINGS.appearance.conversationWidth,
+    sidebarStyle: readSidebarStyle(next.appearance.sidebarStyle),
     sidebarPins: readSidebarPinsMode(next.appearance.sidebarPins),
     projectSort: readProjectSortMode(next.appearance.projectSort),
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),

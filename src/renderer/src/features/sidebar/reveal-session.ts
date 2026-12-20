@@ -89,7 +89,7 @@ function findSidebarSessionRow(sessionId: string): HTMLElement | null {
 }
 
 function scrollRowIntoSidebar(row: HTMLElement, reducedMotion: boolean): boolean {
-  const container = row.closest<HTMLElement>('.ui-as-side__nav')
+  const container = row.closest<HTMLElement>('.kettu-ab-view__body, .ui-as-side__nav')
   if (!container || container.clientHeight <= 0) return false
   const containerRect = container.getBoundingClientRect()
   const rowRect = row.getBoundingClientRect()
@@ -205,6 +205,12 @@ export function revealSession(
     if (viewPatch.collapsedProjects) next.collapsedProjects = viewPatch.collapsedProjects
     if (viewPatch.expandedParents) next.expandedParents = viewPatch.expandedParents
     if (viewPatch.allRowsShown) next.allRowsShown = viewPatch.allRowsShown
+
+    // Unfold the owning Activity bar explorer view when revealing a session inside it.
+    if (s.activityViewCollapsed.projects) {
+      next.activityViewCollapsed = { ...s.activityViewCollapsed, projects: false }
+      expanded = true
+    }
 
     if (source === 'manual') {
       if (s.sidebarView !== 'projects') {

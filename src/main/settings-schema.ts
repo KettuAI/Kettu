@@ -76,6 +76,7 @@ import {
   isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
+  readSidebarStyle,
   readUsageIndicators,
   LIGHT_MODEL_CHARS,
   marketplaceCatalogEnabled,
@@ -87,6 +88,7 @@ import {
   RUNNING_SENDS,
   SIDEBAR_PAGES,
   SIDEBAR_PINS_MODES,
+  SIDEBAR_STYLES,
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
@@ -661,6 +663,7 @@ function readCustomLogPaths(value: unknown): Partial<Record<AgentId, string[]>> 
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
+    sidebarStyle: readSidebarStyle,
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
     trayWidgets: readTrayWidgets,
@@ -818,6 +821,7 @@ const SECTION_FIELDS = {
     reduceMotion: oneOf('system', 'always'),
     zoom: oneOf(...ZOOM_LEVELS),
     alwaysOnTop: isBoolean,
+    sidebarStyle: oneOf(...SIDEBAR_STYLES),
     sidebarHover: isBoolean,
     sidebarAutoFollow: isBoolean,
     sidebarActivityTime: isBoolean,

@@ -640,9 +640,23 @@
       "description": "Keep the Kettu window above other apps. {{shortcut}} toggles it from anywhere.",
       "keywords": "always on top pin float window topmost sticky overlay"
     },
+    "sidebarStyle": {
+      "name": "Sidebar style",
+      "description": "Choose how pages appear in the sidebar.",
+      "keywords": "sidebar style activity bar icon column classic",
+      "classic": {
+        "name": "Classic",
+        "description": "Pages listed at the top of the sidebar"
+      },
+      "activity": {
+        "name": "Activity bar",
+        "description": "Pages as an icon column on the left; sidebar keeps Bots and projects"
+      }
+    },
     "sidebarHover": {
       "name": "Show the sidebar on hover",
       "description": "With the sidebar collapsed, pointing at its button shows it over the page until the pointer leaves.",
+      "descriptionActivity": "With the sidebar collapsed, pointing at its button floats the panel beside the activity bar until the pointer leaves.",
       "keywords": "sidebar collapse expand peek reveal hover"
     },
     "sidebarAutoFollow": {
@@ -668,6 +682,10 @@
       "global": "Global top"
     },
     "sidebarPages": {
+      "headingClassic": "Pages in sidebar",
+      "headingActivity": "Pages in Activity bar",
+      "descriptionClassic": "Listed at the top of the sidebar; drag to reorder. Hidden pages still open from Search.",
+      "descriptionActivity": "Shown as icons in the Activity bar; drag to reorder. Hidden pages still open from Search. New session stays at the top.",
       "overview": "Overview",
       "artifacts": "Artifacts",
       "routines": "Routines",
