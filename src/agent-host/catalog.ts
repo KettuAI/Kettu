@@ -217,6 +217,12 @@ export interface AgentDefinition {
    * again never helps.
    */
   movedAccounts?: MovedAccounts
+  /** A known platform-specific caveat shown on the harness's page in Settings > Harnesses. */
+  harnessNote?: {
+    title: HostKey
+    body: HostKey
+    platforms?: readonly Platform[]
+  }
   limitsReason?: LimitsReason
   /** Why no model API of the user's own runs on it, for its page; absent when one can. */
   modelApi?: { unsupported: ModelApiReason }

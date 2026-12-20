@@ -672,7 +672,11 @@
       "terminal": "Sign in in a terminal"
     },
     "sessionFolderMissing": "The session's folder {{folder}} does not exist",
-    "noSessionFlag": "The agent has no session flag to start with"
+    "noSessionFlag": "The agent has no session flag to start with",
+    "crowMcpMissingModule": "{{agent}}'s default MCP server \"crow-mcp\" failed to start (crow-cli mcp crashed with ModuleNotFoundError: No module named 'crow_cli.mcp.execute'). This is a known packaging bug in crow-cli's macOS build. Until crow-cli ships a fixed build, disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml (sessions will run without crow-cli's built-in tools).",
+    "crowMcpBinaryNotOnPath": "{{agent}}'s default MCP server \"crow-mcp\" failed to start because \"crow-cli\" was not found on PATH. Add the folder containing crow-cli to PATH and reload the environment in Settings, or disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml.",
+    "crowMcpConnectFailedMacos": "{{agent}}'s default MCP server \"crow-mcp\" failed to connect. crow-cli's macOS build has a known bug where \"crow-cli mcp\" fails on startup. Until crow-cli ships a fixed build, disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml (sessions will run without crow-cli's built-in tools).",
+    "crowMcpConnectFailed": "{{agent}}'s default MCP server \"crow-mcp\" failed to connect. Check that \"crow-cli mcp\" runs cleanly, or disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml."
   },
   "detect": {
     "noVersion": "No version of {{agent}} fits this computer, so it cannot be installed.",
@@ -694,6 +698,8 @@
     "opencodeInstallNotice": "Kettu runs OpenCode 2. OpenCode 1 uses the same command, so remove a Homebrew or npm copy of it before installing; the install script replaces it.",
     "geminiAudience": "Gemini CLI is for Gemini Code Assist Standard and Enterprise, Code Assist for GitHub, and paid Gemini API or Vertex AI keys. Since June 18, 2026, Google serves personal Google accounts, free or Google AI Pro and Ultra, in Google Antigravity.",
     "hermesInstallNotice": "The official installer adds ~/.local/bin to PATH in your shell configuration files. ACP is included; browser and computer-use components are skipped.",
+    "crowMacosMcpNoteTitle": "Known macOS issue with default crow-mcp server",
+    "crowMacosMcpNoteBody": "crow-cli's macOS build ships a broken `crow-cli mcp` subcommand (`ModuleNotFoundError: No module named 'crow_cli.mcp.execute'`), causing sessions to fail with the default `crow-mcp` entry. Until crow-cli ships a fixed build, set `mcpServers: {}` in `~/.agents/crow/config.yaml` to start sessions without built-in tools.",
     "hint": {
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",

@@ -343,6 +343,7 @@ import {
   type CursorBooleanSelectEncoding,
 } from './cursor-config'
 import { runWithCursorWorkspaceTrust } from './cursor-trust'
+import { resolveCrowMcpSessionError, type AcpStderrTracker } from './crow-mcp'
 import {
   SESSION_MODELS_META,
   mergeHermesModelConfig,
@@ -566,6 +567,10 @@ export interface AcpOptions {
   agyStreamRetryPollMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
   protocol?: 'auto' | 1 | 2
+  /** Bounded stderr tracker for the child process, used for harness-specific startup diagnostics. */
+  stderr?: AcpStderrTracker
+  /** Optional settle delay (ms) waiting for in-flight stderr on crow-cli `session/new` errors. */
+  crowMcpStderrSettleMs?: number
 }
 
 export type AcpHooks = ConnectionHooks & AcpOptions
@@ -1140,6 +1145,8 @@ export class AcpConnection implements AgentConnection {
   private readonly agyCleanResumes = new Set<string>()
   /** Suppressed restart session_message ids per session for the active clean-resume window. */
   private readonly agySuppressedMessages = new Map<string, Set<string>>()
+  /** Whether a crow-cli session-open RPC has already been attempted on this connection. */
+  private hasAttemptedCrowSession = false
   /** Per-session stabilized window state for agy (avoids ACP 1M vs disk 512K ping-pong). */
   private readonly agyWindows = new Map<
     string,
@@ -2115,6 +2122,10 @@ export class AcpConnection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'hermes'
   }
 
+  private get crow(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'crow-cli'
+  }
+
   private map(sessionId: string, update: SessionUpdate, ctx: MapperContext): MapperOutput {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') {
       if (
@@ -2973,6 +2984,27 @@ export class AcpConnection implements AgentConnection {
     )
   }
 
+  private async withCrowMcpDiagnostic<T>(run: () => Promise<T>): Promise<T> {
+    if (!this.crow) return run()
+    const stderrMark = this.hasAttemptedCrowSession ? (this.hooks.stderr?.mark() ?? 0) : 0
+    this.hasAttemptedCrowSession = true
+    try {
+      return await run()
+    } catch (error) {
+      if (!(error instanceof AgentRequestError)) throw error
+      throw await resolveCrowMcpSessionError(error, {
+        agentId: this.hooks.agentId,
+        agentName: this.hooks.name,
+        platform: this.hooks.platform,
+        stderr: this.hooks.stderr,
+        stderrMark,
+        ...(this.hooks.crowMcpStderrSettleMs !== undefined
+          ? { settleMs: this.hooks.crowMcpStderrSettleMs }
+          : {}),
+      })
+    }
+  }
+
   private async toAsyncError(error: unknown, sinceMs: number): Promise<AgentRequestError> {
     return this.verifyAgyAuthError(this.toError(error), sinceMs)
   }
@@ -3560,13 +3592,15 @@ export class AcpConnection implements AgentConnection {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.call(() =>
-          this.connection.agent.request(methods.agent.session.new, {
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(sent ? { _meta: sent } : {}),
-          }),
+        this.withCrowMcpDiagnostic(() =>
+          this.call(() =>
+            this.connection.agent.request(methods.agent.session.new, {
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
@@ -3653,14 +3687,16 @@ export class AcpConnection implements AgentConnection {
     }
     const sendLoad = () =>
       this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.call(() =>
-          this.connection.agent.request(methods.agent.session.load, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(meta ? { _meta: meta } : {}),
-          }),
+        this.withCrowMcpDiagnostic(() =>
+          this.call(() =>
+            this.connection.agent.request(methods.agent.session.load, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(meta ? { _meta: meta } : {}),
+            }),
+          ),
         ),
       )
     let response: Awaited<ReturnType<typeof sendLoad>>
@@ -3776,14 +3812,16 @@ export class AcpConnection implements AgentConnection {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.call(() =>
-          this.connection.agent.request(methods.agent.session.resume, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(sent ? { _meta: sent } : {}),
-          }),
+        this.withCrowMcpDiagnostic(() =>
+          this.call(() =>
+            this.connection.agent.request(methods.agent.session.resume, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
@@ -4053,14 +4091,16 @@ export class AcpConnection implements AgentConnection {
     const open = (flagged: boolean) => {
       const sent = flagged ? { ...(forkMeta ?? {}), [SESSION_FLAG_META]: true } : forkMeta
       return this.withCursorWorkspaceTrust(cwd, options, () =>
-        this.call(() =>
-          this.connection.agent.request(methods.agent.session.fork, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            mcpServers: mcpServers(options.mcpServers),
-            ...(sent ? { _meta: sent } : {}),
-          }),
+        this.withCrowMcpDiagnostic(() =>
+          this.call(() =>
+            this.connection.agent.request(methods.agent.session.fork, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              mcpServers: mcpServers(options.mcpServers),
+              ...(sent ? { _meta: sent } : {}),
+            }),
+          ),
         ),
       )
     }
