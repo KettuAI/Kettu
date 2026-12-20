@@ -289,6 +289,46 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(revoked[0]?.level).toBe('reached')
   })
 
+  it('keeps LimitNotices isolated across distinct unidentified email-less agents (#8060)', () => {
+    const tracker = new LimitNotices()
+    const makeTokenAgent = (id: 'claude-code~a' | 'claude-code~b', usedPercent: number) =>
+      makeAgent({
+        id,
+        harnessId: 'claude-code',
+        name: id === 'claude-code~a' ? 'Claude A' : 'Claude B',
+        account: { kind: 'account', label: 'Claude', email: null },
+        limits: [
+          makeLimit({
+            window: 'seven_day',
+            label: 'Weekly',
+            usedPercent,
+            resetsAt: NOW + 4 * DAY,
+            state: usedPercent >= 100 ? 'reached' : 'ok',
+          }),
+        ],
+      })
+
+    // Seed both unidentified token agents in ok state.
+    expect(tracker.observe(makeTokenAgent('claude-code~a', 50), NOW)).toEqual([])
+    expect(tracker.observe(makeTokenAgent('claude-code~b', 19), NOW)).toEqual([])
+
+    // Agent A hits 100% -> fires reached for A.
+    const reachedA = tracker.observe(makeTokenAgent('claude-code~a', 100), NOW + 1_000)
+    expect(reachedA).toHaveLength(1)
+    expect(reachedA[0]?.level).toBe('reached')
+    expect(reachedA[0]?.agentId).toBe('claude-code~a')
+
+    // Agent B reporting 19% must NOT collide with A or fire a bogus reset alert.
+    expect(tracker.observe(makeTokenAgent('claude-code~b', 19), NOW + 2_000)).toEqual([])
+
+    // Agent B independently hitting 100% emits its own reached notice with a distinct key.
+    const reachedB = tracker.observe(makeTokenAgent('claude-code~b', 100), NOW + 3_000)
+    expect(reachedB).toHaveLength(1)
+    expect(reachedB[0]?.level).toBe('reached')
+    expect(reachedB[0]?.agentId).toBe('claude-code~b')
+    expect(reachedB[0]?.key).not.toBe(reachedA[0]?.key)
+  })
+
   it('reports Used up when Gemini primary itself is exhausted', () => {
     setLocale('zh-CN')
     const geminiExhausted = makeAgent({
