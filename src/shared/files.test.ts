@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createUnsavedGuardController } from './unsaved-guard'
 import {
   FILE_MATCH_CHARS,
+  FILE_SEARCH_LIMIT,
   collectVisibleExternalSymlinks,
   createHostFileBrowserState,
   createHostFilePreviewState,
@@ -20,6 +21,7 @@ import {
   isMarkdownRendered,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
+  resolveFileSearchTruncationNotice,
   resolveFileSearchView,
   resolveMovedPairs,
   resolveOpenFileTarget,
@@ -1097,6 +1099,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     })
     expect(resolveFileSearchView('unique', state, scopeKey)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: true,
     })
 
@@ -1112,6 +1115,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     )
     expect(resolveFileSearchView('unique', multiFailed)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: true,
     })
 
@@ -1126,6 +1130,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     )
     expect(resolveFileSearchView('unique', nullishRejected)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: true,
     })
   })
@@ -1194,6 +1199,7 @@ describe('multi-root content search partial failures (#7249)', () => {
     })
     expect(resolveFileSearchView('absent', state)).toEqual({
       kind: 'empty',
+      truncated: false,
       partialError: false,
     })
   })
@@ -1273,5 +1279,111 @@ describe('multi-root content search partial failures (#7249)', () => {
     })
     expect(resolveFileSearchView('normal', failed, scopeA)).toEqual({ kind: 'searching' })
     expect(resolveFileSearchView('unique', failed, scopeB)).toEqual({ kind: 'searching' })
+  })
+})
+
+describe('content search truncation and incomplete-scan view state (#7250)', () => {
+  const root = { path: '/workspace/app', label: 'app' }
+  const extra = { path: '/workspace/docs', label: 'docs' }
+  const formatError = (reason: unknown) =>
+    reason instanceof Error ? reason.message : String(reason)
+
+  it('preserves truncated on zero-hit searches and classifies the notice as incomplete', () => {
+    const singleState: RootFileSearchState<typeof root> = {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([{ root, result: { matches: [], truncated: true } }]),
+      partialError: false,
+    }
+    const singleView = resolveFileSearchView('marker', singleState)
+    expect(singleView).toEqual({
+      kind: 'empty',
+      truncated: true,
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(singleView)).toBe('incomplete')
+
+    const combined = resolveSettledFileSearch(
+      'marker',
+      [
+        { status: 'fulfilled', value: { root, result: { matches: [], truncated: true } } },
+        { status: 'rejected', reason: new Error('not_found') },
+      ],
+      formatError,
+    )
+    const combinedView = resolveFileSearchView('marker', combined)
+    expect(combinedView).toEqual({
+      kind: 'empty',
+      truncated: true,
+      partialError: true,
+    })
+    expect(resolveFileSearchTruncationNotice(combinedView)).toBe('incomplete')
+
+    const completeEmptyView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([{ root, result: { matches: [], truncated: false } }]),
+      partialError: false,
+    })
+    expect(completeEmptyView).toEqual({
+      kind: 'empty',
+      truncated: false,
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(completeEmptyView)).toBeNull()
+  })
+
+  it('distinguishes incomplete non-empty scans from match-limit truncation', () => {
+    const partialHitsView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([
+        {
+          root,
+          result: {
+            matches: [{ path: 'small.txt', line: 1, text: 'marker' }],
+            truncated: true,
+          },
+        },
+        { root: extra, result: { matches: [], truncated: false } },
+      ]),
+      partialError: false,
+    })
+    expect(partialHitsView.kind).toBe('results')
+    expect(resolveFileSearchTruncationNotice(partialHitsView)).toBe('incomplete')
+
+    const cappedMatches = Array.from({ length: FILE_SEARCH_LIMIT }, (_, index) => ({
+      path: 'many.txt',
+      line: index + 1,
+      text: `marker ${index + 1}`,
+    }))
+    const cappedView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([
+        { root, result: { matches: cappedMatches, truncated: true } },
+      ]),
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(cappedView)).toBe('limit')
+
+    const completeHitsView = resolveFileSearchView('marker', {
+      status: 'done',
+      query: 'marker',
+      result: mergeRootFileSearchResults([
+        {
+          root,
+          result: {
+            matches: [{ path: 'site.html', line: 1, text: '<p>marker</p>' }],
+            truncated: false,
+          },
+        },
+      ]),
+      partialError: false,
+    })
+    expect(resolveFileSearchTruncationNotice(completeHitsView)).toBeNull()
+    expect(resolveFileSearchTruncationNotice({ kind: 'hint' })).toBeNull()
+    expect(resolveFileSearchTruncationNotice({ kind: 'searching' })).toBeNull()
+    expect(resolveFileSearchTruncationNotice({ kind: 'failed', error: 'boom' })).toBeNull()
   })
 })

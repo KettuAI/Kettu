@@ -67,6 +67,7 @@
     "searching": "Searching…",
     "noLine": "No line contains “{{query}}”.",
     "partialSearchError": "Some folders could not be searched.",
+    "searchIncomplete": "Some files were not searched; results may be incomplete.",
     "truncated_one": "Showing the first line.",
     "truncated_other": "Showing the first {{count}} lines."
   },

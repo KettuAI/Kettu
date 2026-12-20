@@ -30,6 +30,7 @@ import {
   parsePreservableMacosXattrs,
   preserveFileMode,
   writeAll,
+  type FilesLimits,
   type InPlaceHandle,
   type RunSystemCommand,
 } from './files'
@@ -2607,6 +2608,185 @@ describe('FilesService search preview windowing (#7251)', () => {
     expect(result).toEqual({
       matches: [{ path: 'long.txt', line: 1, text: '…needle' }],
       truncated: true,
+    })
+  })
+})
+
+describe('FilesService non-git content search size limits (#7250)', () => {
+  async function createSearchWorkspace(withGit: boolean, limits?: Partial<FilesLimits>) {
+    const exec = withGit ? createExec(() => process.env).exec : noGit
+    const base = await realpath(await tempFolder('kettu-files-scan-limit-'))
+    const root = path.join(base, 'project')
+    await mkdir(root)
+    if (withGit) {
+      const init = await exec('git', ['init', '-q'], { cwd: root, timeoutMs: 10_000 })
+      expect(init.code).toBe(0)
+    }
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits,
+    })
+    return { root, files }
+  }
+
+  function paddedHtml(firstLine: string, totalBytes: number): string {
+    const head = `${firstLine}\n`
+    const pad = totalBytes - Buffer.byteLength(head, 'utf8')
+    expect(pad).toBeGreaterThanOrEqual(0)
+    return `${head}${' '.repeat(pad)}`
+  }
+
+  it('matches editable 1,048,577-byte HTML files in non-git folders just like git grep', async () => {
+    const nonGit = await createSearchWorkspace(false)
+    const gitRepo = await createSearchWorkspace(true)
+
+    const exact1MiB = paddedHtml('<p>marker</p>', FILE_READ_LIMIT)
+    const over1MiB = paddedHtml('<p>marker</p>', FILE_READ_LIMIT + 1)
+    expect(Buffer.byteLength(exact1MiB, 'utf8')).toBe(1_048_576)
+    expect(Buffer.byteLength(over1MiB, 'utf8')).toBe(1_048_577)
+
+    await writeFile(path.join(nonGit.root, 'site.html'), exact1MiB)
+    expect(await nonGit.files.search(nonGit.root, 'marker')).toEqual({
+      matches: [{ path: 'site.html', line: 1, text: '<p>marker</p>' }],
+      truncated: false,
+    })
+
+    await writeFile(path.join(nonGit.root, 'site.html'), over1MiB)
+    await writeFile(path.join(gitRepo.root, 'site.html'), over1MiB)
+
+    const readBack = await nonGit.files.read(nonGit.root, 'site.html')
+    expect(readBack.kind).toBe('text')
+    if (readBack.kind === 'text') {
+      expect(readBack.editable).toBe(true)
+      expect(readBack.size).toBe(1_048_577)
+      expect(readBack.text.startsWith('<p>marker</p>\n')).toBe(true)
+    }
+
+    const nonGitResult = await nonGit.files.search(nonGit.root, 'marker')
+    const gitResult = await gitRepo.files.search(gitRepo.root, 'marker')
+    expect(nonGitResult).toEqual({
+      matches: [{ path: 'site.html', line: 1, text: '<p>marker</p>' }],
+      truncated: false,
+    })
+    expect(nonGitResult).toEqual(gitResult)
+  })
+
+  it('matches uppercase .HTM and exact HTML_PREVIEW_LIMIT HTML files in non-git folders', async () => {
+    const { root, files } = await createSearchWorkspace(false)
+    await writeFile(
+      path.join(root, 'PAGE.HTM'),
+      paddedHtml('<p>marker-htm</p>', FILE_READ_LIMIT + 1),
+    )
+    await writeFile(
+      path.join(root, 'upper.html'),
+      paddedHtml('<p>marker-max</p>', HTML_PREVIEW_LIMIT),
+    )
+
+    expect(await files.search(root, 'marker-htm')).toEqual({
+      matches: [{ path: 'PAGE.HTM', line: 1, text: '<p>marker-htm</p>' }],
+      truncated: false,
+    })
+    expect(await files.search(root, 'marker-max')).toEqual({
+      matches: [{ path: 'upper.html', line: 1, text: '<p>marker-max</p>' }],
+      truncated: false,
+    })
+  })
+
+  it('sets truncated when non-git search skips genuinely oversized text or HTML files', async () => {
+    const { root: plainRoot, files: plainFiles } = await createSearchWorkspace(false)
+    await writeFile(
+      path.join(plainRoot, 'notes.txt'),
+      paddedHtml('marker in oversized text', FILE_READ_LIMIT + 1),
+    )
+    await writeFile(
+      path.join(plainRoot, 'backup.html.bak'),
+      paddedHtml('marker in backup', FILE_READ_LIMIT + 1),
+    )
+    expect(await plainFiles.search(plainRoot, 'marker')).toEqual({
+      matches: [],
+      truncated: true,
+    })
+
+    const { root: htmlRoot, files: htmlFiles } = await createSearchWorkspace(false)
+    await writeFile(
+      path.join(htmlRoot, 'oversize.html'),
+      paddedHtml('<p>marker-over</p>', HTML_PREVIEW_LIMIT + 1),
+    )
+    expect(await htmlFiles.search(htmlRoot, 'marker-over')).toEqual({
+      matches: [],
+      truncated: true,
+    })
+
+    // Still returns matches from smaller sibling files while signaling truncation.
+    await writeFile(path.join(htmlRoot, 'small.txt'), 'marker-over in sibling\n')
+    expect(await htmlFiles.search(htmlRoot, 'marker-over')).toEqual({
+      matches: [{ path: 'small.txt', line: 1, text: 'marker-over in sibling' }],
+      truncated: true,
+    })
+  })
+
+  it('does not falsely set truncated when skipping oversized binary files', async () => {
+    const { root, files } = await createSearchWorkspace(false)
+    const oversizedPng = Buffer.alloc(FILE_READ_LIMIT + 1, 0x41)
+    oversizedPng[8] = 0
+    const oversizedBinaryHtml = Buffer.alloc(HTML_PREVIEW_LIMIT + 1, 0x42)
+    oversizedBinaryHtml[100] = 0
+    const midBinary = Buffer.alloc(16_384, 0x43)
+    midBinary[4] = 0
+
+    await writeFile(path.join(root, 'photo.png'), oversizedPng)
+    await writeFile(path.join(root, 'blob.html'), oversizedBinaryHtml)
+    await writeFile(path.join(root, 'icon.bin'), midBinary)
+    await writeFile(path.join(root, 'readme.txt'), 'plain content without query\n')
+
+    expect(await files.search(root, 'absent-marker')).toEqual({
+      matches: [],
+      truncated: false,
+    })
+  })
+
+  it('enforces custom read, htmlRead, and total scanBytes budgets deterministically', async () => {
+    const { root: capRoot, files: capFiles } = await createSearchWorkspace(false, {
+      read: 100,
+      htmlRead: 500,
+    })
+    await writeFile(path.join(capRoot, 'page.html'), paddedHtml('<p>hit</p>', 300))
+    await writeFile(path.join(capRoot, 'plain.txt'), paddedHtml('hit', 101))
+    expect(await capFiles.search(capRoot, 'hit')).toEqual({
+      matches: [{ path: 'page.html', line: 1, text: '<p>hit</p>' }],
+      truncated: true,
+    })
+
+    const { root: budgetRoot, files: budgetFiles } = await createSearchWorkspace(false, {
+      scanBytes: 120,
+    })
+    await writeFile(path.join(budgetRoot, 'a.html'), paddedHtml('<p>other</p>', 80))
+    await writeFile(path.join(budgetRoot, 'b.html'), paddedHtml('<p>target</p>', 80))
+    await writeFile(path.join(budgetRoot, 'c.txt'), paddedHtml('target', 30))
+    expect(await budgetFiles.search(budgetRoot, 'target')).toEqual({
+      matches: [{ path: 'c.txt', line: 1, text: 'target' }],
+      truncated: true,
+    })
+    expect(await budgetFiles.search(budgetRoot, 'missing-everywhere')).toEqual({
+      matches: [],
+      truncated: true,
+    })
+
+    // Exhausting scanBytes exactly followed only by a binary file does not falsely flag truncation.
+    const { root: exactRoot, files: exactFiles } = await createSearchWorkspace(false, {
+      scanBytes: 64,
+    })
+    await writeFile(path.join(exactRoot, 'a.txt'), paddedHtml('alpha', 64))
+    const tailBin = Buffer.alloc(64, 0x61)
+    tailBin[0] = 0
+    await writeFile(path.join(exactRoot, 'z.bin'), tailBin)
+    expect(await exactFiles.search(exactRoot, 'absent')).toEqual({
+      matches: [],
+      truncated: false,
     })
   })
 })
