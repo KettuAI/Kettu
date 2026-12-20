@@ -2456,6 +2456,70 @@ describe('comment and direct edit requests', () => {
     rejects(() => posix['artifacts.editElement']({ ...edit, style: null, text: 5 }))
     rejects(() => posix['artifacts.editElement']({ ...edit, offset: -1, style: null, text: 'x' }))
     rejects(() => posix['artifacts.markSent']({ id, threadIds: ['nope'], sessionId: 's' }))
+    const t1 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const t2 = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    expect(
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 123 }, { n: 2 }] }],
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 123 }, { n: 2 }] }],
+    })
+    expect(
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [] }],
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      sentComments: [{ threadId: t1, comments: [] }],
+    })
+    // Rejects unknown threadIds, duplicates, or malformed indices in sentComments.
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t2, comments: [] }],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [
+          { threadId: t1, comments: [] },
+          { threadId: t1, comments: [] },
+        ],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: -1 }] }],
+      }),
+    )
+    rejects(() =>
+      posix['artifacts.markSent']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 1.5 }] }],
+      }),
+    )
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {
@@ -3430,6 +3494,14 @@ describe('worktree requests', () => {
       sessionId: 's',
       content,
     })
+    expect(posix['sessions.queue']({ sessionId: 's', content, requestId: 'op-1' })).toEqual({
+      sessionId: 's',
+      content,
+      requestId: 'op-1',
+    })
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '' }))
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '   ' }))
+    rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: 42 }))
     for (const bad of [
       { count: 0, text: 'x' },
       { count: 1.5, text: 'x' },

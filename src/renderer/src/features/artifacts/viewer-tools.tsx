@@ -54,9 +54,9 @@ import {
   type BatchThreadOpResult,
 } from './comment-threads'
 import { CommentsCard } from './comments-card'
-import { sendThreads, type CommentsArtifact } from './comment-send'
+import { CommentSendError, sendThreads, type CommentsArtifact } from './comment-send'
 import { EditPanel, type HeldBy } from './edit-panel'
-import type { AnchorTrackSpec, ArtifactEditor, EditorState } from './editor'
+import type { AnchorTrackSpec, ArtifactEditor, EditorState, Picked } from './editor'
 import { frameHandOff } from './handoff'
 import { pointBox, unionRects, type LiveAnchor } from './pop-place'
 import { NEW_SESSION, useSendTargets, useTargetName } from './send-targets'
@@ -198,6 +198,8 @@ export function useViewerTools(input: ToolsInput) {
     page: number | null
     at: Box | null
   } | null>(null)
+  /** Keeps a `draftPick` CommentDraft mounted while saving or retaining post-save edits. */
+  const [holdDraftPick, setHoldDraftPick] = useState<Picked | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<
     | {
         kind: 'single'
@@ -247,9 +249,10 @@ export function useViewerTools(input: ToolsInput) {
   // A click in Comment pins a draft there, or reuses an existing open thread on the same element.
   const draftPick = editing.mode === 'comment' ? editing.picked : null
   const draftAnchor = draftPick && !repinning && shown && latest ? anchorOf(draftPick, shown) : null
-  const matchedPickThread = draftAnchor
-    ? matchingOpenThread(threads ?? [], draftAnchor, selected)
-    : null
+  const matchedPickThread =
+    draftAnchor && holdDraftPick !== draftPick
+      ? matchingOpenThread(threads ?? [], draftAnchor, selected)
+      : null
   const activeCardThread = commentsOpen && !editing.pin && !matchedPickThread ? cardThread : null
   const openThread = repinning
     ? null
@@ -403,9 +406,15 @@ export function useViewerTools(input: ToolsInput) {
     const pending = (threads ?? []).filter(isPending)
     if (!artifactInfo || pending.length === 0) return
     sendThreads(artifactInfo, pending, target).catch((reason: unknown) =>
-      toast(t('comments.sendFailed', { error: errorMessage(reason) }), undefined, {
-        tone: 'warning',
-      }),
+      toast(
+        t('comments.sendFailed', {
+          error: errorMessage(reason instanceof CommentSendError ? reason.cause : reason),
+        }),
+        undefined,
+        {
+          tone: 'warning',
+        },
+      ),
     )
   }, [threads, artifactInfo, target, t])
 
@@ -701,10 +710,8 @@ export function useViewerTools(input: ToolsInput) {
       waiting={waiting}
       inline
       onCancel={close}
-      onSave={async (body) => {
-        await saveComment(anchor, body)
-        close()
-      }}
+      onSave={(body) => saveComment(anchor, body)}
+      onSaved={close}
     />
   )
   const docThread = (
@@ -1030,10 +1037,8 @@ export function useViewerTools(input: ToolsInput) {
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
         waiting={waiting}
         onCancel={() => setForcedDraft(null)}
-        onSave={async (body) => {
-          await saveComment(activeForcedDraft.anchor, body)
-          setForcedDraft(null)
-        }}
+        onSave={(body) => saveComment(activeForcedDraft.anchor, body)}
+        onSaved={() => setForcedDraft(null)}
       />
     )
   } else if (openThread) {
@@ -1105,9 +1110,16 @@ export function useViewerTools(input: ToolsInput) {
         liveAnchor={liveAnchor}
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
         waiting={waiting}
-        onCancel={() => editor.clearPick()}
+        onCancel={() => {
+          setHoldDraftPick(null)
+          editor.clearPick()
+        }}
         onSave={async (body) => {
+          setHoldDraftPick(draftPick)
           await saveComment(draftAnchor, body)
+        }}
+        onSaved={() => {
+          setHoldDraftPick(null)
           editor.clearPick()
         }}
       />

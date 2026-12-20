@@ -21,7 +21,14 @@ import {
   type SideChatImageInput,
 } from '@shared/agent-host'
 import { MAX_TERMINAL_COMMAND, replyCommandProblem } from '@shared/terminal-agent'
-import { COMMENT_CHARS, THREAD_ID, type CommentAnchor } from '@shared/artifact-comments'
+import {
+  COMMENT_CHARS,
+  COMMENTS_PER_THREAD,
+  THREAD_ID,
+  type CommentAnchor,
+  type SentCommentRef,
+  type SentThreadScope,
+} from '@shared/artifact-comments'
 import { artifactPathProblem, isHtmlPath } from '@shared/artifact-files'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import {
@@ -2251,6 +2258,52 @@ function commentIndex(o: Fields): number {
     throw invalidParams('commentN must be a non-negative integer')
   }
   return value
+}
+
+function sentCommentsList(value: unknown, threadIds: readonly string[]): SentThreadScope[] {
+  if (!Array.isArray(value) || value.length > SENT_THREADS) {
+    throw invalidParams(`sentComments must list at most ${SENT_THREADS} threads`)
+  }
+  const allowed = new Set(threadIds)
+  const seen = new Set<string>()
+  const scopes: SentThreadScope[] = []
+  for (const item of value) {
+    const entry = fields(item)
+    const id = threadId(entry)
+    if (!allowed.has(id)) {
+      throw invalidParams('sentComments threadId must appear in threadIds')
+    }
+    if (seen.has(id)) {
+      throw invalidParams('sentComments must not repeat a threadId')
+    }
+    seen.add(id)
+    const rawComments = entry.comments
+    if (!Array.isArray(rawComments) || rawComments.length > COMMENTS_PER_THREAD) {
+      throw invalidParams(`sentComments.comments must list at most ${COMMENTS_PER_THREAD} items`)
+    }
+    const comments: SentCommentRef[] = []
+    for (const rawRef of rawComments) {
+      const ref = fields(rawRef)
+      const n = ref.n
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) {
+        throw invalidParams('sentComments comment n must be a non-negative integer')
+      }
+      if (ref.createdAt !== undefined) {
+        if (
+          typeof ref.createdAt !== 'number' ||
+          !Number.isSafeInteger(ref.createdAt) ||
+          ref.createdAt < 0
+        ) {
+          throw invalidParams('sentComments comment createdAt must be a non-negative integer')
+        }
+        comments.push({ n, createdAt: ref.createdAt })
+      } else {
+        comments.push({ n })
+      }
+    }
+    scopes.push({ threadId: id, comments })
+  }
+  return scopes
 }
 
 function commentBody(o: Fields): string {
@@ -5165,6 +5218,11 @@ export function createValidators(platform: Platform): Validators {
         )
       }
       const language = optionalLanguageTag(o)
+      let requestId: string | undefined
+      if (o.requestId !== undefined) {
+        requestId = string(o, 'requestId', ID_CHARS)
+        if (!requestId.trim()) throw invalidParams('requestId must not be blank')
+      }
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
@@ -5172,6 +5230,7 @@ export function createValidators(platform: Platform): Validators {
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
         ...(language !== undefined ? { language } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
       }
     },
     'sessions.runCommand': (params) => {
@@ -6999,10 +7058,14 @@ export function createValidators(platform: Platform): Validators {
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > SENT_THREADS) {
         throw invalidParams(`threadIds must list 1 to ${SENT_THREADS} threads`)
       }
+      const threadIds = ids.map((value: unknown) => threadId({ threadId: value }))
+      const sentComments =
+        o.sentComments === undefined ? undefined : sentCommentsList(o.sentComments, threadIds)
       return {
         id: artifactId(o),
-        threadIds: ids.map((value: unknown) => threadId({ threadId: value })),
+        threadIds,
         sessionId: sessionId(o),
+        ...(sentComments !== undefined ? { sentComments } : {}),
       }
     },
     'artifacts.editElement': (params) => {

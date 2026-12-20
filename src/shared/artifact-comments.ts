@@ -59,6 +59,21 @@ export interface CommentThread {
   sentTo: string | null
 }
 
+/** One unsent user comment snapshot included when sending threads to a session. */
+export interface SentCommentRef {
+  /** Stable per-thread sequence index from storage (`artifact_comments.n`). */
+  n: number
+  /** Creation timestamp (`artifact_comments.created_at`) guarding against delete-and-reinsert at the same `n`. */
+  createdAt?: number
+}
+
+/** Per-thread scope of user comments included in a single send-to-session prompt. */
+export interface SentThreadScope {
+  threadId: string
+  /** Unsent user comments from this thread included in the sent message (empty for resend/reopened threads with none). */
+  comments: SentCommentRef[]
+}
+
 /** Whether the thread waits for the user to send it: open and not sent since their last word. */
 export function isPending(thread: CommentThread): boolean {
   return thread.resolvedAt === null && thread.sentAt === null
@@ -79,6 +94,40 @@ export function isCommentUnsent(
   if (comment.sentAt !== undefined) return comment.sentAt === null
   const at = index ?? thread.comments.indexOf(comment)
   return isPending(thread) && at === thread.comments.length - 1
+}
+
+/**
+ * Captures the exact unsent user comment indices included when sending `threads` to a session so
+ * `artifacts.markSent` marks only those records and leaves concurrent newer replies unsent.
+ * Returns `undefined` if any unsent comment lacks a valid per-message index (older hosts).
+ */
+export function snapshotSentComments(
+  threads: readonly CommentThread[],
+): SentThreadScope[] | undefined {
+  const seen = new Set<string>()
+  const scopes: SentThreadScope[] = []
+  for (const thread of threads) {
+    if (seen.has(thread.id)) continue
+    seen.add(thread.id)
+    const comments: SentCommentRef[] = []
+    for (let i = 0; i < thread.comments.length; i++) {
+      const comment = thread.comments[i]!
+      if (!isCommentUnsent(thread, comment, i)) continue
+      if (typeof comment.n !== 'number' || !Number.isSafeInteger(comment.n) || comment.n < 0) {
+        return undefined
+      }
+      comments.push({
+        n: comment.n,
+        ...(typeof comment.createdAt === 'number' &&
+        Number.isSafeInteger(comment.createdAt) &&
+        comment.createdAt >= 0
+          ? { createdAt: comment.createdAt }
+          : {}),
+      })
+    }
+    scopes.push({ threadId: thread.id, comments })
+  }
+  return scopes
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -20,6 +20,15 @@ import {
   type CommentAnchor,
   type CommentThread,
 } from '@shared/artifact-comments'
+import {
+  beginCommentDraftSubmit,
+  createCommentDraftState,
+  editCommentDraft,
+  failCommentDraftSubmit,
+  succeedCommentDraftSubmit,
+  type CommentDraftState,
+} from '@shared/artifact-comment-draft'
+import { snippet } from '@shared/artifact-runtime/page-messages'
 import type { VersionSummary } from '@shared/artifacts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -143,6 +152,7 @@ export function CommentDraft({
   waiting = null,
   onCancel,
   onSave,
+  onSaved,
 }: {
   anchor: CommentAnchor
   /** What it is beside; null for the middle of the content area. */
@@ -154,20 +164,45 @@ export function CommentDraft({
   waiting?: string | null
   onCancel: () => void
   onSave: (body: string) => Promise<void>
+  /** Called after `onSave` succeeds only if the draft was not edited further while saving. */
+  onSaved?: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const [body, setBody] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [draft, setDraft] = useState(createCommentDraftState)
+  const draftRef = useRef(draft)
+  const submitSeq = useRef(0)
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+  const updateDraft = (next: CommentDraftState) => {
+    draftRef.current = next
+    setDraft(next)
+  }
+  const busy = draft.inFlight !== null
   const save = () => {
-    if (!body.trim() || busy) return
-    setBusy(true)
-    setError(null)
-    onSave(body).then(
-      () => setBusy(false),
+    const { state: started, submission } = beginCommentDraftSubmit(
+      draftRef.current,
+      ++submitSeq.current,
+    )
+    if (!submission) return
+    updateDraft(started)
+    onSave(submission.body).then(
+      () => {
+        if (!aliveRef.current) return
+        const { state: settled, unchanged } = succeedCommentDraftSubmit(
+          draftRef.current,
+          submission,
+        )
+        updateDraft(settled)
+        if (unchanged) onSaved?.()
+      },
       (reason: unknown) => {
-        setBusy(false)
-        setError(errorMessage(reason))
+        if (!aliveRef.current) return
+        updateDraft(failCommentDraftSubmit(draftRef.current, submission, errorMessage(reason)))
       },
     )
   }
@@ -189,12 +224,14 @@ export function CommentDraft({
           </span>
           <textarea
             autoFocus
-            value={body}
+            value={draft.text}
             rows={2}
             maxLength={COMMENT_CHARS}
             placeholder={t('comments.placeholder')}
             aria-label={t('comments.new')}
-            onChange={(event) => setBody(event.target.value)}
+            onChange={(event) =>
+              updateDraft(editCommentDraft(draftRef.current, event.target.value))
+            }
             onKeyDown={(event) => {
               if (!sendKey(event)) return
               event.preventDefault()
@@ -202,18 +239,23 @@ export function CommentDraft({
             }}
             className="k-av-text k-vt-field"
           />
-          {error && (
+          {draft.error && (
             <p role="alert" className="k-av-error">
-              {t('comments.saveFailed', { error })}
+              {t('comments.saveFailed', { error: draft.error })}
             </p>
           )}
-          {waiting && !error && <p className="k-vt-waiting">{waiting}</p>}
+          {draft.savedBody && !draft.error && (
+            <p role="status" className="k-vt-waiting">
+              {t('comments.savedEarlier', { text: snippet(draft.savedBody) })}
+            </p>
+          )}
+          {waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
           <span className="k-vt-pop__foot">
             <Button variant="ghost" size="sm" onClick={onCancel}>
               {t('comments.cancel')}
             </Button>
-            <Button size="sm" disabled={!body.trim()} loading={busy} onClick={save}>
-              {error ? t('viewer.retry') : t('comments.comment')}
+            <Button size="sm" disabled={!draft.text.trim()} loading={busy} onClick={save}>
+              {draft.error ? t('viewer.retry') : t('comments.comment')}
               <kbd className="k-vt-kbd">{formatShortcut('Mod+Enter')}</kbd>
             </Button>
           </span>
@@ -268,23 +310,48 @@ export function ThreadPop({
   onNewThread?: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
-  const [reply, setReply] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [replyDraft, setReplyDraft] = useState(createCommentDraftState)
+  const replyDraftRef = useRef(replyDraft)
+  const replySeq = useRef(0)
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+  const updateReplyDraft = (next: CommentDraftState) => {
+    replyDraftRef.current = next
+    setReplyDraft(next)
+  }
   const [deletingN, setDeletingN] = useState<number | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const state = threadState(thread, versions)
   const resolved = thread.resolvedAt !== null
+  const busy = replyDraft.inFlight !== null
+  const error = actionError ?? replyDraft.error
 
   const send = () => {
-    if (!reply.trim() || busy) return
-    setBusy(true)
-    setError(null)
-    host('artifacts.reply', { id: artifactId, threadId: thread.id, body: reply })
-      .then(
-        () => setReply(''),
-        (reason: unknown) => setError(errorMessage(reason)),
-      )
-      .finally(() => setBusy(false))
+    const { state: started, submission } = beginCommentDraftSubmit(
+      replyDraftRef.current,
+      ++replySeq.current,
+    )
+    if (!submission) return
+    setActionError(null)
+    updateReplyDraft(started)
+    host('artifacts.reply', { id: artifactId, threadId: thread.id, body: submission.body }).then(
+      () => {
+        if (!aliveRef.current) return
+        const { state: settled } = succeedCommentDraftSubmit(replyDraftRef.current, submission)
+        updateReplyDraft(settled)
+      },
+      (reason: unknown) => {
+        if (!aliveRef.current) return
+        updateReplyDraft(
+          failCommentDraftSubmit(replyDraftRef.current, submission, errorMessage(reason)),
+        )
+      },
+    )
   }
   const resolve = () =>
     void host('artifacts.resolve', { id: artifactId, threadId: thread.id, resolved: !resolved })
@@ -292,7 +359,7 @@ export function ThreadPop({
         if (!resolved) onClose()
         else onReopened?.()
       })
-      .catch((reason: unknown) => setError(errorMessage(reason)))
+      .catch((reason: unknown) => setActionError(errorMessage(reason)))
 
   return (
     <ToolPop
@@ -355,10 +422,10 @@ export function ThreadPop({
                       ? () => {
                           if (deletingN !== null) return
                           setDeletingN(comment.n)
-                          setError(null)
+                          setActionError(null)
                           Promise.resolve(onDeleteMessage(comment.n))
                             .catch((reason: unknown) =>
-                              setError(
+                              setActionError(
                                 t('comments.deleteMessageFailed', { error: errorMessage(reason) }),
                               ),
                             )
@@ -397,15 +464,22 @@ export function ThreadPop({
               {error}
             </p>
           )}
+          {replyDraft.savedBody && !error && (
+            <p role="status" className="k-vt-waiting k-vt-thread__error">
+              {t('comments.savedEarlier', { text: snippet(replyDraft.savedBody) })}
+            </p>
+          )}
           {!resolved && canResolve && (
             <span className="k-vt-reply">
               <textarea
-                value={reply}
+                value={replyDraft.text}
                 rows={1}
                 maxLength={COMMENT_CHARS}
                 aria-label={t('comments.reply')}
                 placeholder={t('comments.replyPlaceholder')}
-                onChange={(event) => setReply(event.target.value)}
+                onChange={(event) =>
+                  updateReplyDraft(editCommentDraft(replyDraftRef.current, event.target.value))
+                }
                 onKeyDown={(event) => {
                   if (
                     !(event.key === 'Enter' && !event.shiftKey) ||
@@ -423,7 +497,7 @@ export function ThreadPop({
                 type="button"
                 aria-label={t('comments.reply')}
                 title={t('comments.reply')}
-                disabled={!reply.trim() || busy}
+                disabled={!replyDraft.text.trim() || busy}
                 onClick={send}
                 className="k-vt-reply__send"
               >
