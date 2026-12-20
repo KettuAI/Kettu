@@ -9,7 +9,14 @@ import {
   type ThemeColors,
   type ThemeToken,
 } from './themes'
-import { GRADIENT_TARGET_SELECTORS, resolvePreviewStageColors, themeCss } from './theme-style'
+import {
+  GRADIENT_TARGET_SELECTORS,
+  resolvePreviewColors,
+  resolvePreviewStageColors,
+  resolveThemeColors,
+  THEME_PREVIEW_TOKENS,
+  themeCss,
+} from './theme-style'
 
 function themeWith(darkColors: ThemeColors, lightColors: ThemeColors = {}): Theme {
   return {
@@ -181,5 +188,177 @@ describe('resolvePreviewStageColors (#6353)', () => {
       LIGHT_BUILTIN,
     )
     expect(resolved['primary-foreground']).toBe('#f8f9fc')
+  })
+
+  it('applies THEME_FALLBACKS inheritance while preserving WCAG AA primary-foreground derivation', () => {
+    const resolved = resolvePreviewStageColors(
+      {
+        'bg-surface': '#fdfdfd',
+        'primary-from': '#14151b',
+        attention: '#008800',
+        'border-default': '#223344',
+      },
+      LIGHT_BUILTIN,
+    )
+    expect(resolved['primary-to']).toBe('#14151b')
+    expect(resolved['primary-hover-from']).toBe('#14151b')
+    expect(resolved['primary-hover-to']).toBe('#14151b')
+    expect(resolved['control-on']).toBe('#008800')
+    expect(resolved['switch-on']).toBe('#008800')
+    expect(resolved.send).toBe('#008800')
+    expect(resolved['status-dot-active']).toBe('#008800')
+    expect(resolved['bg-raised']).toBe('#fdfdfd')
+    expect(resolved['composer-bg']).toBe('#fdfdfd')
+    expect(resolved.track).toBe('#223344')
+    expect(resolved['switch-off']).toBe('#223344')
+    expect(resolved['primary-foreground']).toBe('#fdfdfd')
+    expect(resolved['composer-send-fg']).toBe('#fdfdfd')
+  })
+})
+
+describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
+  const LIGHT_BUILTIN = builtinPalette({
+    'bg-app': '#ffffff',
+    'bg-sidebar': '#f8f8f8',
+    'bg-surface': '#ffffff',
+    'bg-subtle': '#f4f4f5',
+    'bg-selected': 'rgb(0 0 0 / 6%)',
+    'border-default': 'rgb(0 0 0 / 10%)',
+    'border-subtle': 'rgb(0 0 0 / 6%)',
+    'border-strong': 'rgb(0 0 0 / 16%)',
+    'primary-from': 'rgb(0 96 226 / 9%)',
+    'primary-to': 'rgb(0 96 226 / 9%)',
+    'primary-hover-from': 'rgb(0 96 226 / 14%)',
+    'primary-hover-to': 'rgb(0 96 226 / 14%)',
+    'primary-foreground': '#0a59cc',
+    attention: '#c2410c',
+    'control-on': '#0060e2',
+    'switch-on': '#3c85e9',
+    send: '#f2581b',
+    track: '#d5dae1',
+    'switch-off': '#d5dae1',
+  })
+
+  it('inherits primary-to from primary-from and control-on from attention instead of built-in defaults', () => {
+    const own: ThemeColors = {
+      'primary-from': '#123456',
+      attention: '#008800',
+    }
+    const preview = resolvePreviewColors(own, LIGHT_BUILTIN)
+    const full = resolveThemeColors(own, LIGHT_BUILTIN)
+    const css = themeCss(themeWith({}, own))
+
+    expect(preview['primary-from']).toBe('#123456')
+    expect(preview['primary-to']).toBe('#123456')
+    expect(preview['control-on']).toBe('#008800')
+    expect(preview['control-on']).not.toBe(LIGHT_BUILTIN['control-on'])
+
+    for (const token of THEME_PREVIEW_TOKENS) {
+      expect(preview[token]).toBe(full[token])
+    }
+    expect(css).toContain('--primary-to: var(--primary-from);')
+    expect(css).toContain('--control-on: var(--attention);')
+  })
+
+  it('inherits when target tokens are undefined or whitespace-only and trims values', () => {
+    const own: ThemeColors = {
+      'primary-from': '  #123456  ',
+      'primary-to': undefined,
+      attention: ' #008800 ',
+      'control-on': '   ',
+      'bg-surface': '#f5f5f5',
+      'primary-foreground': '',
+    }
+    const preview = resolvePreviewColors(own, LIGHT_BUILTIN)
+
+    expect(preview['primary-from']).toBe('#123456')
+    expect(preview['primary-to']).toBe('#123456')
+    expect(preview['control-on']).toBe('#008800')
+    expect(preview['primary-foreground']).toBe('#f5f5f5')
+  })
+
+  it('resolves multi-hop THEME_FALLBACKS chains in topological order', () => {
+    const resolved = resolveThemeColors(
+      {
+        'primary-from': '#123456',
+        'bg-surface': '#f4f4f4',
+        'border-default': '#223344',
+        attention: '#008800',
+      },
+      LIGHT_BUILTIN,
+    )
+
+    // 2-hop: primary-from -> primary-to -> primary-hover-to
+    expect(resolved['primary-to']).toBe('#123456')
+    expect(resolved['primary-hover-from']).toBe('#123456')
+    expect(resolved['primary-hover-to']).toBe('#123456')
+    expect(resolved['composer-send-bg']).toBe('#123456')
+
+    // 2-hop: bg-surface -> primary-foreground -> composer-send-fg
+    expect(resolved['primary-foreground']).toBe('#f4f4f4')
+    expect(resolved['composer-send-fg']).toBe('#f4f4f4')
+    expect(resolved['bg-raised']).toBe('#f4f4f4')
+
+    // 2-hop: border-default -> track -> switch-off
+    expect(resolved.track).toBe('#223344')
+    expect(resolved['switch-off']).toBe('#223344')
+
+    // 2-hop & 3-hop: attention -> control-on -> send -> status-dot-active
+    expect(resolved['control-on']).toBe('#008800')
+    expect(resolved['switch-on']).toBe('#008800')
+    expect(resolved.send).toBe('#008800')
+    expect(resolved['status-dot-running']).toBe('#008800')
+    expect(resolved['status-dot-active']).toBe('#008800')
+    expect(resolved['status-dot-unread']).toBe('#008800')
+  })
+
+  it('gives explicit overrides precedence and propagates mid-chain overrides downstream', () => {
+    const own: ThemeColors = {
+      'primary-from': '#123456',
+      'primary-to': '#654321',
+      'bg-surface': '#f5f5f5',
+      'primary-foreground': '#112233',
+      attention: '#008800',
+      'control-on': '#aa00aa',
+    }
+    const preview = resolvePreviewColors(own, LIGHT_BUILTIN)
+    const full = resolveThemeColors(own, LIGHT_BUILTIN)
+
+    expect(preview['primary-from']).toBe('#123456')
+    expect(preview['primary-to']).toBe('#654321')
+    expect(preview['primary-foreground']).toBe('#112233')
+    expect(preview['control-on']).toBe('#aa00aa')
+
+    // Downstream tokens follow the explicit mid-chain overrides, not upstream roots.
+    expect(full['primary-hover-from']).toBe('#123456')
+    expect(full['primary-hover-to']).toBe('#654321')
+    expect(full['composer-send-fg']).toBe('#112233')
+    expect(full['switch-on']).toBe('#aa00aa')
+    expect(full.send).toBe('#aa00aa')
+    expect(full['status-dot-running']).toBe('#aa00aa')
+    expect(full['status-dot-active']).toBe('#aa00aa')
+    expect(full['status-dot-unread']).toBe('#aa00aa')
+
+    // Leaf overrides do not overwrite upstream inherited tokens.
+    const leafOverride = resolveThemeColors(
+      { attention: '#008800', send: '#cc5500' },
+      LIGHT_BUILTIN,
+    )
+    expect(leafOverride['control-on']).toBe('#008800')
+    expect(leafOverride['switch-on']).toBe('#008800')
+    expect(leafOverride['status-dot-running']).toBe('#008800')
+    expect(leafOverride.send).toBe('#cc5500')
+    expect(leafOverride['status-dot-active']).toBe('#cc5500')
+  })
+
+  it('falls back to built-in values when colors are omitted or empty and returns only THEME_PREVIEW_TOKENS', () => {
+    const fromUndefined = resolvePreviewColors(undefined, LIGHT_BUILTIN)
+    const fromEmpty = resolvePreviewColors({}, LIGHT_BUILTIN)
+
+    expect(Object.keys(fromUndefined).sort()).toEqual([...THEME_PREVIEW_TOKENS].sort())
+    expect(fromUndefined).toEqual(fromEmpty)
+    for (const token of THEME_PREVIEW_TOKENS) {
+      expect(fromUndefined[token]).toBe(LIGHT_BUILTIN[token])
+    }
   })
 })
