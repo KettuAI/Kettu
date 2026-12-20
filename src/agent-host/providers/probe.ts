@@ -8,6 +8,8 @@ import {
   isLoopbackUrl,
   isModelReasoningLevel,
   isProviderProtocol,
+  normalizeProtocolEndpointUrl,
+  normalizeProviderEndpoints,
   splitGeminiEndpoint,
   type ModelReasoningLevel,
   type ProviderAuthKind,
@@ -34,6 +36,7 @@ const ANTHROPIC_VERSION = '2023-06-01'
 const DETECTED_PROTOCOLS = ['anthropic', 'chat', 'responses'] as const
 /** Google lists 50 models a page by default; 1000 is its largest page. */
 const GEMINI_MODELS_PAGE_SIZE = 1000
+const OPENAI_VERSIONED_PATH_RE = /\/v\d+(?:beta\d*)?(?:\/openai)?$/i
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -78,21 +81,20 @@ function rewriteEndpointPath(
 
 /** Builds the `/models` URL from a protocol base URL. */
 export function modelsEndpointUrl(baseUrl: string, protocol: ProviderProtocol): string {
+  const normalized = normalizeProtocolEndpointUrl(baseUrl, protocol)
   if (protocol === 'gemini') {
-    const { base: root, version } = splitGeminiEndpoint(baseUrl)
+    const { base: root, version } = splitGeminiEndpoint(normalized)
     return rewriteEndpointPath(root, (pathname) => `${pathname}/${version}/models`, {
       pageSize: String(GEMINI_MODELS_PAGE_SIZE),
     })
   }
   if (protocol === 'anthropic') {
-    return rewriteEndpointPath(baseUrl, (pathname) =>
+    return rewriteEndpointPath(normalized, (pathname) =>
       pathname.endsWith('/v1') ? `${pathname}/models` : `${pathname}/v1/models`,
     )
   }
-  return rewriteEndpointPath(baseUrl, (pathname) =>
-    /\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(pathname)
-      ? `${pathname}/models`
-      : `${pathname}/v1/models`,
+  return rewriteEndpointPath(normalized, (pathname) =>
+    OPENAI_VERSIONED_PATH_RE.test(pathname) ? `${pathname}/models` : `${pathname}/v1/models`,
   )
 }
 
@@ -102,22 +104,23 @@ export function inferenceEndpointUrl(
   protocol: ProviderProtocol,
   model = 'test',
 ): string {
+  const normalized = normalizeProtocolEndpointUrl(baseUrl, protocol)
   switch (protocol) {
     case 'gemini': {
-      const { base: root, version } = splitGeminiEndpoint(baseUrl)
+      const { base: root, version } = splitGeminiEndpoint(normalized)
       return rewriteEndpointPath(
         root,
         (pathname) => `${pathname}/${version}/models/${encodeURIComponent(model)}:generateContent`,
       )
     }
     case 'anthropic':
-      return rewriteEndpointPath(baseUrl, (pathname) =>
+      return rewriteEndpointPath(normalized, (pathname) =>
         pathname.endsWith('/v1') ? `${pathname}/messages` : `${pathname}/v1/messages`,
       )
     case 'chat':
-      return rewriteEndpointPath(baseUrl, (pathname) => `${pathname}/chat/completions`)
+      return rewriteEndpointPath(normalized, (pathname) => `${pathname}/chat/completions`)
     case 'responses':
-      return rewriteEndpointPath(baseUrl, (pathname) => `${pathname}/responses`)
+      return rewriteEndpointPath(normalized, (pathname) => `${pathname}/responses`)
   }
 }
 
@@ -140,7 +143,7 @@ export function deriveProtocolEndpointsFromBaseUrl(rawBaseUrl: string): {
 
   const openaiBase = rewriteEndpointPath(rawBaseUrl, (pathname) => {
     const cleaned = cleanPath(pathname)
-    return /\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(cleaned) ? cleaned : `${cleaned}/v1`
+    return OPENAI_VERSIONED_PATH_RE.test(cleaned) ? cleaned : `${cleaned}/v1`
   })
   const anthropicBase = rewriteEndpointPath(rawBaseUrl, (pathname) => {
     const cleaned = cleanPath(pathname)
@@ -508,6 +511,32 @@ function looksLikeAuthBody(bodyText: string): boolean {
   )
 }
 
+const HTML_CONTENT_TYPE_RE = /\b(?:text\/html|application\/xhtml\+xml)\b/i
+const HTML_DOCUMENT_BODY_RE = /^\s*<(?:!doctype|html)\b/i
+const HTML_PROBE_ERROR_MESSAGE = 'Endpoint returned an HTML page instead of an API response.'
+
+function hasHtmlContentType(response: Response): boolean {
+  const contentType = response.headers.get('content-type') ?? ''
+  return HTML_CONTENT_TYPE_RE.test(contentType)
+}
+
+function looksLikeHtmlResponse(response: Response, bodyText: string): boolean {
+  return hasHtmlContentType(response) || HTML_DOCUMENT_BODY_RE.test(bodyText)
+}
+
+function requiresInferenceVerificationAfterModels(
+  protocol: ProviderProtocol,
+  baseUrl: string,
+): boolean {
+  if (protocol !== 'chat' && protocol !== 'responses') return false
+  try {
+    const cleanPath = new URL(baseUrl).pathname.replace(/\/+$/, '')
+    return !OPENAI_VERSIONED_PATH_RE.test(cleanPath)
+  } catch {
+    return false
+  }
+}
+
 function classifyNetworkFailure(
   error: unknown,
   isLocal: boolean,
@@ -635,6 +664,31 @@ async function runMinimalProbe(
         models: [],
         httpStatus: response.status,
         message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+      }
+    }
+    if (
+      (response.ok || response.status === 400 || response.status === 422) &&
+      looksLikeHtmlResponse(response, bodyText)
+    ) {
+      return {
+        outcome: 'error',
+        errorKind: 'invalid_address',
+        isLocal,
+        latencyMs,
+        models: [],
+        httpStatus: response.status,
+        message: HTML_PROBE_ERROR_MESSAGE,
+        protocols: {
+          [target.protocol]: {
+            protocol: target.protocol,
+            status: 'unsupported',
+            url: target.baseUrl,
+            latencyMs,
+            httpStatus: response.status,
+            error: HTML_PROBE_ERROR_MESSAGE,
+            errorKind: 'invalid_address',
+          },
+        },
       }
     }
     if (
@@ -796,6 +850,20 @@ async function probeInferenceRoute(
       }
     }
     if (response.ok || response.status === 400 || response.status === 422) {
+      if (looksLikeHtmlResponse(response, bodyText)) {
+        return {
+          models: [],
+          result: {
+            protocol,
+            status: 'unsupported',
+            url: baseUrl,
+            latencyMs,
+            httpStatus: response.status,
+            error: HTML_PROBE_ERROR_MESSAGE,
+            errorKind: 'invalid_address',
+          },
+        }
+      }
       if (!response.ok && looksLikeAuthBody(bodyText)) {
         return {
           models: [],
@@ -969,6 +1037,24 @@ async function probeModelsRoute(
     }
     if (!response.ok) {
       const bodyText = (await readLimited(response, MAX_ERROR_BODY_BYTES)) ?? ''
+      if (
+        (response.status === 400 || response.status === 422) &&
+        looksLikeHtmlResponse(response, bodyText)
+      ) {
+        return {
+          models: [],
+          noModelsEndpoint: true,
+          result: {
+            protocol,
+            status: 'error',
+            url: baseUrl,
+            latencyMs,
+            httpStatus: response.status,
+            error: HTML_PROBE_ERROR_MESSAGE,
+            errorKind: 'invalid_address',
+          },
+        }
+      }
       const classified = classifyHttpError(response.status, bodyText)
       return {
         models: [],
@@ -980,6 +1066,22 @@ async function probeModelsRoute(
           httpStatus: response.status,
           error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
           errorKind: classified.errorKind,
+        },
+      }
+    }
+    if (hasHtmlContentType(response)) {
+      void response.body?.cancel()
+      return {
+        models: [],
+        noModelsEndpoint: true,
+        result: {
+          protocol,
+          status: 'error',
+          url: baseUrl,
+          latencyMs,
+          httpStatus: response.status,
+          error: HTML_PROBE_ERROR_MESSAGE,
+          errorKind: 'invalid_address',
         },
       }
     }
@@ -1011,7 +1113,9 @@ async function probeModelsRoute(
           url: baseUrl,
           latencyMs,
           httpStatus: response.status,
-          error: 'Model listing endpoint did not return JSON.',
+          error: looksLikeHtmlResponse(response, text)
+            ? HTML_PROBE_ERROR_MESSAGE
+            : 'Model listing endpoint did not return JSON.',
           errorKind: 'invalid_address',
         },
       }
@@ -1261,7 +1365,7 @@ export async function testProviderConnection(
     return probeSingleBaseUrl(options)
   }
 
-  const endpoints = options.endpoints ?? {}
+  const endpoints = normalizeProviderEndpoints(options.endpoints ?? {})
   const isLocal = isLocalEndpoints(endpoints)
   const target = pickProbeTarget(endpoints)
   if (!target) {
@@ -1412,6 +1516,12 @@ export async function testProviderConnection(
       )
       if (probe.result.status === 'ok') {
         anyModelsOk = true
+        models = mergeDiscoveredModels(models, probe.models)
+        if (requiresInferenceVerificationAfterModels(proto, rawUrl)) {
+          // `/v1/models` synthesized a `/v1` segment absent from `rawUrl`, so verify the
+          // protocol's own inference route before reporting it as working.
+          probe = await probeInferenceRouteWithCandidates(proto, rawUrl, options, isLocal, models)
+        }
       } else if (
         probe.noModelsEndpoint ||
         probe.result.errorKind === 'auth_forbidden' ||
@@ -1551,7 +1661,7 @@ export async function testProviderConnection(
 export async function fetchProviderModels(
   options: ProbeProviderOptions,
 ): Promise<ProviderTestResult> {
-  const endpoints = options.endpoints ?? {}
+  const endpoints = normalizeProviderEndpoints(options.endpoints ?? {})
   const isLocal = isLocalEndpoints(endpoints)
   const target = pickProbeTarget(endpoints)
   if (!target) {

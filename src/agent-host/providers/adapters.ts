@@ -27,6 +27,7 @@ import {
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
+  normalizeProtocolEndpointUrl,
   splitGeminiEndpoint,
   type ModelProvider,
   type ModelReasoningLevel,
@@ -340,10 +341,11 @@ function openCodeNpmForProtocol(protocol: ProviderProtocol): string {
 // for `@anthropic-ai/sdk` consumers (Claude Code, Pi, DeepSeek Harness). Append `/v1`
 // unless the path already ends with a version segment so gateways receive `/v1/messages`.
 function normalizeOpenCodeBaseUrl(baseUrl: string, protocol: ProviderProtocol): string {
-  if (protocol !== 'anthropic') return baseUrl
-  const parsed = new URL(baseUrl)
+  const normalized = normalizeProtocolEndpointUrl(baseUrl, protocol)
+  if (protocol !== 'anthropic') return normalized
+  const parsed = new URL(normalized)
   const cleanPath = parsed.pathname.replace(/\/+$/, '')
-  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return baseUrl
+  if (/\/v\d+(?:(?:alpha|beta)\d*)?$/i.test(cleanPath)) return normalized
   parsed.pathname = `${cleanPath}/v1`
   return parsed.toString()
 }
@@ -480,7 +482,10 @@ export function buildOpenCodeProviderEntry(params: {
   modelRef: { providerID: string; id: string }
   config: Record<string, unknown>
 } {
-  const baseUrl = normalizeOpenCodeBaseUrl(validateBaseUrl(params.baseUrl), params.protocol)
+  const baseUrl = normalizeOpenCodeBaseUrl(
+    validateBaseUrl(params.baseUrl, params.protocol),
+    params.protocol,
+  )
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.model || params.binding.mainModel || fallbackModel)
@@ -720,7 +725,7 @@ export function buildSessionProviderLaunch(
     ? validateModelId(input.binding.subagentModel)
     : model
   const token = input.apiKey ? validateSecretToken(input.apiKey) : null
-  const baseUrl = validateBaseUrl(input.baseUrl)
+  const baseUrl = validateBaseUrl(input.baseUrl, input.protocol)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
   const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
   const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta)
@@ -1313,7 +1318,7 @@ export async function writeTerminalProviderConfig(
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
-  const baseUrl = validateBaseUrl(params.baseUrl)
+  const baseUrl = validateBaseUrl(params.baseUrl, params.protocol)
   const fallbackModel =
     params.provider.models.find((m) => m.enabled)?.id ?? params.provider.models[0]?.id ?? ''
   const model = validateModelId(params.binding.mainModel || fallbackModel)
