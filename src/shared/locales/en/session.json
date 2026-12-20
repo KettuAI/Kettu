@@ -942,6 +942,18 @@
     "stopped": "{{agent}} was stopped",
     "failed": "{{agent}} failed",
     "failedWith": "{{agent}} failed · {{reason}}",
+    "failedRetry": "{{agent}} failed · {{reason}} · Retry after {{time}}",
+    "failureReason": {
+      "usage_limit": "Usage limit reached",
+      "out_of_credit": "Out of credit",
+      "rate_limit": "Rate limited",
+      "auth_required": "Sign-in required",
+      "context_overflow": "Context limit reached",
+      "service_unavailable": "Service temporarily unavailable",
+      "agent_stopped": "Agent stopped unexpectedly",
+      "timeout": "Timed out",
+      "network_error": "Network error"
+    },
     "round": "Round {{round}}",
     "openSession": "Open {{title}}",
     "openRound": "Open Round {{round}} in {{title}}"

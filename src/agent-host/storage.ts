@@ -44,6 +44,7 @@ import {
 } from '@shared/project-groups'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
+import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
 import { isStepMode, type SessionTaskRef } from '@shared/workflow'
 import {
   isAgentId,
@@ -1338,6 +1339,11 @@ const LAST_TURN_REASONS: ReadonlySet<unknown> = new Set<LastTurn['reason']>([
 function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   if (!isRecord(value) || !LAST_TURN_REASONS.has(value.reason) || !isTime(value.endedAt)) return {}
   const limit = value.limit
+  const isFailure = value.reason === 'failed' || value.reason === 'limit'
+  const failureReason =
+    isFailure && isSessionFailureReason(value.failureReason) ? value.failureReason : undefined
+  const retryAt =
+    failureReason !== undefined ? sanitizeRetryAt(value.retryAt, value.endedAt) : undefined
   return {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
@@ -1357,6 +1363,8 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
         ? { exitCode: value.exitCode }
         : {}),
       ...(isString(value.error) ? { error: value.error } : {}),
+      ...(failureReason !== undefined ? { failureReason } : {}),
+      ...(retryAt !== undefined ? { retryAt } : {}),
       ...(isNullable(isTime)(value.continuesAt) ? { continuesAt: value.continuesAt } : {}),
       ...(isRecord(limit) &&
       isString(limit.window) &&

@@ -45,6 +45,11 @@ import {
   checkAutoArchivePolicy,
   type AutoArchiveSettings,
 } from '@shared/session-auto-archive'
+import {
+  formatRetryAtIso,
+  sanitizeSessionEndedFailure,
+  type SessionEndedFailure,
+} from '@shared/session-failure'
 import type { StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
@@ -6273,15 +6278,36 @@ export class SessionTools {
 }
 
 /**
+ * Formats the allowlisted failure-reason and explicit-source retry-after suffix appended to a
+ * failed sub-session report (`stopReason === null`). Returns an empty string when the failure is
+ * absent or not in the strict allowlist, ensuring raw error prose never crosses to parent prompts.
+ */
+export function formatReportFailureSuffix(
+  failure?: SessionEndedFailure | null,
+  options?: { timeZone?: string; now?: number },
+): string {
+  const sanitized = sanitizeSessionEndedFailure(failure, options?.now)
+  if (!sanitized) return ''
+  const retryText =
+    sanitized.retryAt !== undefined ? formatRetryAtIso(sanitized.retryAt, options?.timeZone) : null
+  return retryText !== null
+    ? ` (reason: ${sanitized.reason}; retry after ${retryText})`
+    : ` (reason: ${sanitized.reason})`
+}
+
+/**
  * What a session is told when a turn it asked a started session for ends. It goes in as a user
  * message, so it holds nothing another agent wrote, not even the title it may give its session:
- * the reply is read through get_session.
+ * the reply is read through get_session. When a turn fails with a reliably classified allowlisted
+ * reason, only that enum category and an explicit-source RFC 3339 retry-after timestamp are added.
  */
 export function reportText(
   agent: string,
   sessionId: string,
   stopReason: StopReason | null,
   round?: number,
+  failure?: SessionEndedFailure | null,
+  options?: { timeZone?: string; now?: number },
 ): string {
   const turnLabel =
     typeof round === 'number' && Number.isSafeInteger(round) && round >= 1
@@ -6299,11 +6325,54 @@ export function reportText(
       : stopReason === 'refusal'
         ? 'ended in a refusal'
         : stopReason === null
-          ? 'failed'
+          ? `failed${formatReportFailureSuffix(failure, options)}`
           : 'ended at a limit'
   return (
     `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
     'Read its reply with get_session.'
+  )
+}
+
+/**
+ * Formats a cross-host sub-session completion or failure report using the same allowlisted failure
+ * summary rules as local `reportText`.
+ */
+export function crossHostReportText(
+  params: {
+    targetAgentName: string
+    targetSessionId: string
+    targetHostId: string
+    targetHostName: string
+    stopReason: StopReason | null
+    round?: number
+    failure?: SessionEndedFailure | null
+  },
+  options?: { timeZone?: string; now?: number },
+): string {
+  const turnLabel =
+    typeof params.round === 'number' && Number.isSafeInteger(params.round) && params.round >= 1
+      ? `the turn (round ${params.round})`
+      : 'the turn'
+  if (params.stopReason === 'cancelled') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+      `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
+      'Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ' +
+      `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
+    )
+  }
+  const how =
+    params.stopReason === 'end_turn'
+      ? 'has ended'
+      : params.stopReason === 'refusal'
+        ? 'ended in a refusal'
+        : params.stopReason === null
+          ? `failed${formatReportFailureSuffix(params.failure, options)}`
+          : 'ended at a limit'
+  return (
+    `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+    `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}. ` +
+    `Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
   )
 }
 

@@ -10,6 +10,7 @@ import type {
   McpTerminalRow,
   McpTerminalTarget,
 } from './mcp-terminal'
+import type { SessionFailureReason } from './session-failure'
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
@@ -1652,6 +1653,10 @@ export interface LastTurn {
   exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
+  /** Allowlisted structured failure category when the turn failed, if reliably classified. */
+  failureReason?: SessionFailureReason
+  /** Explicit-source epoch ms when retrying is expected to succeed, for classified failures. */
+  retryAt?: number
   /** The window that stopped it, for `limit`. */
   limit?: LastTurnLimit
   /**

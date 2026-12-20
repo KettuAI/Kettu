@@ -655,7 +655,14 @@ import type { OutputSpeed } from '@shared/output-speed'
 import { missedCache, type IdleRelease } from './idle-release'
 import { isSleepToolEntry } from './interruptible-wait'
 import {
+  sanitizeRetryAt,
+  sanitizeSessionEndedFailure,
+  type SessionEndedFailure,
+  type SessionFailureReason,
+} from '@shared/session-failure'
+import {
   combineReportTexts,
+  crossHostReportText,
   reportText,
   toolAgentStatus,
   type StoppedSessionRef,
@@ -665,6 +672,7 @@ import {
   type ToolSession,
   type ToolStopResult,
 } from './session-tools'
+import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
   FULL_ACCESS_RANK,
@@ -23234,7 +23242,7 @@ export class SessionManager {
       } else if (turn) {
         const givenBack = agentAddedNothing(live.thread, turn.entryId)
         if (givenBack) turn.attachments = []
-        this.finishTurn(live, turn, null)
+        this.finishTurn(live, turn, null, null, { reason: 'agent_stopped' })
         live.cutNoticeId = null
         this.emit(live, [
           {
@@ -23294,11 +23302,23 @@ export class SessionManager {
           ...(notice.description ? { detail: notice.description } : {}),
         }
         if (turn) {
-          live.record.lastTurn = this.failedTurn(
+          const cutLastTurn = this.failedTurn(
             live,
             notice.description ? `${notice.title}: ${notice.description}` : notice.title,
             now,
           )
+          const cutFailure = classifySessionFailure({
+            lastTurn: cutLastTurn,
+            agentStopped: true,
+            now,
+          })
+          live.record.lastTurn = cutFailure
+            ? {
+                ...cutLastTurn,
+                failureReason: cutFailure.reason,
+                ...(cutFailure.retryAt !== undefined ? { retryAt: cutFailure.retryAt } : {}),
+              }
+            : cutLastTurn
           this.planContinue(live.record)
         }
         this.persist(live)
@@ -33735,6 +33755,7 @@ export class SessionManager {
     turn: Turn,
     stopReason: StopReason | null,
     usage: TurnUsage | null = null,
+    failure: SessionEndedFailure | null = null,
   ): string | null {
     const first = !turn.ended
     turn.ended = true
@@ -33760,7 +33781,7 @@ export class SessionManager {
     turn.attachments = []
     this.deps.mcp?.turnEnded(live.id)
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
-    this.reportTurn(live, turn, stopReason)
+    this.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.
     if (stopReason) {
       const endedAt = this.now()
@@ -33964,7 +33985,14 @@ export class SessionManager {
     ) {
       return
     }
-    record.lastTurn = { ...last, reason: 'limit', limit: lastTurnLimit(status, limit) }
+    const retryAt = sanitizeRetryAt(limit.resetsAt, this.now())
+    record.lastTurn = {
+      ...last,
+      reason: 'limit',
+      limit: lastTurnLimit(status, limit),
+      failureReason: 'usage_limit',
+      ...(retryAt !== undefined ? { retryAt } : {}),
+    }
     const backup = this.selectAutoSwitchBackup(
       record,
       live?.thread.session.config ?? this.deps.options?.get(record.agentId)?.config,
@@ -35461,7 +35489,7 @@ export class SessionManager {
             }
           : undefined
       if (replay) turn.attachments = []
-      this.finishTurn(live, turn, null)
+      this.finishTurn(live, turn, null, null, { reason: 'context_overflow' })
       const existingNoticeId = error instanceof AgentRequestError ? error.noticeId : null
       const reuseNotice =
         existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
@@ -35519,7 +35547,26 @@ export class SessionManager {
     ) {
       this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
     }
-    const nextLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
+    const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
+    const classifiedFailure = classifySessionFailure({
+      error,
+      mapped,
+      lastTurn: rawLastTurn,
+      conversionFailure: Boolean(conversionFailure),
+      contextOverflow,
+      stalled: error instanceof BotReportStallError,
+      agentStopped: closed,
+      now,
+    })
+    const nextLastTurn: LastTurn = classifiedFailure
+      ? {
+          ...rawLastTurn,
+          failureReason: classifiedFailure.reason,
+          ...(classifiedFailure.retryAt !== undefined
+            ? { retryAt: classifiedFailure.retryAt }
+            : {}),
+        }
+      : rawLastTurn
     const autoBackup =
       nextLastTurn.reason === 'limit' &&
       !turn.cancelRequested &&
@@ -35536,7 +35583,7 @@ export class SessionManager {
     if (autoBackup) {
       const canReplayDirect = !turn.byAgent && turn.entryId !== null && hadNoAgentOutput
       if (canReplayDirect) turn.attachments = []
-      this.finishTurn(live, turn, null)
+      this.finishTurn(live, turn, null, null, classifiedFailure)
       if (processExited) this.convergeSubagentsOnProcessExit(live)
       live.record.lastTurn = nextLastTurn
       if (closed) {
@@ -35570,7 +35617,7 @@ export class SessionManager {
       !turn.cancelRequested &&
       hadNoAgentOutput
     if (givenBack) turn.attachments = []
-    this.finishTurn(live, turn, null)
+    this.finishTurn(live, turn, null, null, classifiedFailure)
     if (processExited) this.convergeSubagentsOnProcessExit(live)
     live.record.lastTurn = nextLastTurn
     this.planContinue(live.record)
@@ -35903,7 +35950,43 @@ export class SessionManager {
       })
       return
     }
-    this.finishTurn(live, turn, null)
+    const mappedConnect = normalizeAgyTransientAuthError(
+      live.record.agentId,
+      error,
+      agentError(error),
+    )
+    const rawConnectError = error instanceof Error ? error.message : undefined
+    const allowLimit =
+      mappedConnect.code !== 'auth_required' &&
+      !isNonLimitTurnError(mappedConnect.message) &&
+      !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
+    const failedAt = this.now()
+    if (
+      allowLimit &&
+      harnessOf(live.record.agentId) === 'codex' &&
+      !live.record.provider &&
+      isCodexLimitRejectionError(error, mappedConnect)
+    ) {
+      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
+    }
+    const rawConnectLastTurn = this.failedTurn(live, mappedConnect.message, failedAt, {
+      allowLimit,
+    })
+    const connectFailure = classifySessionFailure({
+      error,
+      mapped: mappedConnect,
+      lastTurn: rawConnectLastTurn,
+      agentStopped: mappedConnect.code === 'agent_unavailable',
+      now: failedAt,
+    })
+    const nextConnectLastTurn: LastTurn = connectFailure
+      ? {
+          ...rawConnectLastTurn,
+          failureReason: connectFailure.reason,
+          ...(connectFailure.retryAt !== undefined ? { retryAt: connectFailure.retryAt } : {}),
+        }
+      : rawConnectLastTurn
+    this.finishTurn(live, turn, null, null, connectFailure)
     this.update(live, { turnStartedAt: null, turnStartUsed: null })
     this.pauseQueue(live)
     this.cancelInterSessionTimer(live)
@@ -35913,21 +35996,7 @@ export class SessionManager {
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: true } : {}),
     })
-    const rawConnectError = error instanceof Error ? error.message : undefined
-    const allowLimit =
-      failure.code !== 'auth_required' &&
-      !isNonLimitTurnError(failure.message) &&
-      !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
-    const failedAt = this.now()
-    if (
-      allowLimit &&
-      harnessOf(live.record.agentId) === 'codex' &&
-      !live.record.provider &&
-      isCodexLimitRejectionError(error, failure)
-    ) {
-      this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
-    }
-    live.record.lastTurn = this.failedTurn(live, failure.message, failedAt, { allowLimit })
+    live.record.lastTurn = nextConnectLastTurn
     const connectBackup =
       live.record.lastTurn.reason === 'limit' && !turn.cancelRequested
         ? this.selectAutoSwitchBackup(
@@ -44919,7 +44988,12 @@ export class SessionManager {
    * message (or a steered follow-up prompt) came from it without `report: false`. Not while the
    * session closes, which the user or the host chose.
    */
-  private reportTurn(live: Live, turn: Turn, stopReason: StopReason | null): void {
+  private reportTurn(
+    live: Live,
+    turn: Turn,
+    stopReason: StopReason | null,
+    failure: SessionEndedFailure | null = null,
+  ): void {
     if (turn.suppressReport) return
     const entryId = turn.reportEntryId ?? turn.entryId
     if (entryId === null || this.stopped || live.closing) return
@@ -44939,7 +45013,9 @@ export class SessionManager {
     const completedAt = this.now()
     const round = turnRoundOf(live.thread, entryId)
     const pos = live.positions.get(entryId)
-    const text = reportText(agent, live.id, stopReason, round)
+    const endedFailure =
+      stopReason === null ? sanitizeSessionEndedFailure(failure, completedAt) : null
+    const text = reportText(agent, live.id, stopReason, round, endedFailure)
     this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
     const from: FromSession = {
       sessionId: live.id,
@@ -44951,6 +45027,12 @@ export class SessionManager {
         completedAt,
         entryId,
         ...(pos !== undefined ? { pos } : {}),
+        ...(endedFailure
+          ? {
+              failureReason: endedFailure.reason,
+              ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
+            }
+          : {}),
       },
     }
     const stopEpoch = this.reportStopEpoch.get(live.id) ?? 0
@@ -44989,24 +45071,26 @@ export class SessionManager {
     targetAgentName: string
     stopReason: StopReason | null
     round: number
+    failureReason?: SessionFailureReason
+    retryAt?: number
   }): Promise<void> {
-    const turnLabel = params.round >= 1 ? `the turn (round ${params.round})` : 'the turn'
-    const text =
-      params.stopReason === 'cancelled'
-        ? `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
-          `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
-          `Do not treat it as completed or start duplicate follow-up work unless needed; inspect with ` +
-          `get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
-        : `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
-          `on host "${params.targetHostName}" (${params.targetHostId}) for ${
-            params.stopReason === 'end_turn'
-              ? 'has ended'
-              : params.stopReason === 'refusal'
-                ? 'ended in a refusal'
-                : params.stopReason === null
-                  ? 'failed'
-                  : 'ended at a limit'
-          }. Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
+    const completedAt = this.now()
+    const endedFailure =
+      params.stopReason === null
+        ? sanitizeSessionEndedFailure(
+            { reason: params.failureReason, retryAt: params.retryAt },
+            completedAt,
+          )
+        : null
+    const text = crossHostReportText({
+      targetAgentName: params.targetAgentName,
+      targetSessionId: params.targetSessionId,
+      targetHostId: params.targetHostId,
+      targetHostName: params.targetHostName,
+      stopReason: params.stopReason,
+      round: params.round,
+      failure: endedFailure,
+    })
     const from: FromSession = {
       sessionId: params.targetSessionId,
       title: params.targetTitle,
@@ -45016,7 +45100,13 @@ export class SessionManager {
         agent: params.targetAgentName,
         stopReason: params.stopReason,
         round: params.round,
-        completedAt: this.now(),
+        completedAt,
+        ...(endedFailure
+          ? {
+              failureReason: endedFailure.reason,
+              ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
+            }
+          : {}),
       },
     }
     await this.deliverReport(params.originSessionId, text, from)

@@ -907,6 +907,18 @@
     "stopped": "{{agent}} 被停止了",
     "failed": "{{agent}} 出错了",
     "failedWith": "{{agent}} 出错了 · {{reason}}",
+    "failedRetry": "{{agent}} 出错了 · {{reason}} · 可于 {{time}} 重试",
+    "failureReason": {
+      "usage_limit": "用量限额已用尽",
+      "out_of_credit": "额度已用尽",
+      "rate_limit": "触发速率限制",
+      "auth_required": "需要重新登录",
+      "context_overflow": "上下文已满",
+      "service_unavailable": "服务暂时不可用",
+      "agent_stopped": "智能体意外退出",
+      "timeout": "请求超时",
+      "network_error": "网络异常"
+    },
     "round": "第 {{round}} 轮",
     "openSession": "打开 {{title}}",
     "openRound": "打开 {{title}} 的第 {{round}} 轮"
