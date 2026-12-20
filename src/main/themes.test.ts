@@ -728,4 +728,81 @@ describe('ThemeStore and theme package installation', () => {
       error: { code: 'too-large', file: 'too-big.json', line: 1 },
     })
   })
+
+  it('installs, re-validates, exports, and rejects tampered SVG filter fragments in ThemeStore', async () => {
+    const env = await makeEnv()
+    const pkgDir = path.join(env.dir, 'liquid-glass')
+    await mkdir(path.join(pkgDir, 'assets'), { recursive: true })
+    const manifest = JSON.stringify({
+      kettuTheme: 2,
+      name: 'Liquid Glass',
+      version: '1.0.0',
+      dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+    })
+    const filterSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="refract"><feImage href="disp.png" result="m"/><feDisplacementMap in="SourceGraphic" in2="m" scale="12" xChannelSelector="R" yChannelSelector="G"/></filter></defs></svg>'
+    const css =
+      '[data-kettu-slot="composer"] { backdrop-filter: url("assets/lens.svg#refract") blur(8px); }\n'
+
+    await writeFile(path.join(pkgDir, 'theme.json'), manifest, 'utf8')
+    await writeFile(path.join(pkgDir, 'theme.css'), css, 'utf8')
+    await writeFile(path.join(pkgDir, 'assets', 'lens.svg'), filterSvg, 'utf8')
+    await writeFile(path.join(pkgDir, 'assets', 'disp.png'), PNG_BYTES)
+
+    const [folder, sources, plugin] = await Promise.all([
+      readThemeFolder(env.dir),
+      readThemeSources(env.sourcesFile),
+      readPluginThemes(env.pluginFile),
+    ])
+    const store = new ThemeStore(folder, sources, plugin, 'liquid-glass', {
+      dir: env.dir,
+      sourcesFile: env.sourcesFile,
+      pluginFile: env.pluginFile,
+      select: () => {},
+      changed: () => {},
+    })
+
+    // Valid SVG filter reference is served by readPackageCss.
+    expect(await store.readPackageCss('liquid-glass')).toBe(css.trim())
+
+    // Exporting a merged package preserves both the filter SVG and its <feImage> raster dependency.
+    const merged = await store.buildMergedPackage('liquid-glass', {
+      name: 'Liquid Glass Export',
+      version: '1.0.1',
+    })
+    expect(merged.ok).toBe(true)
+    if (merged.ok) {
+      expect(merged.pkg.files.map((f) => f.path)).toEqual([
+        'assets/disp.png',
+        'assets/lens.svg',
+        'theme.css',
+        'theme.json',
+      ])
+    }
+
+    // Tweak CSS referencing an undeclared filter id is rejected by ThemeStore.setTweak.
+    const badTweak = await store.setTweak('liquid-glass', {
+      tweak: { version: 1 },
+      cssText: '.x { backdrop-filter: url("assets/lens.svg#missing"); }\n',
+    })
+    expect(badTweak).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 1 },
+    })
+
+    // If the SVG on disk is tampered to inject <script>, readPackageCss rejects it.
+    await writeFile(
+      path.join(pkgDir, 'assets', 'lens.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><filter id="refract"/></svg>',
+      'utf8',
+    )
+    expect(await store.readPackageCss('liquid-glass')).toBeNull()
+
+    // If the SVG on disk is swapped for a symlink escaping the package, readPackageCss rejects it.
+    const outsideSvg = path.join(env.root, 'outside.svg')
+    await writeFile(outsideSvg, filterSvg, 'utf8')
+    await rm(path.join(pkgDir, 'assets', 'lens.svg'))
+    await symlink(outsideSvg, path.join(pkgDir, 'assets', 'lens.svg'))
+    expect(await store.readPackageCss('liquid-glass')).toBeNull()
+  })
 })

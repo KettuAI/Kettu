@@ -433,6 +433,7 @@ async function start(): Promise<void> {
       themeFolder.installed.find((item) => item.id === id) ??
       pluginThemes.installed.find((item) => item.id === id) ??
       null,
+    (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
   )
   syncLoginItem(settings.get().general.openAtLogin)
   const start = startMode(

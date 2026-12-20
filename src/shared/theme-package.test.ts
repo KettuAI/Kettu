@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { validateSvgAsset, validateThemePackage, type ThemePackageFile } from './theme-package'
+import {
+  inspectSvgAsset,
+  validateSvgAsset,
+  validateThemePackage,
+  type ThemePackageFile,
+} from './theme-package'
 import type { ThemeTokenSpec } from './theme-tokens'
 import {
   parseThemeFile,
@@ -455,6 +460,243 @@ describe('whole-package validation security boundaries', () => {
     expect(res).toEqual({
       ok: false,
       error: { code: 'css-url', file: 'theme.css', line: 2 },
+    })
+  })
+
+  it('validates optical refraction SVG filters with allowlisted primitives, inline geometry, raster data URIs, and package-local <feImage>', () => {
+    const pngDataUri = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString('base64')}`
+    const filterSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="0" height="0">
+  <defs>
+    <linearGradient id="lens-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#000"/>
+      <stop offset="100%" stop-color="#f00"/>
+    </linearGradient>
+    <rect id="lens-shape" width="100" height="100" fill="url(#lens-grad)"/>
+    <use id="lens-copy" href="#lens-shape"/>
+    <filter id="refract" color-interpolation-filters="sRGB">
+      <feImage href="#lens-shape" result="inlineMap"/>
+      <feImage xlink:href="${pngDataUri}" result="dataMap"/>
+      <feImage href="disp.png" result="fileMap"/>
+      <feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" result="noise"/>
+      <feGaussianBlur in="noise" stdDeviation="1.5" result="blur"/>
+      <feDisplacementMap in="SourceGraphic" in2="fileMap" scale="18" xChannelSelector="R" yChannelSelector="G" result="disp"/>
+      <feColorMatrix in="disp" type="saturate" values="1.2" result="sat"/>
+      <feComponentTransfer in="sat" result="ct">
+        <feFuncR type="linear" slope="1.05"/>
+        <feFuncG type="linear" slope="1.0"/>
+        <feFuncB type="linear" slope="0.98"/>
+        <feFuncA type="identity"/>
+      </feComponentTransfer>
+      <feSpecularLighting in="blur" surfaceScale="2" specularConstant="0.8" specularExponent="20" result="spec">
+        <feDistantLight azimuth="45" elevation="55"/>
+      </feSpecularLighting>
+      <feDiffuseLighting in="blur" surfaceScale="1" diffuseConstant="0.5" result="diff">
+        <fePointLight x="50" y="50" z="20"/>
+      </feDiffuseLighting>
+      <feDiffuseLighting in="blur" surfaceScale="1" diffuseConstant="0.3" result="spot">
+        <feSpotLight x="10" y="10" z="30" pointsAtX="50" pointsAtY="50" pointsAtZ="0"/>
+      </feDiffuseLighting>
+      <feFlood flood-color="#ffffff" flood-opacity="0.1" result="tint"/>
+      <feOffset in="tint" dx="1" dy="1" result="shifted"/>
+      <feMorphology in="shifted" operator="dilate" radius="1" result="morph"/>
+      <feTile in="morph" result="tiled"/>
+      <feConvolveMatrix in="tiled" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0" result="conv"/>
+      <feBlend in="ct" in2="spec" mode="screen" result="blended"/>
+      <feComposite in="blended" in2="diff" operator="in" result="comp"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-opacity="0.2" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="comp"/>
+      </feMerge>
+    </filter>
+  </defs>
+</svg>`
+
+    const inspected = inspectSvgAsset('assets/lens.svg', Buffer.from(filterSvg, 'utf8'), {
+      availableAssets: new Map([['assets/disp.png', 'image']]),
+    })
+    expect(inspected.ok).toBe(true)
+    if (!inspected.ok) return
+    expect([...inspected.info.filterIds]).toEqual(['refract'])
+    expect([...inspected.info.referencedAssets]).toEqual(['assets/disp.png'])
+
+    const manifest = { kettuTheme: 2, name: 'Liquid Glass', dark: { colors: {} } }
+    const css = [
+      ':root { --glass-lens: url("assets/lens.svg#refract"); }',
+      '[data-kettu-slot="composer"] { backdrop-filter: url("assets/lens.svg#refract") blur(8px); }',
+    ].join('\n')
+    const pkgRes = validateThemePackage([
+      file('theme.json', manifest),
+      file('theme.css', css),
+      file('assets/lens.svg', filterSvg),
+      file('assets/disp.png', PNG_BYTES),
+    ])
+    expect(pkgRes.ok).toBe(true)
+  })
+
+  it.each([
+    [
+      'feImage with https url',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="https://evil.test/x.png"/></filter></svg>',
+    ],
+    [
+      'feImage with protocol-relative url',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="//evil.test/x.png"/></filter></svg>',
+    ],
+    [
+      'feImage with file url',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="file:///etc/passwd"/></filter></svg>',
+    ],
+    [
+      'feImage with javascript uri',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="javascript:alert(1)"/></filter></svg>',
+    ],
+    [
+      'feImage with vbscript uri',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="vbscript:msgbox(1)"/></filter></svg>',
+    ],
+    [
+      'feImage with svg data uri',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+"/></filter></svg>',
+    ],
+    [
+      'feImage with html data uri',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="data:text/html;base64,PHNjcmlwdD4="/></filter></svg>',
+    ],
+    [
+      'feImage with spoofed png data uri',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="data:image/png;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="/></filter></svg>',
+    ],
+    [
+      'feImage with path traversal',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="../secret.png"/></filter></svg>',
+    ],
+    [
+      'feImage with absolute path',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="/assets/disp.png"/></filter></svg>',
+    ],
+    [
+      'feImage with relative path without availableAssets',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="disp.png"/></filter></svg>',
+    ],
+    [
+      'feImage with onload event handler',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="#s" onload="alert(1)"/></filter></svg>',
+    ],
+    [
+      'filter primitive outside <filter>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><feGaussianBlur stdDeviation="2"/></svg>',
+    ],
+    [
+      'nested <filter>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="a"><filter id="b"/></filter></svg>',
+    ],
+    [
+      'use pointing to another package file',
+      '<svg xmlns="http://www.w3.org/2000/svg"><use href="other.svg#shape"/></svg>',
+    ],
+    [
+      'SMIL animate tag',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect><animate attributeName="x" from="0" to="10"/></rect></svg>',
+    ],
+    [
+      'SMIL set tag',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect><set attributeName="fill" to="red"/></rect></svg>',
+    ],
+    [
+      'xml-stylesheet processing instruction',
+      '<?xml-stylesheet type="text/xsl" href="https://evil.test/x.xsl"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+    ],
+    [
+      'CDATA outside style',
+      '<svg xmlns="http://www.w3.org/2000/svg"><![CDATA[<script>alert(1)</script>]]></svg>',
+    ],
+    [
+      'unknown XML entity reference',
+      '<svg xmlns="http://www.w3.org/2000/svg"><title>&xxe;</title></svg>',
+    ],
+    [
+      'C0 control entity in attribute',
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="f"><feImage href="&#x01;javascript:alert(1)"/></filter></svg>',
+    ],
+    [
+      'unclosed url() in attribute',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(https://evil.test/x"/></svg>',
+    ],
+    [
+      'mismatched quotes in style url()',
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill: url(\'#g&quot;)"/></svg>',
+    ],
+    [
+      'duplicate root svg elements',
+      '<svg xmlns="http://www.w3.org/2000/svg"/><svg xmlns="http://www.w3.org/2000/svg"/>',
+    ],
+    ['unbalanced svg tags', '<svg xmlns="http://www.w3.org/2000/svg"><defs></svg>'],
+    ['non-SVG default xmlns', '<svg xmlns="http://www.w3.org/1999/xhtml"><rect/></svg>'],
+    [
+      'xml:base attribute',
+      '<svg xmlns="http://www.w3.org/2000/svg" xml:base="../"><filter id="f"><feImage href="#s"/></filter></svg>',
+    ],
+  ])('rejects unsafe filter SVG construct: %s', (_, markup) => {
+    const err = validateSvgAsset('assets/lens.svg', Buffer.from(markup, 'utf8'))
+    expect(err).not.toBeNull()
+    expect(err?.code).toBe('unsafe-svg')
+  })
+
+  it('rejects package theme.css referencing missing or non-filter SVG fragment ids and bad <feImage> targets', () => {
+    const manifest = { kettuTheme: 2, name: 'Bad Filter Pack', dark: { colors: {} } }
+    const svgWithFilterAndRect =
+      '<svg xmlns="http://www.w3.org/2000/svg"><defs><rect id="shape" width="10" height="10"/><filter id="refract"><feGaussianBlur stdDeviation="2"/></filter></defs></svg>'
+
+    expect(
+      validateThemePackage([
+        file('theme.json', manifest),
+        file('theme.css', '.a { backdrop-filter: url("assets/lens.svg#missing"); }\n'),
+        file('assets/lens.svg', svgWithFilterAndRect),
+      ]),
+    ).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 1 },
+    })
+
+    // `#shape` is a <rect>, not a <filter> -> rejected.
+    expect(
+      validateThemePackage([
+        file('theme.json', manifest),
+        file('theme.css', '.a { backdrop-filter: url("assets/lens.svg#shape"); }\n'),
+        file('assets/lens.svg', svgWithFilterAndRect),
+      ]),
+    ).toEqual({
+      ok: false,
+      error: { code: 'css-url', file: 'theme.css', line: 1 },
+    })
+
+    // <feImage> pointing to a missing package asset -> missing-asset.
+    const svgMissingFeImage =
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="refract"><feImage href="nope.png"/></filter></svg>'
+    expect(
+      validateThemePackage([
+        file('theme.json', manifest),
+        file('assets/lens.svg', svgMissingFeImage),
+      ]),
+    ).toEqual({
+      ok: false,
+      error: { code: 'missing-asset', asset: 'assets/nope.png', file: 'assets/lens.svg', line: 1 },
+    })
+
+    // <feImage> pointing to another .svg instead of a raster image -> unsafe-svg.
+    const svgFeImageToSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><filter id="refract"><feImage href="other.svg"/></filter></svg>'
+    expect(
+      validateThemePackage([
+        file('theme.json', manifest),
+        file('assets/lens.svg', svgFeImageToSvg),
+        file('assets/other.svg', SAFE_SVG),
+      ]),
+    ).toEqual({
+      ok: false,
+      error: { code: 'unsafe-svg', file: 'assets/lens.svg', line: 1 },
     })
   })
 })

@@ -5,6 +5,7 @@ import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
 import {
   lineAtOffset,
   safeThemePackagePath,
+  SVG_FILTER_FRAGMENT_ID,
   validateThemeCss,
   type ThemeAssetKind,
 } from './theme-css'
@@ -42,6 +43,18 @@ export interface ValidateThemePackageOptions {
   valueTokens?: Readonly<Record<string, ThemeTokenSpec>>
 }
 
+export interface SvgAssetInspection {
+  /** Validated `<filter id="...">` identifiers declared inside this SVG asset. */
+  filterIds: Set<string>
+  /** Validated package-relative raster image assets referenced by `<feImage>`. */
+  referencedAssets: Set<string>
+}
+
+export interface ValidateSvgAssetOptions {
+  /** Validated package assets available for package-local `<feImage>` raster references. */
+  availableAssets?: ReadonlyMap<string, ThemeAssetKind>
+}
+
 const UTF8 = new TextDecoder('utf-8', { fatal: true })
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'])
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm'])
@@ -49,48 +62,92 @@ const FONT_EXTENSIONS = new Set(['.woff2', '.ttf', '.otf'])
 const DISALLOWED_FONT_EXTENSIONS = new Set(['.woff', '.eot', '.ttc', '.dfont'])
 const AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.ogg', '.m4a', '.flac'])
 
-const FORBIDDEN_SVG_TAGS = new Set([
-  'script',
-  'foreignobject',
-  'iframe',
-  'object',
-  'embed',
-  'applet',
-  'frame',
-  'frameset',
-  'meta',
-  'link',
-  'base',
-  'form',
-  'input',
-  'button',
-  'textarea',
-  'select',
-  'audio',
-  'video',
-  'html',
-  'body',
-  'head',
-  'handler',
-  'listener',
+// Strict static SVG allowlist: container, paint, geometry, and filter primitives only.
+// Excludes <script>, <foreignObject>, <a>, <image>, SMIL animations, HTML embeds, and handlers.
+const ALLOWED_SVG_FILTER_PRIMITIVES = new Set([
+  'feimage',
+  'fedisplacementmap',
+  'fegaussianblur',
+  'fecolormatrix',
+  'feblend',
+  'fecomposite',
+  'femerge',
+  'femergenode',
+  'fespecularlighting',
+  'fediffuselighting',
+  'fedistantlight',
+  'fepointlight',
+  'fespotlight',
+  'feflood',
+  'feoffset',
+  'fecomponenttransfer',
+  'fefuncr',
+  'fefuncg',
+  'fefuncb',
+  'fefunca',
+  'femorphology',
+  'feturbulence',
+  'fetile',
+  'feconvolvematrix',
+  'fedropshadow',
 ])
 
-const SVG_URL_ATTRS = new Set([
-  'href',
-  'xlink:href',
+const ALLOWED_SVG_TAGS = new Set([
+  'svg',
+  'defs',
+  'filter',
+  'g',
+  'symbol',
+  'use',
+  'clippath',
+  'mask',
+  'pattern',
+  'marker',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'title',
+  'desc',
+  'style',
+  ...ALLOWED_SVG_FILTER_PRIMITIVES,
+])
+
+const SVG_FRAGMENT_ONLY_HREF_TAGS = new Set([
+  'use',
+  'lineargradient',
+  'radialgradient',
+  'pattern',
+  'filter',
+])
+
+const FORBIDDEN_SVG_ATTRS = new Set([
   'src',
   'action',
   'formaction',
-  'from',
-  'to',
-  'values',
-  'by',
+  'poster',
+  'ping',
+  'codebase',
+  'attributename',
+  'base',
 ])
 
+const MAX_SVG_DEPTH = 64
+const MAX_SVG_ELEMENTS = 5000
 const DANGEROUS_URI = /^(?:javascript|vbscript|data|http|https|file|blob|ftp):|^\/\//i
-const SVG_SAFE_FRAGMENT = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/
-const SVG_URL_CALL = /url\s*\(([^)]*)\)/gi
-const SVG_ANIM_UNSAFE_ATTR = /^(?:href|xlink:href|src|style|on[a-z]+)$/i
+const EMBEDDED_DANGEROUS_URI =
+  /(?:^|[\s(,;'"`])(?:javascript|vbscript|data|http|https|file|blob|ftp):/i
+const URL_SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+const SVG_SAFE_FRAGMENT = /^#[A-Za-z_][A-Za-z0-9_.-]{0,127}$/
+const SVG_SAFE_LOCAL_URL_CALL =
+  /url\(\s*(?:"(#[A-Za-z_][A-Za-z0-9_.-]{0,127})"|'(#[A-Za-z_][A-Za-z0-9_.-]{0,127})'|(#[A-Za-z_][A-Za-z0-9_.-]{0,127}))\s*\)/gi
+const SAFE_RASTER_DATA_URI = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i
 const CODE_FONT_STYLES = new Set(['', 'none', 'italic', 'bold', 'underline', 'strikethrough'])
 
 function extOf(filePath: string): string {
@@ -211,17 +268,45 @@ function validAudioMagic(ext: string, data: Uint8Array): boolean {
   }
 }
 
-function decodeXmlEntities(input: string): string {
-  return input.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (full, dec, hex, named) => {
-    if (dec) {
-      const code = Number.parseInt(dec, 10)
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
-    }
-    if (hex) {
+function isValidXmlCodePoint(code: number): boolean {
+  if (!Number.isFinite(code)) return false
+  if (code === 0x09 || code === 0x0a || code === 0x0d) return true
+  if (code >= 0x20 && code <= 0xd7ff) return true
+  if (code >= 0xe000 && code <= 0xfffd) return true
+  return code >= 0x10000 && code <= 0x10ffff
+}
+
+function decodeXmlEntitiesStrict(input: string): string | null {
+  let valid = true
+  const decoded = input.replace(/&([^;]*);/g, (_full, body: string) => {
+    if (!valid) return ''
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const hex = body.slice(2)
+      if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) {
+        valid = false
+        return ''
+      }
       const code = Number.parseInt(hex, 16)
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+      if (!isValidXmlCodePoint(code)) {
+        valid = false
+        return ''
+      }
+      return String.fromCodePoint(code)
     }
-    switch (named) {
+    if (body.startsWith('#')) {
+      const dec = body.slice(1)
+      if (!/^[0-9]{1,7}$/.test(dec)) {
+        valid = false
+        return ''
+      }
+      const code = Number.parseInt(dec, 10)
+      if (!isValidXmlCodePoint(code)) {
+        valid = false
+        return ''
+      }
+      return String.fromCodePoint(code)
+    }
+    switch (body) {
       case 'amp':
         return '&'
       case 'lt':
@@ -233,48 +318,136 @@ function decodeXmlEntities(input: string): string {
       case 'apos':
         return "'"
       default:
-        return full
+        valid = false
+        return ''
     }
   })
+  if (!valid) return null
+  if (input.replace(/&[^;]*;/g, '').includes('&')) return null
+  return decoded
 }
 
 function hasUnsafeSvgUrls(decodedValue: string): boolean {
-  SVG_URL_CALL.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = SVG_URL_CALL.exec(decodedValue)) !== null) {
-    const inner = match[1]!
-      .trim()
-      .replace(/^['"]|['"]$/g, '')
-      .trim()
-    if (!SVG_SAFE_FRAGMENT.test(inner)) return true
+  const stripped = decodedValue.replace(SVG_SAFE_LOCAL_URL_CALL, ' ')
+  return /url\s*\(/i.test(stripped)
+}
+
+function stripAsciiControlsAndSpace(value: string): string {
+  let out = ''
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f) continue
+    out += value[i]!
   }
-  return false
+  return out
+}
+
+function findInvalidXmlControlOffset(text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+      return i
+    }
+  }
+  return -1
+}
+
+function decodeBase64Bytes(raw: string): Uint8Array | null {
+  const cleaned = raw.replace(/[\r\n\t ]+/g, '')
+  if (cleaned.length === 0 || cleaned.length % 4 !== 0) return null
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return null
+  try {
+    const binary = atob(cleaned)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return bytes
+  } catch {
+    return null
+  }
+}
+
+function isSafeRasterDataUri(uri: string): boolean {
+  const match = SAFE_RASTER_DATA_URI.exec(uri)
+  if (!match) return false
+  const ext = `.${match[1]!.toLowerCase()}`
+  const bytes = decodeBase64Bytes(match[2]!)
+  return bytes !== null && validRasterMagic(ext, bytes)
+}
+
+function resolveSvgRelativeAssetPath(svgFile: string, rawHref: string): string | null {
+  const trimmed = rawHref.trim()
+  if (trimmed.length === 0) return null
+  if (URL_SCHEME_PREFIX.test(trimmed)) return null
+  if (trimmed.startsWith('//') || trimmed.startsWith('/') || trimmed.startsWith('\\')) return null
+  if (trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('\\')) return null
+  const withoutDot = trimmed.startsWith('./') ? trimmed.slice(2) : trimmed
+  if (withoutDot.length === 0) return null
+  const slash = svgFile.lastIndexOf('/')
+  const dir = slash >= 0 ? svgFile.slice(0, slash) : ''
+  const candidate = dir ? `${dir}/${withoutDot}` : withoutDot
+  if (!candidate.startsWith('assets/') || !safeThemePackagePath(candidate)) return null
+  return candidate
+}
+
+function rawLocalXmlName(raw: string): string {
+  const colon = raw.indexOf(':')
+  return colon >= 0 ? raw.slice(colon + 1) : raw
 }
 
 function localXmlName(raw: string): string {
-  const colon = raw.indexOf(':')
-  return (colon >= 0 ? raw.slice(colon + 1) : raw).toLowerCase()
+  return rawLocalXmlName(raw).toLowerCase()
 }
 
-/** Validates an SVG asset so it stays a static image with no scripts, HTML, XXE, or external URLs. */
-export function validateSvgAsset(file: string, data: Uint8Array): ThemeFileError | null {
+/**
+ * Validates an SVG asset against a strict static allowlist (no scripts, HTML embeds, animations,
+ * XXE/DOCTYPE, event handlers, or external URLs) and extracts declared `<filter id="...">` ids.
+ */
+export function inspectSvgAsset(
+  file: string,
+  data: Uint8Array,
+  options: ValidateSvgAssetOptions = {},
+): { ok: true; info: SvgAssetInspection } | { ok: false; error: ThemeFileError } {
   let text: string
   try {
     text = UTF8.decode(data)
   } catch {
-    return { code: 'unsafe-svg', file, line: 1 }
+    return { ok: false, error: { code: 'unsafe-svg', file, line: 1 } }
   }
-  const nul = text.indexOf('\0')
-  if (nul >= 0) return { code: 'unsafe-svg', file, line: lineAtOffset(text, nul) }
+  const invalidControl = findInvalidXmlControlOffset(text)
+  if (invalidControl >= 0) {
+    return {
+      ok: false,
+      error: { code: 'unsafe-svg', file, line: lineAtOffset(text, invalidControl) },
+    }
+  }
 
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let sawXmlDecl = false
   let sawRoot = false
+  let rootClosed = false
+  let elementCount = 0
+  let filterDepth = 0
+  const tagStack: string[] = []
+  const filterIds = new Set<string>()
+  const referencedAssets = new Set<string>()
 
   while (pos < text.length) {
     const lt = text.indexOf('<', pos)
-    if (lt < 0) break
-    if (!sawRoot && text.slice(pos, lt).trim().length > 0) {
-      return { code: 'unsafe-svg', file, line: lineAtOffset(text, pos) }
+    if (lt < 0) {
+      const trailing = text.slice(pos)
+      if (trailing.trim().length > 0) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: lineAtOffset(text, pos) } }
+      }
+      break
+    }
+    const between = text.slice(pos, lt)
+    if (between.length > 0) {
+      if ((!sawRoot || rootClosed) && between.trim().length > 0) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: lineAtOffset(text, pos) } }
+      }
+      if (sawRoot && !rootClosed && decodeXmlEntitiesStrict(between) === null) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: lineAtOffset(text, pos) } }
+      }
     }
     pos = lt
     const line = lineAtOffset(text, pos)
@@ -282,38 +455,47 @@ export function validateSvgAsset(file: string, data: Uint8Array): ThemeFileError
     // XML comments
     if (text.startsWith('<!--', pos)) {
       const end = text.indexOf('-->', pos + 4)
-      if (end < 0) return { code: 'unsafe-svg', file, line }
+      if (end < 0) return { ok: false, error: { code: 'unsafe-svg', file, line } }
       pos = end + 3
       continue
     }
-    // Processing instructions (allow only <?xml ...?> before root)
+    // Processing instructions (allow a single <?xml ...?> before root)
     if (text.startsWith('<?', pos)) {
       const end = text.indexOf('?>', pos + 2)
-      if (end < 0) return { code: 'unsafe-svg', file, line }
+      if (end < 0) return { ok: false, error: { code: 'unsafe-svg', file, line } }
       const header = text.slice(pos + 2, end).trim()
-      if (sawRoot || !/^xml(?:\s|$)/i.test(header)) {
-        return { code: 'unsafe-svg', file, line }
+      if (sawRoot || sawXmlDecl || !/^xml(?:\s|$)/i.test(header)) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line } }
       }
+      sawXmlDecl = true
       pos = end + 2
       continue
     }
-    // CDATA sections
-    if (text.startsWith('<![CDATA[', pos)) {
-      const end = text.indexOf(']]>', pos + 9)
-      if (end < 0) return { code: 'unsafe-svg', file, line }
-      pos = end + 3
-      continue
-    }
-    // Reject DOCTYPE, ENTITY, ELEMENT, ATTLIST, etc.
+    // Reject DOCTYPE, ENTITY, ELEMENT, ATTLIST, and CDATA outside <style>.
     if (text.startsWith('<!', pos)) {
-      return { code: 'unsafe-svg', file, line }
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
     }
     // Closing tag
     if (text.startsWith('</', pos)) {
       const gt = text.indexOf('>', pos + 2)
-      if (gt < 0) return { code: 'unsafe-svg', file, line }
+      if (gt < 0) return { ok: false, error: { code: 'unsafe-svg', file, line } }
+      const closeMatch = /^([A-Za-z_][A-Za-z0-9_.:-]*)\s*$/.exec(text.slice(pos + 2, gt))
+      if (!closeMatch || tagStack.length === 0) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line } }
+      }
+      const closedTag = localXmlName(closeMatch[1]!)
+      const expectedTag = tagStack.pop()!
+      if (closedTag !== expectedTag) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line } }
+      }
+      if (closedTag === 'filter') filterDepth--
+      if (tagStack.length === 0) rootClosed = true
       pos = gt + 1
       continue
+    }
+
+    if (rootClosed) {
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
     }
 
     // Opening or self-closing tag: scan until unquoted `>`.
@@ -331,27 +513,40 @@ export function validateSvgAsset(file: string, data: Uint8Array): ThemeFileError
       cursor++
     }
     if (cursor >= text.length || quote !== null) {
-      return { code: 'unsafe-svg', file, line }
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
     }
 
     const tagInner = text.slice(pos + 1, cursor)
     const selfClosing = tagInner.trimEnd().endsWith('/')
     const nameMatch = /^([A-Za-z_][A-Za-z0-9_.:-]*)/.exec(tagInner)
-    if (!nameMatch) return { code: 'unsafe-svg', file, line }
+    if (!nameMatch) return { ok: false, error: { code: 'unsafe-svg', file, line } }
 
     const rawTag = nameMatch[1]!
-    const localTag = localXmlName(rawTag)
+    const rawLocal = rawLocalXmlName(rawTag)
+    const localTag = rawLocal.toLowerCase()
     if (!sawRoot) {
-      if (localTag !== 'svg') return { code: 'unsafe-svg', file, line }
+      if (localTag !== 'svg') return { ok: false, error: { code: 'unsafe-svg', file, line } }
       sawRoot = true
     }
-    if (FORBIDDEN_SVG_TAGS.has(localTag)) {
-      return { code: 'unsafe-svg', file, line }
+    if (!ALLOWED_SVG_TAGS.has(localTag)) {
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
+    }
+    if (ALLOWED_SVG_FILTER_PRIMITIVES.has(localTag) && filterDepth === 0) {
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
+    }
+    if (localTag === 'filter' && filterDepth > 0) {
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
+    }
+
+    elementCount += 1
+    if (elementCount > MAX_SVG_ELEMENTS || tagStack.length + 1 > MAX_SVG_DEPTH) {
+      return { ok: false, error: { code: 'unsafe-svg', file, line } }
     }
 
     // Parse attributes inside this tag.
     let attrPos = nameMatch[0].length
     const attrEnd = selfClosing ? tagInner.lastIndexOf('/') : tagInner.length
+    const seenAttrs = new Set<string>()
     while (attrPos < attrEnd) {
       while (attrPos < attrEnd && /\s/.test(tagInner[attrPos]!)) attrPos++
       if (attrPos >= attrEnd) break
@@ -360,54 +555,100 @@ export function validateSvgAsset(file: string, data: Uint8Array): ThemeFileError
       const attrMatch = /^([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(
         tagInner.slice(attrPos, attrEnd),
       )
-      if (!attrMatch) return { code: 'unsafe-svg', file, line: attrLine }
+      if (!attrMatch) return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
       attrPos += attrMatch[0].length
 
       const attrName = attrMatch[1]!.toLowerCase()
+      if (seenAttrs.has(attrName)) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
+      }
+      seenAttrs.add(attrName)
+
       const localAttr = localXmlName(attrName)
       const rawVal = attrMatch[2] ?? attrMatch[3] ?? ''
-      const decodedVal = decodeXmlEntities(rawVal).trim()
+      const decodedRaw = decodeXmlEntitiesStrict(rawVal)
+      if (decodedRaw === null) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
+      }
+      const decodedVal = decodedRaw.trim()
 
-      if (localAttr.startsWith('on')) {
-        return { code: 'unsafe-svg', file, line: attrLine }
+      if (localAttr.startsWith('on') || FORBIDDEN_SVG_ATTRS.has(localAttr)) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
       }
       // Namespace declarations are allowed only for standard W3C SVG/XLink/XML namespaces.
-      if (attrName === 'xmlns' || attrName.startsWith('xmlns:')) {
+      if (attrName === 'xmlns') {
+        if (decodedVal !== 'http://www.w3.org/2000/svg') {
+          return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
+        }
+        continue
+      }
+      if (attrName.startsWith('xmlns:')) {
         if (
           decodedVal !== 'http://www.w3.org/2000/svg' &&
           decodedVal !== 'http://www.w3.org/1999/xlink' &&
           decodedVal !== 'http://www.w3.org/XML/1998/namespace'
         ) {
-          return { code: 'unsafe-svg', file, line: attrLine }
+          return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
         }
         continue
       }
-      if (localAttr === 'attributename' && SVG_ANIM_UNSAFE_ATTR.test(localXmlName(decodedVal))) {
-        return { code: 'unsafe-svg', file, line: attrLine }
-      }
-      if (SVG_URL_ATTRS.has(attrName) || SVG_URL_ATTRS.has(localAttr)) {
-        const compact = decodedVal.replace(/\s+/g, '')
-        if (DANGEROUS_URI.test(compact)) {
-          return { code: 'unsafe-svg', file, line: attrLine }
-        }
-        if ((localAttr === 'href' || localAttr === 'src') && !SVG_SAFE_FRAGMENT.test(decodedVal)) {
-          return { code: 'unsafe-svg', file, line: attrLine }
+
+      if (rawLocal === 'filter' && (attrName === 'id' || attrName === 'xml:id')) {
+        if (SVG_FILTER_FRAGMENT_ID.test(decodedVal)) {
+          filterIds.add(decodedVal)
         }
       }
-      if (DANGEROUS_URI.test(decodedVal.replace(/\s+/g, '')) || hasUnsafeSvgUrls(decodedVal)) {
-        return { code: 'unsafe-svg', file, line: attrLine }
+
+      if (localAttr === 'href') {
+        if (localTag === 'feimage') {
+          if (SVG_SAFE_FRAGMENT.test(decodedVal)) {
+            continue
+          }
+          if (isSafeRasterDataUri(decodedVal)) {
+            continue
+          }
+          const relativeAsset = resolveSvgRelativeAssetPath(file, decodedVal)
+          if (!relativeAsset || !options.availableAssets) {
+            return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
+          }
+          const targetKind = options.availableAssets.get(relativeAsset)
+          if (!targetKind) {
+            return {
+              ok: false,
+              error: { code: 'missing-asset', asset: relativeAsset, file, line: attrLine },
+            }
+          }
+          if (targetKind !== 'image') {
+            return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
+          }
+          referencedAssets.add(relativeAsset)
+          continue
+        }
+        if (SVG_FRAGMENT_ONLY_HREF_TAGS.has(localTag) && SVG_SAFE_FRAGMENT.test(decodedVal)) {
+          continue
+        }
+        return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
       }
+
+      const compact = stripAsciiControlsAndSpace(decodedVal)
+      if (
+        DANGEROUS_URI.test(compact) ||
+        EMBEDDED_DANGEROUS_URI.test(decodedVal) ||
+        hasUnsafeSvgUrls(decodedVal)
+      ) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: attrLine } }
+      }
+
       if (localAttr === 'style') {
-        const sanitizedForCss = decodedVal.replace(
-          /url\(\s*['"]?(#[A-Za-z_][A-Za-z0-9_.:-]*)['"]?\s*\)/gi,
-          'none',
-        )
+        const sanitizedForCss = decodedVal.replace(SVG_SAFE_LOCAL_URL_CALL, 'none')
         const checked = validateThemeCss(`svg { ${sanitizedForCss} }`, new Map(), {
           file,
           lineOffset: attrLine - 1,
           allowAssets: false,
         })
-        if (!checked.ok) return { code: 'unsafe-svg', file, line: checked.error.line }
+        if (!checked.ok) {
+          return { ok: false, error: { code: 'unsafe-svg', file, line: checked.error.line } }
+        }
       }
     }
 
@@ -418,34 +659,58 @@ export function validateSvgAsset(file: string, data: Uint8Array): ThemeFileError
       const closeRe = /<\/\s*(?:[A-Za-z_][A-Za-z0-9_.-]*:)?style\s*>/i
       const rest = text.slice(pos)
       const closeMatch = closeRe.exec(rest)
-      if (!closeMatch) return { code: 'unsafe-svg', file, line }
+      if (!closeMatch) return { ok: false, error: { code: 'unsafe-svg', file, line } }
       const styleStartLine = lineAtOffset(text, pos)
       const rawStyle = rest.slice(0, closeMatch.index)
       // Decode XML entities outside CDATA so entity-encoded @import or url() cannot bypass CSS checks.
-      const cssBody = rawStyle
-        .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/g)
-        .map((part) =>
-          part.startsWith('<![CDATA[') && part.endsWith(']]>')
-            ? part.slice(9, -3)
-            : decodeXmlEntities(part),
-        )
-        .join('')
+      let cssBody = ''
+      for (const part of rawStyle.split(/(<!\[CDATA\[[\s\S]*?\]\]>)/g)) {
+        if (part.startsWith('<![CDATA[') && part.endsWith(']]>')) {
+          cssBody += part.slice(9, -3)
+        } else {
+          const decodedPart = decodeXmlEntitiesStrict(part)
+          if (decodedPart === null) {
+            return { ok: false, error: { code: 'unsafe-svg', file, line: styleStartLine } }
+          }
+          cssBody += decodedPart
+        }
+      }
       // Preserve fragment-only SVG paint server references like url(#grad) while rejecting all other URLs.
-      const withoutFragments = cssBody.replace(
-        /url\(\s*['"]?(#[A-Za-z_][A-Za-z0-9_.:-]*)['"]?\s*\)/gi,
-        'none',
-      )
+      const withoutFragments = cssBody.replace(SVG_SAFE_LOCAL_URL_CALL, 'none')
       const checked = validateThemeCss(withoutFragments, new Map(), {
         file,
         lineOffset: styleStartLine - 1,
         allowAssets: false,
       })
-      if (!checked.ok) return { code: 'unsafe-svg', file, line: checked.error.line }
+      if (!checked.ok) {
+        return { ok: false, error: { code: 'unsafe-svg', file, line: checked.error.line } }
+      }
       pos += closeMatch.index + closeMatch[0].length
+      continue
+    }
+
+    if (selfClosing) {
+      if (tagStack.length === 0) rootClosed = true
+    } else {
+      tagStack.push(localTag)
+      if (localTag === 'filter') filterDepth++
     }
   }
 
-  return sawRoot ? null : { code: 'unsafe-svg', file, line: 1 }
+  if (!sawRoot || !rootClosed || tagStack.length > 0) {
+    return { ok: false, error: { code: 'unsafe-svg', file, line: 1 } }
+  }
+  return { ok: true, info: { filterIds, referencedAssets } }
+}
+
+/** Validates an SVG asset so it stays a static image with no scripts, HTML, XXE, or external URLs. */
+export function validateSvgAsset(
+  file: string,
+  data: Uint8Array,
+  options: ValidateSvgAssetOptions = {},
+): ThemeFileError | null {
+  const checked = inspectSvgAsset(file, data, options)
+  return checked.ok ? null : checked.error
 }
 
 function validateCodeThemeAsset(file: string, data: Uint8Array): ThemeFileError | null {
@@ -648,8 +913,25 @@ export function validateThemePackage(
   }
 
   // Validate every asset's per-type cap and magic bytes/content before resolving references.
+  const declaredAssets = new Map<string, ThemeAssetKind>()
+  for (const { file, kind } of assetEntries) {
+    declaredAssets.set(file.path, kind)
+  }
   const assets = new Map<string, ThemeAssetKind>()
+  const svgFilterIds = new Map<string, Set<string>>()
   for (const { file, kind, ext } of assetEntries) {
+    if (kind === 'svg') {
+      if (file.data.byteLength > THEME_ASSET_MAX_BYTES.svg) {
+        return { ok: false, error: { code: 'file-too-large', file: file.path, line: 1 } }
+      }
+      const inspected = inspectSvgAsset(file.path, file.data, { availableAssets: declaredAssets })
+      if (!inspected.ok) return { ok: false, error: inspected.error }
+      if (inspected.info.filterIds.size > 0) {
+        svgFilterIds.set(file.path, inspected.info.filterIds)
+      }
+      assets.set(file.path, kind)
+      continue
+    }
     const assetError = validateAssetContent(file.path, kind, ext, file.data)
     if (assetError) return { ok: false, error: assetError }
     assets.set(file.path, kind)
@@ -678,7 +960,7 @@ export function validateThemePackage(
     } catch {
       return { ok: false, error: { code: 'css-syntax', file: 'theme.css', line: 1 } }
     }
-    const checkedCss = validateThemeCss(cssText, assets, { file: 'theme.css' })
+    const checkedCss = validateThemeCss(cssText, assets, { file: 'theme.css', svgFilterIds })
     if (!checkedCss.ok) return { ok: false, error: checkedCss.error }
   }
 
