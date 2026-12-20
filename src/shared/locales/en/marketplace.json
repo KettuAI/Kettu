@@ -98,6 +98,9 @@
   "search": {
     "noneTitle": "Nothing found",
     "none": "Nothing matches “{{query}}”.",
+    "noneLoadedYetTitle": "None in loaded results yet",
+    "noneLoadedYet": "No {{kind}} matched “{{query}}” in the results loaded so far. Load more to check the rest.",
+    "noneLoadedYetAll": "No items matched “{{query}}” in the results loaded so far. Load more to check the rest.",
     "failedTitle": "Couldn’t search the MCP Registry",
     "bestMatches": "Best matches",
     "registryNote": "From the official MCP Registry · published by individuals, not reviewed by Kettu",

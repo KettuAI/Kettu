@@ -97,6 +97,9 @@
   "search": {
     "noneTitle": "没有找到",
     "none": "没有结果匹配“{{query}}”。",
+    "noneLoadedYetTitle": "已加载结果中暂无匹配项",
+    "noneLoadedYet": "目前已加载的结果中没有匹配“{{query}}”的{{kind}}，可继续加载后续结果。",
+    "noneLoadedYetAll": "目前已加载的结果中没有匹配“{{query}}”的条目，可继续加载后续结果。",
     "failedTitle": "无法搜索 MCP Registry",
     "bestMatches": "最佳匹配",
     "registryNote": "来自官方 MCP Registry · 由个人发布，未经 Kettu 审核",
