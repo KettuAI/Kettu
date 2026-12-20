@@ -1,6 +1,7 @@
 import {
   closeBottomTerminal,
   docKey,
+  isBotBoardPanel,
   isDocKind,
   leaveEmptySidePanel,
   selectDoc,
@@ -125,7 +126,12 @@ export function nextAfterClose<T extends { key: string; selected: boolean }>(
  */
 export function foldSurface(panel: string, kind: SurfaceKind): void {
   const view = useViewStore.getState()
-  if (kind === 'terminal' && view.terminalPlacement === 'bottom') {
+  if (
+    kind === 'terminal' &&
+    (view.terminalPlacement === 'bottom' ||
+      view.main.kind === 'bot' ||
+      isBotBoardPanel(view, panel))
+  ) {
     closeBottomTerminal(panel)
     return
   }
