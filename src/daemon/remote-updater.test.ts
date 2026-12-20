@@ -100,13 +100,18 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
       phase: 'available',
     })
 
-    // Switching beta -> stable broadcasts updated channel immediately without running a downgrade check.
+    // Switching beta -> stable broadcasts updated channel immediately, clears the uninstalled
+    // beta update, and does not run a downgrade check.
     const countBeforeStable = changes.length
     channel = 'stable'
     updater.settingsChanged(new Set<SettingsSection>(['updates']))
 
     expect(changes.length).toBe(countBeforeStable + 1)
-    expect(changes.at(-1)?.channel).toBe('stable')
+    expect(changes.at(-1)).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'idle', checkedAt: null },
+      phase: 'idle',
+    })
     expect(requests).toEqual([`${BASE}/beta/latest`])
   })
 
@@ -250,9 +255,19 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
     const stagedDirPath = path.join(tmpDir, stagedBefore[0]!)
     expect(existsSync(stagedDirPath)).toBe(true)
 
-    // Switch back to stable (whose latest equals current 0.1.77) and manually check.
+    // Switch back to stable: staged beta package and ready state are discarded immediately.
     channel = 'stable'
     updater.settingsChanged(new Set<SettingsSection>(['updates']))
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'idle', checkedAt: null },
+      phase: 'idle',
+      outcome: null,
+      progress: null,
+    })
+    await waitFor(() => !existsSync(stagedDirPath))
+
+    // A subsequent manual check on stable confirms up to date cleanly.
     nowMs += 5_000
     const status = await updater.check()
 
@@ -263,7 +278,70 @@ describe('DaemonUpdater channel switching and staged artifact cleanup (#6411)', 
       outcome: null,
       progress: null,
     })
-    await waitFor(() => !existsSync(stagedDirPath))
+  })
+
+  it('drops stale in-flight beta check results when switching beta -> stable mid-check (#7384)', async () => {
+    const bundleDir = await makeInstalledBundle('0.1.85')
+    const tmpDir = await makeTempDir('kettu-daemon-updater-inflight-beta-')
+    let channel: UpdateChannel = 'beta'
+    let releaseBetaCheck!: () => void
+    const betaGate = new Promise<void>((resolve) => {
+      releaseBetaCheck = resolve
+    })
+    const requests: string[] = []
+
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      requests.push(url)
+      if (url === `${BASE}/beta/latest`) {
+        await betaGate
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${BASE}/tag/v0.1.86` },
+        })
+      }
+      if (url === `${BASE}/latest`) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `${BASE}/tag/v0.1.85` },
+        })
+      }
+      throw new TypeError(`Unexpected URL: ${url}`)
+    }) as typeof fetch
+
+    const updater = new DaemonUpdater({
+      version: '0.1.85',
+      bundleDir,
+      service: true,
+      env: { [RELEASES_ENV]: BASE },
+      tmpDir,
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel }),
+      fetch: mockFetch,
+      busyWork: async () => ({ sessions: [], terminals: [] }),
+      onChanged: () => {},
+    })
+    activeUpdaters.push(updater)
+
+    const inFlightBeta = updater.check()
+    await waitFor(() => requests.includes(`${BASE}/beta/latest`))
+
+    // Switch back to stable before the beta check resolves.
+    channel = 'stable'
+    updater.settingsChanged(new Set<SettingsSection>(['updates']))
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'idle', checkedAt: null },
+      phase: 'idle',
+    })
+
+    // The stale beta check response must not overwrite the stable idle status.
+    releaseBetaCheck()
+    await inFlightBeta
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'idle', checkedAt: null },
+      phase: 'idle',
+    })
   })
 
   it('ignores channel changes when daemon self-update is unsupported', () => {

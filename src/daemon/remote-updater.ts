@@ -746,6 +746,10 @@ export class DaemonUpdater implements AdminUpdates {
   private activeInstallLogFile: string | undefined = undefined
   private readonly githubBetaCache: GitHubBetaCache = { etag: null, version: null }
   private lastChannel: UpdateChannel
+  private stagedChannel: UpdateChannel | null = null
+  private channelGeneration = 0
+  private activeCheckGeneration: number | null = null
+  private activeCheckChannel: UpdateChannel | null = null
   private stopped = false
 
   constructor(private readonly deps: DaemonUpdaterDeps) {
@@ -833,7 +837,8 @@ export class DaemonUpdater implements AdminUpdates {
 
   /**
    * Synchronizes update channel changes from daemon settings: broadcasts the updated status to
-   * connected clients and triggers an immediate background check when switching `stable -> beta`.
+   * connected clients, triggers an immediate background check when switching `stable -> beta`, and
+   * discards uninstalled beta update state when switching `beta -> stable`.
    */
   settingsChanged(changed: ReadonlySet<SettingsSection>): void {
     if (this.stopped || !changed.has('updates')) return
@@ -841,8 +846,10 @@ export class DaemonUpdater implements AdminUpdates {
     const prevChannel = this.lastChannel
     if (nextChannel === prevChannel) return
     this.lastChannel = nextChannel
+    this.channelGeneration++
     if (!this.supported) return
-    // Opting into beta checks immediately; returning to stable never downgrades.
+    // Opting into beta checks immediately; returning to stable never downgrades, but discards any
+    // pending beta update so a stable daemon never advertises or stages a beta release.
     if (prevChannel === 'stable' && nextChannel === 'beta') {
       if (this.checkInFlight) {
         this.setStatus({ ...this.status })
@@ -858,8 +865,48 @@ export class DaemonUpdater implements AdminUpdates {
         void this.check().catch(() => {})
         return
       }
+    } else if (prevChannel === 'beta' && nextChannel === 'stable') {
+      if (this.hasDiscardableBetaState()) {
+        this.resetPendingBetaUpdate()
+        return
+      }
     }
     this.setStatus({ ...this.status })
+  }
+
+  /** Whether switching `beta -> stable` has an uninstalled beta update or in-flight beta check to discard. */
+  private hasDiscardableBetaState(): boolean {
+    if (this.status.phase === 'restarting') return false
+    const { kind } = this.status.state
+    if (kind === 'off' || kind === 'idle') return false
+    if (kind === 'checking') {
+      return this.activeCheckChannel === 'beta' || this.stagedChannel === 'beta'
+    }
+    if (this.stagedChannel === 'stable') return false
+    return kind === 'available' || kind === 'downloading' || kind === 'ready' || kind === 'error'
+  }
+
+  /** Synchronously cancels and clears any pre-install beta update when switching back to stable. */
+  private resetPendingBetaUpdate(): void {
+    this.downloadToken++
+    this.abortActiveDownload()
+    this.clearIdleWatch()
+    this.clearConfirmationWatch()
+    this.discardVerified()
+    this.stagedChannel = null
+    this.activeCheckChannel = null
+    this.setStatus({
+      ...this.status,
+      state: { kind: 'idle', checkedAt: null },
+      phase: 'idle',
+      requestId: null,
+      initiator: null,
+      confirmation: null,
+      hostConfirmation: null,
+      restartWhenIdle: null,
+      outcome: null,
+      progress: null,
+    })
   }
 
   /** Called when agent-host reports a change in active session counts. */
@@ -912,11 +959,18 @@ export class DaemonUpdater implements AdminUpdates {
 
   async check(): Promise<UpdateStatus> {
     if (!this.supported) return this.getStatus()
-    if (this.checkInFlight) return this.checkInFlight
+    if (this.checkInFlight && this.activeCheckGeneration === this.channelGeneration) {
+      return this.checkInFlight
+    }
     if (this.status.phase === 'awaiting_confirmation') {
       await this.refreshConfirmation()
     }
     if (this.isBusyPhase(this.status.phase)) return this.getStatus()
+
+    const checkGen = this.channelGeneration
+    const checkChannel = this.channel()
+    this.activeCheckGeneration = checkGen
+    this.activeCheckChannel = checkChannel
 
     this.setStatus({
       ...this.status,
@@ -926,8 +980,12 @@ export class DaemonUpdater implements AdminUpdates {
       progress: null,
     })
 
-    const run = this.performCheck().finally(() => {
-      if (this.checkInFlight === run) this.checkInFlight = null
+    const run = this.performCheck(checkGen, checkChannel).finally(() => {
+      if (this.checkInFlight === run) {
+        this.checkInFlight = null
+        this.activeCheckGeneration = null
+        this.activeCheckChannel = null
+      }
     })
     this.checkInFlight = run
     return run
@@ -1258,7 +1316,7 @@ export class DaemonUpdater implements AdminUpdates {
     }
   }
 
-  private async performCheck(): Promise<UpdateStatus> {
+  private async performCheck(checkGen: number, checkChannel: UpdateChannel): Promise<UpdateStatus> {
     const releases = this.sources()
     const ua = this.userAgent()
     let lastError: unknown = null
@@ -1268,7 +1326,7 @@ export class DaemonUpdater implements AdminUpdates {
       try {
         const version = await latestVersion({
           releases: source,
-          channel: this.channel(),
+          channel: checkChannel,
           githubBetaCache: this.githubBetaCache,
           userAgent: ua,
           fetch: this.deps.fetch,
@@ -1281,7 +1339,7 @@ export class DaemonUpdater implements AdminUpdates {
       }
     }
 
-    if (this.stopped) return this.getStatus()
+    if (this.stopped || checkGen !== this.channelGeneration) return this.getStatus()
 
     if (foundVersion === null) {
       const message = lastError instanceof Error ? lastError.message : 'Could not check for updates'
@@ -1302,11 +1360,13 @@ export class DaemonUpdater implements AdminUpdates {
     }
 
     if (isNewer(foundVersion, this.deps.version)) {
-      if (
+      const hasStaged =
         this.verified &&
         this.verified.version === foundVersion &&
         (await this.hasStagedFileOnDisk(this.verified))
-      ) {
+      if (this.stopped || checkGen !== this.channelGeneration) return this.getStatus()
+      this.stagedChannel = checkChannel
+      if (hasStaged) {
         this.setStatus({
           ...this.status,
           state: { kind: 'ready', version: foundVersion },
@@ -1328,6 +1388,7 @@ export class DaemonUpdater implements AdminUpdates {
     }
 
     this.discardVerified()
+    this.stagedChannel = null
     const checkedAt = this.now()
     this.setStatus({
       ...this.status,
@@ -1372,6 +1433,8 @@ export class DaemonUpdater implements AdminUpdates {
     const controller = new AbortController()
     this.activeDownload = controller
     const signal = controller.signal
+    const downloadGen = this.channelGeneration
+    const downloadChannel = this.channel()
 
     try {
       const sources = this.sources()
@@ -1379,7 +1442,7 @@ export class DaemonUpdater implements AdminUpdates {
       const result = await latestRelease({
         version: this.deps.version,
         releases: sources,
-        channel: this.channel(),
+        channel: downloadChannel,
         githubBetaCache: this.githubBetaCache,
         userAgent: ua,
         fetch: this.deps.fetch,
@@ -1387,9 +1450,17 @@ export class DaemonUpdater implements AdminUpdates {
         signal,
         write: (text) => log.info(text.trim()),
       })
-      if (this.stopped || token !== this.downloadToken || signal.aborted) return
+      if (
+        this.stopped ||
+        token !== this.downloadToken ||
+        downloadGen !== this.channelGeneration ||
+        signal.aborted
+      ) {
+        return
+      }
       if (!result.release || !result.source) {
         this.discardVerified()
+        this.stagedChannel = null
         this.setStatus({
           ...this.status,
           state: { kind: 'idle', checkedAt: this.now() },
@@ -1413,6 +1484,7 @@ export class DaemonUpdater implements AdminUpdates {
       // 阶段 1 完成（验签脚本与校验和），进入阶段 2：在 Node 端复用 proxiedFetch 流式下载安装包。
       let lastReportedPercent = 5
       let lastReportedAt = this.now()
+      this.stagedChannel = downloadChannel
       this.setStatus({
         ...this.status,
         state: { kind: 'downloading', version: result.version, percent: 5, manual: true },
@@ -1437,7 +1509,14 @@ export class DaemonUpdater implements AdminUpdates {
         ...this.deps.downloadOptions,
         onLog: (message) => log.warn(message),
         onProgress: ({ percent }) => {
-          if (this.stopped || token !== this.downloadToken || signal.aborted) return
+          if (
+            this.stopped ||
+            token !== this.downloadToken ||
+            downloadGen !== this.channelGeneration ||
+            signal.aborted
+          ) {
+            return
+          }
           const mapped = Math.max(5, Math.min(99, 5 + Math.floor((percent * 94) / 100)))
           const currentTime = this.now()
           if (
@@ -1464,7 +1543,12 @@ export class DaemonUpdater implements AdminUpdates {
         },
       })
 
-      if (this.stopped || token !== this.downloadToken || signal.aborted) {
+      if (
+        this.stopped ||
+        token !== this.downloadToken ||
+        downloadGen !== this.channelGeneration ||
+        signal.aborted
+      ) {
         await rm(downloaded.stageDir, { recursive: true, force: true }).catch(() => {})
         return
       }
@@ -1477,6 +1561,7 @@ export class DaemonUpdater implements AdminUpdates {
       }
       this.discardVerified()
       this.verified = verified
+      this.stagedChannel = downloadChannel
       this.setStatus({
         ...this.status,
         state: { kind: 'downloading', version: verified.version, percent: 100, manual: true },
@@ -1487,7 +1572,14 @@ export class DaemonUpdater implements AdminUpdates {
       })
       await this.evaluateBusyAndInstall(token, requestId, initiator, verified)
     } catch (error) {
-      if (this.stopped || token !== this.downloadToken || signal.aborted) return
+      if (
+        this.stopped ||
+        token !== this.downloadToken ||
+        downloadGen !== this.channelGeneration ||
+        signal.aborted
+      ) {
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       log.warn(`Daemon update download failed: ${message}`)
       this.fail('download_failed', message, requestId, 'system')
