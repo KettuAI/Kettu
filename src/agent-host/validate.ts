@@ -548,6 +548,9 @@ function autoFixPullRequest(value: unknown): PullRequest {
   if (typeof checksObj.state !== 'string' || !PR_CHECK_STATES.has(checksObj.state)) {
     throw invalidParams('pr.checks.state is invalid')
   }
+  if (checksObj.unknown !== undefined && typeof checksObj.unknown !== 'boolean') {
+    throw invalidParams('pr.checks.unknown must be boolean')
+  }
   if (!Array.isArray(checksObj.runs) || checksObj.runs.length > 200) {
     throw invalidParams('pr.checks.runs must be an array of at most 200 check runs')
   }
@@ -572,6 +575,7 @@ function autoFixPullRequest(value: unknown): PullRequest {
     ...(crossRepository !== undefined ? { crossRepository } : {}),
     checks: {
       state: checksObj.state as PullRequest['checks']['state'],
+      ...(checksObj.unknown === true ? { unknown: true } : {}),
       passed: nonNegInt(checksObj, 'passed'),
       failed: nonNegInt(checksObj, 'failed'),
       pending: nonNegInt(checksObj, 'pending'),
