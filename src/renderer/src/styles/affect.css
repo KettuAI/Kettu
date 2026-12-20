@@ -721,7 +721,7 @@
   color: var(--sidebar-item-fg);
 }
 /* Overview sidebar badge: solid attention pill when requests wait, dot on the collapsed rail. */
-.ui-as .kettu-overview-badge__pill {
+.kettu-overview-badge__pill {
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -737,7 +737,7 @@
   color: var(--on-fill);
   font-variant-numeric: tabular-nums;
 }
-.ui-as .kettu-overview-badge__dot {
+.kettu-overview-badge__dot {
   display: none;
 }
 .ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
@@ -754,24 +754,34 @@
   background: var(--status-dot-waiting);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-/* Marketplace sidebar update dot: single quiet 7px blue dot when routine updates are ready. */
-.ui-as .kettu-market-signal__dot {
-  display: inline-block;
+/* Marketplace sidebar update dot: single quiet 7px blue dot centered in the 16px trailing status
+   slot so it aligns with Routines and session indicators. */
+.kettu-market-signal__slot {
+  display: inline-grid;
   flex: none;
-  width: 7px;
-  height: 7px;
+  place-items: center;
+  width: 16px;
+  height: 16px;
   margin-left: auto;
-  border-radius: 999px;
-  background: var(--accent);
 }
-.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__dot {
+.kettu-market-signal__dot {
+  display: block;
+  width: calc(var(--status-dot-size) + 1px);
+  height: calc(var(--status-dot-size) + 1px);
+  border-radius: var(--status-dot-radius);
+  background: var(--shell-accent);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__slot {
   position: absolute;
   top: 4px;
   right: 4px;
   width: var(--status-dot-size);
   height: var(--status-dot-size);
   margin-left: 0;
-  border-radius: var(--status-dot-radius);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__dot {
+  width: 100%;
+  height: 100%;
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
 /* 侧边栏「定时任务」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
