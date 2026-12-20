@@ -53540,9 +53540,15 @@ export function opensWithCommand(
     }
   }
   if (AGENT_CONTROL_COMMANDS.has(lower)) return true
-  const hasBody =
-    match[2]!.trim().length > 0 ||
-    wire.slice(1).some((block) => block.type !== 'text' || block.text.trim().length > 0)
+  const hasTrailingContent = wire
+    .slice(1)
+    .some((block) => block.type !== 'text' || block.text.trim().length > 0)
+  const restText = match[2]!.trim()
+  if ((lower === 'plan' || lower === '\u8ba1\u5212') && !hasTrailingContent) {
+    const restLower = restText.toLowerCase()
+    if (restLower === '' || restLower === 'on' || restLower === 'off') return true
+  }
+  const hasBody = restText.length > 0 || hasTrailingContent
   return !hasBody
 }
 

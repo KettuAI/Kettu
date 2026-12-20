@@ -71,11 +71,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { FIX_URLS, reasonLabel } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
 import { openInstall } from '@renderer/features/settings/harness-install'
+import { OptionMenu } from '@renderer/features/session/composer/control-row'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { pickScopeKey } from '@renderer/features/session/composer/use-pick'
 import { nextChoice } from '@renderer/features/session/composer/modes'
-import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
+import {
+  composerExtraSelectOptions,
+  isSelect,
+  onCycleKeys,
+} from '@renderer/features/session/composer/options'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
@@ -1278,8 +1283,8 @@ function DraftComposer({
           explicitPermission ?? (parent ? 'inherit' : derivedLevel)
         const kept = Object.fromEntries(
           Object.entries(options ?? {}).filter(([id]) => {
-            if (resolvedPermission === undefined) return true
             if (id === CODEX_COLLABORATION_OPTION_ID) return false
+            if (resolvedPermission === undefined) return true
             return sourceConfig?.find((o) => o.id === id)?.category !== 'mode'
           }),
         )
@@ -1712,6 +1717,32 @@ function DraftComposer({
     agentId,
     startingTask ? `workflow:${draftScopeKey ?? ''}` : 'session',
   ])
+  const optionScopeKey = pickScopeKey([
+    hostId,
+    agentId,
+    parentId ?? 'root',
+    startingTask ? `workflow:${draftScopeKey ?? ''}` : 'session',
+  ])
+  const { left: leftOthers, right: rightOthers } = useMemo(
+    () =>
+      !agentId || (workflowMode && (aiGenerateMode || workflowUsesAutoMode))
+        ? { left: [], right: [] }
+        : composerExtraSelectOptions(
+            config,
+            { modeId: rawMode?.id, modelId: model?.id, effortId: rawEffort?.id },
+            { workflowMode },
+          ),
+    [
+      agentId,
+      workflowMode,
+      aiGenerateMode,
+      workflowUsesAutoMode,
+      config,
+      rawMode?.id,
+      model?.id,
+      rawEffort?.id,
+    ],
+  )
   const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
@@ -1915,12 +1946,37 @@ function DraftComposer({
           addDisabled={add.disabled}
           addRequest={box.addRequest}
           {...modeControl}
+          start={
+            leftOthers.length > 0 ? (
+              <>
+                {leftOthers.map((o) => (
+                  <OptionMenu
+                    key={o.id}
+                    option={o}
+                    onSelect={stablePick}
+                    scopeKey={optionScopeKey}
+                  />
+                ))}
+              </>
+            ) : undefined
+          }
           models={[]}
           extra={
-            <PromptStashTrigger
-              visible={stash.canStash && !stash.disabled}
-              onStash={stash.stashCurrent}
-            />
+            <>
+              <PromptStashTrigger
+                visible={stash.canStash && !stash.disabled}
+                onStash={stash.stashCurrent}
+              />
+              {rightOthers.map((o) => (
+                <OptionMenu
+                  key={o.id}
+                  option={o}
+                  onSelect={stablePick}
+                  scopeKey={optionScopeKey}
+                  align="end"
+                />
+              ))}
+            </>
           }
           modelSlot={
             workflowMode && workflowUsesAutoMode ? (

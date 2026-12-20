@@ -3299,6 +3299,187 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       preparedMod.sessionStarted(null, 'codex', 'final-session')
     })
+
+    it('exposes and propagates Codex collaboration_mode picks on New session before the first message (#7024)', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+      const composerOptionsMod = await import('@renderer/features/session/composer/options')
+
+      const codexMode: ConfigOption = {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'agent',
+        choices: [
+          { value: 'read-only', name: 'Read-only' },
+          { value: 'agent', name: 'Auto review' },
+        ],
+      }
+      const collabDefault: ConfigOption = {
+        id: 'collaboration_mode',
+        name: 'Collaboration mode',
+        category: 'other',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      }
+      const codexModel: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gpt-6-luna',
+        choices: [{ value: 'gpt-6-luna', name: '6 Luna' }],
+      }
+
+      const cachedConfig: ConfigOption[] = [codexMode, collabDefault, codexModel]
+      const entry = {
+        agentId: 'codex' as const,
+        config: cachedConfig,
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+        pinned: [],
+        recent: [],
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: entry },
+        picks: {},
+        prepared: null,
+      })
+
+      // 1. Even before a prepared session answers, New session exposes collaboration_mode from
+      // cached startConfig, filters primary/model_config/boolean options, and omits it in workflow mode.
+      const beforePrepare = startOptionsMod.startConfig(entry, undefined, { startMode: true })
+      const serviceTier: ConfigOption = {
+        id: 'service-tier',
+        name: 'Speed',
+        category: 'model_config',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Standard' },
+          { value: 'priority', name: 'Fast' },
+        ],
+      }
+      const boolOther: ConfigOption = {
+        id: 'auto_approve',
+        name: 'Auto-approve',
+        category: 'other',
+        type: 'boolean',
+        value: false,
+      }
+      const secondaryProvider: ConfigOption = {
+        id: 'provider',
+        name: 'Provider',
+        category: 'other',
+        type: 'select',
+        value: 'anthropic',
+        choices: [
+          { value: 'anthropic', name: 'Anthropic' },
+          { value: 'openai', name: 'OpenAI' },
+        ],
+      }
+      const extras = composerOptionsMod.composerExtraSelectOptions(
+        [...beforePrepare, serviceTier, boolOther],
+        {
+          modeId: beforePrepare.find((o) => o.category === 'mode')?.id,
+          modelId: beforePrepare.find((o) => o.category === 'model')?.id,
+        },
+      )
+      expect(extras.left.map((o) => o.id)).toEqual(['collaboration_mode'])
+      expect(extras.right).toEqual([])
+      expect(
+        composerOptionsMod.composerExtraSelectOptions(
+          [...beforePrepare, secondaryProvider],
+          {
+            modeId: beforePrepare.find((o) => o.category === 'mode')?.id,
+            modelId: beforePrepare.find((o) => o.category === 'model')?.id,
+          },
+          { workflowMode: true },
+        ),
+      ).toEqual({ left: [secondaryProvider], right: [] })
+      expect(composerOptionsMod.composerExtraSelectOptions(null, {})).toEqual({
+        left: [],
+        right: [],
+      })
+
+      const setOptionCalls: Array<{ sessionId: string; optionId: string; value: unknown }> = []
+      let prepConfig: ConfigOption[] = cachedConfig.map((o) => ({ ...o }))
+      hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.prepare') {
+          const initialOpts = (params.options ?? {}) as Record<string, string | boolean>
+          prepConfig = cachedConfig.map((o) =>
+            o.id in initialOpts ? { ...o, value: initialOpts[o.id]! } : { ...o },
+          )
+          return Promise.resolve(makePreparedSummary('prep-collab-1', 'codex', prepConfig))
+        }
+        if (method === 'sessions.setConfigOption') {
+          setOptionCalls.push({
+            sessionId: String(params.sessionId),
+            optionId: String(params.optionId),
+            value: params.value,
+          })
+          prepConfig = prepConfig.map((o) =>
+            o.id === params.optionId ? { ...o, value: params.value as string | boolean } : o,
+          )
+          preparedMod.receivePrepared(
+            { ...makePreparedSummary(String(params.sessionId), 'codex', prepConfig), bot: null },
+            null,
+          )
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'codex',
+        projectPath: '/project',
+        parentId: null,
+      })
+
+      // 2. Picking Plan collaboration mode before sending dispatches to the prepared session and
+      // is carried by startValues (for both adopted and non-adopted/worktree session creation).
+      preparedMod.setOption(null, 'codex', 'collaboration_mode', 'plan')
+      await preparedMod.settleOptions(null, 'codex')
+      expect(setOptionCalls).toContainEqual({
+        sessionId: 'prep-collab-1',
+        optionId: 'collaboration_mode',
+        value: 'plan',
+      })
+
+      const stateAfterPick = optionsMod.useAgentOptionsStore.getState()
+      const preparedList = optionsMod.preparedFor(stateAfterPick, null, 'codex')?.summary?.prepared
+        ?.config
+      expect(preparedList?.find((o) => o.id === 'collaboration_mode')?.value).toBe('plan')
+      expect(
+        startOptionsMod.startValues(entry, optionsMod.picksOf(stateAfterPick, null, 'codex'), {
+          startMode: true,
+          prepared: preparedList,
+        }),
+      ).toMatchObject({ collaboration_mode: 'plan' })
+
+      // 3. Discarding while staying on top-level New session keeps the touched collaboration_mode;
+      // switching to a sub-session (`keepMode: false`) clears it so it never bleeds into children.
+      preparedMod.discardPrepared({ keepMode: true })
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toMatchObject({ collaboration_mode: 'plan' })
+
+      optionsMod.clearModePick(null, 'codex')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      preparedMod.sessionStarted(null, 'codex', 'final-collab-session')
+    })
   })
 
   describe('files store missing & changedOnDisk recovery (#6482)', () => {

@@ -1241,7 +1241,8 @@
     },
     "command": {
       "plan": {
-        "description": "Turn plan mode on."
+        "description": "Toggle plan mode, or send a task directly in plan mode.",
+        "hint": "optional task to plan"
       },
       "fast": {
         "description": "Toggle fast mode for the current session.",

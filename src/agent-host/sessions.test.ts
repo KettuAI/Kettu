@@ -35304,11 +35304,32 @@ describe('session.beforeSend slash command handling', () => {
       '/rename My Session',
       '/\u538b\u7f29',
       '/\u6743\u9650 workspace-write',
+      '/plan',
+      '/plan on',
+      '/plan off',
+      '/\u8ba1\u5212 off',
       '/recall',
       '/unknown-bare',
     ]) {
       expect(opensWithCommand([{ type: 'text', text: control }], commands), control).toBe(true)
     }
+
+    // /plan carrying a task body or attachment runs session.beforeSend hooks like any task prompt.
+    expect(
+      opensWithCommand(
+        [{ type: 'text', text: '/plan \u8bf7\u5148\u5236\u5b9a\u91cd\u6784\u65b9\u6848' }],
+        commands,
+      ),
+    ).toBe(false)
+    expect(
+      opensWithCommand(
+        [
+          { type: 'text', text: '/plan on' },
+          { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        ],
+        commands,
+      ),
+    ).toBe(false)
 
     // Trailing whitespace-only text block does not turn a bare command into a task prompt.
     expect(
