@@ -3,7 +3,7 @@
 // from unmounting the composer, and keying drafts by (taskId, stepId) isolates unsent state per
 // step across switches, remounts, and in-flight submissions.
 
-import type { TaskView } from './workflow'
+import type { RoundView, TaskSummary, TaskView } from './workflow'
 
 export const TASK_MAIN_PANEL_ID = 'task-main'
 export const TASK_INSPECTOR_PANEL_ID = 'task-inspector'
@@ -58,6 +58,49 @@ export function resolveTaskComposerStepId(
   const steps = view?.workflow.steps
   if (!steps || steps.length === 0) return ''
   return steps.find((step) => step.id === selectedStepId)?.id ?? steps[0]!.id
+}
+
+export type TaskStepSendMode = 'queue' | 'retrigger'
+
+export interface ResolveTaskStepSendModeInput {
+  readonly taskStatus: TaskSummary['status']
+  readonly viewStatus?: TaskView['status']
+  readonly round: Pick<RoundView, 'hostId' | 'sessionId' | 'state'> | undefined
+}
+
+/**
+ * Determines whether submitting the selected step's composer queues a text-only message into a
+ * live local step session (`'queue'`) or retriggers the step with text and/or attachments
+ * (`'retrigger'`).
+ */
+export function resolveTaskStepSendMode(input: ResolveTaskStepSendModeInput): TaskStepSendMode {
+  const { taskStatus, viewStatus, round } = input
+  if (
+    taskStatus === 'running' &&
+    (viewStatus === undefined || viewStatus === 'running') &&
+    round !== undefined &&
+    !round.hostId &&
+    typeof round.sessionId === 'string' &&
+    round.sessionId.trim().length > 0 &&
+    (round.state === 'working' || round.state === 'picking' || round.state === 'starting')
+  ) {
+    return 'queue'
+  }
+  return 'retrigger'
+}
+
+/**
+ * Checks whether a step draft has valid submittable content for the current send mode.
+ * In `'queue'` (text-only) mode, attachments alone never enable submission so `sessions.queue`
+ * can never receive an empty text payload.
+ */
+export function canSubmitTaskStepDraft<TAttachment extends TaskStepDraftAttachmentLike>(
+  mode: TaskStepSendMode,
+  draft: Pick<TaskStepDraft<TAttachment>, 'text' | 'attachments'>,
+): boolean {
+  const hasText = draft.text.trim().length > 0
+  if (mode === 'queue') return hasText
+  return hasText || draft.attachments.length > 0
 }
 
 export interface TaskStepDraftAttachmentLike {
