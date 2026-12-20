@@ -62,6 +62,8 @@ export type CommandMenuProps = {
   ask?: boolean;
   /** Shown in the list when there is nothing to show */
   empty?: ReactNode;
+  /** Optional status or alert strip shown below the list and above the footer */
+  status?: ReactNode;
   /** Replaces the hints in the last row */
   hints?: ReactNode;
   /** Names the field, the scopes and the list for screen readers, for translation */
@@ -414,6 +416,7 @@ export function CommandMenu({
   filter = true,
   ask = true,
   empty,
+  status,
   hints,
   labels,
   mark,
@@ -707,6 +710,8 @@ export function CommandMenu({
           {!shown.length && empty}
           </div>
         </div>
+
+        {status}
 
         {/* The last row of the panel, under a hairline: a hint, or what just ran */}
         <footer className="ui-cmc__foot" aria-live="polite">

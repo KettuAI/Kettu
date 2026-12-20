@@ -153,9 +153,13 @@
       "settings": "Nothing here."
     },
     "loading": "Loading…",
+    "loadingArchived": "Loading archived sessions…",
     "searching": "Searching conversations…",
     "minChars": "Type at least 2 characters to search conversations.",
     "failed": "Could not search conversations",
+    "failedOnHosts": "Could not search conversations on {{hosts}}",
+    "archivedFailed": "Could not load archived sessions",
+    "archivedFailedOnHosts": "Could not load archived sessions from {{hosts}}",
     "hostsAway": "Offline, not searched: {{hosts}}",
     "hostsFailed_one": "{{count}} computer could not be searched",
     "hostsFailed_other": "{{count}} computers could not be searched",

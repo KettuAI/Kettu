@@ -140,9 +140,13 @@
       "settings": "这里没有内容。"
     },
     "loading": "正在加载…",
+    "loadingArchived": "正在读取已归档会话…",
     "searching": "正在搜索对话…",
     "minChars": "至少输入 2 个字才搜对话。",
     "failed": "没能搜索对话",
+    "failedOnHosts": "没能搜索 {{hosts}} 上的对话",
+    "archivedFailed": "没能读取已归档会话",
+    "archivedFailedOnHosts": "没能读取 {{hosts}} 上的已归档会话",
     "hostsAway": "离线，没有搜：{{hosts}}",
     "hostsFailed_other": "{{count}} 台电脑没能搜",
     "hint": {

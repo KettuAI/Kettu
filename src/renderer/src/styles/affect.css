@@ -2849,6 +2849,45 @@ li[data-row-exit='dust'] > * {
   font-weight: var(--weight-medium);
   color: var(--ui-cmc-ink);
 }
+.kettu-search-empty__failure {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+}
+.kettu-search-alerts {
+  display: grid;
+  gap: var(--space-1);
+  padding: 8px 12px;
+  border-top: 0.5px solid var(--ui-cmc-line);
+  background: var(--danger-tint);
+}
+.kettu-search-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--ui-cmc-muted);
+}
+.kettu-search-alert__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.kettu-search-alert__text b {
+  font-weight: var(--weight-medium);
+  color: var(--danger);
+}
+.kettu-search-alert__detail {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @media (prefers-reduced-motion: reduce) {
   .kettu-search-scrim,
   .kettu-search-popup {
