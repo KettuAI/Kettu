@@ -906,25 +906,41 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(refreshCalls).toBe(2)
   })
 
-  it('withholds the rotated access token and keeps memory aligned with disk when persisting refresh_token fails', async () => {
+  it('retains the rotated token pair in memory on write failure and never reuses the consumed token past the grace window (#8095)', async () => {
     let writeAttempts = 0
     let failWrites = true
     const sentTokens: string[] = []
+    const usedTokens = new Set<string>()
+    let seq = 1
 
     const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
       expect(new URL(url).pathname).toBe('/api/oauth/token')
       const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
       sentTokens.push(token)
+      if (usedTokens.has(token)) {
+        return json(
+          {
+            error: 'invalid_grant',
+            error_description:
+              'A refresh token was used twice, so this client was signed out to protect the account.',
+            reason: 'refresh_token_reused',
+          },
+          400,
+        )
+      }
+      usedTokens.add(token)
+      seq++
       return json({
-        access_token: `access-${sentTokens.length + 1}`,
-        refresh_token: `refresh-${sentTokens.length + 1}`,
-        expires_in: 43_200,
+        access_token: `access-${seq}`,
+        refresh_token: `refresh-${seq}`,
+        expires_in: 300,
       })
     })
 
     const account = await loadAccount(fetchMock, {
       refreshCooldownMs: [],
       persistRetryDelaysMs: [0, 0],
+      pendingPersistRetryDelaysMs: [],
       writeAccount: async (path, stored) => {
         writeAttempts++
         if (failWrites) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
@@ -932,18 +948,294 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
       },
     })
 
-    // First refresh cannot write to disk after retries: must NOT expose access-2 or advance in-memory token.
-    expect(await account.currentToken()).toBeNull()
+    // First refresh rotates refresh-1 -> refresh-2 on the server, then fails all 3 local writes.
+    // The rotated token pair must stay active in memory so API calls succeed and refresh-1 is
+    // never sent again.
+    const first = await account.currentToken()
+    expect(first?.token).toBe('access-2')
     expect(writeAttempts).toBe(3)
     expect(account.status().state).toBe('signed-in')
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
 
-    // Once disk writes recover, next refresh retries from the still-persisted refresh-1 and commits refresh-3.
+    // Advance past both the 120s server reuse grace window and access-2 expiry while writes are
+    // still failing, then trigger a second refresh: it must send refresh-2 (not refresh-1).
+    now += 400_000
+    const second = await account.currentToken()
+    expect(second?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // Once disk writes recover, a cached currentToken() call flushes refresh-3 to account.json
+    // without issuing an extra refresh request.
     failWrites = false
-    const recovered = await account.currentToken()
-    expect(recovered?.token).toBe('access-3')
-    expect(sentTokens).toEqual(['refresh-1', 'refresh-1'])
+    const third = await account.currentToken()
+    expect(third?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    // Advance past access-3 expiry and verify subsequent rotation continues smoothly from refresh-3.
+    now += 400_000
+    const fourth = await account.currentToken()
+    expect(fourth?.token).toBe('access-4')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2', 'refresh-3'])
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-4')
+  })
+
+  it('retries flushing an unpersisted rotated token in the background and on shutdown flush() (#8095)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    let failWrites = true
+    let writeAttempts = 0
+    const firstBackgroundRetry = deferred<void>()
+    const secondBackgroundWriteDone = deferred<void>()
+    const usedTokens = new Set<string>()
+    let seq = 1
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      if (usedTokens.has(token)) {
+        return json({ error: 'invalid_grant', reason: 'refresh_token_reused' }, 400)
+      }
+      usedTokens.add(token)
+      seq++
+      return json({
+        access_token: `access-${seq}`,
+        refresh_token: `refresh-${seq}`,
+        expires_in: 43_200,
+      })
+    })
+
+    // 1. Background retry timer flushes refresh-2 once transient write errors clear.
+    const apiWithFakeClock = new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now())
+    const account = await loadAccount(fetchMock, {
+      api: apiWithFakeClock,
+      now: () => Date.now(),
+      persistRetryDelaysMs: [0, 0],
+      pendingPersistRetryDelaysMs: [1_000, 5_000],
+      writeAccount: async (path, stored) => {
+        writeAttempts++
+        if (failWrites) {
+          if (writeAttempts === 4) firstBackgroundRetry.resolve()
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        }
+        await writeAccount(path, stored)
+        if (stored.token === 'refresh-2') secondBackgroundWriteDone.resolve()
+      },
+    })
+
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect(writeAttempts).toBe(3)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // First background retry at +1s still fails and schedules the next retry at +5s.
+    vi.advanceTimersByTime(1_000)
+    await firstBackgroundRetry.promise
+    // Wait until the failed background flush releases the lock and schedules the +5s timer.
+    while (vi.getTimerCount() === 0) {
+      await readAccount(file, () => {})
+    }
+    expect(vi.getTimerCount()).toBe(1)
+    expect(writeAttempts).toBe(4)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // Second retry at +5s succeeds after writes recover, without issuing another refresh request.
+    failWrites = false
+    vi.advanceTimersByTime(5_000)
+    await secondBackgroundWriteDone.promise
+    expect(writeAttempts).toBe(5)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // 2. Shutdown stop() + flush() persists a pending rotated token so restart past 120s stays signed in.
+    failWrites = true
+    vi.advanceTimersByTime(44_000_000)
+    expect((await account.currentToken())?.token).toBe('access-3')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+
+    failWrites = false
+    account.stop()
+    await account.flush(5_000)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    // Simulate restarting the app after the 120s reuse grace window.
+    vi.advanceTimersByTime(200_000)
+    const restarted = await loadAccount(fetchMock, {
+      api: apiWithFakeClock,
+      now: () => Date.now(),
+    })
+    expect((await restarted.currentToken())?.token).toBe('access-4')
+    expect(restarted.status().state).toBe('signed-in')
+    expect([...usedTokens]).toEqual(['refresh-1', 'refresh-2', 'refresh-3'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-4')
+  })
+
+  it('respects cross-process disk updates, external sign-outs, and reload() while a rotated token is pending (#8095)', async () => {
+    let failWrites = true
+    const sentTokens: string[] = []
+    let seq = 1
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      sentTokens.push(token)
+      seq++
+      return json({
+        access_token: `access-${seq}`,
+        refresh_token: `refresh-${seq}`,
+        expires_in: 300,
+      })
+    })
+
+    // 1. reload() must not revert to pre-rotation refresh-1 when disk still holds refresh-1.
+    const account = await loadAccount(fetchMock, {
+      persistRetryDelaysMs: [0],
+      pendingPersistRetryDelaysMs: [],
+      writeAccount: async (path, stored) => {
+        if (failWrites) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        await writeAccount(path, stored)
+      },
+    })
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    await account.reload()
+    expect(account.status().state).toBe('signed-in')
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect(sentTokens).toEqual(['refresh-1'])
+
+    // 2. Another process writes a newer token (refresh-9) for the same account while writes were
+    // failing: flushing must NOT overwrite refresh-9 with older refresh-2, and the next refresh
+    // must use refresh-9.
+    await seedStored('refresh-9')
+    failWrites = false
+    expect((await account.currentToken())?.token).toBe('access-2')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-9')
+
+    now += 400_000
+    expect((await account.currentToken())?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-9'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    // 3. Another process signs out (deletes account.json) while a rotated token is pending:
+    // flush() must NOT resurrect the removed file.
+    failWrites = true
+    now += 400_000
+    expect((await account.currentToken())?.token).toBe('access-4')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    await rm(file, { force: true })
+    failWrites = false
+    await account.flush(5_000)
+    expect(await readAccount(file, () => {})).toBeNull()
+
+    // 4. Another process signs in as a different account while a rotated token is pending:
+    // flush() must NOT clobber the other account on disk.
+    await seedStored('refresh-10')
+    failWrites = true
+    const accountOther = await loadAccount(fetchMock, {
+      persistRetryDelaysMs: [0],
+      pendingPersistRetryDelaysMs: [],
+      writeAccount: async (path, stored) => {
+        if (failWrites) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        await writeAccount(path, stored)
+      },
+    })
+    expect((await accountOther.currentToken())?.token).toBe('access-5')
+    await writeAccount(file, {
+      profile: { id: 'acct-2', email: 'other@example.com', name: 'Other', avatarUrl: null },
+      subscription: 'active',
+      token: 'refresh-other',
+      encrypted: false,
+      plainText: true,
+    })
+    failWrites = false
+    await accountOther.flush(5_000)
+    const onDisk = await readAccount(file, () => {})
+    expect(onDisk?.profile.id).toBe('acct-2')
+    expect(onDisk?.token).toBe('refresh-other')
+  })
+
+  it('retains an unsealed rotated token on transient encryption failure and revokes/flushes it once cipher recovers (#8095)', async () => {
+    let failEncrypt = true
+    const sentTokens: string[] = []
+    const revokedTokens: string[] = []
+    let seq = 1
+
+    const flakyCipher: IdentityCipher = {
+      available: async () => true,
+      encrypt: async (text) => {
+        if (failEncrypt) throw new Error('Keychain locked')
+        return Buffer.from(`enc:${text}`, 'utf8')
+      },
+      decrypt: async (encrypted) => {
+        const decoded = encrypted.toString('utf8')
+        if (!decoded.startsWith('enc:')) throw new Error('Invalid ciphertext')
+        return { result: decoded.slice(4), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    }
+
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+      subscription: 'active',
+      token: Buffer.from('enc:refresh-1', 'utf8').toString('base64'),
+      encrypted: true,
+      plainText: false,
+    })
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      const path = new URL(url).pathname
+      const params = new URLSearchParams(String(init.body))
+      if (path === '/api/oauth/token') {
+        sentTokens.push(params.get('refresh_token') ?? '')
+        seq++
+        return json({
+          access_token: `access-${seq}`,
+          refresh_token: `refresh-${seq}`,
+          expires_in: 300,
+        })
+      }
+      if (path === '/api/oauth/revoke') {
+        revokedTokens.push(params.get('token') ?? '')
+        return new Response(null, { status: 200 })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock, {
+      cipher: flakyCipher,
+      persistRetryDelaysMs: [0],
+      pendingPersistRetryDelaysMs: [],
+    })
+
+    // First refresh rotates refresh-1 -> refresh-2, but encrypt() fails: must retain refresh-2 in
+    // memory without downgrading account.json to plaintext.
+    expect((await account.currentToken())?.token).toBe('access-2')
+    const diskAfterFail = await readAccount(file, () => {})
+    expect(diskAfterFail?.encrypted).toBe(true)
+    expect(diskAfterFail?.token).toBe(Buffer.from('enc:refresh-1', 'utf8').toString('base64'))
+
+    // Next refresh while encrypt is still failing must send refresh-2, not refresh-1.
+    now += 400_000
+    expect((await account.currentToken())?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
+
+    // Once encryption recovers, flush() seals and writes encrypted refresh-3 to disk.
+    failEncrypt = false
+    await account.flush(5_000)
+    const diskAfterFlush = await readAccount(file, () => {})
+    expect(diskAfterFlush?.encrypted).toBe(true)
+    expect(diskAfterFlush?.token).toBe(Buffer.from('enc:refresh-3', 'utf8').toString('base64'))
+
+    // If encryption fails again on a later rotation and user signs out, signOut() revokes the
+    // newest unsealed rotated token (refresh-4), not the older on-disk refresh-3.
+    failEncrypt = true
+    now += 400_000
+    expect((await account.currentToken())?.token).toBe('access-4')
+    await account.signOut()
+    expect(revokedTokens).toEqual(['refresh-4'])
   })
 
   it('waits for an in-flight refresh and disk write in flush() even after stop()', async () => {

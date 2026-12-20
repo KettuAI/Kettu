@@ -163,7 +163,10 @@ export async function writeAccount(path: string, stored: StoredAccount): Promise
 }
 
 export type AccountPeekResult =
-  { kind: 'ok'; account: StoredAccount } | { kind: 'missing' } | { kind: 'unreadable' }
+  | { kind: 'ok'; account: StoredAccount }
+  | { kind: 'missing' }
+  | { kind: 'newer-version' }
+  | { kind: 'unreadable' }
 
 /**
  * Reads the stored account without quarantining on transient read errors, for re-checking whether
@@ -174,7 +177,7 @@ export async function peekAccount(path: string): Promise<AccountPeekResult> {
   if (read.kind === 'missing') return { kind: 'missing' }
   if (read.kind !== 'ok') return { kind: 'unreadable' }
   const version = (read.value as { version?: unknown } | null)?.version
-  if (typeof version === 'number' && version > VERSION) return { kind: 'unreadable' }
+  if (typeof version === 'number' && version > VERSION) return { kind: 'newer-version' }
   const stored = parse(read.value)
   return stored ? { kind: 'ok', account: stored } : { kind: 'unreadable' }
 }

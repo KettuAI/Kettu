@@ -176,4 +176,84 @@ describe('DaemonSignIn token refresh safety', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(await readAccount(file, () => {})).toBeNull()
   })
+
+  it('retains rotated refresh token in memory on write failure and flushes without reusing consumed tokens (#8095)', async () => {
+    let now = 1_700_000_000_000
+    let failWrites = true
+    const sentTokens: string[] = []
+    const usedTokens = new Set<string>()
+    let seq = 1
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+        sentTokens.push(token)
+        if (usedTokens.has(token)) {
+          return json({ error: 'invalid_grant', reason: 'refresh_token_reused' }, 400)
+        }
+        usedTokens.add(token)
+        seq++
+        return json({
+          access_token: `access-${seq}`,
+          refresh_token: `refresh-${seq}`,
+          expires_in: 300,
+        })
+      }
+      if (path === '/api/v1/reports') {
+        return json({ id: `KR-7F3K2${seq}` })
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const signIn = new DaemonSignIn(
+      new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      file,
+      plainCipher,
+      () => {},
+      () => now,
+      {
+        persistRetryDelaysMs: [0],
+        writeAccount: async (path, stored) => {
+          if (failWrites) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+          await writeAccount(path, stored)
+        },
+      },
+    )
+
+    // First report succeeds even when writing refresh-2 to disk fails; disk still holds refresh-1.
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: true, id: 'KR-7F3K22' })
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // After access-2 expires (past 120s reuse grace window), the next refresh uses refresh-2.
+    now += 400_000
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: true, id: 'KR-7F3K23' })
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // Once disk writes recover, a cached-token report flushes refresh-3 to disk without re-refreshing.
+    failWrites = false
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: true, id: 'KR-7F3K23' })
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+
+    // If another process writes refresh-9 while a rotated token is pending, flush must not clobber it.
+    failWrites = true
+    now += 400_000
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: true, id: 'KR-7F3K24' })
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: null, avatarUrl: null },
+      subscription: 'active',
+      token: 'refresh-9',
+      encrypted: false,
+      plainText: true,
+    })
+    failWrites = false
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: true, id: 'KR-7F3K24' })
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-9')
+    now += 400_000
+    expect(await signIn.submitReport(sampleUpload)).toEqual({ ok: true, id: 'KR-7F3K25' })
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-2', 'refresh-3', 'refresh-9'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-5')
+  })
 })

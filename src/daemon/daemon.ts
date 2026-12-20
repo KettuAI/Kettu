@@ -1809,7 +1809,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           configSync?.stop()
           relayToken?.stop()
           account?.stop()
-          await Promise.all([nativePlugins.dispose(), running.stop()])
+          await Promise.all([account?.flush(), nativePlugins.dispose(), running.stop()])
           try {
             await flushBeforeExit(
               [
@@ -1862,6 +1862,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       stopQuietly('relay token', () => relayToken?.stop())
       stopQuietly('account', () => account?.stop())
       await Promise.all([
+        settleQuietly('account', account ? () => account!.flush() : undefined),
         settleQuietly(
           'native plugins',
           nativePluginsRef ? () => nativePluginsRef!.dispose() : undefined,
