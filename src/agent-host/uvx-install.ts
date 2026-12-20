@@ -44,10 +44,50 @@ export async function writeUvxVersion(
   }
 }
 
+/** `--with <req>` pairs for extra PEP 508 dependency requirements passed to uvx. */
+function uvxWithArgs(requirements?: readonly string[]): string[] {
+  if (!requirements || requirements.length === 0) return []
+  const args: string[] = []
+  for (const requirement of requirements) {
+    const trimmed = requirement.trim()
+    if (trimmed) args.push('--with', trimmed)
+  }
+  return args
+}
+
+/**
+ * uvx's arguments to launch `packageName` (optionally pinned to `version`) with `args`.
+ * When `withPackages` pins extra dependency requirements, uses `--from <spec> --with <req>...
+ * <packageName>` so uv resolves the package and constraints together in one ephemeral environment.
+ */
+export function uvxLaunchArgs(
+  packageName: string,
+  args: readonly string[],
+  version: string | null = null,
+  withPackages?: readonly string[],
+): string[] {
+  const spec = version ? `${packageName}==${version}` : packageName
+  const extra = uvxWithArgs(withPackages)
+  if (extra.length > 0) {
+    return ['--from', spec, ...extra, packageName, ...args]
+  }
+  return [spec, ...args]
+}
+
 /**
  * uvx's arguments that fetch `version` into uv's cache without starting the agent, by running the
  * environment's own Python, so a version uv cannot fetch is never recorded.
  */
-export function uvxFetchArgs(packageName: string, version: string): string[] {
-  return ['--from', `${packageName}==${version}`, 'python', '--version']
+export function uvxFetchArgs(
+  packageName: string,
+  version: string,
+  withPackages?: readonly string[],
+): string[] {
+  return [
+    '--from',
+    `${packageName}==${version}`,
+    ...uvxWithArgs(withPackages),
+    'python',
+    '--version',
+  ]
 }
