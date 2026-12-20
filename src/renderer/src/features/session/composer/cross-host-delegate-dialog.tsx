@@ -23,6 +23,11 @@ import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import {
+  hostProviderStateOf,
+  loadHostModelProviders,
+  useAgentProvidersStore,
+} from '@renderer/stores/agent-providers'
 import { agentsOn, NO_AGENTS, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -51,6 +56,7 @@ const defaultLoadHostData: TargetHostDataLoader = async (targetHostId) => {
   const [projects] = await Promise.all([
     hostAt(targetHostId, 'projects.list', undefined),
     targetHostId === null ? useAgentsStore.getState().refresh() : readHostAgents(targetHostId),
+    loadHostModelProviders(targetHostId),
   ])
   useProjectsStore.getState().setAll(projects, targetHostId)
 }
@@ -162,9 +168,12 @@ export function CrossHostDelegateDialog({
     [allProjects, selectedHost, activeHostId],
   )
   const hostAgents = useAgentsStore((s) => (selectedHost ? agentsOn(s, activeHostId) : NO_AGENTS))
+  const hostProviders = useAgentProvidersStore((s) =>
+    selectedHost ? hostProviderStateOf(s.byHost, activeHostId) : undefined,
+  )
   const agents = useMemo<RemoteTargetAgent[]>(
-    () => selectDelegatableHostAgents(hostAgents),
-    [hostAgents],
+    () => selectDelegatableHostAgents(hostAgents, hostProviders),
+    [hostAgents, hostProviders],
   )
 
   // Refresh the chosen target computer's projects and installed agents whenever it changes.
@@ -262,6 +271,9 @@ export function CrossHostDelegateDialog({
   const agentStateLabel = (agent: RemoteTargetAgent): { text: string; tone: string } | null => {
     if (agent.state === 'needs_sign_in') {
       return { text: t('delegation.statusSignIn'), tone: 'text-warning' }
+    }
+    if (agent.state === 'no_model_source') {
+      return { text: t('delegation.statusNoModelSource'), tone: 'text-warning' }
     }
     if (agent.state === 'installing') {
       return { text: t('delegation.statusInstalling'), tone: 'text-tertiary' }

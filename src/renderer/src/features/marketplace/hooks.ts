@@ -9,7 +9,7 @@ import {
 } from '@shared/marketplace'
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
 import type { AgentId } from '@shared/thread'
-import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
+import { agentName, menuAgents } from '@renderer/stores/agents'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
@@ -334,7 +334,7 @@ export function useCommunityLine(id: string, installed: string | null): string |
 /** The agents that may get Kettu's tools, those turned off, and the switch that changes one. */
 export function useKettuSwitches() {
   const { useAgentsStore, useSettingsStore } = useHostScope()
-  const agents = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
+  const agents = useAgentsStore(useShallow((s) => menuAgents(s.order, s.byId)))
   const off = useSettingsStore((s) => s.settings.mcp.kettu.off)
   const [error, setError] = useState<string | null>(null)
   const set = (agentId: AgentId, enabled: boolean) => {

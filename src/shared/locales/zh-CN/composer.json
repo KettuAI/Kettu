@@ -718,6 +718,7 @@
     },
     "current": "当前",
     "statusSignIn": "需要登录",
+    "statusNoModelSource": "无可用模型来源",
     "statusInstalling": "安装中…",
     "statusFailed": "暂不可用",
     "recipientLabel": "委派接收人",

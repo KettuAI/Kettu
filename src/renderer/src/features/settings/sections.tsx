@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -89,6 +90,7 @@ import { basename } from '@renderer/lib/format'
 import { formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { menuAgents as startMenuAgents } from '@renderer/features/session/new-session/start-options'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -135,6 +137,7 @@ import {
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
+import { resolveDefaultAgentSettingState } from '@shared/agent-availability'
 import { harnessOf } from '@shared/agents'
 import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
@@ -183,41 +186,76 @@ export function Language() {
   )
 }
 
-export function DefaultAgent() {
+export function DefaultAgent({ text }: { text: ReactNode }) {
   const { t } = useTranslation('settings')
   const { hostId, useAgentsStore: useScopedAgentsStore } = useHostScope()
-  const value = useSettings().general.defaultAgent
+  const settings = useSettings()
+  const value = settings.general.defaultAgent
+  const disabledAgents = settings.disabledAgents
+  const agentsLoaded = useScopedAgentsStore((s) => s.loaded)
   // The fake agent is a development tool, not a choice for everyday use.
-  const agents = useScopedAgentsStore(
+  const registeredAgents = useScopedAgentsStore(
     useShallow((s) => usableAgents(s.order, s.byId).filter((a) => a.id !== 'fake-agent')),
+  )
+  const startableAgents = useMemo(
+    () => startMenuAgents(registeredAgents).filter((a) => a.id !== 'fake-agent'),
+    [registeredAgents],
+  )
+  const state = useMemo(
+    () =>
+      resolveDefaultAgentSettingState({
+        defaultAgent: value,
+        disabledAgents,
+        registeredAgents,
+        startableAgents,
+      }),
+    [value, disabledAgents, registeredAgents, startableAgents],
   )
   const [apply, error] = useApply()
   const options = [
     { value: 'ask', label: t('general.defaultAgent.askEachTime') },
-    ...agents.map((agent) => {
-      const reason = harnessReason(agent)
-      const off = agent.disabled === true
-      return {
-        value: agent.id as string,
-        label: agent.name,
-        icon: <AgentMark agent={agent.id} hostId={hostId} className="size-4" />,
-        disabled: !!reason || off,
-        hint: reason ? shortLabel(reason) : off ? t('agents.turnedOff') : undefined,
-      }
-    }),
+    ...state.options.map((agent) => ({
+      value: agent.id as string,
+      label: agent.name,
+      icon: <AgentMark agent={agent.id} hostId={hostId} className="size-4" />,
+    })),
   ]
+  const configuredReason = state.configuredAgent ? harnessReason(state.configuredAgent) : null
+  const selected =
+    value !== null && (state.triggerKind === 'disabled' || state.triggerKind === 'unavailable')
+      ? {
+          label: state.configuredAgent?.name ?? agentName(value, hostId),
+          icon: <AgentMark agent={value} hostId={hostId} className="size-4" />,
+          meta:
+            state.triggerKind === 'disabled'
+              ? t('agents.turnedOff')
+              : configuredReason
+                ? shortLabel(configuredReason)
+                : undefined,
+        }
+      : undefined
+  const disabledNote =
+    state.triggerKind === 'disabled' && agentsLoaded
+      ? state.fallbackAgent
+        ? t('general.defaultAgent.disabledFallback', { fallback: state.fallbackAgent.name })
+        : t('general.defaultAgent.disabledNoFallback')
+      : null
   return (
     <>
-      <ControlError error={error} />
-      <SettingSelect
-        label={t('general.defaultAgent.name')}
-        value={value ?? 'ask'}
-        options={options}
-        onChange={(v) => {
-          apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })
-          if (hostId !== null) resetNewSessionDefaultAgent(hostId)
-        }}
-      />
+      <BlockLine text={text}>
+        <ControlError error={error} />
+        <SettingSelect
+          label={t('general.defaultAgent.name')}
+          value={value ?? 'ask'}
+          options={options}
+          selected={selected}
+          onChange={(v) => {
+            apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })
+            if (hostId !== null) resetNewSessionDefaultAgent(hostId)
+          }}
+        />
+      </BlockLine>
+      {disabledNote && <p className="k-block-note">{disabledNote}</p>}
     </>
   )
 }

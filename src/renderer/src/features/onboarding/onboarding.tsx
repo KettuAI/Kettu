@@ -50,8 +50,10 @@ import { Language } from '@renderer/features/settings/sections'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { hasBand } from '@renderer/lib/platform'
+import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -691,9 +693,13 @@ function Agents({
 
 function AgentRow({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('onboarding')
-  const ready = agentNeed(status) === null
+  const localProviders = useHostModelProviders(null)
+  const need = agentNeed(status)
+  const ready =
+    (need === null || need === 'sign-in') &&
+    resolveAgentSourceStatus(status, localProviders) === 'ready'
   const view = useLimitView()
-  const line = agentLine(status, undefined, undefined, view)
+  const line = agentLine(status, undefined, undefined, view, localProviders)
   return (
     <li className="kob-agent">
       <span className="kob-agent__tile">

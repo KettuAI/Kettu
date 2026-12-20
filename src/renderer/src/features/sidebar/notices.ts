@@ -1,12 +1,14 @@
 import { useEffect } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
+import { needsAgentSignInPrompt } from '@shared/agent-availability'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { updateCardLabel, type UpdateCard } from '@renderer/features/updates/card-model'
 import { deriveFleetViewModel } from '@renderer/features/updates/fleet-view-model'
 import { useUpdates } from '@renderer/features/updates/use-updates'
 import { i18n } from '@renderer/lib/i18n'
 import { useClock } from '@renderer/lib/use-now'
+import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useFleetSidebarSummary, type FleetSidebarState } from '@renderer/stores/fleet-updates'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
@@ -70,16 +72,12 @@ function fleetNoticeLabel(fleet: FleetSidebarState | null, now: number): string 
 
 /** The sign-in and update notices, from the agents and the updater, and their summary. */
 export function useNotices(): Notices & { summary: NoticeSummary | null } {
+  const localProviders = useAgentProvidersStore((s) => hostProviderStateOf(s.byHost, null))
   const requiredSignIn = useAgentsStore(
     useShallow((s) =>
       s.order.flatMap((id) => {
         const status = s.byId[id]
-        return status &&
-          status.registered !== false &&
-          !status.disabled &&
-          status.signIn === 'required'
-          ? [status]
-          : []
+        return status && needsAgentSignInPrompt(status, localProviders) ? [status] : []
       }),
     ),
   )

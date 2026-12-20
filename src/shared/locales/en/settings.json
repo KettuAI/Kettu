@@ -61,7 +61,9 @@
     "defaultAgent": {
       "name": "Default agent",
       "description": "Which agent New session starts with.",
-      "askEachTime": "Ask each time"
+      "askEachTime": "Ask each time",
+      "disabledFallback": "Default agent is turned off. New sessions currently use {{fallback}}, and it will restore automatically once turned back on.",
+      "disabledNoFallback": "Default agent is turned off and no other agent is available. It will restore automatically once turned back on."
     },
     "newSessionList": {
       "name": "Under the New session input",

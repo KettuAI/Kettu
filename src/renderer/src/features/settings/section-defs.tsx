@@ -20,6 +20,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
@@ -1133,7 +1134,7 @@ export function useAgentsSection(): SectionDef {
     (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
   )
   const agentMetaKey = useAgentsStore((s) =>
-    usableAgents(s.order, s.byId)
+    sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map(
         (status) =>
           `${status.id}\0${status.name}\0${status.account?.label ?? ''}\0${status.harnessName} ${
@@ -1167,7 +1168,8 @@ export function useAgentsSection(): SectionDef {
         id: 'default-agent',
         setting: 'general.default-agent',
         group: sessions,
-        render: () => <DefaultAgent />,
+        layout: 'block',
+        render: (text) => <DefaultAgent text={text} />,
       },
       'session-titles': {
         id: 'session-titles',

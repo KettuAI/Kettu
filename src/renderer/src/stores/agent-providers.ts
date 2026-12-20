@@ -61,6 +61,19 @@ export function providerMutationHostKey(hostId: string | null): string {
   return hostKey(hostId)
 }
 
+/** Reads a host's provider state slice from `useAgentProvidersStore` without allocating. */
+export function hostProviderStateOf(
+  byHost: Record<string, HostProviderState>,
+  hostId: string | null,
+): HostProviderState | undefined {
+  return byHost[hostKey(hostId)]
+}
+
+/** Synchronously reads a host's current provider state slice for non-React store subscribers. */
+export function getHostProviderState(hostId: string | null): HostProviderState | undefined {
+  return hostProviderStateOf(useAgentProvidersStore.getState().byHost, hostId)
+}
+
 /** Whether `agent`'s official/native source is disabled via its status or loaded host configs. */
 export function isAgentOfficialDisabled(
   byHost: Record<string, HostProviderState>,

@@ -61,7 +61,9 @@ export function AutoModelPoolPicker({
   // Ensure discovered model lists are loaded for enabled step agents when the picker is shown.
   useEffect(() => {
     for (const item of catalog) {
-      if (!item.disabled && !item.removed) void readFirstOptions(hostId, item.agentId)
+      if (!item.disabled && !item.removed && !item.officialDisabled) {
+        void readFirstOptions(hostId, item.agentId)
+      }
     }
   }, [hostId, catalog])
 
