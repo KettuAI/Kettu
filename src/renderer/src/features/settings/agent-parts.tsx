@@ -26,10 +26,12 @@ import { planReset } from '@renderer/features/sidebar/plan-usage'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import {
   balanceLabel,
+  calendarDate,
   exhaustedSecondaryText,
   limitLabel,
   limitWindowName,
   mediumAgo,
+  planAmount,
   planBalance,
 } from '@renderer/lib/format'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
@@ -693,10 +695,25 @@ export function UsageGroup({
     const level = stale ? 'ok' : limitLevel(limit)
     const resetText =
       !stale && limit.resetsAt !== null ? (planReset(limit.resetsAt, now) ?? undefined) : undefined
+    const unit =
+      limit.amount?.unit === 'credits'
+        ? t('usage:limits.units.credits')
+        : limit.amount?.unit === 'requests'
+          ? t('usage:limits.units.premiumRequests')
+          : limit.amount?.unit
+    const amountText = limit.amount
+      ? planAmount(
+          limit.amount.used,
+          limit.amount.total,
+          limit.amount.unit,
+          unit ?? limit.amount.unit,
+        )
+      : undefined
+    const description = [amountText, resetText].filter(Boolean).join(' · ') || undefined
     return (
       <RowFrame
         key={limit.window}
-        text={<RowText name={limitLabel(limit)} description={resetText} />}
+        text={<RowText name={limitLabel(limit)} description={description} />}
       >
         <Meter
           long
@@ -711,19 +728,32 @@ export function UsageGroup({
     )
   })
 
-  const balanceRows = balances.map((item) => (
-    <Fact key={`balance:${item.label}/${item.currency}`} name={balanceLabel(item.label)} mono>
-      {planBalance(
-        item.amount,
-        item.currency,
-        item.currency === 'credits'
-          ? t('usage:limits.units.credits')
-          : item.currency === 'requests'
-            ? t('usage:limits.units.premiumRequests')
-            : item.currency,
-      )}
-    </Fact>
-  ))
+  const balanceRows = balances.map((item) => {
+    const expiresText =
+      item.expiresAt != null && item.expiresAt > 0
+        ? t(item.expiresAt <= now ? 'usage:limits.expiredOn' : 'usage:limits.expiresOn', {
+            date: calendarDate(item.expiresAt),
+          })
+        : undefined
+    return (
+      <Fact
+        key={`balance:${item.label}/${item.currency}`}
+        name={balanceLabel(item.label)}
+        description={expiresText}
+        mono
+      >
+        {planBalance(
+          item.amount,
+          item.currency,
+          item.currency === 'credits'
+            ? t('usage:limits.units.credits')
+            : item.currency === 'requests'
+              ? t('usage:limits.units.premiumRequests')
+              : item.currency,
+        )}
+      </Fact>
+    )
+  })
 
   const checkRow = (
     <RowFrame text={<RowText name={t('agents.planLimits')} />}>
@@ -800,16 +830,18 @@ export function UsageGroup({
 /** A name and its value; "Not reported" while the agent has not said. */
 export function Fact({
   name,
+  description,
   mono,
   children,
 }: {
   name: string
+  description?: ReactNode
   mono?: boolean
   children: ReactNode
 }) {
   const { t } = useTranslation('settings')
   return (
-    <RowFrame text={<RowText name={name} />}>
+    <RowFrame text={<RowText name={name} description={description} />}>
       {children ? (
         // A mask's box reaches past the column, so its blur ends where the text above does.
         <span

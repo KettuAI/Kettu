@@ -652,6 +652,143 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     expect(signedInEvents).toEqual(['codebuddy', 'codebuddy'])
   })
 
+  it('reads Codebuddy Code plan credits and expiry date on refreshAccount and isolates key-only added profiles (#7735)', async () => {
+    let loggedInUser: Record<string, unknown> | null = {
+      userId: 'u-cb',
+      userName: 'dev@example.com',
+      userNickname: 'Dev',
+    }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === 'https://www.codebuddy.ai/billing/meter/get-user-resource-summary') {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              SubscriptionPackageName: 'Pro',
+              IsPaidUser: true,
+              Packages: [
+                {
+                  PackageCode: 'TCACA_code_002_AkiJS3ZHF5',
+                  CycleTotalCapacity: '1000',
+                  CycleRemainCapacity: '750',
+                  CycleUsedCapacity: '250',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === 'https://www.codebuddy.ai/billing/meter/get-user-resource-paid-packages') {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              Accounts: [
+                {
+                  ResourceId: 'pro-cycle',
+                  CycleCapacityRemainPrecise: '750',
+                  CycleEndTime: '2026-12-31 23:59:59',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    try {
+      const { agents, root } = await createTestHarness({
+        def: CODEBUDDY,
+        version: '2.190.0',
+        addedAgents: [
+          {
+            id: 'codebuddy~work',
+            name: 'CodeBuddy Work',
+            configDir: '/tmp/cb-work-limits',
+            created: true,
+          },
+        ],
+        createConnection: () =>
+          ({
+            closed: new Promise<void>(() => {}),
+            isClosed: false,
+            initialize: async () => ({
+              name: 'CodeBuddy',
+              version: '2.190.0',
+              capabilities: BASE_CAPS,
+              authMethods: [],
+              raw: {},
+            }),
+            authenticate: async () => {},
+            logout: async () => {},
+            close: () => {},
+            request: async <T>(method: string): Promise<T> => {
+              if (method === '_codebuddy.ai/getUserInfo') {
+                return (loggedInUser ? { userInfo: loggedInUser } : {}) as T
+              }
+              throw new Error(`unexpected ${method}`)
+            },
+          }) as unknown as AgentConnection,
+      })
+
+      expect(agents.status('codebuddy').capabilities.reports).toBe(true)
+      expect(agents.status('codebuddy').limitsReason).toBeUndefined()
+      expect(agents.status('codebuddy~work').capabilities.reports).toBe(false)
+
+      const platform = process.platform === 'win32' ? 'win32' : process.platform
+      const authFile = codebuddyCredentialFile({}, root, platform)
+      await mkdir(path.dirname(authFile), { recursive: true })
+      await writeFile(
+        authFile,
+        JSON.stringify({
+          auth: {
+            accessToken: 'cb-live-token',
+            domain: 'www.codebuddy.ai',
+            expiresAt: Date.now() + 3_600_000,
+          },
+          account: { uid: 'u-cb', nickname: 'Dev' },
+        }),
+        'utf8',
+      )
+
+      await agents.refreshAccount('codebuddy', { force: true })
+
+      const expectedExpiry = Date.UTC(2026, 11, 31, 15, 59, 59)
+      const status = agents.status('codebuddy')
+      expect(status.signIn).toBe('signed-in')
+      expect(status.account).toEqual({
+        kind: 'account',
+        label: 'Codebuddy Pro',
+        email: 'dev@example.com',
+      })
+      expect(status.limits).toEqual([
+        expect.objectContaining({
+          window: 'monthly',
+          usedPercent: 25,
+          resetsAt: expectedExpiry,
+          state: 'ok',
+          amount: { used: 250, total: 1000, unit: 'credits' },
+        }),
+      ])
+      expect(status.balances).toEqual([
+        { label: 'Balance', amount: 750, currency: 'credits', expiresAt: expectedExpiry },
+      ])
+
+      // External logout clears cached credits and balances.
+      loggedInUser = null
+      await agents.refreshAccount('codebuddy', { force: true })
+      expect(agents.status('codebuddy').signIn).toBe('required')
+      expect(agents.status('codebuddy').limits).toEqual([])
+      expect(agents.status('codebuddy').balances).toBeUndefined()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('refreshes Grok account and plan limits immediately after browser authenticate()', async () => {
     let authenticated = false
     const asked: string[] = []

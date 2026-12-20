@@ -508,6 +508,8 @@ export interface ProviderBalance {
   label: string
   amount: number
   currency: string
+  /** Optional expiry timestamp in epoch ms when expiring credits or funds run out. */
+  expiresAt?: number | null
 }
 
 export interface AgentProvider {

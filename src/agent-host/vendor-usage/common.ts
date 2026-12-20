@@ -102,8 +102,13 @@ export function percentLimit(
   }
 }
 
-export function balance(label: string, amount: number, currency: string): ProviderBalance {
-  return { label, amount, currency }
+export function balance(
+  label: string,
+  amount: number,
+  currency: string,
+  expiresAt?: number | null,
+): ProviderBalance {
+  return expiresAt != null ? { label, amount, currency, expiresAt } : { label, amount, currency }
 }
 
 /** A response's text, refused past `maxBytes` without reading the rest. */
