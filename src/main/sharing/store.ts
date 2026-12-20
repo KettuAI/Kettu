@@ -90,6 +90,22 @@ export interface PublishedPage {
   code: string | null
 }
 
+/**
+ * The remote identity of a published page: the artifact it maps to, the target service, the
+ * account it was published with, and the target's own page id or Worker name.
+ */
+export interface PublishedPageRef {
+  id: string
+  target: SharingTarget
+  accountId: string
+  ref: string
+}
+
+/** Whether two published page references name the exact same remote page for the same artifact. */
+export function samePublishedPage(a: PublishedPageRef, b: PublishedPageRef): boolean {
+  return a.id === b.id && a.target === b.target && a.accountId === b.accountId && a.ref === b.ref
+}
+
 /** Publishing to Kettu on its own, as the file keeps it. */
 export interface AutoState {
   /** The switch in Settings › Sharing. */
@@ -435,11 +451,35 @@ export class SharingStore {
     this.save()
   }
 
-  forget(id: string): void {
-    const published = this.state.published.filter((page) => page.id !== id)
-    if (published.length === this.state.published.length) return
+  /**
+   * Updates the stored entry for `expected.id` only if it still matches `expected`'s target,
+   * account and ref, so a stale response never overwrites a replacement page.
+   */
+  updatePage(
+    expected: PublishedPageRef,
+    update: (current: PublishedPage) => PublishedPage,
+  ): boolean {
+    const current = this.page(expected.id)
+    if (!current || !samePublishedPage(current, expected)) return false
+    const next = update(current)
+    if (!samePublishedPage(next, expected)) {
+      throw new Error(`Published page update must preserve target identity for ${expected.id}`)
+    }
+    this.put(next)
+    return true
+  }
+
+  /**
+   * Forgets a published page only if the stored entry for `expected.id` still matches its target,
+   * account and ref, so a stale response never deletes a replacement page.
+   */
+  forget(expected: PublishedPageRef): boolean {
+    const current = this.page(expected.id)
+    if (!current || !samePublishedPage(current, expected)) return false
+    const published = this.state.published.filter((page) => page.id !== expected.id)
     this.state = { ...this.state, published }
     this.save()
+    return true
   }
 
   flush(options?: JsonFileFlushOptions): Promise<void> {
