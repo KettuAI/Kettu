@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carriedEffort } from '@shared/effort'
+import { redactLogText } from '@shared/log/process-log'
 import type { ConfigOption, QuestionAnswer, StopReason, TokenTotals } from '@shared/thread'
 import {
   AgentRequestError,
@@ -31,6 +32,7 @@ import {
 } from '../connection'
 import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
+import { extractStderrSummary, stripAnsi } from '../exit-reason'
 import { t } from '../i18n'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
 import {
@@ -69,6 +71,7 @@ import type {
   ApprovalRequestParams,
   CommandResult,
   EventData,
+  LlmFailure,
   PromptContent,
   QueryResult,
   QuestionRequest,
@@ -87,6 +90,7 @@ import { NO_ROUTES, readRoutes, type Routes } from './routes'
 const PENDING_EVENTS = 2_000
 const INITIALIZE_TIMEOUT_MS = 60_000
 const SHUTDOWN_WAIT_MS = 5_000
+const STDERR_TAIL_LIMIT = 4 * 1024
 /** How long dsh's list of its models is kept, as dsh keeps what DeepSeek publishes. */
 const LISTING_MAX_AGE_MS = 600_000
 /** When a listing that gave no answer is tried again. */
@@ -124,6 +128,12 @@ async function removeStaleListings(): Promise<void> {
 }
 const NOT_FOUND = /not found/i
 const UNKNOWN_METHOD_RE = /\b(?:unknown|unsupported)\b[^:\r\n]*\bmethod\b/i
+// Cordis info/debug/success log lines on stderr never explain why an assistant turn ended empty.
+const DSH_INFO_STDERR_LINE =
+  /^(?:\[?(?:\d{4}-\d{2}-\d{2}[T\s])?\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s*)?\[[IDS]\]\s/
+// Explicit error/auth/HTTP signals used to prioritize stderr lines and gate pre-turn startup stderr.
+const DSH_STDERR_ERROR =
+  /\[[EW]\]|\b(?:error|err|fatal|panic|exception|unhandled|failed|unauthorized|forbidden|invalid|expired|quota|balance|rate[\s_-]?limit|timeout|timed out|refused|denied|econnrefused|econnreset|enotfound|etimedout|401|402|403|404|429|5\d\d)\b/i
 const AUTH_CODES = new Set([
   'AUTH',
   'UNAUTHORIZED',
@@ -144,6 +154,14 @@ interface Turn {
   model: string | null
   /** Started by dsh itself between Kettu's turns, such as when a subagent's result came back. */
   own: boolean
+  /** Whether visible assistant content, media, or tool/subagent activity occurred in this turn. */
+  hasOutput: boolean
+  /** Whether the model emitted reasoning blocks during this turn. */
+  sawReasoning: boolean
+  /** Most recent structured upstream failure observed during this turn (e.g. `llm/retry`). */
+  lastFailure?: LlmFailure
+  /** Bounded tail of stderr emitted by `proc` while this turn was active. */
+  stderr: string
   /** Canonical command name when dispatched through `session/query`. */
   command?: DshCommand
   /** Active `session/query` command id awaiting `session.query.completed`. */
@@ -158,6 +176,12 @@ interface Turn {
   lastError?: Error
   /** `turn/end` reason if it arrived before a fallback `session/query` response returned. */
   earlyEnd?: EventData['turn/end']['reason']
+  /** Whether a `turn/end` arrived before a fallback `session/query` response returned. */
+  sawEarlyEnd?: boolean
+  /** Raw `turn/end` data paired with `earlyEnd`. */
+  earlyEndData?: unknown
+  /** Whether this turn already settled as cancelled. */
+  cancelled?: boolean
 }
 
 interface Proc {
@@ -177,6 +201,14 @@ interface Proc {
   openApprovals: number
   /** `session.query.completed` notices buffered for this process ahead of their response. */
   completedQueries: Map<string, SessionQueryCompletedNotification>
+  /** Bounded tail of pre-turn startup stderr, cleared once a turn produces output. */
+  startupStderr: string
+  /** Whether at least one turn has started on this process. */
+  hadTurn: boolean
+  /** Whether at least one turn has produced output on this process. */
+  hadCompletedTurn: boolean
+  /** Detaches the process stderr listener on exit. */
+  offStderr?: () => void
 }
 
 interface PendingPrompt {
@@ -231,12 +263,140 @@ function isUnknownMethodError(error: unknown, method: string): error is RpcError
   )
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/** Extracts a structured failure from an event, notification, or prompt result payload. */
+function extractFailure(raw: unknown, depth = 0): LlmFailure | null {
+  if (depth > 3 || raw === null || raw === undefined) return null
+  if (typeof raw === 'string') {
+    const message = stripAnsi(raw).trim()
+    return message ? { message, code: 'UNKNOWN' } : null
+  }
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const rawMessage =
+    typeof obj.message === 'string'
+      ? obj.message
+      : typeof obj.reason === 'string'
+        ? obj.reason
+        : typeof obj.detail === 'string'
+          ? obj.detail
+          : ''
+  const outerMessage = stripAnsi(rawMessage).trim()
+  const outerCode = typeof obj.code === 'string' && obj.code.trim() ? obj.code.trim() : 'UNKNOWN'
+  const outerStatus =
+    typeof obj.status === 'number' && Number.isFinite(obj.status)
+      ? obj.status
+      : typeof obj.statusCode === 'number' && Number.isFinite(obj.statusCode)
+        ? obj.statusCode
+        : undefined
+  const nested =
+    (obj.failure !== undefined && obj.failure !== false
+      ? extractFailure(obj.failure, depth + 1)
+      : null) ??
+    (obj.error !== undefined && obj.error !== false && obj.error !== true
+      ? extractFailure(obj.error, depth + 1)
+      : null)
+  if (nested) {
+    const message = nested.message || outerMessage
+    const code = nested.code !== 'UNKNOWN' ? nested.code : outerCode
+    const status = nested.status ?? outerStatus
+    return {
+      message,
+      code,
+      ...(status !== undefined ? { status } : {}),
+    }
+  }
+  if (!outerMessage && outerCode === 'UNKNOWN' && outerStatus === undefined) return null
+  return {
+    message: outerMessage,
+    code: outerCode,
+    ...(outerStatus !== undefined ? { status: outerStatus } : {}),
+  }
+}
+
+/** Extracts an explicit error payload returned inside a resolved `session/prompt` response. */
+function extractPromptResultFailure(raw: unknown): LlmFailure | null {
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const explicitError =
+    obj.ok === false ||
+    obj.status === 'error' ||
+    obj.status === 'failed' ||
+    obj.kind === 'error' ||
+    (obj.error !== undefined && obj.error !== null && obj.error !== false && obj.error !== '') ||
+    (obj.failure !== undefined && obj.failure !== null && obj.failure !== false)
+  if (!explicitError) return null
+  return (
+    extractFailure(obj.failure ?? obj.error ?? obj) ?? {
+      message: t('notice.turnFailed'),
+      code: 'UNKNOWN',
+    }
+  )
+}
+
+/** Inspects assistant message blocks for visible output/tool calls vs reasoning-only content. */
+function inspectAssistantContent(blocks: unknown): {
+  hasOutput: boolean
+  hasReasoning: boolean
+} {
+  if (!Array.isArray(blocks)) return { hasOutput: false, hasReasoning: false }
+  let hasOutput = false
+  let hasReasoning = false
+  for (const block of blocks) {
+    const item = asRecord(block)
+    if (!item || typeof item.type !== 'string') continue
+    if (item.type === 'text') {
+      if (typeof item.text === 'string' && item.text.trim() !== '') hasOutput = true
+    } else if (item.type === 'reasoning') {
+      if (typeof item.text === 'string' && item.text.trim() !== '') hasReasoning = true
+    } else if (
+      item.type === 'image' ||
+      item.type === 'file' ||
+      item.type === 'audio' ||
+      item.type === 'tool-call'
+    ) {
+      hasOutput = true
+    }
+  }
+  return { hasOutput, hasReasoning }
+}
+
+/** Extracts a concise, redacted diagnostic from dsh stderr, filtering Cordis info/debug noise. */
+function extractDshStderrDetail(stderr: string, requireErrorSignal: boolean): string | null {
+  if (!stderr.trim()) return null
+  const lines = stripAnsi(stderr)
+    .split('\n')
+    .map((line) => line.replace(/\r$/, '').split('\r').pop() ?? '')
+    .filter((line) => {
+      const trimmed = line.trim()
+      return trimmed !== '' && !DSH_INFO_STDERR_LINE.test(trimmed)
+    })
+  if (lines.length === 0) return null
+  const errorLines = lines.filter((line) => DSH_STDERR_ERROR.test(line))
+  const candidate = errorLines.length > 0 ? errorLines : requireErrorSignal ? [] : lines
+  if (candidate.length === 0) return null
+  const summary = extractStderrSummary(candidate.join('\n'))
+  return summary?.summary || null
+}
+
 /** A dsh failure as Kettu's error: a sign-in it needs, or the provider's own refusal. */
 export function turnError(error: { message: string; code: string; status?: number }): Error {
+  const message =
+    error.message.trim() ||
+    (error.code && error.code !== 'UNKNOWN'
+      ? error.code
+      : error.status !== undefined
+        ? `HTTP ${error.status}`
+        : t('notice.turnFailed'))
   if (error.status === 401 || AUTH_CODES.has(error.code)) {
-    return new AgentRequestError('auth_required', error.message)
+    return new AgentRequestError('auth_required', message)
   }
-  return new AgentRequestError('agent_error', error.message, null, {
+  return new AgentRequestError('agent_error', message, null, {
     code: error.code,
     ...(error.status !== undefined ? { status: error.status } : {}),
   })
@@ -286,8 +446,8 @@ function fileOf(uri: string, platform: NodeJS.Platform = process.platform): stri
   }
 }
 
-function stopReason(reason: EventData['turn/end']['reason']): StopReason {
-  switch (reason.kind) {
+function stopReason(reason: EventData['turn/end']['reason'] | undefined): StopReason {
+  switch (reason?.kind) {
     case 'aborted':
     case 'interrupted':
       return 'cancelled'
@@ -296,7 +456,7 @@ function stopReason(reason: EventData['turn/end']['reason']): StopReason {
     case 'blocked':
       return 'refusal'
     default:
-      return 'end_turn'
+      return (reason as { kind?: string } | undefined)?.kind === 'refusal' ? 'refusal' : 'end_turn'
   }
 }
 
@@ -308,6 +468,7 @@ function queryStopReason(reason: string | undefined): StopReason {
     case 'max-tokens':
       return 'max_tokens'
     case 'blocked':
+    case 'refusal':
       return 'refusal'
     default:
       return 'end_turn'
@@ -1139,9 +1300,13 @@ export class DshConnection implements AgentConnection {
       tokens: null,
       model: this.modelId(session),
       own: false,
+      hasOutput: false,
+      sawReasoning: false,
+      stderr: '',
       ...(command ? { command } : {}),
     }
     session.turn = turn
+    proc.hadTurn = true
     try {
       if (command) {
         let response: QueryResult | undefined
@@ -1156,10 +1321,15 @@ export class DshConnection implements AgentConnection {
           if (proc.stopping || session.turn !== turn) return result
           if (this.canRunAsSkill(session, prompt, command)) {
             turn.command = undefined
-            await proc.rpc.request('session/prompt', {
+            const promptResult = await proc.rpc.request<unknown>('session/prompt', {
               sessionId,
               contentBlocks: promptContent(prompt),
             })
+            const promptFailure = extractPromptResultFailure(promptResult)
+            if (promptFailure && !turn.cancelled && (!turn.hasOutput || session.turn === turn)) {
+              if (session.turn === turn) session.turn = null
+              throw turnError(promptFailure)
+            }
             session.persisted = true
             return result
           }
@@ -1180,18 +1350,28 @@ export class DshConnection implements AgentConnection {
           }
         } else {
           turn.command = undefined
-          if (turn.earlyEnd && session.turn === turn) {
+          const promptFailure = extractPromptResultFailure(response)
+          if (promptFailure && !turn.cancelled && (!turn.hasOutput || session.turn === turn)) {
+            if (session.turn === turn) session.turn = null
+            throw turnError(promptFailure)
+          }
+          if (turn.sawEarlyEnd && session.turn === turn) {
             const early = turn.earlyEnd
+            const earlyData = turn.earlyEndData
             session.turn = null
-            if (early.kind === 'error') turn.reject(turnError(early.error))
-            else turn.resolve(this.result(turn, stopReason(early)))
+            this.settleTurnEnd(session, proc, turn, early, earlyData)
           }
         }
       } else {
-        await proc.rpc.request('session/prompt', {
+        const promptResult = await proc.rpc.request<unknown>('session/prompt', {
           sessionId,
           contentBlocks: promptContent(prompt),
         })
+        const promptFailure = extractPromptResultFailure(promptResult)
+        if (promptFailure && !turn.cancelled && (!turn.hasOutput || session.turn === turn)) {
+          if (session.turn === turn) session.turn = null
+          throw turnError(promptFailure)
+        }
         session.persisted = true
       }
     } catch (error) {
@@ -1209,6 +1389,12 @@ export class DshConnection implements AgentConnection {
     completed: SessionQueryCompletedNotification | null,
   ): void {
     if (session.turn === turn) session.turn = null
+    if (turn.proc.cancelling || this.done) {
+      turn.proc.cancelling = false
+      turn.cancelled = true
+      turn.resolve(this.result(turn, 'cancelled'))
+      return
+    }
     if (cmdResult?.kind === 'error') {
       const message = cmdResult.text || completed?.finalResponse || ''
       if (command === 'compact') {
@@ -1220,13 +1406,18 @@ export class DshConnection implements AgentConnection {
       return
     }
     if (completed?.finishReason === 'error') {
-      if (turn.lastError) turn.reject(turn.lastError)
-      else {
+      if (turn.lastError) {
+        turn.reject(turn.lastError)
+      } else if (completed.finalResponse?.trim()) {
+        turn.reject(new AgentRequestError('agent_error', completed.finalResponse.trim()))
+      } else if (turn.lastFailure) {
+        turn.reject(turnError(turn.lastFailure))
+      } else {
+        const detail = this.stderrDetail(turn.proc, turn)
         turn.reject(
           new AgentRequestError(
             'agent_error',
-            completed.finalResponse ||
-              (command === 'compact' ? 'Compaction failed' : 'Command failed'),
+            detail || (command === 'compact' ? 'Compaction failed' : 'Command failed'),
           ),
         )
       }
@@ -1234,13 +1425,43 @@ export class DshConnection implements AgentConnection {
     }
     const reason = queryStopReason(completed?.finishReason)
     if (reason === 'cancelled') {
+      turn.cancelled = true
       turn.resolve(this.result(turn, 'cancelled'))
+      return
+    }
+    if (turn.lastError) {
+      turn.reject(turn.lastError)
+      return
+    }
+    if (command === 'compact' && turn.sawCompaction && turn.lastFailure) {
+      turn.reject(turnError(turn.lastFailure))
       return
     }
     const text =
       (cmdResult?.kind === 'success' ? cmdResult.text : undefined) || completed?.finalResponse || ''
     if (!turn.sawTurn && !(command === 'compact' && turn.sawCompaction) && text.trim()) {
       this.say(session, text.trim())
+    }
+    if (
+      turn.sawTurn &&
+      reason === 'end_turn' &&
+      !turn.hasOutput &&
+      !(command === 'compact' && turn.sawCompaction)
+    ) {
+      const finalText = completed?.finalResponse?.trim() || ''
+      if (finalText) {
+        this.say(session, finalText)
+        turn.hasOutput = true
+      } else {
+        turn.reject(
+          this.emptyTurnError(session, turn.proc, turn, completed?.finishReason || 'completed'),
+        )
+        return
+      }
+    }
+    if (reason === 'end_turn' && turn.hasOutput) {
+      turn.proc.hadCompletedTurn = true
+      turn.proc.startupStderr = ''
     }
     turn.resolve(this.result(turn, reason))
   }
@@ -1292,17 +1513,26 @@ export class DshConnection implements AgentConnection {
         tokens: null,
         model: this.modelId(session),
         own: false,
+        hasOutput: false,
+        sawReasoning: false,
+        stderr: '',
       }
       session.turn = turn
+      proc.hadTurn = true
     })
     done.catch(() => {})
     const off = this.collector(sessionId, texts, options?.onActivity)
     try {
-      await proc.rpc.request('session/prompt', {
+      const promptResult = await proc.rpc.request<unknown>('session/prompt', {
         sessionId,
         contentBlocks:
           typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : promptContent(prompt),
       })
+      const promptFailure = extractPromptResultFailure(promptResult)
+      if (promptFailure && !turn.cancelled && (!turn.hasOutput || session.turn === turn)) {
+        if (session.turn === turn) session.turn = null
+        throw turnError(promptFailure)
+      }
       session.persisted = true
       await done
     } catch (error) {
@@ -1626,6 +1856,22 @@ export class DshConnection implements AgentConnection {
       questions: new Map(),
       openApprovals: 0,
       completedQueries: new Map(),
+      startupStderr: '',
+      hadTurn: false,
+      hadCompletedTurn: false,
+    }
+    const onStderr = (chunk: Buffer | string): void => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      if (!text) return
+      if (session.turn?.proc === proc) {
+        session.turn.stderr = `${session.turn.stderr}${text}`.slice(-STDERR_TAIL_LIMIT)
+      } else if (!proc.hadTurn && !proc.hadCompletedTurn) {
+        proc.startupStderr = `${proc.startupStderr}${text}`.slice(-STDERR_TAIL_LIMIT)
+      }
+    }
+    child.stderr?.on('data', onStderr)
+    proc.offStderr = () => {
+      child.stderr?.off('data', onStderr)
     }
     proc.rpc = new RpcPeer(
       stream,
@@ -1756,6 +2002,8 @@ export class DshConnection implements AgentConnection {
   }
 
   private exited(session: Session, proc: Proc): void {
+    proc.offStderr?.()
+    proc.offStderr = undefined
     void this.cleanFolder(proc)
     this.abortQuestions(proc, 'DeepSeek Harness stopped')
     proc.completedQueries.clear()
@@ -1765,6 +2013,7 @@ export class DshConnection implements AgentConnection {
     session.turn = null
     if (proc.cancelling || this.done) {
       proc.cancelling = false
+      turn.cancelled = true
       turn.resolve(this.result(turn, 'cancelled'))
     } else {
       turn.reject(new AgentRequestError('closed', 'DeepSeek Harness exited mid-turn'))
@@ -1787,6 +2036,10 @@ export class DshConnection implements AgentConnection {
           this.subagent(sessionId, {
             state: status === 'running' ? { kind: 'running' } : undefined,
           })
+        } else if (sessionId === session.id && session.turn?.proc === proc) {
+          const obj = asRecord(params)
+          const failure = extractFailure(obj?.failure ?? obj?.error)
+          if (failure) session.turn.lastFailure = failure
         }
         break
       }
@@ -1808,6 +2061,9 @@ export class DshConnection implements AgentConnection {
       case 'subagent.started': {
         const { parentSessionId, childSessionId } = params as SubagentStartedNotification
         const rootId = this.rootOf(parentSessionId)
+        if (rootId === session.id && session.turn?.proc === proc) {
+          session.turn.hasOutput = true
+        }
         if (!this.children.has(childSessionId)) {
           this.children.set(childSessionId, { rootId, mapper: new SessionMapper(session.cwd) })
         }
@@ -1838,8 +2094,22 @@ export class DshConnection implements AgentConnection {
         proc.questions.delete(requestId)
         break
       }
-      default:
+      default: {
+        if (method === 'error' || method.endsWith('.error') || method.endsWith('/error')) {
+          const obj = asRecord(params)
+          if (typeof obj?.sessionId === 'string' && obj.sessionId !== session.id) break
+          const failure = extractFailure(params)
+          if (failure && session.turn?.proc === proc) {
+            session.turn.lastFailure = failure
+            this.hooks.log(
+              'warn',
+              `DeepSeek Harness error notification (${method}) for ${session.id}: ${redactLogText(failure.message || failure.code).slice(0, 240)}`,
+            )
+            break
+          }
+        }
         this.hooks.ignored(session.id, method)
+      }
     }
   }
 
@@ -1893,9 +2163,9 @@ export class DshConnection implements AgentConnection {
     const collector = this.collectors.get(sessionId)
     if (collector && event.type === 'assistant/message') {
       collector.onActivity?.()
-      const text = (event.data as EventData['assistant/message']).message.content
-        .flatMap((block) => (block.type === 'text' ? [block.text] : []))
-        .join('')
+      const content =
+        (event.data as Partial<EventData['assistant/message']> | undefined)?.message?.content ?? []
+      const text = content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
       if (text) collector.texts.push(text)
       return
     }
@@ -1922,7 +2192,11 @@ export class DshConnection implements AgentConnection {
             tokens: null,
             model: this.modelId(session),
             own: true,
+            hasOutput: false,
+            sawReasoning: false,
+            stderr: '',
           }
+          proc.hadTurn = true
           this.deliver(session.id, agentTurn('started'))
         } else if (session.turn.proc === proc) {
           session.turn.sawTurn = true
@@ -1931,15 +2205,21 @@ export class DshConnection implements AgentConnection {
       case 'turn/end': {
         const turn = session.turn
         if (!turn || turn.proc !== proc) break
-        const { reason } = event.data as EventData['turn/end']
+        const data = asRecord(event.data)
+        const reason = data?.reason as EventData['turn/end']['reason'] | undefined
         if (turn.command) {
-          if (reason.kind === 'error') turn.lastError = turnError(reason.error)
-          if (!turn.commandId) turn.earlyEnd = reason
+          turn.sawTurn = true
+          const err = this.turnEndFailure(reason, event.data, proc, turn)
+          if (err) turn.lastError = err
+          if (!turn.commandId) {
+            turn.sawEarlyEnd = true
+            turn.earlyEnd = reason
+            turn.earlyEndData = event.data
+          }
           break
         }
         session.turn = null
-        if (reason.kind === 'error') turn.reject(turnError(reason.error))
-        else turn.resolve(this.result(turn, stopReason(reason)))
+        this.settleTurnEnd(session, proc, turn, reason, event.data)
         break
       }
       case 'user/message': {
@@ -1951,17 +2231,50 @@ export class DshConnection implements AgentConnection {
         break
       }
       case 'compaction/start':
-      case 'compaction/end':
         if (session.turn?.proc === proc) session.turn.sawCompaction = true
         break
+      case 'compaction/end': {
+        if (session.turn?.proc === proc) {
+          session.turn.sawCompaction = true
+          const data = event.data as Partial<EventData['compaction/end']> | undefined
+          const failure = data?.error ? extractFailure(data.error) : null
+          if (failure && !session.turn.lastFailure) session.turn.lastFailure = failure
+        }
+        break
+      }
       case 'assistant/message': {
-        const data = event.data as EventData['assistant/message']
+        const data = event.data as Partial<EventData['assistant/message']> | undefined
+        if (!data) break
         const tokens = tokenTotals(data.usage)
         if (session.turn?.proc === proc && tokens)
           session.turn.tokens = addTokenTotals(session.turn.tokens, tokens)
-        const source = data.message.source as { model?: unknown } | undefined
+        const source = data.message?.source as { model?: unknown } | undefined
         if (session.turn?.proc === proc && typeof source?.model === 'string')
           session.turn.model = source.model
+        if (session.turn?.proc === proc) {
+          const { hasOutput, hasReasoning } = inspectAssistantContent(data.message?.content)
+          if (hasOutput) session.turn.hasOutput = true
+          if (hasReasoning) session.turn.sawReasoning = true
+        }
+        break
+      }
+      case 'tool/call':
+      case 'tool/result':
+      case 'todo/write':
+      case 'job/registered':
+      case 'job/settled':
+        if (session.turn?.proc === proc) session.turn.hasOutput = true
+        break
+      case 'llm/retry': {
+        const data = event.data as Partial<EventData['llm/retry']> | undefined
+        const failure = extractFailure(data?.failure ?? data)
+        if (session.turn?.proc === proc && failure) session.turn.lastFailure = failure
+        break
+      }
+      case 'assistant/attempt': {
+        const obj = asRecord(event.data)
+        const failure = extractFailure(obj?.failure ?? obj?.error)
+        if (session.turn?.proc === proc && failure) session.turn.lastFailure = failure
         break
       }
       case 'permission/preset': {
@@ -2003,7 +2316,143 @@ export class DshConnection implements AgentConnection {
           session.effort = data.reasoningEffort
         break
       }
+      default: {
+        if (
+          event.type === 'error' ||
+          event.type.endsWith('/error') ||
+          event.type.endsWith('.error')
+        ) {
+          const failure = extractFailure(event.data)
+          if (session.turn?.proc === proc && failure) session.turn.lastFailure = failure
+        }
+        break
+      }
     }
+  }
+
+  private stderrDetail(proc: Proc, turn: Turn): string | null {
+    return (
+      extractDshStderrDetail(turn.stderr, false) ??
+      (!proc.hadCompletedTurn ? extractDshStderrDetail(proc.startupStderr, true) : null)
+    )
+  }
+
+  private turnEndFailure(
+    reason: EventData['turn/end']['reason'] | undefined,
+    rawData: unknown,
+    proc: Proc,
+    turn: Turn,
+  ): Error | null {
+    const reasonObj = asRecord(reason)
+    const kind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : undefined
+    const explicitReasonError =
+      kind === 'error' ||
+      kind === 'failed' ||
+      (reasonObj !== null &&
+        reasonObj.error !== undefined &&
+        reasonObj.error !== null &&
+        reasonObj.error !== false)
+    if (!explicitReasonError) return null
+    const fromReason =
+      extractFailure(reasonObj?.error ?? reasonObj) ??
+      extractFailure(asRecord(rawData)?.error ?? asRecord(rawData)?.failure)
+    if (fromReason?.message) return turnError(fromReason)
+    if (turn.lastFailure?.message) {
+      return turnError({
+        message: turn.lastFailure.message,
+        code: fromReason && fromReason.code !== 'UNKNOWN' ? fromReason.code : turn.lastFailure.code,
+        ...(fromReason?.status !== undefined
+          ? { status: fromReason.status }
+          : turn.lastFailure.status !== undefined
+            ? { status: turn.lastFailure.status }
+            : {}),
+      })
+    }
+    const detail = this.stderrDetail(proc, turn)
+    if (detail) {
+      return turnError({
+        message: detail,
+        code: fromReason?.code ?? 'UNKNOWN',
+        ...(fromReason?.status !== undefined ? { status: fromReason.status } : {}),
+      })
+    }
+    return turnError(fromReason ?? { message: t('notice.turnFailed'), code: 'UNKNOWN' })
+  }
+
+  private emptyTurnError(session: Session, proc: Proc, turn: Turn, reasonKind: string): Error {
+    if (turn.lastFailure) {
+      const detail =
+        turn.lastFailure.message.trim() ||
+        this.stderrDetail(proc, turn) ||
+        (turn.lastFailure.code !== 'UNKNOWN'
+          ? turn.lastFailure.code
+          : turn.lastFailure.status !== undefined
+            ? `HTTP ${turn.lastFailure.status}`
+            : '')
+      const err = turnError({
+        ...turn.lastFailure,
+        message:
+          detail || (turn.sawReasoning ? t('dsh.emptyReplyAfterReasoning') : t('dsh.emptyReply')),
+      })
+      this.hooks.log(
+        'warn',
+        `DeepSeek Harness turn ended empty for ${session.id} (reason=${reasonKind}); surfacing captured error: ${redactLogText(err.message).slice(0, 240)}`,
+      )
+      return err
+    }
+    const detail = this.stderrDetail(proc, turn)
+    if (detail) {
+      this.hooks.log(
+        'warn',
+        `DeepSeek Harness turn ended empty for ${session.id} (reason=${reasonKind}); surfacing stderr: ${detail.slice(0, 240)}`,
+      )
+      return new AgentRequestError('agent_error', t('dsh.emptyReplyWithDetail', { detail }))
+    }
+    const message = turn.sawReasoning ? t('dsh.emptyReplyAfterReasoning') : t('dsh.emptyReply')
+    this.hooks.log(
+      'warn',
+      `DeepSeek Harness turn ended empty for ${session.id} (reason=${reasonKind}${turn.sawReasoning ? ', reasoningOnly=true' : ''})`,
+    )
+    return new AgentRequestError('agent_error', message)
+  }
+
+  private settleTurnEnd(
+    session: Session,
+    proc: Proc,
+    turn: Turn,
+    reason: EventData['turn/end']['reason'] | undefined,
+    rawData: unknown,
+  ): void {
+    if (proc.cancelling || this.done) {
+      proc.cancelling = false
+      turn.cancelled = true
+      turn.resolve(this.result(turn, 'cancelled'))
+      return
+    }
+    const explicitError = this.turnEndFailure(reason, rawData, proc, turn)
+    if (explicitError) {
+      turn.reject(explicitError)
+      return
+    }
+    const mapped = stopReason(reason)
+    if (mapped === 'cancelled') {
+      turn.cancelled = true
+      turn.resolve(this.result(turn, mapped))
+      return
+    }
+    if (mapped === 'end_turn' && !turn.hasOutput) {
+      if (reason?.kind === 'forked' || (turn.own && !turn.lastFailure)) {
+        turn.resolve(this.result(turn, mapped))
+        return
+      }
+      turn.reject(this.emptyTurnError(session, proc, turn, reason?.kind ?? 'unknown'))
+      return
+    }
+    if (mapped === 'end_turn' && turn.hasOutput) {
+      proc.hadCompletedTurn = true
+      proc.startupStderr = ''
+    }
+    turn.resolve(this.result(turn, mapped))
   }
 
   private config(session: Session): void {
