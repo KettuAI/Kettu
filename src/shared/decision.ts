@@ -607,3 +607,79 @@ export function isDecisionSnapshot(value: unknown): value is DecisionSnapshot {
     typeof value.at === 'number'
   )
 }
+
+export const MAX_DECISION_SELECTIONS = 100
+
+export interface DecisionSelectionEntry {
+  version: number
+  optionId: string
+}
+
+/** Returns the recommended option id, or null when no option is marked recommended. */
+export function defaultDecisionOptionId(
+  options: readonly Pick<DecisionOption, 'id' | 'recommended'>[],
+): string | null {
+  return options.find((o) => o.recommended)?.id ?? null
+}
+
+/** Collision-free key scoping a decision selection to its session and entry id. */
+export function decisionSelectionKey(sessionId: string, entryId: string): string {
+  return JSON.stringify([sessionId, entryId])
+}
+
+/**
+ * Resolves the active option id for a decision version: preserves an explicit user selection for
+ * the same version when that option still exists, and falls back to the recommended option only
+ * when no valid selection has been made yet.
+ */
+export function resolveDecisionSelectedId(
+  stored: DecisionSelectionEntry | undefined,
+  version: number,
+  options: readonly Pick<DecisionOption, 'id' | 'recommended'>[],
+): string | null {
+  if (stored && stored.version === version && options.some((o) => o.id === stored.optionId)) {
+    return stored.optionId
+  }
+  return defaultDecisionOptionId(options)
+}
+
+/** Records the user's selected option for a decision version with bounded LRU eviction. */
+export function recordDecisionSelection(
+  selections: Readonly<Record<string, DecisionSelectionEntry>>,
+  sessionId: string,
+  entryId: string,
+  version: number,
+  optionId: string,
+  limit = MAX_DECISION_SELECTIONS,
+): Record<string, DecisionSelectionEntry> {
+  const key = decisionSelectionKey(sessionId, entryId)
+  const existing = selections[key]
+  if (existing && existing.version === version && existing.optionId === optionId) {
+    return selections as Record<string, DecisionSelectionEntry>
+  }
+  const next: Record<string, DecisionSelectionEntry> = {}
+  for (const existingKey of Object.keys(selections)) {
+    if (existingKey !== key) next[existingKey] = selections[existingKey]!
+  }
+  next[key] = { version, optionId }
+  const keys = Object.keys(next)
+  if (keys.length > limit) {
+    for (let i = 0; i < keys.length - limit; i++) {
+      delete next[keys[i]!]
+    }
+  }
+  return next
+}
+
+/** Removes any stored selection for a decision entry. */
+export function clearDecisionSelection(
+  selections: Readonly<Record<string, DecisionSelectionEntry>>,
+  sessionId: string,
+  entryId: string,
+): Record<string, DecisionSelectionEntry> {
+  const key = decisionSelectionKey(sessionId, entryId)
+  if (!(key in selections)) return selections as Record<string, DecisionSelectionEntry>
+  const next = { ...selections }
+  delete next[key]
+  return next
+}

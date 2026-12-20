@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import {
   decisionOptionHeading,
   decisionOptionLetter,
+  resolveDecisionSelectedId,
   type DecisionAnswer,
   type DecisionCompareMode,
   type DecisionOption,
@@ -23,6 +24,10 @@ import type { DecisionEntry } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import {
+  selectDecisionOption,
+  useStoredDecisionSelection,
+} from '@renderer/stores/decision-selection'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
@@ -30,10 +35,6 @@ import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
 import { DecisionCompareStage, DecisionPreviewMedia } from './decision-preview'
 import { optionShortTag } from './helpers'
-
-function defaultSelectedId(options: readonly DecisionOption[]): string | null {
-  return options.find((o) => o.recommended)?.id ?? null
-}
 
 function primaryPickLabel(
   t: ReturnType<typeof useTranslation<'session'>>['t'],
@@ -135,7 +136,7 @@ export function DecisionFullCard({
   const viewingOld = shown.version !== entry.version
   const interactive = !viewingOld && entry.status === 'waiting'
 
-  const modeKey = `${entry.id}:${shown.version}:${enlarged ? 1 : 0}`
+  const modeKey = `${sessionId}:${entry.id}:${shown.version}:${enlarged ? 1 : 0}`
   const [modeOverride, setModeOverride] = useState<{
     key: string
     mode: DecisionCompareMode
@@ -144,15 +145,14 @@ export function DecisionFullCard({
   const setMode = (nextMode: DecisionCompareMode) =>
     setModeOverride({ key: modeKey, mode: nextMode })
 
-  const pickKey = `${entry.id}:${shown.version}`
-  const [pickOverride, setPickOverride] = useState<{ key: string; id: string } | null>(null)
-  const selectedId =
-    pickOverride?.key === pickKey && shown.options.some((o) => o.id === pickOverride.id)
-      ? pickOverride.id
-      : defaultSelectedId(shown.options)
+  const storedSelection = useStoredDecisionSelection(sessionId, entry.id)
+  const selectedId = resolveDecisionSelectedId(storedSelection, shown.version, shown.options)
   const setSelectedId = useCallback(
-    (id: string) => setPickOverride({ key: pickKey, id }),
-    [pickKey],
+    (id: string) => {
+      if (!interactive) return
+      selectDecisionOption(sessionId, entry.id, shown.version, id)
+    },
+    [entry.id, interactive, sessionId, shown.version],
   )
 
   const [note, setNote] = useState('')
@@ -572,17 +572,13 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   })
   const { answering, error, away, send } = useAnswering(sessionId)
 
-  const [pickOverride, setPickOverride] = useState<{ key: string; id: string } | null>(null)
+  const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
 
   if (!entry) return null
 
-  const pickKey = `${entry.id}:${entry.version}`
-  const selectedId =
-    pickOverride?.key === pickKey && entry.options.some((o) => o.id === pickOverride.id)
-      ? pickOverride.id
-      : defaultSelectedId(entry.options)
-  const setSelectedId = (id: string) => setPickOverride({ key: pickKey, id })
+  const selectedId = resolveDecisionSelectedId(storedSelection, entry.version, entry.options)
+  const setSelectedId = (id: string) => selectDecisionOption(sessionId, entry.id, entry.version, id)
 
   const currentLabel = t('decision.currentShort')
   const selectedOption = entry.options.find((o) => o.id === selectedId) ?? null

@@ -22817,6 +22817,446 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         globalThis.ResizeObserver = origResizeObserver
       }
     })
+
+    it('preserves non-recommended decision selection from thread card into enlarged compare view and syncs back on close/switch (#7103)', async () => {
+      installReactHarnessMocks()
+      const origAddEventListener = window.addEventListener
+      const origRemoveEventListener = window.removeEventListener
+      Object.assign(window, {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })
+
+      try {
+        const { DecisionFullCard, DecisionThreadCard } =
+          await import('@renderer/features/session/decision/decision-card')
+        const { DecisionCompareStage } =
+          await import('@renderer/features/session/decision/decision-preview')
+        const selectionMod = await import('@renderer/stores/decision-selection')
+        const threadsMod = await import('@renderer/stores/threads')
+        const overviewUiMod = await import('@renderer/features/overview/use-overview')
+        const viewMod = await import('@renderer/stores/view')
+
+        const renderThreadCard = (
+          DecisionThreadCard as unknown as {
+            type?: (props: {
+              sessionId: string
+              entryId: string
+              agentName: string
+              onEnlarge?: (entry: import('@shared/thread').DecisionEntry) => void
+            }) => unknown
+          }
+        ).type!
+
+        const IMG_A = 'a'.repeat(64)
+        const IMG_B = 'b'.repeat(64)
+        const IMG_C = 'c'.repeat(64)
+
+        const makeDecisionEntry = (
+          id: string,
+          opts: {
+            version?: number
+            recommendedA?: boolean
+            includeC?: boolean
+            status?: import('@shared/decision').DecisionStatus
+            answer?: import('@shared/decision').DecisionAnswer | null
+            history?: import('@shared/decision').DecisionSnapshot[]
+          } = {},
+        ): import('@shared/thread').DecisionEntry => {
+          const options: import('@shared/decision').DecisionOption[] = [
+            {
+              id: 'A',
+              label: 'Option A',
+              summary: 'Summary A',
+              then: 'Apply A',
+              ...(opts.recommendedA ? { recommended: true as const } : {}),
+              preview: {
+                kind: 'image',
+                blob: IMG_A,
+                mimeType: 'image/png',
+                width: 200,
+                height: 120,
+              },
+            },
+            {
+              id: 'B',
+              label: 'Option B',
+              summary: 'Summary B',
+              then: 'Apply B',
+              preview: {
+                kind: 'image',
+                blob: IMG_B,
+                mimeType: 'image/png',
+                width: 200,
+                height: 120,
+              },
+            },
+            ...(opts.includeC
+              ? [
+                  {
+                    id: 'C',
+                    label: 'Option C',
+                    summary: 'Summary C',
+                    then: 'Apply C',
+                    preview: {
+                      kind: 'image' as const,
+                      blob: IMG_C,
+                      mimeType: 'image/png',
+                      width: 200,
+                      height: 120,
+                    },
+                  },
+                ]
+              : []),
+          ]
+          return {
+            kind: 'decision',
+            id,
+            format: 1,
+            version: opts.version ?? 1,
+            title: 'Choose layout',
+            context: 'Compare the visual options.',
+            options,
+            compare: 'swipe',
+            blocking: true,
+            status: opts.status ?? 'waiting',
+            answer: opts.answer ?? null,
+            fallbackMarkdown: '',
+            after: null,
+            at: 1000,
+            ...(opts.history ? { history: opts.history } : {}),
+          }
+        }
+
+        const seedThreadEntry = (
+          sessionId: string,
+          entry: import('@shared/thread').DecisionEntry,
+        ) => {
+          threadsMod.useThreadsStore.setState((s) => ({
+            replicas: {
+              ...s.replicas,
+              [sessionId]: {
+                status: 'ready',
+                seq: 1,
+                state: {
+                  session: { id: sessionId } as never,
+                  byId: { [entry.id]: entry },
+                  order: [entry.id],
+                },
+                error: null,
+                older: null,
+                loadingOlder: false,
+                olderFailure: null,
+                gap: null,
+                plan: null,
+                writingStalled: false,
+              },
+            },
+          }))
+        }
+
+        const answerCalls: unknown[] = []
+        hostMock.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'decisions.answer') {
+            answerCalls.push(params)
+            return Promise.resolve({ ok: true })
+          }
+          return Promise.resolve(undefined)
+        })
+
+        const resetAll = () => {
+          selectionMod.useDecisionSelectionStore.setState({ byKey: {} })
+          overviewUiMod.useOverviewUiStore.setState({
+            tab: 'review',
+            tabLocked: false,
+            pickedOpen: null,
+            enlargedKey: null,
+          })
+          answerCalls.length = 0
+        }
+
+        const findCompareStage = (tree: unknown) =>
+          collectElements(tree, (el) => el.type === DecisionCompareStage)[0]
+        const findPrimaryButton = (tree: unknown) =>
+          collectElements(
+            tree,
+            (el) =>
+              typeof el.props.className === 'string' &&
+              el.props.className.includes('ks-dec__btn--primary'),
+          )[0]
+        const findThumbCards = (tree: unknown) =>
+          collectElements(tree, (el) => el.props.className === 'ks-dec-thread__thumb-card')
+        const findEnlargeButton = (tree: unknown) =>
+          collectElements(
+            tree,
+            (el) =>
+              el.type === 'button' &&
+              typeof el.props.className === 'string' &&
+              el.props.className.includes('ks-dec__btn--sm') &&
+              !el.props.className.includes('ks-dec__btn--primary'),
+          )[0]
+
+        // 1. Recommended A, user clicks non-recommended B thumbnail in thread card -> enlarged view
+        //    preserves B (does not reset to A) and confirming submits optionId: 'B'.
+        resetAll()
+        const entryRec = makeDecisionEntry('dec-layout', { recommendedA: true, includeC: true })
+        seedThreadEntry('sess-1', entryRec)
+
+        const threadCard = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-1', entryId: 'dec-layout', agentName: 'Claude' }),
+        )
+        try {
+          const thumbs = findThumbCards(threadCard.current)
+          expect(thumbs).toHaveLength(3)
+          expect(thumbs[0]!.props['data-picked']).toBe(true)
+          expect(thumbs[1]!.props['data-picked']).toBe(false)
+
+          // Click thumbnail B: selects B and opens Overview enlarged compare without submitting.
+          ;(thumbs[1]!.props.onClick as () => void)()
+          expect(answerCalls).toEqual([])
+          expect(overviewUiMod.useOverviewUiStore.getState().enlargedKey).toBe('sess-1:dec-layout')
+          expect(viewMod.useViewStore.getState().main.kind).toBe('overview')
+        } finally {
+          threadCard.unmount()
+        }
+
+        const enlargedCard = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            enlarged: true,
+            onCloseEnlarge: () => overviewUiMod.useOverviewUiStore.getState().setEnlargedKey(null),
+          }),
+        )
+        try {
+          const stage = findCompareStage(enlargedCard.current)
+          expect(stage?.props.selectedId).toBe('B')
+          const primary = findPrimaryButton(enlargedCard.current)
+          expect(primary?.props.disabled).toBe(false)
+          const primaryLabel = collectElements(primary, (el) => el.type === 'span')[0]
+          expect(primaryLabel?.props.children).toBe('decision.pickLetterAndGo:{"letter":"B"}')
+
+          // Confirm directly from enlarged view -> submits B, NOT recommended A.
+          ;(primary!.props.onClick as () => void)()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(answerCalls).toEqual([
+            { sessionId: 'sess-1', entryId: 'dec-layout', kind: 'pick', optionId: 'B' },
+          ])
+        } finally {
+          enlargedCard.unmount()
+        }
+
+        // After undoing back to waiting at the same version, B remains selected.
+        const enlargedAfterUndo = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          expect(findCompareStage(enlargedAfterUndo.current)?.props.selectedId).toBe('B')
+        } finally {
+          enlargedAfterUndo.unmount()
+        }
+
+        // 2. Switching option inside enlarged view syncs cleanly back to embedded Overview card and
+        //    session thread card after closing enlarged view, and embedded -> enlarged also preserves.
+        resetAll()
+        seedThreadEntry('sess-1', entryRec)
+
+        const embeddedCard1 = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            embedded: true,
+            onEnlarge: () =>
+              overviewUiMod.useOverviewUiStore.getState().setEnlargedKey('sess-1:dec-layout'),
+          }),
+        )
+        try {
+          // Pick B in embedded Overview card.
+          const stage = findCompareStage(embeddedCard1.current)
+          expect(stage?.props.selectedId).toBe('A')
+          ;(stage!.props.onSelect as (id: string) => void)('B')
+          expect(findCompareStage(embeddedCard1.current)?.props.selectedId).toBe('B')
+        } finally {
+          embeddedCard1.unmount()
+        }
+
+        const enlargedCard2 = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            enlarged: true,
+            onCloseEnlarge: () => overviewUiMod.useOverviewUiStore.getState().setEnlargedKey(null),
+          }),
+        )
+        try {
+          // Enlarged view preserves B from embedded card, then user switches to C and closes.
+          const stage = findCompareStage(enlargedCard2.current)
+          expect(stage?.props.selectedId).toBe('B')
+          ;(stage!.props.onSelect as (id: string) => void)('C')
+          expect(findCompareStage(enlargedCard2.current)?.props.selectedId).toBe('C')
+        } finally {
+          enlargedCard2.unmount()
+        }
+
+        // Both re-mounted embedded Overview card and session thread card sync to C.
+        const embeddedCard2 = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-1',
+            entry: entryRec,
+            agentName: 'Claude',
+            embedded: true,
+          }),
+        )
+        const threadCardAfter = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-1', entryId: 'dec-layout', agentName: 'Claude' }),
+        )
+        try {
+          expect(findCompareStage(embeddedCard2.current)?.props.selectedId).toBe('C')
+          const thumbs = findThumbCards(threadCardAfter.current)
+          expect(thumbs[2]!.props['data-picked']).toBe(true)
+          expect(thumbs[0]!.props['data-picked']).toBe(false)
+        } finally {
+          embeddedCard2.unmount()
+          threadCardAfter.unmount()
+        }
+
+        // 3. Without any recommended option: clicking "Enlarge to compare" directly keeps selection
+        //    empty & primary disabled; clicking B thumbnail selects B & enables primary submit.
+        resetAll()
+        const entryNoRec = makeDecisionEntry('dec-norec', { recommendedA: false })
+        seedThreadEntry('sess-2', entryNoRec)
+
+        const threadNoRec = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-2', entryId: 'dec-norec', agentName: 'Claude' }),
+        )
+        try {
+          ;(findEnlargeButton(threadNoRec.current)!.props.onClick as () => void)()
+        } finally {
+          threadNoRec.unmount()
+        }
+
+        const enlargedNoRecUnpicked = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-2',
+            entry: entryNoRec,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          expect(findCompareStage(enlargedNoRecUnpicked.current)?.props.selectedId).toBeNull()
+          expect(findPrimaryButton(enlargedNoRecUnpicked.current)?.props.disabled).toBe(true)
+        } finally {
+          enlargedNoRecUnpicked.unmount()
+        }
+
+        const threadNoRecPickB = mountComponent(() =>
+          renderThreadCard({ sessionId: 'sess-2', entryId: 'dec-norec', agentName: 'Claude' }),
+        )
+        try {
+          const thumbs = findThumbCards(threadNoRecPickB.current)
+          ;(thumbs[1]!.props.onClick as () => void)()
+        } finally {
+          threadNoRecPickB.unmount()
+        }
+
+        const enlargedNoRecPicked = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-2',
+            entry: entryNoRec,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          expect(findCompareStage(enlargedNoRecPicked.current)?.props.selectedId).toBe('B')
+          const primary = findPrimaryButton(enlargedNoRecPicked.current)
+          expect(primary?.props.disabled).toBe(false)
+          ;(primary!.props.onClick as () => void)()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(answerCalls).toEqual([
+            { sessionId: 'sess-2', entryId: 'dec-norec', kind: 'pick', optionId: 'B' },
+          ])
+        } finally {
+          enlargedNoRecPicked.unmount()
+        }
+
+        // 4. Isolation across sessions with the same entryId, and version bump (v1 -> v2) reset.
+        resetAll()
+        const sharedIdEntryV1 = makeDecisionEntry('same-id', { version: 1, recommendedA: true })
+        const sharedIdEntryV2 = makeDecisionEntry('same-id', {
+          version: 2,
+          recommendedA: true,
+          history: [
+            {
+              version: 1,
+              title: sharedIdEntryV1.title,
+              context: sharedIdEntryV1.context,
+              options: sharedIdEntryV1.options,
+              compare: sharedIdEntryV1.compare,
+              status: 'withdrawn',
+              answer: null,
+              fallbackMarkdown: '',
+              at: 900,
+            },
+          ],
+        })
+        selectionMod.selectDecisionOption('sess-a', 'same-id', 1, 'B')
+
+        const sessBCard = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-b',
+            entry: sharedIdEntryV1,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        const sessAV2Card = mountComponent(() =>
+          DecisionFullCard({
+            sessionId: 'sess-a',
+            entry: sharedIdEntryV2,
+            agentName: 'Claude',
+            enlarged: true,
+          }),
+        )
+        try {
+          // Different session with same entryId stays on its own default (A).
+          expect(findCompareStage(sessBCard.current)?.props.selectedId).toBe('A')
+          // Version bump on sess-a does not leak v1's selection 'B' into v2; defaults cleanly to A.
+          expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('A')
+
+          // Picking B on v2, switching to view historical v1, then returning to v2 preserves B.
+          ;(findCompareStage(sessAV2Card.current)!.props.onSelect as (id: string) => void)('B')
+          expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('B')
+          const versionBtns = collectElements(
+            sessAV2Card.current,
+            (el) => el.props.className === 'ks-dec__version-btn',
+          )
+          expect(versionBtns).toHaveLength(2)
+          ;(versionBtns[0]!.props.onClick as () => void)()
+          ;(versionBtns[1]!.props.onClick as () => void)()
+          expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('B')
+        } finally {
+          sessBCard.unmount()
+          sessAV2Card.unmount()
+        }
+      } finally {
+        Object.assign(window, {
+          addEventListener: origAddEventListener,
+          removeEventListener: origRemoveEventListener,
+        })
+      }
+    })
   })
 
   describe('agentInbox bulk archiveReports rollback and failure reporting (#7150)', () => {
