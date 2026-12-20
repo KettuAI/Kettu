@@ -241,7 +241,7 @@ export interface KeptModels {
 export interface ModelLists {
   /** Every model the agent lists, but one shown as another, in the agent's order. */
   all: ModelRead[]
-  /** The main list, at most `MAIN_MODELS`, in the order it shows them. */
+  /** The main list, in the order it shows them (at most `MAIN_MODELS` in auto mode). */
   main: ModelRead[]
   /** The chosen model's row. */
   chosen: ModelRead | null
@@ -253,15 +253,18 @@ export interface ModelLists {
   several: boolean
   /** The model the agent's Default stands for, whose row carries the Default tag. */
   defaultValue: string | null
-  /** Whether the main list comes from the user's explicit favorite models. */
+  /** Whether the main list comes from an explicit list (user favorites or agent scope). */
   hasFavorites: boolean
 }
 
 /**
  * The model menus' lists, by one rule for every agent. With favorites the agent still offers, the
- * main list is those alone, in the user's order. Without, it takes up to four: from one provider
- * its current generation (the newest of each family) or from several the agent's recently used
- * models, then the agent's current models in its order, known families largest first.
+ * main list is those alone, in the user's order. Otherwise, if the agent marks a primary scope
+ * with `featured` choices (such as Pi's `enabledModels`), those form the main list in their
+ * configured order while all remaining models stay available under More models. Without either,
+ * it takes up to four: from one provider its current generation (the newest of each family) or
+ * from several the agent's recently used models, then the agent's current models in its order,
+ * known families largest first.
  */
 export function modelLists(
   choices: Choices,
@@ -280,8 +283,11 @@ export function modelLists(
   }
   const favorites = (kept.pinned ?? []).flatMap((v) => byValue.get(v) ?? [])
   favorites.forEach(take)
+  const featured = favorites.length === 0 ? all.filter((r) => r.choice.featured === true) : []
   const self = (read: ModelRead) => read
-  if (picked.length === 0) {
+  if (featured.length > 0) {
+    picked.push(...featured)
+  } else if (picked.length === 0) {
     const currentModels = all.filter((r) => !r.older)
     if (several) for (const value of kept.recent ?? []) take(byValue.get(value))
     else
@@ -293,7 +299,8 @@ export function modelLists(
     // An agent that marks every model older still gets a main list.
     if (picked.length === 0) all.forEach(take)
   }
-  const main = favorites.length > 0 ? picked : sortByFamily(picked, self)
+  const hasExplicit = favorites.length > 0 || featured.length > 0
+  const main = hasExplicit ? picked : sortByFamily(picked, self)
   const chosenValue = shownValue(choices, current)
   const chosen = all.find((r) => r.value === chosenValue) ?? null
   const shownAs = choices.find((c) => c.shownAs && isDefaultChoice(c))?.shownAs ?? null
@@ -305,7 +312,7 @@ export function modelLists(
     more: all.filter((r) => !main.includes(r)),
     several,
     defaultValue: shownAs && byValue.has(shownAs) ? shownAs : null,
-    hasFavorites: favorites.length > 0,
+    hasFavorites: hasExplicit,
   }
 }
 

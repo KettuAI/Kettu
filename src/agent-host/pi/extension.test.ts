@@ -224,6 +224,7 @@ describe("Kettu's extension for Pi", () => {
     const ctx = {
       scopedModels: [
         { model: { provider: 'anthropic', id: 'claude-sonnet-5' } },
+        { model: null },
         { model: { provider: 'openai', id: 'gpt-6/mini' }, thinkingLevel: 'high' },
       ],
       ui: { setStatus: (...args: unknown[]) => statuses.push(args) },
