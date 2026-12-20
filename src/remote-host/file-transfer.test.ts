@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -1547,5 +1548,207 @@ describe('HostFileTransferService short-write and persistence guards (#7526)', (
     expect(await readdir(uploadDir)).toEqual(['push.txt'])
     await expect.poll(() => clientMux.activeCount).toBe(0)
     await expect.poll(() => hostMux.activeCount).toBe(0)
+  })
+
+  it('rejects unreadable root and nested directories during pullRemoteArchiveToPath and preserves local files (#7523)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-unreadable-archive-'))
+    const remoteDir = path.join(dir, 'remote')
+    const outDir = path.join(dir, 'out')
+    await Promise.all([mkdir(remoteDir, { recursive: true }), mkdir(outDir, { recursive: true })])
+
+    const inboxConfig: RemoteInboxSettings = {
+      dir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({ getInboxConfig: () => inboxConfig })
+    service.register(router)
+
+    const hostToClientJson: unknown[] = []
+    const makeTransport = (
+      peer: () => StreamMux,
+      direction: 'c2h' | 'h2c',
+    ): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        if (direction === 'h2c') hostToClientJson.push(value)
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      transport: makeTransport(() => hostMux, 'c2h'),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      transport: makeTransport(() => clientMux, 'h2c'),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    const lockedPaths: { target: string; mode: number }[] = []
+    cleanups.push(async () => {
+      for (const { target, mode } of lockedPaths.splice(0).reverse()) {
+        await chmod(target, mode).catch(() => {})
+      }
+      clientMux.close()
+      hostMux.close()
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ): Promise<MuxStream> => clientMux.openStream(target, { ...options, meta })
+
+    // 1. Genuinely empty directory downloads cleanly as a valid ZIP with 1 entry.
+    const emptyDir = path.join(remoteDir, 'empty-dir')
+    await mkdir(emptyDir)
+    const emptyDest = path.join(outDir, 'empty-dir.zip')
+    const emptyRes = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+      paths: [emptyDir],
+      destPath: emptyDest,
+    })
+    expect(emptyRes.entryCount).toBe(1)
+    expect(emptyRes.bytesWritten).toBeGreaterThan(0)
+    const emptyZip = await readFile(emptyDest)
+    expect(emptyZip.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+    const unzipEmpty = await execFileAsync('unzip', ['-t', emptyDest]).catch(() => null)
+    if (unzipEmpty) {
+      expect(unzipEmpty.stdout).toContain('No errors detected')
+    }
+    await expect.poll(() => clientMux.activeCount).toBe(0)
+    await expect.poll(() => hostMux.activeCount).toBe(0)
+
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+
+    // 2. Unreadable non-empty root directory fails with forbidden and leaves no partial ZIP.
+    const privateDir = path.join(remoteDir, 'private')
+    await mkdir(privateDir)
+    await writeFile(path.join(privateDir, 'notes.txt'), 'secret\n', 'utf8')
+    const existingZip = path.join(outDir, 'existing.zip')
+    await writeFile(existingZip, 'keep-existing', 'utf8')
+    const freshZip = path.join(outDir, 'private.zip')
+
+    lockedPaths.push({ target: privateDir, mode: 0o755 })
+    await chmod(privateDir, 0o000)
+    try {
+      const rootErr = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+        paths: [privateDir],
+        destPath: existingZip,
+      }).catch((e: unknown) => e)
+      expect(rootErr).toBeInstanceOf(PortRequestError)
+      expect(rootErr).toMatchObject({
+        code: 'forbidden',
+        data: { archivePath: 'private', errno: 'EACCES' },
+      })
+      expect((rootErr as Error).message).toContain('private')
+      expect((rootErr as Error).message).toContain('EACCES')
+      expect(await readFile(existingZip, 'utf8')).toBe('keep-existing')
+
+      await expect(
+        pullRemoteArchiveToPath(openDataStream, 'host-1', {
+          paths: [privateDir],
+          destPath: freshZip,
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(stat(freshZip)).rejects.toThrow()
+      expect((await readdir(outDir)).sort()).toEqual(['empty-dir.zip', 'existing.zip'])
+      await expect.poll(() => clientMux.activeCount).toBe(0)
+      await expect.poll(() => hostMux.activeCount).toBe(0)
+    } finally {
+      await chmod(privateDir, 0o755)
+    }
+
+    // 3. Unreadable nested subdirectory alongside readable files fails cleanly instead of skipping.
+    const bundleDir = path.join(remoteDir, 'bundle')
+    const nestedSecret = path.join(bundleDir, 'secret')
+    await mkdir(nestedSecret, { recursive: true })
+    await writeFile(path.join(bundleDir, 'ok.txt'), 'ok\n', 'utf8')
+    await writeFile(path.join(nestedSecret, 'hidden.txt'), 'hidden\n', 'utf8')
+    const bundleZip = path.join(outDir, 'bundle.zip')
+
+    lockedPaths.push({ target: nestedSecret, mode: 0o755 })
+    await chmod(nestedSecret, 0o000)
+    try {
+      const nestedErr = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+        paths: [bundleDir],
+        destPath: bundleZip,
+      }).catch((e: unknown) => e)
+      expect(nestedErr).toBeInstanceOf(PortRequestError)
+      expect(nestedErr).toMatchObject({
+        code: 'forbidden',
+        data: { archivePath: 'bundle/secret', errno: 'EACCES' },
+      })
+      expect((nestedErr as Error).message).toContain('bundle/secret')
+      await expect(stat(bundleZip)).rejects.toThrow()
+      expect((await readdir(outDir)).sort()).toEqual(['empty-dir.zip', 'existing.zip'])
+      await expect.poll(() => clientMux.activeCount).toBe(0)
+      await expect.poll(() => hostMux.activeCount).toBe(0)
+    } finally {
+      await chmod(nestedSecret, 0o755)
+    }
+
+    // 4. Mid-stream unreadable file cancels the stream, cleans up `.part`, and preserves target.
+    const lockedFile = path.join(bundleDir, 'z-locked.txt')
+    await writeFile(lockedFile, 'top secret\n', 'utf8')
+    hostToClientJson.length = 0
+    lockedPaths.push({ target: lockedFile, mode: 0o644 })
+    await chmod(lockedFile, 0o000)
+    try {
+      const streamErr = await pullRemoteArchiveToPath(openDataStream, 'host-1', {
+        paths: [bundleDir],
+        destPath: existingZip,
+      }).catch((e: unknown) => e)
+      expect(streamErr).toBeInstanceOf(PortRequestError)
+      expect(streamErr).toMatchObject({
+        code: 'forbidden',
+        data: { archivePath: 'bundle/z-locked.txt', errno: 'EACCES' },
+      })
+      expect(await readFile(existingZip, 'utf8')).toBe('keep-existing')
+      expect((await readdir(outDir)).sort()).toEqual(['empty-dir.zip', 'existing.zip'])
+      expect(
+        hostToClientJson.some(
+          (m) =>
+            typeof m === 'object' &&
+            m !== null &&
+            (m as { type?: string }).type === 'stream.cancel',
+        ),
+      ).toBe(true)
+      expect(
+        hostToClientJson.some(
+          (m) =>
+            typeof m === 'object' && m !== null && (m as { type?: string }).type === 'stream.end',
+        ),
+      ).toBe(false)
+      await expect.poll(() => clientMux.activeCount).toBe(0)
+      await expect.poll(() => hostMux.activeCount).toBe(0)
+    } finally {
+      await chmod(lockedFile, 0o644)
+    }
   })
 })
