@@ -717,6 +717,8 @@ const api: KettuApi = {
       invoke('browser:answer-origin', id, requestId, decision),
     answerDialog: (id, dialogId, accept, promptText = null) =>
       invoke('browser:answer-dialog', id, dialogId, accept, promptText),
+    acceptCertError: (id, certErrorId) => invoke('browser:accept-cert-error', id, certErrorId),
+    revokeCertException: (id, origin) => invoke('browser:revoke-cert-exception', id, origin),
     allowedSites: () => invoke('browser:allowed-sites'),
     removeAllowedSite: (projectPath, origin) =>
       invoke('browser:remove-allowed-site', projectPath, origin),

@@ -742,6 +742,14 @@ export function browserDialogId(value: unknown): number {
   return value as number
 }
 
+/** Positive integer id issued by main for a pending TLS certificate error. */
+export function browserCertErrorId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser certificate error id must be a positive integer')
+  }
+  return value as number
+}
+
 /** Optional prompt text submitted by the user for a `window.prompt()` dialog. */
 export function browserDialogPromptText(value: unknown): string | undefined {
   if (value === null || value === undefined) return undefined
@@ -2185,6 +2193,18 @@ export function registerIpcHandlers({
     const text = browserDialogPromptText(promptText)
     if (browserViews.isReadOnly(page)) return
     browserViews.answerDialog(page, idNum, accept, text)
+  })
+  handle('browser:accept-cert-error', 2, (_, id, certErrorId) => {
+    const page = sessionId(id)
+    const errorId = browserCertErrorId(certErrorId)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.acceptCertError(page, errorId)
+  })
+  handle('browser:revoke-cert-exception', 2, (_, id, origin) => {
+    const page = sessionId(id)
+    const target = browserOrigin(origin)
+    if (browserViews.isReadOnly(page)) return false
+    return browserViews.revokeCertException(page, target)
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('shortcuts:global-status', 0, () => globalShortcut.status())

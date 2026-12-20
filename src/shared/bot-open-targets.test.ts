@@ -45,6 +45,7 @@ function makeBrowserState(sessionId: string, overrides: Partial<BrowserState> = 
     originRequest: null,
     dialog: null,
     notice: null,
+    certException: null,
     annotating: false,
     devtoolsMode: 'closed',
     consoleErrorCount: 0,
