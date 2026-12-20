@@ -13,6 +13,8 @@ import {
   BOT_CHAT_TITLE_CHARS,
   BOT_DESCRIPTION_CHARS,
   BOT_GRANT_LEVELS,
+  BOT_INACTIVITY_LIMIT_MAX,
+  BOT_INACTIVITY_LIMIT_MIN,
   BOT_MAX_CONCURRENT_MAX,
   BOT_MAX_CONCURRENT_MIN,
   BOT_MAX_DAILY_MAX,
@@ -359,6 +361,14 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     description:
       `Optional per-session time limit in minutes for triggered work (flat top-level integer: ${TIME_LIMITS.join(', ')}, or null for unlimited; ` +
       'omit unless the user explicitly asks for a timeout; do not nest under limits).',
+  },
+  inactivityLimitMinutes: {
+    type: ['integer', 'null'],
+    minimum: BOT_INACTIVITY_LIMIT_MIN,
+    maximum: BOT_INACTIVITY_LIMIT_MAX,
+    description:
+      `Optional inactivity/stall timeout in minutes for running work sessions (${BOT_INACTIVITY_LIMIT_MIN}-${BOT_INACTIVITY_LIMIT_MAX}, or null for unlimited; ` +
+      'omit unless the user explicitly asks for an inactivity timeout; do not nest under limits).',
   },
   roleMarkdown: {
     type: 'string',
@@ -839,7 +849,7 @@ export const BOT_TOOLS: Tool[] = [
       "in a turn started by the user's own message in a Bot's main chat or a top-level user " +
       'session; routines, webhooks, external messages, handed-off work and work sessions cannot ' +
       'call it. New Bots start with every entry off and all limits unlimited by default. Pass what it may touch as grants, and optional guardrails ' +
-      'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily and timeLimitMinutes (null for unlimited; not nested ' +
+      'only when the user asks, as flat top-level arguments: maxConcurrent, maxDaily, timeLimitMinutes and inactivityLimitMinutes (null for unlimited; not nested ' +
       `objects). Unknown keys and invalid field types are refused. ${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -855,7 +865,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
-      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
+      'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
       'no-op updates with no effective changes are refused. In an owner-direct Bot main chat in ' +
       'Full access mode, non-privilege self-updates (name, handle, description, avatar, roleMarkdown, ' +
       'model, effort, tightening limits, or showWorkInProjects) apply immediately with an inline ' +
@@ -1352,7 +1362,8 @@ function isStrictlyTightenedLimits(before: BotLimits, after: BotLimits): boolean
     isTightenedLimit(before.maxConcurrent, after.maxConcurrent) &&
     isTightenedLimit(before.maxDaily, after.maxDaily) &&
     isTightenedLimit(before.timeLimitMinutes, after.timeLimitMinutes) &&
-    isTightenedLimit(before.maxUnattendedRounds, after.maxUnattendedRounds)
+    isTightenedLimit(before.maxUnattendedRounds, after.maxUnattendedRounds) &&
+    isTightenedLimit(before.inactivityLimitMinutes ?? null, after.inactivityLimitMinutes ?? null)
   )
 }
 
@@ -1423,7 +1434,7 @@ function parseToolArgs(name: string, input: unknown): Record<string, unknown> {
     const hints: string[] = []
     if (unknown.includes('limits') && (name === CREATE_BOT || name === UPDATE_BOT)) {
       hints.push(
-        'Pass limit fields as flat top-level arguments (maxConcurrent, maxDaily, timeLimitMinutes) instead of a nested "limits" object.',
+        'Pass limit fields as flat top-level arguments (maxConcurrent, maxDaily, timeLimitMinutes, inactivityLimitMinutes) instead of a nested "limits" object.',
       )
     }
     if (unknown.includes('ownerPermissionMode')) {
@@ -1583,6 +1594,20 @@ function parseLimitsOverrideArgs(o: Record<string, unknown>): Partial<BotLimits>
       throw new Refusal(`timeLimitMinutes must be null or one of: ${TIME_LIMITS.join(', ')}.`)
     }
     out.timeLimitMinutes = o.timeLimitMinutes
+  }
+  if (o.inactivityLimitMinutes !== undefined) {
+    if (
+      o.inactivityLimitMinutes !== null &&
+      (typeof o.inactivityLimitMinutes !== 'number' ||
+        !Number.isInteger(o.inactivityLimitMinutes) ||
+        o.inactivityLimitMinutes < BOT_INACTIVITY_LIMIT_MIN ||
+        o.inactivityLimitMinutes > BOT_INACTIVITY_LIMIT_MAX)
+    ) {
+      throw new Refusal(
+        `inactivityLimitMinutes must be null or an integer from ${BOT_INACTIVITY_LIMIT_MIN} to ${BOT_INACTIVITY_LIMIT_MAX}.`,
+      )
+    }
+    out.inactivityLimitMinutes = o.inactivityLimitMinutes
   }
   return out
 }
@@ -1816,6 +1841,10 @@ export class BotTools {
       maxConcurrent: found.limits.maxConcurrent,
       maxDaily: found.limits.maxDaily,
       timeLimitMinutes: found.limits.timeLimitMinutes,
+      ...(found.limits.inactivityLimitMinutes !== undefined &&
+      found.limits.inactivityLimitMinutes !== null
+        ? { inactivityLimitMinutes: found.limits.inactivityLimitMinutes }
+        : {}),
     }
     const showWorkInProjects = botShowsWorkInProjects(found)
     const bot: Record<string, unknown> = {
@@ -1849,7 +1878,7 @@ export class BotTools {
       `Description: ${found.description || '(none)'}`,
       `Avatar: ${avatarSummary}`,
       `Status: ${found.status} (active=${found.activeCount}, needsYou=${found.needsYouCount}, pendingHost=${found.pendingHostCount}, today=${found.todayCount})`,
-      `Limits: maxConcurrent=${limits.maxConcurrent ?? 'unlimited'}, maxDaily=${limits.maxDaily ?? 'unlimited'}, timeLimitMinutes=${limits.timeLimitMinutes ?? 'unlimited'}`,
+      `Limits: maxConcurrent=${limits.maxConcurrent ?? 'unlimited'}, maxDaily=${limits.maxDaily ?? 'unlimited'}, timeLimitMinutes=${limits.timeLimitMinutes ?? 'unlimited'}${limits.inactivityLimitMinutes !== undefined ? `, inactivityLimitMinutes=${limits.inactivityLimitMinutes}` : ''}`,
       `ShowWorkInProjects: ${showWorkInProjects ? 'true' : 'false'}`,
       `Grants (${grants.length}):`,
       ...(grants.length > 0 ? grants.map((g) => `- ${formatGrantForInspect(g)}`) : ['- (none)']),
@@ -3349,16 +3378,22 @@ export class BotTools {
     if (
       o.maxConcurrent !== undefined ||
       o.maxDaily !== undefined ||
-      o.timeLimitMinutes !== undefined
+      o.timeLimitMinutes !== undefined ||
+      o.inactivityLimitMinutes !== undefined
     ) {
       const overrides = parseLimitsOverrideArgs(o)
       const nextLimits = normalizeBotLimits({ ...existing.limits, ...overrides })
       if (
         nextLimits.maxConcurrent !== existing.limits.maxConcurrent ||
         nextLimits.maxDaily !== existing.limits.maxDaily ||
-        nextLimits.timeLimitMinutes !== existing.limits.timeLimitMinutes
+        nextLimits.timeLimitMinutes !== existing.limits.timeLimitMinutes ||
+        (nextLimits.inactivityLimitMinutes ?? null) !==
+          (existing.limits.inactivityLimitMinutes ?? null)
       ) {
-        changes.limits = nextLimits
+        changes.limits = {
+          ...nextLimits,
+          ...(o.inactivityLimitMinutes === null ? { inactivityLimitMinutes: null } : {}),
+        }
       }
     }
     if (o.roleMarkdown !== undefined) {

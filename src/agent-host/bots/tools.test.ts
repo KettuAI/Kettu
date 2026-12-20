@@ -2336,6 +2336,61 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(createSpy).toHaveBeenCalledTimes(1)
     expect(res.structuredContent).toMatchObject({ outcome: 'done' })
   })
+
+  it('validates, updates, inspects, and clears flat inactivityLimitMinutes on Bots (#7708)', async () => {
+    const h = createHarness()
+
+    const invalidZero = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: 0,
+    })
+    expect(invalidZero.isError).toBe(true)
+    expect(resultText(invalidZero)).toContain('inactivityLimitMinutes must be null or an integer')
+
+    const invalidStr = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: '15',
+    })
+    expect(invalidStr.isError).toBe(true)
+    expect(resultText(invalidStr)).toContain('inactivityLimitMinutes must be null or an integer')
+
+    // Setting inactivityLimitMinutes applies cleanly after confirmation.
+    const setPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: 15,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(1)
+    expect(h.asks[0]?.bot.limits).toEqual({
+      ...DEFAULT_BOT_LIMITS,
+      inactivityLimitMinutes: 15,
+    })
+    h.resolveCard({ decision: 'confirm' })
+    const setRes = await setPromise
+    expect(setRes.isError).toBeUndefined()
+    expect(h.getBot().limits.inactivityLimitMinutes).toBe(15)
+
+    // get_bot surfaces inactivityLimitMinutes once configured.
+    const inspected = await h.tools.call(h.caller, GET_BOT, { bot: '@dev', includeRole: false })
+    expect(inspected.isError).toBeUndefined()
+    expect(resultText(inspected)).toContain('inactivityLimitMinutes=15')
+    expect(
+      (inspected.structuredContent as { bot: { limits: Record<string, unknown> } }).bot.limits,
+    ).toMatchObject({ inactivityLimitMinutes: 15 })
+
+    // Clearing inactivityLimitMinutes back to null removes the cap.
+    const clearPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      inactivityLimitMinutes: null,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(2)
+    expect(h.asks[1]?.bot.limits).toEqual(DEFAULT_BOT_LIMITS)
+    h.resolveCard({ decision: 'confirm' })
+    const clearRes = await clearPromise
+    expect(clearRes.isError).toBeUndefined()
+    expect(h.getBot().limits.inactivityLimitMinutes ?? null).toBeNull()
+  })
 })
 
 describe('list_bot_channel_targets and send_bot_channel_message (#7500)', () => {

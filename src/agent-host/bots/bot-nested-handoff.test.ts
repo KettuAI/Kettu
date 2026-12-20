@@ -979,13 +979,17 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     fake.workStates.delete(wBMissing)
     const fourth = makeManager()
     await fourth.load()
-    await new Promise((resolve) => setTimeout(resolve, 30))
 
-    // Missing downstream session settled as failed and woke W_A; W_A finishing reports failed.
+    // Missing downstream session settles as failed and wakes W_A; wait for startup recovery disk
+    // persistence and handoff report delivery instead of racing a fixed 30ms timer.
+    await vi.waitFor(() => {
+      expect(fake.reports.find((r) => r.sessionId === wAMissing)?.from.handoff?.status).toBe(
+        'failed',
+      )
+    })
     expect(
       (await fourth.workOf(botB.id)).find((r) => r.id === hMissingChild.requestId)?.status,
     ).toBe('failed')
-    expect(fake.reports.find((r) => r.sessionId === wAMissing)?.from.handoff?.status).toBe('failed')
     await startTurn(fourth, wAMissing)
     await finishTurn(fourth, wAMissing, 'Diagnostics aborted because Bot B session disappeared.')
     expect(

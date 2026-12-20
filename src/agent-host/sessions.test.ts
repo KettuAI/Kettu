@@ -154,6 +154,7 @@ function manager(
     botWorkSuperseded?: SessionManagerDeps['botWorkSuperseded']
     botWorkReportsTo?: SessionManagerDeps['botWorkReportsTo']
     botWorkPermissionRequested?: SessionManagerDeps['botWorkPermissionRequested']
+    onBotWorkActivity?: SessionManagerDeps['onBotWorkActivity']
     botMainReportedWorkSessions?: SessionManagerDeps['botMainReportedWorkSessions']
     botPaused?: SessionManagerDeps['botPaused']
     agentInbox?: SessionManagerDeps['agentInbox']
@@ -247,6 +248,7 @@ function manager(
     ...(extra.botWorkPermissionRequested
       ? { botWorkPermissionRequested: extra.botWorkPermissionRequested }
       : {}),
+    ...(extra.onBotWorkActivity ? { onBotWorkActivity: extra.onBotWorkActivity } : {}),
     ...(extra.botMainReportedWorkSessions
       ? { botMainReportedWorkSessions: extra.botMainReportedWorkSessions }
       : {}),
@@ -5928,6 +5930,182 @@ describe('agent-started turns and empty turn_end deduplication', () => {
     } finally {
       connection.close()
     }
+  })
+
+  it('tracks live bot_work activity, active foreground tools, post-reply state, and waitingBackground via workActivity and onBotWorkActivity (#7708)', async () => {
+    const harness = fakeAgentHarness()
+    let finishPrompt!: (res: { stopReason: StopReason; tokens: null; models: [] }) => void
+    let acpId = ''
+    const rt = harness.agents.runtime()
+    rt.connection.newSession = (async () => {
+      acpId = 'acp-bot-work-7708'
+      return {
+        sessionId: acpId,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            value: 'bypassPermissions',
+            choices: [{ value: 'bypassPermissions', name: 'Bypass' }],
+          },
+        ],
+      }
+    }) as typeof rt.connection.newSession
+    rt.connection.prompt = () =>
+      new Promise((resolve) => {
+        finishPrompt = resolve
+      })
+
+    const activityEvents: Array<{ sessionId: string; kind: 'activity' | 'state' }> = []
+    const { sessions } = manager(
+      {},
+      {
+        agents: harness.agents,
+        onBotWorkActivity: (sessionId, kind) => {
+          activityEvents.push({ sessionId, kind })
+        },
+      },
+    )
+    await sessions.load()
+
+    const work = await sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Fix issue and verify',
+      title: 'Fix #7708',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Ops',
+        botHandle: 'ops',
+        role: 'work',
+        requestId: 'req-7708',
+      },
+    })
+
+    await vi.waitFor(() => expect(harness.targets.has(acpId)).toBe(true))
+    await vi.waitFor(() => expect(typeof finishPrompt).toBe('function'))
+    await vi.waitFor(() => expect(sessions.workActivity(work.sessionId)?.running).toBe(true))
+    const target = harness.targets.get(acpId)!
+
+    // 1. Active foreground tool call marks hasActiveForegroundTool=true and suppresses hasFinalReply.
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a1',
+            markdown: 'Running build now.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'tool',
+            id: 't:build',
+            title: 'pnpm build',
+            toolKind: 'execute',
+            status: 'in_progress',
+            content: [],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(sessions.workActivity(work.sessionId)).toMatchObject({
+      running: true,
+      hasActiveForegroundTool: true,
+      hasFinalReply: false,
+      waitingBackground: false,
+    })
+    expect(
+      activityEvents.some((e) => e.sessionId === work.sessionId && e.kind === 'activity'),
+    ).toBe(true)
+
+    // 2. Foreground tool finishes, final reply is emitted, and a lingering non-daemon task keeps waitingBackground=true.
+    target.apply({
+      patches: [
+        { op: 'entry.update', id: 't:build', changes: { status: 'completed' } },
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a2',
+            markdown: 'Build succeeded and fix is ready.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'bg-1',
+              kind: 'shell',
+              title: 'Lingering watcher',
+              status: 'running',
+              startedAt: Date.now(),
+              endedAt: null,
+              summary: null,
+              entryId: 't:bg-1',
+            },
+          ],
+        },
+        { kind: 'waitingBackground', waiting: true },
+      ],
+    })
+    expect(sessions.workActivity(work.sessionId)).toMatchObject({
+      running: true,
+      hasActiveForegroundTool: false,
+      hasFinalReply: true,
+      hasBlockingWait: false,
+      waitingBackground: true,
+      lingeringBackgroundTasks: ['Lingering watcher'],
+    })
+
+    // 3. State-only waitingBackground/tasks refresh reports kind='state' (never resets stall suppression).
+    const beforeCount = activityEvents.length
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            {
+              id: 'bg-1',
+              kind: 'shell',
+              title: 'Lingering watcher',
+              status: 'running',
+              startedAt: Date.now(),
+              endedAt: null,
+              summary: null,
+              entryId: 't:bg-1',
+            },
+          ],
+        },
+      ],
+    })
+    expect(activityEvents.slice(beforeCount)).toEqual([
+      { sessionId: work.sessionId, kind: 'state' },
+    ])
+
+    // 4. Once turn ends, workActivity reports running=false.
+    finishPrompt({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+    expect(sessions.workActivity(work.sessionId)?.running).toBe(false)
+    await sessions.flush()
   })
 
   it('does not mark a completed normal Claude Code reply as turn_failed when result falsely sets is_error, while still showing genuine errors (#7739)', async () => {

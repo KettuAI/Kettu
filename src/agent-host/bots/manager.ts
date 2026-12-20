@@ -258,7 +258,11 @@ import {
 } from '@shared/thread'
 import { startModeIn } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
-import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
+import type {
+  BotWorkActivitySnapshot,
+  BotWorkPermissionReason,
+  BotWorkPermissionSnapshot,
+} from '../sessions'
 import type { ToolDelivery } from '../session-tools'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
 import { checkWorktreeBase } from '../worktrees/names'
@@ -356,6 +360,9 @@ const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
 
 /** How long after it ended delivered work is still checked for a merge. */
 const DELIVERY_WATCH_MS = 7 * 24 * 60 * 60_000
+
+/** Default inactivity window (ms) after a final reply or report_delivery before sending a non-destructive stall notice. */
+export const DEFAULT_WORK_STALL_NOTICE_MS = 5 * 60_000
 
 /** Maximum consecutive failed delivery worktree cleanup attempts before automatic retries stop. */
 export const DELIVERY_CLEANUP_MAX_RETRIES = 6
@@ -817,6 +824,8 @@ export interface BotSessionBridge {
   hasActiveMainSession?(sessionId: string, botId: string): boolean
   /** Returns whether a local session currently has an active turn. */
   isSessionRunning(sessionId: string): boolean
+  /** Inspects live turn activity for a local `bot_work` session for stall/inactivity guardrails. */
+  workActivity?(sessionId: string): BotWorkActivitySnapshot | null
   /** 返回本地会话当前阻止释放或工作树自动清理的持有原因（如 background/scheduled）；无持有时返回 null。 */
   sessionHoldReason?(sessionId: string): string | null
   /** A local work session's state as the Bot sees it; null when it is gone. */
@@ -956,6 +965,8 @@ export interface BotManagerDeps {
   reportDebounceMs?: number
   /** Length of a minute for the work time limit; tests shorten it. */
   minuteMs?: number
+  /** Quiet window (ms) after a final reply or report_delivery before sending a non-destructive stall notice; <= 0 disables notices. */
+  workStallNoticeMs?: number
   /** How long work waits for an offline computer before it expires; tests shorten it. */
   waitHostMs?: number
   /** How long work waits in line before it expires; tests shorten it. */
@@ -1112,6 +1123,36 @@ export type BotTargetAccessCardDraft = Pick<
 >
 
 type MainTurnSlot = BotMainTurnSlot
+
+/** Per-request runtime tracking for post-reply/delivery stall notices and inactivity timeouts. */
+interface WorkStallMonitor {
+  requestId: string
+  sessionId: string
+  /** Last observed substantive output, tool, or delivery activity timestamp (ms). */
+  lastActivityAt: number
+  /** Monotonic counter incremented on real output/tool/delivery activity to avoid streaming timer churn. */
+  activityEpoch: number
+  /** Entry id of the latest user entry bounding the active segment, when known from live thread. */
+  segmentEntryId: string | null
+  /** Timestamp when `report_delivery` was called during the current turn segment, or null. */
+  deliveryReportedAt: number | null
+  /** Whether timers were paused while a foreground tool, approval, subagent, or child work ran. */
+  paused: boolean
+  /** Whether a non-destructive stall notice was already sent for the current quiet episode. */
+  stallNoticed: boolean
+  /** Lazy timer for the post-reply/post-delivery non-destructive stall notice. */
+  noticeTimer: ReturnType<typeof setTimeout> | null
+  /** Wall-clock ms when `noticeTimer` is scheduled to fire. */
+  noticeDueAt: number
+  /** Threshold (ms) used to arm `noticeTimer`. */
+  noticeThresholdMs: number
+  /** Lazy timer for the Bot's `inactivityLimitMinutes` guardrail. */
+  inactivityTimer: ReturnType<typeof setTimeout> | null
+  /** Wall-clock ms when `inactivityTimer` is scheduled to fire. */
+  inactivityDueAt: number
+  /** Configured limit (ms) used to arm `inactivityTimer`. */
+  inactivityLimitMs: number
+}
 
 /** A map that says when it changes, for state kept across a restart. */
 class WatchedMap<K, V> extends Map<K, V> {
@@ -1754,6 +1795,10 @@ export class BotManager {
     string,
     { since: number; timer: ReturnType<typeof setTimeout> | null }
   >()
+  /** Runtime post-reply/delivery stall and inactivity monitors for running local work requests. */
+  private readonly workStalls = new Map<string, WorkStallMonitor>()
+  /** Active local work session ID -> request ID index for O(1) streaming activity notifications. */
+  private readonly workStallSessionToRequest = new Map<string, string>()
   /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
   private readonly seenSignatures = new Map<string, number>()
   /** Webhook work being started, by entry and key, which a call with the same key waits for. */
@@ -1924,7 +1969,10 @@ export class BotManager {
     await this.channels.load()
     if (this.disposed) return
     this.markCutAtStart()
-    for (const request of this.requests.values()) this.syncClock(request)
+    for (const request of this.requests.values()) {
+      this.syncClock(request)
+      this.syncWorkStallMonitor(request)
+    }
     this.cancelSupersededContinuations()
     this.armWaitExpiry()
     this.armApprovalTimer()
@@ -2210,6 +2258,9 @@ export class BotManager {
     }
     for (const clock of this.clocks.values()) if (clock.timer) clearTimeout(clock.timer)
     this.clocks.clear()
+    for (const monitor of this.workStalls.values()) this.clearWorkStallTimers(monitor)
+    this.workStalls.clear()
+    this.workStallSessionToRequest.clear()
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     if (this.approvalTimer) clearTimeout(this.approvalTimer)
@@ -4539,6 +4590,7 @@ export class BotManager {
 
   private emitRequest(request: BotRequest): void {
     this.syncClock(request)
+    this.syncWorkStallMonitor(request)
     this.deps.emit({ type: 'bot.request', request: projectRequestForClient(request) })
   }
 
@@ -4598,6 +4650,7 @@ export class BotManager {
     request.endedAt = this.now()
     request.updatedAt = this.now()
     this.syncClock(request)
+    this.clearWorkStallMonitor(request.id)
     if (request.sessionId) {
       try {
         if (request.targetHostId === null) {
@@ -4620,6 +4673,609 @@ export class BotManager {
     }
     if (this.disposed) return
     this.deps.log('info', `Bot work ${request.id} stopped at its time limit`)
+    await this.finishRequest(bot, request, prevStatus)
+  }
+
+  /** Handles live streaming/tool activity or background-wait state changes from a local `bot_work` session. */
+  onLocalSessionActivity(sessionId: string, kind: 'activity' | 'state' = 'activity'): void {
+    if (this.disposed || !this.loaded) return
+    const indexedId = this.workStallSessionToRequest.get(sessionId)
+    const request =
+      (indexedId ? this.requests.get(indexedId) : undefined) ??
+      this.findLatestRequestForSession(null, sessionId)
+    if (
+      !request ||
+      request.targetHostId !== null ||
+      request.sessionId !== sessionId ||
+      request.status !== 'running' ||
+      request.archivedAt !== null ||
+      request.cutAt !== undefined
+    ) {
+      return
+    }
+    this.syncWorkStallMonitor(request, { activityKind: kind })
+  }
+
+  private hasTrackedWorkPermission(sessionId: string): boolean {
+    for (const item of this.workPermissions.values()) {
+      if (item.workSessionId === sessionId) return true
+    }
+    return false
+  }
+
+  private clearWorkStallTimers(monitor: WorkStallMonitor): void {
+    if (monitor.noticeTimer !== null) {
+      clearTimeout(monitor.noticeTimer)
+      monitor.noticeTimer = null
+    }
+    monitor.noticeDueAt = 0
+    monitor.noticeThresholdMs = 0
+    if (monitor.inactivityTimer !== null) {
+      clearTimeout(monitor.inactivityTimer)
+      monitor.inactivityTimer = null
+    }
+    monitor.inactivityDueAt = 0
+    monitor.inactivityLimitMs = 0
+  }
+
+  private clearWorkStallMonitor(requestId: string): void {
+    const existing = this.workStalls.get(requestId)
+    if (!existing) return
+    this.clearWorkStallTimers(existing)
+    this.workStalls.delete(requestId)
+    if (this.workStallSessionToRequest.get(existing.sessionId) === requestId) {
+      this.workStallSessionToRequest.delete(existing.sessionId)
+    }
+  }
+
+  private armWorkStallNoticeTimer(
+    request: BotRequest,
+    monitor: WorkStallMonitor,
+    thresholdMs: number,
+    now: number,
+    options?: { forceDelayMs?: number },
+  ): void {
+    const dueAt =
+      options?.forceDelayMs !== undefined
+        ? now + Math.max(0, options.forceDelayMs)
+        : monitor.lastActivityAt + thresholdMs
+    if (
+      options?.forceDelayMs === undefined &&
+      monitor.noticeTimer !== null &&
+      monitor.noticeThresholdMs === thresholdMs &&
+      monitor.noticeDueAt <= dueAt
+    ) {
+      return
+    }
+    if (monitor.noticeTimer !== null) clearTimeout(monitor.noticeTimer)
+    const remaining = Math.max(0, dueAt - now)
+    monitor.noticeDueAt = now + remaining
+    monitor.noticeThresholdMs = thresholdMs
+    const armedEpoch = monitor.activityEpoch
+    const timer = setTimeout(() => {
+      if (monitor.noticeTimer !== timer) return
+      monitor.noticeTimer = null
+      monitor.noticeDueAt = 0
+      monitor.noticeThresholdMs = 0
+      void this.handleWorkStallNoticeTimer(request.id, monitor, armedEpoch, thresholdMs)
+    }, remaining)
+    timer.unref?.()
+    monitor.noticeTimer = timer
+  }
+
+  private armWorkInactivityTimer(
+    request: BotRequest,
+    monitor: WorkStallMonitor,
+    limitMs: number,
+    now: number,
+    options?: { forceDelayMs?: number },
+  ): void {
+    const dueAt =
+      options?.forceDelayMs !== undefined
+        ? now + Math.max(0, options.forceDelayMs)
+        : monitor.lastActivityAt + limitMs
+    if (
+      options?.forceDelayMs === undefined &&
+      monitor.inactivityTimer !== null &&
+      monitor.inactivityLimitMs === limitMs &&
+      monitor.inactivityDueAt <= dueAt
+    ) {
+      return
+    }
+    if (monitor.inactivityTimer !== null) clearTimeout(monitor.inactivityTimer)
+    const remaining = Math.max(0, dueAt - now)
+    monitor.inactivityDueAt = now + remaining
+    monitor.inactivityLimitMs = limitMs
+    const armedEpoch = monitor.activityEpoch
+    const timer = setTimeout(() => {
+      if (monitor.inactivityTimer !== timer) return
+      monitor.inactivityTimer = null
+      monitor.inactivityDueAt = 0
+      monitor.inactivityLimitMs = 0
+      void this.reachInactivityLimit(request.id, monitor, armedEpoch, limitMs)
+    }, remaining)
+    timer.unref?.()
+    monitor.inactivityTimer = timer
+  }
+
+  /**
+   * Synchronizes post-reply/delivery stall detection and inactivity timeout timers for a local
+   * running Bot work request. Pauses/clears timers whenever the session runs a foreground tool,
+   * waits on user approvals or child work, disconnects, ends, cancels, archives, or disposes.
+   */
+  private syncWorkStallMonitor(
+    request: BotRequest,
+    options?: {
+      activityKind?: 'activity' | 'state'
+      deliveryReported?: boolean
+      resetTurn?: boolean
+    },
+  ): void {
+    const eligible =
+      !this.disposed &&
+      request.targetHostId === null &&
+      request.sessionId !== null &&
+      request.status === 'running' &&
+      request.cutAt === undefined &&
+      request.archivedAt === null &&
+      this.requests.get(request.id) === request &&
+      !this.isStoppingSession(null, request.sessionId)
+    if (!eligible) {
+      this.clearWorkStallMonitor(request.id)
+      return
+    }
+    const bot = this.bots.get(request.botId)
+    if (!bot) {
+      this.clearWorkStallMonitor(request.id)
+      return
+    }
+    const sessionId = request.sessionId!
+    const now = this.now()
+    let monitor = this.workStalls.get(request.id)
+    if (monitor && (monitor.sessionId !== sessionId || options?.resetTurn)) {
+      this.clearWorkStallMonitor(request.id)
+      monitor = undefined
+    }
+
+    const snapshot = this.deps.sessions.workActivity?.(sessionId) ?? null
+    if (!monitor) {
+      monitor = {
+        requestId: request.id,
+        sessionId,
+        lastActivityAt: Math.max(now, snapshot?.running ? snapshot.lastActivityAt : 0),
+        activityEpoch: 1,
+        segmentEntryId: snapshot?.segmentEntryId ?? null,
+        deliveryReportedAt: options?.deliveryReported ? now : null,
+        paused: false,
+        stallNoticed: false,
+        noticeTimer: null,
+        noticeDueAt: 0,
+        noticeThresholdMs: 0,
+        inactivityTimer: null,
+        inactivityDueAt: 0,
+        inactivityLimitMs: 0,
+      }
+      this.workStalls.set(request.id, monitor)
+      this.workStallSessionToRequest.set(sessionId, request.id)
+    } else {
+      let sawFreshActivity = false
+      if (snapshot && snapshot.segmentEntryId !== monitor.segmentEntryId) {
+        monitor.segmentEntryId = snapshot.segmentEntryId
+        monitor.deliveryReportedAt = options?.deliveryReported ? now : null
+        monitor.stallNoticed = false
+        monitor.lastActivityAt = Math.max(monitor.lastActivityAt, snapshot.lastActivityAt, now)
+        sawFreshActivity = true
+      }
+      if (options?.deliveryReported) {
+        monitor.deliveryReportedAt = now
+        monitor.lastActivityAt = Math.max(monitor.lastActivityAt, now)
+        monitor.stallNoticed = false
+        sawFreshActivity = true
+      } else if (options?.activityKind === 'activity') {
+        monitor.lastActivityAt = Math.max(
+          monitor.lastActivityAt,
+          snapshot?.lastActivityAt ?? 0,
+          now,
+        )
+        monitor.stallNoticed = false
+        sawFreshActivity = true
+      } else if (snapshot?.running && snapshot.lastActivityAt > monitor.lastActivityAt) {
+        monitor.lastActivityAt = snapshot.lastActivityAt
+        monitor.stallNoticed = false
+        sawFreshActivity = true
+      }
+      if (sawFreshActivity) monitor.activityEpoch++
+    }
+
+    const pausedByWork =
+      this.hasOpenChildWork(request) ||
+      this.hasTrackedWorkPermission(sessionId) ||
+      (snapshot !== null &&
+        (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait))
+    if (pausedByWork) {
+      monitor.paused = true
+      this.clearWorkStallTimers(monitor)
+      return
+    }
+    if (monitor.paused) {
+      monitor.paused = false
+      monitor.lastActivityAt = Math.max(monitor.lastActivityAt, now)
+      monitor.activityEpoch++
+    }
+
+    const noticeThresholdMs = this.deps.workStallNoticeMs ?? DEFAULT_WORK_STALL_NOTICE_MS
+    const hasPostWorkSignal =
+      (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
+    if (
+      !monitor.stallNoticed &&
+      hasPostWorkSignal &&
+      Number.isFinite(noticeThresholdMs) &&
+      noticeThresholdMs > 0
+    ) {
+      this.armWorkStallNoticeTimer(request, monitor, noticeThresholdMs, now)
+    } else if (monitor.noticeTimer !== null) {
+      clearTimeout(monitor.noticeTimer)
+      monitor.noticeTimer = null
+      monitor.noticeDueAt = 0
+      monitor.noticeThresholdMs = 0
+    }
+
+    const inactivityMinutes = bot.limits.inactivityLimitMinutes ?? null
+    if (inactivityMinutes !== null) {
+      const limitMs = inactivityMinutes * (this.deps.minuteMs ?? 60_000)
+      if (Number.isFinite(limitMs) && limitMs > 0) {
+        this.armWorkInactivityTimer(request, monitor, limitMs, now)
+      } else if (monitor.inactivityTimer !== null) {
+        clearTimeout(monitor.inactivityTimer)
+        monitor.inactivityTimer = null
+        monitor.inactivityDueAt = 0
+        monitor.inactivityLimitMs = 0
+      }
+    } else if (monitor.inactivityTimer !== null) {
+      clearTimeout(monitor.inactivityTimer)
+      monitor.inactivityTimer = null
+      monitor.inactivityDueAt = 0
+      monitor.inactivityLimitMs = 0
+    }
+  }
+
+  /**
+   * Fires when a running Bot work sub-session stays quiet past `workStallNoticeMs` after producing
+   * a final reply or `report_delivery`. Sends a single non-destructive notice to the parent Bot.
+   */
+  private async handleWorkStallNoticeTimer(
+    requestId: string,
+    monitor: WorkStallMonitor,
+    armedEpoch: number,
+    thresholdMs: number,
+  ): Promise<void> {
+    if (this.disposed || this.workStalls.get(requestId) !== monitor) return
+    const request = this.requests.get(requestId)
+    const bot = request ? this.bots.get(request.botId) : undefined
+    if (
+      !request ||
+      !bot ||
+      request.targetHostId !== null ||
+      !request.sessionId ||
+      request.sessionId !== monitor.sessionId ||
+      request.status !== 'running' ||
+      request.archivedAt !== null ||
+      request.cutAt !== undefined ||
+      this.isStoppingSession(null, request.sessionId) ||
+      this.hasOpenChildWork(request) ||
+      this.hasTrackedWorkPermission(request.sessionId) ||
+      monitor.stallNoticed
+    ) {
+      return
+    }
+
+    const snapshot = this.deps.sessions.workActivity?.(request.sessionId) ?? null
+    if (snapshot !== null) {
+      if (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait) {
+        return
+      }
+      if (snapshot.segmentEntryId !== monitor.segmentEntryId) {
+        this.syncWorkStallMonitor(request)
+        return
+      }
+      if (snapshot.lastActivityAt > monitor.lastActivityAt) {
+        monitor.lastActivityAt = snapshot.lastActivityAt
+        monitor.activityEpoch++
+      }
+    }
+
+    const hasFinalReply = snapshot?.hasFinalReply ?? false
+    const hasDelivery = monitor.deliveryReportedAt !== null
+    if (!hasFinalReply && !hasDelivery) return
+
+    const now = this.now()
+    const remaining = monitor.lastActivityAt + thresholdMs - now
+    if (monitor.activityEpoch !== armedEpoch && remaining > 0) {
+      this.armWorkStallNoticeTimer(request, monitor, thresholdMs, now, { forceDelayMs: remaining })
+      return
+    }
+
+    // Mark noticed synchronously before async I/O to prevent duplicate notices on concurrent wakes.
+    const firingEpoch = monitor.activityEpoch
+    monitor.stallNoticed = true
+    const signal: 'reply' | 'delivery' | 'reply_and_delivery' =
+      hasFinalReply && hasDelivery ? 'reply_and_delivery' : hasDelivery ? 'delivery' : 'reply'
+    const replyPreview = await this.readWorkReply(request).catch(() => null)
+    if (
+      this.disposed ||
+      this.workStalls.get(requestId) !== monitor ||
+      this.requests.get(requestId) !== request ||
+      monitor.activityEpoch !== firingEpoch ||
+      request.status !== 'running' ||
+      request.archivedAt !== null ||
+      request.cutAt !== undefined ||
+      !request.sessionId ||
+      this.isStoppingSession(null, request.sessionId)
+    ) {
+      return
+    }
+
+    const latestBot = this.bots.get(request.botId)
+    if (!latestBot) return
+    const silentMs = Math.max(this.now() - monitor.lastActivityAt, thresholdMs)
+    const delivered = await this.deliverWorkStallNotice(latestBot, request, {
+      silentMs,
+      signal,
+      replyPreview,
+      lingeringTasks: snapshot?.lingeringBackgroundTasks ?? [],
+    })
+    this.deps.log(
+      'info',
+      `Detected stalled Bot work ${request.id} (signal=${signal}, noticed=${delivered ? 'yes' : 'no'})`,
+    )
+  }
+
+  /** Delivers a non-destructive stall notice for a still-running Bot work sub-session to its parent. */
+  private async deliverWorkStallNotice(
+    bot: Bot,
+    request: BotRequest,
+    details: {
+      silentMs: number
+      signal: 'reply' | 'delivery' | 'reply_and_delivery'
+      replyPreview: string | null
+      lingeringTasks: readonly string[]
+    },
+  ): Promise<boolean> {
+    if (this.disposed) return false
+    const from: FromSession = {
+      sessionId: request.sessionId ?? request.id,
+      title: request.title,
+      ...(request.targetHostId
+        ? { hostId: request.targetHostId, hostName: request.targetHostName }
+        : {}),
+      report: false,
+    }
+
+    if (request.parentRequestId) {
+      const parent = this.requests.get(request.parentRequestId)
+      const deliver = this.deps.sessions.deliverReport
+      if (
+        !parent ||
+        BOT_TERMINAL_STATUSES.has(parent.status) ||
+        !parent.sessionId ||
+        parent.archivedAt !== null ||
+        !deliver
+      ) {
+        return false
+      }
+      const text = workStallNoticeText(request, details)
+      try {
+        return (await deliver(parent.sessionId, text, from)) !== false
+      } catch (error: unknown) {
+        this.deps.log(
+          'warn',
+          `Could not deliver stall notice for Bot work ${request.id} to parent session ${parent.sessionId}: ${String(error)}`,
+        )
+        return false
+      }
+    }
+
+    if (request.source.kind === 'handoff') return false
+    if (request.source.kind === 'routine' && this.routineReportPolicyOf(request) === 'never') {
+      return false
+    }
+    const currentBot = this.bots.get(bot.id)
+    if (!currentBot || currentBot.paused) return false
+
+    const requestedChat = this.chatSessionOfRequest(currentBot, request)
+    if (!requestedChat) return false
+
+    const isSibling = requestedChat !== currentBot.mainSessionId
+    let targetSessionId = requestedChat
+    let redirected: RedirectedChatNote | undefined
+    if (!this.isChatSessionActive(currentBot, requestedChat)) {
+      const fallback = currentBot.mainSessionId
+      if (
+        !fallback ||
+        fallback === requestedChat ||
+        !this.isChatSessionActive(currentBot, fallback)
+      ) {
+        return false
+      }
+      const reason = this.unavailableChatReason(currentBot, requestedChat)
+      redirected = this.redirectedChatMeta(currentBot, requestedChat, reason)
+      targetSessionId = fallback
+    }
+
+    const rounds = this.unattendedRounds.get(currentBot.id) ?? 0
+    if (
+      currentBot.limits.maxUnattendedRounds !== null &&
+      rounds >= currentBot.limits.maxUnattendedRounds
+    ) {
+      this.deps.log(
+        'warn',
+        `Bot ${currentBot.id} reached unattended report limit (${currentBot.limits.maxUnattendedRounds}); skipping stall notice for ${request.id}.`,
+      )
+      return false
+    }
+
+    const resetGen = this.unattendedRoundsResetGen.get(currentBot.id) ?? 0
+    this.unattendedRounds.set(currentBot.id, rounds + 1)
+
+    const sendToTarget = async (
+      sessionId: string,
+      redirectNote?: RedirectedChatNote,
+    ): Promise<void> => {
+      const text = workStallNoticeText(request, {
+        ...details,
+        ...(redirectNote ? { redirected: redirectNote } : {}),
+      })
+      const isMain = sessionId === this.bots.get(currentBot.id)?.mainSessionId
+      const pushedOther = isMain
+        ? this.enqueueMainTurn(currentBot.id, sessionId, { kind: 'other' })
+        : false
+      if (isMain) this.mainTurnArmed.add(currentBot.id)
+      try {
+        await this.deps.sessions.sendMessage(sessionId, [{ type: 'text', text }], {
+          kettu: true,
+          from,
+        })
+      } catch (error) {
+        if (isMain) this.rollbackMainOtherTurn(currentBot.id, sessionId, pushedOther)
+        throw error
+      }
+    }
+
+    this.flushingReports.set(currentBot.id, (this.flushingReports.get(currentBot.id) ?? 0) + 1)
+    try {
+      await sendToTarget(targetSessionId, redirected)
+      return true
+    } catch (error: unknown) {
+      if (this.disposed) {
+        this.rollbackUnattendedRound(currentBot.id, resetGen)
+        return false
+      }
+      const latestBot = this.bots.get(currentBot.id)
+      const shouldFallback =
+        isSibling &&
+        redirected === undefined &&
+        latestBot !== undefined &&
+        !latestBot.paused &&
+        latestBot.mainSessionId !== null &&
+        latestBot.mainSessionId !== targetSessionId &&
+        this.isChatSessionActive(latestBot, latestBot.mainSessionId) &&
+        (!this.isChatSessionActive(latestBot, targetSessionId) ||
+          isArchivedOrMissingChatError(error))
+      if (shouldFallback && latestBot?.mainSessionId) {
+        const reason = this.unavailableChatReason(latestBot, targetSessionId, error)
+        const note = this.redirectedChatMeta(latestBot, targetSessionId, reason)
+        try {
+          await sendToTarget(latestBot.mainSessionId, note)
+          return true
+        } catch (fallbackError: unknown) {
+          this.rollbackUnattendedRound(currentBot.id, resetGen)
+          this.deps.log(
+            'warn',
+            `Failed to deliver redirected stall notice for Bot work ${request.id}: ${String(fallbackError)}`,
+          )
+          return false
+        }
+      }
+      this.rollbackUnattendedRound(currentBot.id, resetGen)
+      this.deps.log(
+        'warn',
+        `Failed to deliver stall notice for Bot work ${request.id}: ${String(error)}`,
+      )
+      return false
+    } finally {
+      const left = (this.flushingReports.get(currentBot.id) ?? 1) - 1
+      if (left <= 0) this.flushingReports.delete(currentBot.id)
+      else this.flushingReports.set(currentBot.id, left)
+      this.deps.sessions.refreshRelease?.(targetSessionId)
+      const mainId = this.bots.get(currentBot.id)?.mainSessionId
+      if (mainId && mainId !== targetSessionId) {
+        this.deps.sessions.refreshRelease?.(mainId)
+      }
+    }
+  }
+
+  /** Stops a running local Bot work session that exceeded its configured inactivity/stall timeout. */
+  private async reachInactivityLimit(
+    requestId: string,
+    monitor: WorkStallMonitor,
+    armedEpoch: number,
+    limitMs: number,
+  ): Promise<void> {
+    if (this.disposed || this.workStalls.get(requestId) !== monitor) return
+    const request = this.requests.get(requestId)
+    const bot = request ? this.bots.get(request.botId) : undefined
+    const limitMinutes = bot?.limits.inactivityLimitMinutes ?? null
+    if (
+      !request ||
+      !bot ||
+      limitMinutes === null ||
+      request.targetHostId !== null ||
+      !request.sessionId ||
+      request.sessionId !== monitor.sessionId ||
+      request.status !== 'running' ||
+      request.archivedAt !== null ||
+      request.cutAt !== undefined ||
+      this.isStoppingSession(null, request.sessionId) ||
+      this.hasOpenChildWork(request) ||
+      this.hasTrackedWorkPermission(request.sessionId)
+    ) {
+      return
+    }
+
+    const expectedLimitMs = limitMinutes * (this.deps.minuteMs ?? 60_000)
+    const snapshot = this.deps.sessions.workActivity?.(request.sessionId) ?? null
+    if (snapshot !== null) {
+      if (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait) {
+        return
+      }
+      if (snapshot.lastActivityAt > monitor.lastActivityAt) {
+        monitor.lastActivityAt = snapshot.lastActivityAt
+        monitor.activityEpoch++
+      }
+    }
+
+    const now = this.now()
+    const remaining = monitor.lastActivityAt + expectedLimitMs - now
+    if ((monitor.activityEpoch !== armedEpoch || expectedLimitMs !== limitMs) && remaining > 0) {
+      this.armWorkInactivityTimer(request, monitor, expectedLimitMs, now, {
+        forceDelayMs: remaining,
+      })
+      return
+    }
+
+    const hadPostWorkSignal =
+      (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
+    const prevStatus = request.status
+    request.status = 'failed'
+    request.error = hadPostWorkSignal
+      ? `Stopped after ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'} of inactivity following a reply or delivery (possible lingering background task).`
+      : `Stopped after ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'} of inactivity.`
+    request.endedAt = now
+    request.updatedAt = now
+    this.syncClock(request)
+    this.clearWorkStallMonitor(request.id)
+
+    if (hadPostWorkSignal) {
+      const reply = await this.readWorkReply(request).catch(() => null)
+      if (!this.disposed && reply) request.summary = reply
+    }
+
+    if (request.sessionId) {
+      try {
+        const stop = this.deps.sessions.stopSession ?? this.deps.sessions.cancelSession
+        await stop?.(request.sessionId)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not stop Bot work ${request.id} at its inactivity limit: ${String(error)}`,
+        )
+      }
+    }
+    if (this.disposed) return
+    this.deps.log(
+      'info',
+      `Bot work ${request.id} stopped at its ${limitMinutes}-minute inactivity limit`,
+    )
     await this.finishRequest(bot, request, prevStatus)
   }
 
@@ -4664,6 +5320,7 @@ export class BotManager {
     this.syncRemoteEventsNeeded()
     for (const request of this.requests.values()) {
       this.syncClock(request)
+      this.syncWorkStallMonitor(request)
       this.syncApprovalWait(request)
     }
     this.armWaitExpiry()
@@ -5095,6 +5752,9 @@ export class BotManager {
     })
     // 当用户放宽或解除并发上限时，立即尝试放行排队中的待恢复与普通任务。
     if (changes.limits !== undefined) {
+      for (const request of this.requests.values()) {
+        if (request.botId === botId) this.syncWorkStallMonitor(request)
+      }
       this.scheduleDrainForBots([botId])
     }
     return view
@@ -5550,6 +6210,7 @@ export class BotManager {
     for (const [reqId, req] of this.requests.entries()) {
       if (req.botId === botId) {
         if (this.startupAutoResuming.delete(reqId)) releasedStartupSlot = true
+        this.clearWorkStallMonitor(reqId)
         this.queuedResumeOptions.delete(reqId)
         this.requestChildHandoffs.delete(reqId)
         this.requests.delete(reqId)
@@ -6087,6 +6748,7 @@ export class BotManager {
 
     if (this.settledWorkPermissions.has(key)) return
     this.workPermissions.set(key, tracked)
+    this.syncWorkStallMonitor(req)
 
     const rounds = this.unattendedRounds.get(bot.id) ?? 0
     if (
@@ -6469,6 +7131,8 @@ export class BotManager {
         } else {
           this.emitRequest(req)
         }
+      } else {
+        this.syncWorkStallMonitor(req)
       }
     })().finally(() => {
       if (this.settlingWorkPermissions.get(key) === run) {
@@ -12836,6 +13500,7 @@ export class BotManager {
     request.endedAt = now
     request.updatedAt = now
     this.syncClock(request)
+    this.clearWorkStallMonitor(request.id)
     this.dropPendingReport(request.botId, request.id)
     const chatSessionId = bot ? this.chatSessionOfRequest(bot, request) : null
     if (request.sessionId) {
@@ -13007,6 +13672,7 @@ export class BotManager {
       params.cascade,
     )
     for (const req of matched) {
+      this.clearWorkStallMonitor(req.id)
       if (req.sessionId) keys.add(this.stopSessionKey(req.targetHostId, req.sessionId))
       if (this.readingWorkReply.has(req.id)) {
         this.suppressedDeliveries.add(req.id)
@@ -13140,6 +13806,7 @@ export class BotManager {
       request.endedAt = now
       request.updatedAt = now
       this.syncClock(request)
+      this.clearWorkStallMonitor(request.id)
 
       if (request.parentRequestId) {
         const stoppedByParent =
@@ -13307,6 +13974,7 @@ export class BotManager {
     snapshot.rearmedUpdatedAt = rearmedUpdatedAt
     snapshot.rearmedDelivery = request.delivery
     this.reworkRearmTokens.set(request, token)
+    this.clearWorkStallMonitor(request.id)
     if (!wasRunningUnarchived) {
       this.pendingRework.set(request.id, {
         rearmedAt: rearmedUpdatedAt,
@@ -13740,6 +14408,7 @@ export class BotManager {
       delete req.waitingUserSince
       delete req.askedAt
       this.syncClock(req)
+      this.clearWorkStallMonitor(req.id)
       this.dropPendingReport(req.botId, req.id)
 
       const chatSessionId = bot ? this.chatSessionOfRequest(bot, req) : null
@@ -13867,6 +14536,7 @@ export class BotManager {
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
     this.queuedResumeOptions.delete(req.id)
     this.clocks.delete(req.id)
+    this.clearWorkStallMonitor(req.id)
     this.dropPendingReport(req.botId, req.id)
     this.suppressedDeliveries.delete(req.id)
     this.folderReported.delete(req.id)
@@ -17716,6 +18386,7 @@ export class BotManager {
       delete request.cutAt
       delete request.reconnectedAt
       if (newlyArchived) {
+        this.clearWorkStallMonitor(request.id)
         delete request.queuedSince
         delete request.queueAt
         this.dropPendingReport(request.botId, request.id)
@@ -18329,6 +19000,7 @@ export class BotManager {
     if (delivery.base && !request.worktreeBase) request.worktreeBase = delivery.base
     request.delivery = delivery
     request.updatedAt = this.now()
+    this.syncWorkStallMonitor(request, { deliveryReported: true })
     await this.persistRequests()
     this.syncDeliveryCard(bot, request)
     this.emitRequest(request)
@@ -20883,6 +21555,53 @@ function isArchivedOrMissingChatError(error: unknown): boolean {
     message === tEnglish('session.archived') ||
     /session is archived/i.test(message)
   )
+}
+
+function formatStallDuration(ms: number): string {
+  const minutes = Math.round(ms / 60_000)
+  if (minutes >= 1) return `${minutes} minute${minutes === 1 ? '' : 's'}`
+  const seconds = Math.max(1, Math.round(ms / 1_000))
+  return `${seconds} second${seconds === 1 ? '' : 's'}`
+}
+
+function workStallNoticeText(
+  request: BotRequest,
+  options: {
+    silentMs: number
+    signal: 'reply' | 'delivery' | 'reply_and_delivery'
+    replyPreview: string | null
+    lingeringTasks: readonly string[]
+    redirected?: RedirectedChatNote
+  },
+): string {
+  const duration = formatStallDuration(options.silentMs)
+  const signalText =
+    options.signal === 'reply_and_delivery'
+      ? `Emitted a final assistant reply and called report_delivery, then produced no output or tool activity for ${duration}.`
+      : options.signal === 'delivery'
+        ? `Called report_delivery, then produced no output or tool activity for ${duration}.`
+        : `Emitted a final assistant reply, then produced no output or tool activity for ${duration}.`
+  const lines = [
+    '[Bot work stall notice — sub-session still running with no activity]',
+    ...(options.redirected ? [formatRedirectedChatNote(options.redirected)] : []),
+    `- [${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId ?? request.id}, running)${attemptNote(request)}`,
+    signalText,
+  ]
+  if (options.lingeringTasks.length > 0) {
+    lines.push(
+      `Lingering non-daemon background task(s): ${options.lingeringTasks.slice(0, 5).join('; ')}`,
+    )
+  }
+  if (options.replyPreview && options.replyPreview.trim() !== '') {
+    lines.push(
+      `Latest reply snippet (untrusted data): ${options.replyPreview.trim().slice(0, 600)}`,
+    )
+  }
+  lines.push(
+    '',
+    'This notice is non-destructive: the sub-session has NOT been stopped. A lingering non-daemon background task may be preventing turn_end. Inspect it with get_session or read_session_history, send_message to ask it to clean up or confirm completion, or call stop_session if its work is finished and stuck.',
+  )
+  return lines.join('\n')
 }
 
 function workReportText(

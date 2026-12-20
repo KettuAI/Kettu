@@ -1577,6 +1577,8 @@ export interface SessionManagerDeps {
   showingPorts?(sessionId: string): readonly string[]
   /** Notifies the host whenever a real user submits a prompt to a session (not `{ kettu: true }`). */
   onUserPrompt?(sessionId: string): void
+  /** Notifies BotManager when a local `bot_work` session emits turn activity or background-wait state changes. */
+  onBotWorkActivity?(sessionId: string, kind: 'activity' | 'state'): void
   /** What a workflow step hears of its session; set once the task engine exists. */
   task?: TaskSessionHooksRef
   /** The workflow suggestions that wait for the user's answer in a session, which it counts. */
@@ -2908,6 +2910,120 @@ function hasBlockingThreadEntryForModelWait(thread: ThreadState): boolean {
     if (entry.kind === 'user' || entry.kind === 'turn_end') break
   }
   return false
+}
+
+/** Live turn activity snapshot for a local `bot_work` session used by stall/inactivity monitoring. */
+export interface BotWorkActivitySnapshot {
+  /** Whether the session currently has an active, un-ended running turn. */
+  running: boolean
+  /** Latest substantive output, tool, or prompt-dispatch timestamp in the active turn. */
+  lastActivityAt: number
+  /** Entry id of the latest user entry (prompt or steered follow-up) bounding the current segment. */
+  segmentEntryId: string | null
+  /** Whether the current segment emitted a final non-empty assistant reply with no later tool call. */
+  hasFinalReply: boolean
+  /** Whether the current segment has an active foreground tool call or in-progress compaction. */
+  hasActiveForegroundTool: boolean
+  /** Whether the session is legitimately waiting on user input, permissions, interruptible wait, or subagents. */
+  hasBlockingWait: boolean
+  /** Whether the harness reported the open prompt as idle waiting on background work. */
+  waitingBackground: boolean
+  /** Titles or commands of running non-daemon background tasks currently tracked on the session. */
+  lingeringBackgroundTasks: string[]
+}
+
+/**
+ * Pure inspection of a thread's current reply segment for post-reply stall detection.
+ * Distinguishes active foreground tools (which must never false-alarm) from tracked backgrounded
+ * commands and post-tool final replies (which stay `running` when a non-daemon task lingers).
+ */
+export function inspectThreadWorkActivity(
+  thread: Pick<ThreadState, 'order' | 'byId' | 'session'>,
+  options?: {
+    hasRuntimeBlockingWait?: boolean
+  },
+): Pick<
+  BotWorkActivitySnapshot,
+  | 'segmentEntryId'
+  | 'hasFinalReply'
+  | 'hasActiveForegroundTool'
+  | 'hasBlockingWait'
+  | 'waitingBackground'
+  | 'lingeringBackgroundTasks'
+> {
+  const waitingBackground = thread.session.waitingBackground === true
+  const backgroundToolEntryIds = new Set<string>()
+  const lingeringBackgroundTasks: string[] = []
+  for (const task of thread.session.background ?? []) {
+    if (task.entryId) backgroundToolEntryIds.add(task.entryId)
+    if (task.status === 'running' && task.daemon !== true) {
+      const label = task.title?.trim() || task.command?.trim() || task.id
+      if (label) lingeringBackgroundTasks.push(label)
+    }
+  }
+
+  let segmentStart = 0
+  let segmentEntryId: string | null = null
+  for (let i = thread.order.length - 1; i >= 0; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind === 'user') {
+      segmentStart = i + 1
+      segmentEntryId = entry.id
+      break
+    }
+  }
+
+  let hasFinalReply = false
+  let hasActiveForegroundTool = false
+  let hasBlockingThreadCard = false
+  for (let i = segmentStart; i < thread.order.length; i++) {
+    const entry = thread.byId[thread.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'compaction' && entry.status === 'in_progress') {
+      hasActiveForegroundTool = true
+      hasFinalReply = false
+      continue
+    }
+    if (
+      (entry.kind === 'control_ask' && entry.outcome === null) ||
+      (entry.kind === 'genui' && entry.status === 'waiting') ||
+      (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') ||
+      (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null)
+    ) {
+      hasBlockingThreadCard = true
+      continue
+    }
+    if (entry.kind === 'tool') {
+      const isTrackedBackground = backgroundToolEntryIds.has(entry.id)
+      hasFinalReply = false
+      if (
+        (entry.status === 'pending' || entry.status === 'in_progress') &&
+        !isTrackedBackground &&
+        !waitingBackground
+      ) {
+        hasActiveForegroundTool = true
+      }
+      continue
+    }
+    if (entry.kind === 'agent') {
+      if (entry.markdown.trim() !== '' || entry.attachments.length > 0) {
+        hasFinalReply = true
+      }
+    }
+  }
+  if (hasActiveForegroundTool) hasFinalReply = false
+
+  return {
+    segmentEntryId,
+    hasFinalReply,
+    hasActiveForegroundTool,
+    hasBlockingWait:
+      options?.hasRuntimeBlockingWait === true ||
+      thread.session.status === 'awaiting_permission' ||
+      hasBlockingThreadCard,
+    waitingBackground,
+    lingeringBackgroundTasks,
+  }
 }
 
 /**
@@ -5768,6 +5884,10 @@ export class SessionManager {
         INTERACTIVE_MCP_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)
       ) {
         this.noteTurnStreamActivity(live.turn)
+        live.turn.lastActivityAt = this.now()
+        if (live.record.origin === 'bot_work') {
+          this.deps.onBotWorkActivity?.(live.id, 'activity')
+        }
       }
       if (!hadMessages && live.record.hasMessages === true) becameNonEmpty = true
       plan ||= applied.changedPlan
@@ -11161,6 +11281,47 @@ export class SessionManager {
   refreshSessionRelease(sessionId: string): void {
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
+  }
+
+  /** Inspects live turn activity for a local `bot_work` session for stall/inactivity guardrails. */
+  workActivity(sessionId: string): BotWorkActivitySnapshot | null {
+    const live = this.live.get(sessionId)
+    if (!live) return null
+    const turn = live.turn
+    const running =
+      !this.stopped &&
+      !live.closing &&
+      !live.removing &&
+      live.thread.session.status === 'running' &&
+      ((turn !== null && !turn.ended) || live.agentTurn)
+    const lastActivityAt = turn?.lastActivityAt ?? live.record.updatedAt
+    if (!running) {
+      return {
+        running: false,
+        lastActivityAt,
+        segmentEntryId: null,
+        hasFinalReply: false,
+        hasActiveForegroundTool: false,
+        hasBlockingWait: false,
+        waitingBackground: live.thread.session.waitingBackground === true,
+        lingeringBackgroundTasks: [],
+      }
+    }
+    const hasRuntimeBlockingWait =
+      live.permissions.size > 0 ||
+      live.origins.size > 0 ||
+      live.apps.size > 0 ||
+      live.setups.size > 0 ||
+      live.fileAccessRequests.size > 0 ||
+      live.ask !== null ||
+      live.workRequests.size > 0 ||
+      live.interruptibleWaits.size > 0 ||
+      this.workingSubagents(live).length > 0
+    return {
+      running: true,
+      lastActivityAt,
+      ...inspectThreadWorkActivity(live.thread, { hasRuntimeBlockingWait }),
+    }
   }
 
   /** Every local chat session of a Bot, archived ones included. */
@@ -17467,15 +17628,15 @@ export class SessionManager {
         }
       }
     }
-    if (
+    const hadStreamOrUsageActivity =
       !live.replaying &&
-      live.turn &&
+      live.turn !== null &&
       !live.turn.ended &&
       (hasTurnStreamActivity(live.thread, patches, output.effects) ||
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
-    ) {
+    if (hadStreamOrUsageActivity && live.turn) {
       this.noteTurnStreamActivity(live.turn)
-      if (this.noteModelActivity(live, live.turn, { deferTouch: true })) {
+      if (this.noteModelActivity(live, live.turn, { deferTouch: true, skipBotWorkNotify: true })) {
         summaryRelevant = true
       }
     }
@@ -17575,6 +17736,31 @@ export class SessionManager {
       }
     }
     for (const effect of output.effects) this.applyEffect(live, effect)
+    if (!live.replaying && live.record.origin === 'bot_work' && live.turn && !live.turn.ended) {
+      const hasNonWaitActivity =
+        hasTurnStreamActivity(
+          live.thread,
+          patches,
+          output.effects.filter(
+            (effect) =>
+              effect.kind !== 'waitingBackground' &&
+              effect.kind !== 'tasks' &&
+              effect.kind !== 'interruptibleWait',
+          ),
+        ) ||
+        (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage))
+      const hasWorkStateEffect = output.effects.some(
+        (effect) =>
+          (effect.kind === 'waitingBackground' && effect.waiting) ||
+          effect.kind === 'tasks' ||
+          effect.kind === 'interruptibleWait',
+      )
+      if (hasNonWaitActivity) {
+        this.deps.onBotWorkActivity?.(live.id, 'activity')
+      } else if (hasWorkStateEffect || hadStreamOrUsageActivity) {
+        this.deps.onBotWorkActivity?.(live.id, 'state')
+      }
+    }
     if (!live.replaying && this.hasQueuedWake(live) && this.canWakeInterruptible(live)) {
       void this.drainInterruptibleWait(live)
     }
@@ -18136,6 +18322,17 @@ export class SessionManager {
         }
         if (startedAt !== null && !child.replaying) {
           this.deps.events.subagentEnded?.(child.id)
+          const parentRoot = this.rootOf(child)
+          if (
+            parentRoot &&
+            parentRoot !== child &&
+            parentRoot.record.origin === 'bot_work' &&
+            parentRoot.turn &&
+            !parentRoot.turn.ended
+          ) {
+            parentRoot.turn.lastActivityAt = this.now()
+            this.deps.onBotWorkActivity?.(parentRoot.id, 'activity')
+          }
         }
         if (!child.replaying) {
           if (harnessOf(child.record.agentId) === 'antigravity') {
@@ -32783,7 +32980,7 @@ export class SessionManager {
   private noteModelActivity(
     live: Live,
     turn: Turn | null,
-    options?: { deferTouch?: boolean },
+    options?: { deferTouch?: boolean; skipBotWorkNotify?: boolean },
   ): boolean {
     if (!turn || turn.ended || live.turn !== turn) return false
     turn.lastActivityAt = this.now()
@@ -32792,6 +32989,9 @@ export class SessionManager {
       this.disarmModelWait(turn)
     } else {
       this.armModelWait(live, turn)
+    }
+    if (options?.skipBotWorkNotify !== true && live.record.origin === 'bot_work') {
+      this.deps.onBotWorkActivity?.(live.id, 'activity')
     }
     return cleared
   }
@@ -33170,6 +33370,9 @@ export class SessionManager {
         turn.promptDispatched = true
         turn.lastActivityAt = this.now()
         this.armModelWait(live, turn)
+        if (live.record.origin === 'bot_work') {
+          this.deps.onBotWorkActivity?.(live.id, 'activity')
+        }
         const entryId = turn.entryId
         const sent = (ref: string): void => {
           if (!entryId || live.thread.byId[entryId]?.kind !== 'user') return
@@ -45800,6 +46003,17 @@ export class SessionManager {
     this.syncRunningSnapshot()
     if (options.notifyEnded && startedAt !== null) {
       this.deps.events.subagentEnded?.(child.id)
+      const parentRoot = this.rootOf(child)
+      if (
+        parentRoot &&
+        parentRoot !== child &&
+        parentRoot.record.origin === 'bot_work' &&
+        parentRoot.turn &&
+        !parentRoot.turn.ended
+      ) {
+        parentRoot.turn.lastActivityAt = this.now()
+        this.deps.onBotWorkActivity?.(parentRoot.id, 'activity')
+      }
     }
     return true
   }
