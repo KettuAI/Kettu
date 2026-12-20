@@ -3039,6 +3039,9 @@ export class AgentHost {
           repositories: repositories
             .filter((repository) => repository.git && repository.missing !== true)
             .map((repository) => repository.path),
+          ...(record.ignoreRepositories && record.ignoreRepositories.length > 0
+            ? { ignoreRepositories: [...record.ignoreRepositories] }
+            : {}),
         }
       },
       env: async () => {

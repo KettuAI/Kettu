@@ -37,10 +37,12 @@ export interface WorktreeManagerDeps {
   settings(projectPath: string): ProjectWorktreeSettings
   /** The host's chosen folder for worktrees, or null for the folder beside each project. */
   root(): string | null
-  /** Resolves the project's primary root and available Git repository roots for multi-repo worktrees. */
-  projectRepositories?(
-    projectPath: string,
-  ): Promise<{ projectRoot: string; repositories: string[] } | null>
+  /** Resolves the project's primary root, available Git repository roots, and ignored repo paths. */
+  projectRepositories?(projectPath: string): Promise<{
+    projectRoot: string
+    repositories: string[]
+    ignoreRepositories?: string[]
+  } | null>
   /** The environment agents run with, resolved. */
   env(): Promise<NodeJS.ProcessEnv>
   takenByPullRequest?(projectPath: string, branch: string): boolean
@@ -86,6 +88,7 @@ export class WorktreeManager {
       repositories?: string[]
       projectRoot?: string
       projectRepositories?: string[]
+      ignoreRepositories?: string[]
       /** 强制按单仓工作树创建，跳过所属多仓工作区的子仓自动发现。 */
       singleRepository?: boolean
       text: string
@@ -97,6 +100,7 @@ export class WorktreeManager {
     const settings = this.settings(projectPath)
     let projectRoot = request.projectRoot
     let projectRepositories = request.projectRepositories
+    let ignoreRepositories = request.ignoreRepositories
     if (
       request.singleRepository !== true &&
       projectRepositories === undefined &&
@@ -106,6 +110,7 @@ export class WorktreeManager {
       if (discovered) {
         projectRoot ??= discovered.projectRoot
         projectRepositories = discovered.repositories
+        ignoreRepositories ??= discovered.ignoreRepositories
       }
     }
     return this.deps.git.create({
@@ -116,6 +121,7 @@ export class WorktreeManager {
       ...(request.branch === undefined ? {} : { branch: request.branch }),
       ...(request.repositories === undefined ? {} : { repositories: request.repositories }),
       ...(projectRepositories === undefined ? {} : { projectRepositories }),
+      ...(ignoreRepositories === undefined ? {} : { ignoreRepositories }),
       ...(settings.repositories === undefined
         ? {}
         : { defaultRepositories: settings.repositories }),
@@ -140,6 +146,7 @@ export class WorktreeManager {
       repositories?: string[]
       projectRoot?: string
       projectRepositories?: string[]
+      ignoreRepositories?: string[]
       text: string
       type?: string
       issue?: string
@@ -147,17 +154,20 @@ export class WorktreeManager {
   ): Promise<WorktreeRecord | null> {
     let projectRoot = request.projectRoot
     let projectRepositories = request.projectRepositories
+    let ignoreRepositories = request.ignoreRepositories
     if (projectRepositories === undefined && this.deps.projectRepositories) {
       const discovered = await this.deps.projectRepositories(projectPath)
       if (discovered) {
         projectRoot ??= discovered.projectRoot
         projectRepositories = discovered.repositories
+        ignoreRepositories ??= discovered.ignoreRepositories
       }
     }
     if (projectRepositories !== undefined) {
-      if (projectRepositories.length === 0) return null
-      // 显式指定了 repositories 时直接交由 create() 解析目标子仓库，避免对无关子仓库全量探测。
+      // Explicit repositories bypass shallow-discovery short-circuits and are validated directly by
+      // create(), allowing valid deep sub-repositories inside ownerRoot even when shallow scan is empty.
       if (request.repositories === undefined) {
+        if (projectRepositories.length === 0) return null
         const defaultSetting = this.settings(projectPath).repositories
         const hasDefaultCap =
           defaultSetting === undefined && projectRepositories.length > WORKTREE_DEFAULT_REPO_LIMIT
@@ -187,7 +197,7 @@ export class WorktreeManager {
         }
         if (validRepos.length === 0) return null
       }
-    } else {
+    } else if (request.repositories === undefined) {
       const base = await this.deps.git.defaultBase(projectPath).catch(() => null)
       if (base === null) return null
     }
@@ -195,6 +205,7 @@ export class WorktreeManager {
       ...request,
       ...(projectRoot === undefined ? {} : { projectRoot }),
       ...(projectRepositories === undefined ? {} : { projectRepositories }),
+      ...(ignoreRepositories === undefined ? {} : { ignoreRepositories }),
     })
   }
 

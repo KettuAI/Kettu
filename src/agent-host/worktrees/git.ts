@@ -31,7 +31,7 @@ import {
 } from '../git/exec'
 import { t } from '../i18n'
 import { mapLimit } from '../map-limit'
-import { canonicalizePath, folderName, isInside, pathKey, samePath } from '../paths'
+import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from '../paths'
 import { processControl, type ProcessControl } from '../process-tree'
 import type { WorktreeRecord } from '../storage'
 import type {
@@ -176,6 +176,16 @@ export async function verifyWorktreeDotGit(
     }
   }
   return { ok: true, gitDir }
+}
+
+/** Normalizes a project-relative repository path with `/` separators; null if absolute or escaping. */
+function normalizeRelativeRepoPath(value: string): string | null {
+  if (value.includes('\0')) return null
+  const slashed = value.replace(/\\/g, '/')
+  if (slashed.startsWith('/') || /^[A-Za-z]:/.test(slashed)) return null
+  const segments = slashed.split('/').filter((segment) => segment !== '' && segment !== '.')
+  if (segments.length === 0 || segments.includes('..')) return null
+  return segments.join('/')
 }
 
 /** True when a `.git` file's `gitdir:` pointer targets a linked worktree rather than a submodule. */
@@ -432,6 +442,89 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     } catch {
       return false
     }
+  }
+
+  async function dotGitKind(folder: string): Promise<'directory' | 'file' | null> {
+    try {
+      const info = await stat(p.join(folder, '.git'))
+      if (info.isDirectory()) return 'directory'
+      if (info.isFile()) return 'file'
+      return null
+    } catch {
+      return null
+    }
+  }
+
+  async function enclosingModuleRootsFor(folder: string): Promise<string[]> {
+    const rev = await git(folder, ['rev-parse', '--absolute-git-dir', '--git-common-dir']).catch(
+      () => null,
+    )
+    if (!rev || !ok(rev)) return []
+    const lines = rev.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    const roots: string[] = []
+    const seen = new Set<string>()
+    for (const raw of lines.slice(0, 2)) {
+      const candidate = p.join(resolveGitPath(folder, raw, platform), 'modules')
+      if (!(await isDirectory(candidate))) continue
+      const resolved = await canonical(candidate).catch(() => null)
+      if (resolved === null) continue
+      const key = pathKey(resolved, platform)
+      if (seen.has(key)) continue
+      seen.add(key)
+      roots.push(resolved)
+    }
+    return roots
+  }
+
+  /**
+   * Verifies that an explicitly requested repository path inside `canonicalOwnerRoot` is a real
+   * Git repository or submodule root (not a plain subfolder, linked worktree, or external gitdir).
+   */
+  async function isValidExplicitProjectRepo(
+    resolved: string,
+    canonicalOwnerRoot: string,
+    getEnclosingModuleRoots: () => Promise<string[]>,
+  ): Promise<boolean> {
+    if (!(await isDirectory(resolved))) return false
+    const entryKind = await dotGitKind(resolved)
+    if (entryKind === null) return false
+
+    const rev = await git(resolved, [
+      'rev-parse',
+      '--show-toplevel',
+      '--absolute-git-dir',
+      '--git-common-dir',
+    ]).catch(() => null)
+    if (!rev || !ok(rev)) return false
+
+    const lines = rev.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    if (lines.length < 3) return false
+
+    const [rawTopLevel, rawGitDir, rawCommonDir] = lines
+    const resolveFromRepo = (value: string): string => resolveGitPath(resolved, value, platform)
+    const [canonicalTop, canonicalGitDir, canonicalCommonDir] = await Promise.all([
+      canonical(resolveFromRepo(rawTopLevel!)).catch(() => null),
+      canonical(resolveFromRepo(rawGitDir!)).catch(() => null),
+      canonical(resolveFromRepo(rawCommonDir!)).catch(() => null),
+    ])
+    if (canonicalTop === null || canonicalGitDir === null || canonicalCommonDir === null) {
+      return false
+    }
+
+    if (!samePath(canonicalTop, resolved, platform)) return false
+    if (!samePath(canonicalGitDir, canonicalCommonDir, platform)) return false
+    if (isInside(canonicalGitDir, canonicalOwnerRoot, platform)) return true
+    if (entryKind === 'file') {
+      const moduleRoots = await getEnclosingModuleRoots()
+      if (moduleRoots.some((root) => isInside(canonicalGitDir, root, platform))) return true
+    }
+    return false
   }
 
   interface ListedWorktree {
@@ -1043,14 +1136,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       return createSingle(request)
     }
 
-    const ownerRoot = await canonical(request.projectRoot ?? request.projectPath).catch(
-      () => request.projectRoot ?? request.projectPath,
-    )
-    const rawProjectRepos = request.projectRepositories ?? request.repositories ?? []
+    const rawOwnerRoot = request.projectRoot ?? request.projectPath
+    const canonicalOwnerRoot = await canonical(rawOwnerRoot).catch(() => null)
+    const ownerRoot = canonicalOwnerRoot ?? p.resolve(rawOwnerRoot)
+    const rawProjectRepos = request.projectRepositories ?? []
     const canonicalProjectRepos: string[] = []
     const seenProject = new Set<string>()
     for (const repo of rawProjectRepos) {
-      const candidate = p.isAbsolute(repo) ? repo : p.resolve(ownerRoot, repo)
+      const candidate = isAbsolutePath(repo, platform) ? repo : p.resolve(ownerRoot, repo)
       const resolved = await canonical(candidate).catch(() => candidate)
       const key = pathKey(resolved, platform)
       if (seenProject.has(key)) continue
@@ -1058,37 +1151,118 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       canonicalProjectRepos.push(resolved)
     }
 
+    const ignoredRepoKeys = new Set<string>()
+    for (const raw of request.ignoreRepositories ?? []) {
+      const normalized = normalizeRelativeRepoPath(raw)
+      if (normalized === null) continue
+      ignoredRepoKeys.add(platform === 'win32' ? normalized.toLowerCase() : normalized)
+    }
+
     let requestedCanonical: string[] | undefined
     if (request.repositories !== undefined) {
-      const normalizedInputs = await Promise.all(
-        request.repositories.map(async (raw) => {
-          const trimmed = raw.trim()
-          if (trimmed === '') return raw
-          if (p.isAbsolute(trimmed)) return canonical(trimmed).catch(() => trimmed)
+      if (request.repositories.length === 0) {
+        throw invalidParams(t('worktree.noValidRepos'))
+      }
+      const discoveredProjectRepos = [...canonicalProjectRepos]
+      let enclosingModuleRootsPromise: Promise<string[]> | null = null
+      const getEnclosingModuleRoots = (): Promise<string[]> => {
+        enclosingModuleRootsPromise ??=
+          canonicalOwnerRoot === null
+            ? Promise.resolve([])
+            : enclosingModuleRootsFor(canonicalOwnerRoot)
+        return enclosingModuleRootsPromise
+      }
+
+      const resolvedRequested: string[] = []
+      const seenRequested = new Set<string>()
+      const admittedExplicitRepos: string[] = []
+
+      for (const raw of request.repositories) {
+        const trimmed = raw.trim()
+        if (trimmed === '' || trimmed.includes('\0')) {
+          throw invalidParams(t('worktree.repoNotInProject', { path: raw }))
+        }
+        let canonicalInput: string | null = null
+        let normalizedInput: string
+        if (isAbsolutePath(trimmed, platform)) {
+          canonicalInput = await canonical(trimmed).catch(() => null)
+          normalizedInput = canonicalInput ?? trimmed
+        } else if (p.isAbsolute(trimmed)) {
+          normalizedInput = trimmed
+        } else {
           const joined = p.resolve(ownerRoot, trimmed)
-          const resolvedJoined = await canonical(joined).catch(() => null)
-          return resolvedJoined ?? trimmed
-        }),
-      )
-      const matched = resolveRequestedRepositories({
-        available: canonicalProjectRepos,
-        requested: normalizedInputs,
-        projectRoot: ownerRoot,
-        platform,
-      })
-      if (!matched.ok) {
-        if (matched.reason === 'ambiguous') {
+          canonicalInput = await canonical(joined).catch(() => null)
+          normalizedInput = canonicalInput ?? trimmed
+        }
+
+        const matched = resolveRequestedRepositories({
+          available: discoveredProjectRepos,
+          requested: [normalizedInput],
+          projectRoot: ownerRoot,
+          platform,
+        })
+        let resolvedRepo: string | null = null
+        if (matched.ok) {
+          resolvedRepo = matched.resolved[0] ?? null
+        } else if (matched.reason === 'ambiguous') {
           throw invalidParams(
             `Repository "${matched.input}" matches multiple repositories in this project: ` +
               `${matched.candidates.join(', ')}. Specify a relative path or full path instead.`,
           )
+        } else if (
+          matched.reason === 'invalid' &&
+          canonicalOwnerRoot !== null &&
+          canonicalInput !== null
+        ) {
+          // Allow explicit sub-repositories beyond the 2-level shallow discovery limit once
+          // canonical containment inside ownerRoot, project ignore rules, and Git metadata pass.
+          const insideOwner = isInside(canonicalInput, canonicalOwnerRoot, platform)
+          const isOwnerSelf =
+            request.projectRepositories === undefined &&
+            samePath(canonicalInput, canonicalOwnerRoot, platform)
+          if (insideOwner || isOwnerSelf) {
+            let allowed = true
+            if (insideOwner) {
+              const rel = normalizeRelativeRepoPath(p.relative(canonicalOwnerRoot, canonicalInput))
+              const relKey = rel === null ? null : platform === 'win32' ? rel.toLowerCase() : rel
+              if (
+                rel === null ||
+                rel.split('/').some((segment) => segment.toLowerCase() === '.git') ||
+                (relKey !== null && ignoredRepoKeys.has(relKey))
+              ) {
+                allowed = false
+              }
+            }
+            if (
+              allowed &&
+              (await isValidExplicitProjectRepo(
+                canonicalInput,
+                canonicalOwnerRoot,
+                getEnclosingModuleRoots,
+              ))
+            ) {
+              resolvedRepo = canonicalInput
+              admittedExplicitRepos.push(canonicalInput)
+            }
+          }
         }
-        if (matched.reason === 'invalid') {
-          throw invalidParams(t('worktree.repoNotInProject', { path: matched.input }))
+
+        if (resolvedRepo === null) {
+          throw invalidParams(t('worktree.repoNotInProject', { path: raw }))
         }
-        throw invalidParams(t('worktree.noValidRepos'))
+        const key = pathKey(resolvedRepo, platform)
+        if (seenRequested.has(key)) continue
+        seenRequested.add(key)
+        resolvedRequested.push(resolvedRepo)
       }
-      requestedCanonical = matched.resolved
+
+      for (const repo of admittedExplicitRepos) {
+        const key = pathKey(repo, platform)
+        if (seenProject.has(key)) continue
+        seenProject.add(key)
+        canonicalProjectRepos.push(repo)
+      }
+      requestedCanonical = resolvedRequested
     }
 
     // 显式指定了 repositories 时仅探测目标子仓库，避免多仓库目录下白跑几十个无关 git 进程。
