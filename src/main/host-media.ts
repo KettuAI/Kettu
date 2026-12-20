@@ -69,6 +69,7 @@ export class HostMedia implements HostMediaGrants {
       file.projectPath,
       file.path,
       file.sessionId,
+      file.grantSessionId ?? null,
       media.mimeType,
       media.size,
       media.mtimeMs ?? null,
@@ -84,6 +85,7 @@ export class HostMedia implements HostMediaGrants {
       projectPath: file.projectPath,
       path: file.path,
       sessionId: file.sessionId,
+      ...(file.grantSessionId ? { grantSessionId: file.grantSessionId } : {}),
       token,
       name: media.name,
       mimeType: media.mimeType,
@@ -226,11 +228,12 @@ export class HostMedia implements HostMediaGrants {
   }
 
   private async part(record: HostMediaRecord, offset: number, length: number): Promise<Part> {
-    const { hostId, projectPath, path, sessionId } = record
+    const { hostId, projectPath, path, sessionId, grantSessionId } = record
     const read: MediaReadParams = {
       projectPath,
       path,
       ...(sessionId === null ? {} : { sessionId }),
+      ...(grantSessionId ? { grantSessionId } : {}),
       offset,
       length,
     }

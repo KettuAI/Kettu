@@ -77,6 +77,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import type { DocumentFailure } from '@renderer/features/files/document-failure'
 import type { Picture } from '@renderer/features/files/file-preview'
+import { hostFilePath, showFileInManager } from '@renderer/features/files/operations'
 import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { playOneAtATime } from '@renderer/features/session/media/playback'
@@ -95,7 +96,8 @@ import {
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -1227,11 +1229,17 @@ function SpaceDocumentPreview({
 export function BotSpacePreview({
   bot,
   entry,
+  root,
+  sessionId,
   currentFolder,
   onBack,
 }: {
   bot: BotView
   entry: BotWorkspaceEntry
+  /** Authorized external root (e.g. Bot-granted project or folder) when previewing outside Bot workspace. */
+  root?: string
+  /** Optional Bot session ID authorizing reads from `root`. */
+  sessionId?: string
   currentFolder: string | null
   onBack: () => void
 }) {
@@ -1241,11 +1249,14 @@ export function BotSpacePreview({
   const readWorkspaceFile = useBotsStore((s) => s.readWorkspaceFile)
   const listSpace = useBotsStore((s) => s.listSpace)
   const spaceList = useSpaceStore((s) => s.lists[bot.id])
-  const canReveal = !isWeb && home === null
+  const externalHost = root ? hostOfPath(root) : home
+  const canReveal = !isWeb && externalHost === null
+  const canDownload = !root || isWeb || externalHost !== null
+  const previewKey = root ? `${root}\0${entry.path}` : entry.path
   const now = useNow()
   const [reloadSeq, setReloadSeq] = useState(0)
   const [preview, setPreview] = useState<{
-    path: string
+    key: string
     data: BotWorkspaceFileContent | null
     error: string | null
   } | null>(null)
@@ -1272,35 +1283,102 @@ export function BotSpacePreview({
     let stale = false
     const path = entry.path
     const load = async () => {
-      let data = await readWorkspaceFile(bot.id, path)
-      // Legacy remote hosts that do not attach `media` / `workspacePath` to `bots.workspaceRead`
-      // can still authorize media previews through `files.read` on the Bot's workspace root.
-      const maybeMedia =
-        mediaKindOfName(entry.name) !== null || MEDIA_DOCUMENT_NAME.test(entry.name)
-      if (data.binary && !data.media && data.workspacePath === undefined && maybeMedia) {
-        const displayPath = useSpaceStore.getState().lists[bot.id]?.displayPath
-        if (displayPath) {
-          const fallback = await hostAt(home, 'files.read', {
-            projectPath: displayPath,
-            path,
-          }).catch(() => null)
-          if (fallback && fallback.kind === 'media') {
-            data = { ...data, workspacePath: displayPath, media: fallback.grant }
+      let data: BotWorkspaceFileContent
+      if (root) {
+        const content = await host('files.read', {
+          projectPath: root,
+          path,
+          ...(sessionId ? { sessionId } : {}),
+        })
+        const rootDisplay = hostPath(root)
+        if (content.kind === 'text') {
+          data = {
+            path: content.path,
+            content: content.text,
+            truncated: false,
+            size: content.size,
+            binary: false,
+            workspacePath: rootDisplay,
+          }
+        } else if (content.kind === 'media') {
+          data = {
+            path: content.path,
+            content: '',
+            truncated: false,
+            size: content.grant.size,
+            binary: true,
+            workspacePath: rootDisplay,
+            media: content.grant,
+          }
+        } else if (content.kind === 'too-large') {
+          data = {
+            path: content.path,
+            content: '',
+            truncated: true,
+            size: content.size,
+            binary: true,
+            workspacePath: rootDisplay,
+          }
+        } else {
+          data = {
+            path: content.path,
+            content: '',
+            truncated: false,
+            size: content.size,
+            binary: true,
+            workspacePath: rootDisplay,
+          }
+        }
+      } else {
+        data = await readWorkspaceFile(bot.id, path)
+        // Legacy remote hosts that do not attach `media` / `workspacePath` to `bots.workspaceRead`
+        // can still authorize media previews through `files.read` on the Bot's workspace root.
+        const maybeMedia =
+          mediaKindOfName(entry.name) !== null || MEDIA_DOCUMENT_NAME.test(entry.name)
+        if (data.binary && !data.media && data.workspacePath === undefined && maybeMedia) {
+          const displayPath = useSpaceStore.getState().lists[bot.id]?.displayPath
+          if (displayPath) {
+            const fallback = await hostAt(home, 'files.read', {
+              projectPath: displayPath,
+              path,
+            }).catch(() => null)
+            if (fallback && fallback.kind === 'media') {
+              data = { ...data, workspacePath: displayPath, media: fallback.grant }
+            }
           }
         }
       }
-      if (!stale) setPreview({ path, data, error: null })
+      if (!stale) setPreview({ key: previewKey, data, error: null })
     }
     load().catch((error: unknown) => {
-      if (!stale) setPreview({ path, data: null, error: errorMessage(error) })
+      if (!stale) setPreview({ key: previewKey, data: null, error: errorMessage(error) })
     })
     return () => {
       stale = true
     }
-  }, [bot.id, entry.name, entry.path, home, readWorkspaceFile, reloadSeq])
+  }, [
+    bot.id,
+    entry.name,
+    entry.path,
+    home,
+    previewKey,
+    readWorkspaceFile,
+    reloadSeq,
+    root,
+    sessionId,
+  ])
 
   const reveal = (path?: string) => {
     if (!canReveal) return
+    if (root) {
+      const targetRel = path ?? entry.path
+      showFileInManager(hostFilePath(root, targetRel), {
+        projectPath: root,
+        relativePath: targetRel,
+        ...(sessionId ? { sessionId } : {}),
+      })
+      return
+    }
     revealWorkspace(bot.id, path)
       .then((res) => {
         if (!res.ok) toast(t('space.revealFailed'), undefined, { tone: 'warning' })
@@ -1320,12 +1398,12 @@ export function BotSpacePreview({
     }
   }
 
-  const matched = preview?.path === entry.path ? preview : null
+  const matched = preview?.key === previewKey ? preview : null
   const data = matched?.data ?? null
   const loading = matched === null
   const loadError = matched?.error ?? null
   const media = data?.media ?? null
-  const mediaKey = media ? `${entry.path}\0${mediaGrantVersion(media)}` : ''
+  const mediaKey = media ? `${previewKey}\0${mediaGrantVersion(media)}` : ''
   const activeMediaState =
     mediaState.key === mediaKey
       ? mediaState
@@ -1338,17 +1416,19 @@ export function BotSpacePreview({
         }
 
   const downloadFile = async () => {
-    if (downloading) return
+    if (downloading || !canDownload) return
     setDownloading(true)
     try {
-      if (!isWeb && home === null) {
+      if (!root && !isWeb && home === null) {
         const saved = await window.kettu.dialogs.saveBotFile(bot.id, entry.path)
         if (saved) toast(t('space.previewSaved'))
         return
       }
-      const transferHostId = home ?? useWebHostStore.getState().host?.id ?? 'web'
-      let workspacePath: string | undefined = data?.workspacePath ?? spaceList?.displayPath
-      if (!workspacePath) {
+      const transferHostId = externalHost ?? useWebHostStore.getState().host?.id ?? 'web'
+      let workspacePath: string | undefined = root
+        ? hostPath(root)
+        : (data?.workspacePath ?? spaceList?.displayPath)
+      if (!workspacePath && !root) {
         const listed = await listSpace(bot.id).catch(() => null)
         workspacePath = listed?.displayPath
       }
@@ -1441,7 +1521,7 @@ export function BotSpacePreview({
       projectPath: null,
       draft: null,
       item: {
-        key: `bot-space:${bot.id}:${entry.path}`,
+        key: `bot-space:${bot.id}:${previewKey}`,
         source: { kind: 'grant', grant: media },
         name: entry.name,
         alt: entry.name,
@@ -1493,10 +1573,12 @@ export function BotSpacePreview({
 
   const renderFallbackActions = () => (
     <div className="kbs-preview__state-acts">
-      <Button type="button" size="sm" disabled={downloading} onClick={() => void downloadFile()}>
-        <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
-        <span>{downloading ? t('space.downloading') : downloadLabel}</span>
-      </Button>
+      {canDownload && (
+        <Button type="button" size="sm" disabled={downloading} onClick={() => void downloadFile()}>
+          <Glyph icon={Download01Icon} size={14} data-icon="inline-start" />
+          <span>{downloading ? t('space.downloading') : downloadLabel}</span>
+        </Button>
+      )}
       {canReveal && (
         <Button type="button" variant="ghost" size="sm" onClick={() => reveal(entry.path)}>
           <Glyph icon={FolderOpenIcon} size={14} data-icon="inline-start" />
@@ -1564,23 +1646,25 @@ export function BotSpacePreview({
                   </TooltipContent>
                 </Tooltip>
               )}
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={downloadLabel}
-                      disabled={downloading}
-                      onClick={() => void downloadFile()}
-                    />
-                  }
-                >
-                  <Glyph icon={Download01Icon} size={14} />
-                </TooltipTrigger>
-                <TooltipContent>{downloadLabel}</TooltipContent>
-              </Tooltip>
+              {canDownload && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={downloadLabel}
+                        disabled={downloading}
+                        onClick={() => void downloadFile()}
+                      />
+                    }
+                  >
+                    <Glyph icon={Download01Icon} size={14} />
+                  </TooltipTrigger>
+                  <TooltipContent>{downloadLabel}</TooltipContent>
+                </Tooltip>
+              )}
               {canReveal && (
                 <Tooltip>
                   <TooltipTrigger
@@ -1672,7 +1756,7 @@ export function BotSpacePreview({
                   <button
                     ref={mediaBoxRef}
                     type="button"
-                    data-viewer-key={`bot-space:${bot.id}:${entry.path}`}
+                    data-viewer-key={`bot-space:${bot.id}:${previewKey}`}
                     className={cn(
                       'kbs-preview__image-btn',
                       imageSurface({ path: entry.path, mimeType: media.mimeType }) === 'canvas'
@@ -1747,7 +1831,7 @@ export function BotSpacePreview({
                 <SpaceDocumentPreview
                   key={mediaKey}
                   botId={bot.id}
-                  path={entry.path}
+                  path={previewKey}
                   name={entry.name}
                   grant={media}
                   onPages={setDocPages}

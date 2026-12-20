@@ -74,6 +74,8 @@ export interface MediaReadParams {
   projectPath: string
   path: string
   sessionId?: string
+  /** Optional Bot session id authorizing reads from a Bot-granted directory without thread-mention bypass. */
+  grantSessionId?: string
   /** The first byte, 0 unless given. */
   offset?: number
   /** How many bytes, to the end of the file unless given. */

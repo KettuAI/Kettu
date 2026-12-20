@@ -479,6 +479,9 @@ export function routeOf(method: string, params: unknown): string | null {
     }
     if (typeof fields.project === 'string') return pathHost(fields.project)
   }
+  if (method.startsWith('files.') && typeof fields.projectPath === 'string') {
+    return pathHost(fields.projectPath)
+  }
   if (typeof fields.sessionId === 'string') return sessionHost(fields.sessionId)
   if (method.startsWith('attachments.') && typeof fields.id === 'string') {
     return attachmentHosts.get(fields.id) ?? null

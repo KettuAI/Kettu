@@ -320,7 +320,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   if (streamed) return { kind: 'granted', grant: shown }
   // Without a service worker, reuse a still-held Blob URL when the file's version is unchanged
   // so revalidation avoids re-downloading the whole file.
-  const blobKey = `${params.sessionId ?? ''}\0${params.projectPath}\0${params.path}`
+  const blobKey = `${params.sessionId ?? ''}\0${params.grantSessionId ?? ''}\0${params.projectPath}\0${params.path}`
   const cachedBlob = blobsByFile.get(blobKey)
   if (
     cachedBlob &&
@@ -393,11 +393,15 @@ export function mediaRequest(
     })
   }
   if (method !== 'files.read') return null
-  const { projectPath } = params as { projectPath: string }
+  const { projectPath, sessionId } = params as { projectPath: string; sessionId?: string }
   return link.request(method, params).then(async (result) => {
     const content = result as DeviceFileContent
     if (content.kind !== 'media') return content
-    const opened = await grant(link, { projectPath, path: content.path })
+    const opened = await grant(link, {
+      projectPath,
+      path: content.path,
+      ...(sessionId ? { grantSessionId: sessionId } : {}),
+    })
     if (opened.kind !== 'granted') {
       return { kind: 'binary', path: content.path, size: content.media.size } satisfies FileContent
     }

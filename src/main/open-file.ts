@@ -9,6 +9,7 @@ import { shell } from 'electron'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import type { Env } from '../agent-host/find-command'
+import { isInside, samePath } from '../agent-host/paths'
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { t } from './i18n'
 
@@ -20,9 +21,19 @@ const POSIX_EXEC_MASK = 0o111
 export interface OpenLocalFileOptions {
   platform?: Platform
   env?: Env
+  /** Optional root directory that the resolved realpath must lie strictly inside. */
+  withinRoot?: unknown
   stat?(file: string): Promise<Pick<Stats, 'isFile' | 'isDirectory' | 'mode'>>
   realpath?(file: string): Promise<string>
   openPath?(file: string): Promise<string>
+}
+
+export interface ShowLocalItemOptions {
+  platform?: Platform
+  /** Optional root directory that the resolved realpath must lie within (equal or strictly inside). */
+  withinRoot?: unknown
+  realpath?(file: string): Promise<string>
+  showItemInFolder?(file: string): void
 }
 
 function pathApiFor(platform: Platform): path.PlatformPath {
@@ -87,6 +98,19 @@ export async function openLocalFile(
     throw new Error(t('shell.notFile', { name }))
   }
 
+  if (options.withinRoot !== undefined) {
+    const checkedRoot = validateLocalPath(options.withinRoot, platform)
+    let canonicalRoot: string
+    try {
+      canonicalRoot = await realpathFn(checkedRoot)
+    } catch (error) {
+      throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), { cause: error })
+    }
+    if (!isInside(resolved, canonicalRoot, platform)) {
+      throw new Error(t('shell.notFile', { name }))
+    }
+  }
+
   let info: Pick<Stats, 'isFile' | 'isDirectory' | 'mode'>
   try {
     info = await statFn(resolved)
@@ -121,4 +145,48 @@ export async function openLocalFile(
   if (failure) {
     throw new Error(t('shell.openFailed', { name, reason: failure }))
   }
+}
+
+/**
+ * Reveals a local file or folder in the system file manager. When `options.withinRoot` is
+ * provided, enforces canonical realpath containment so symlinks or traversal paths cannot escape
+ * the authorized root.
+ */
+export async function showLocalItem(
+  target: unknown,
+  options: ShowLocalItemOptions = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const realpathFn = options.realpath ?? realpath
+  const showFn = options.showItemInFolder ?? ((file: string) => shell.showItemInFolder(file))
+
+  const checked = validateLocalPath(target, platform)
+  if (options.withinRoot === undefined) {
+    showFn(checked)
+    return
+  }
+
+  const pathApi = pathApiFor(platform)
+  const name = pathApi.basename(checked) || checked
+  const checkedRoot = validateLocalPath(options.withinRoot, platform)
+
+  let canonicalRoot: string
+  let resolved: string
+  try {
+    canonicalRoot = await realpathFn(checkedRoot)
+    resolved = await realpathFn(checked)
+  } catch (error) {
+    if (isMissingError(error)) {
+      throw new Error(t('shell.notFound', { name }), { cause: error })
+    }
+    throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), { cause: error })
+  }
+
+  if (
+    !isLocalAbsolutePath(resolved, platform) ||
+    (!samePath(resolved, canonicalRoot, platform) && !isInside(resolved, canonicalRoot, platform))
+  ) {
+    throw new Error(t('shell.notFile', { name }))
+  }
+  showFn(resolved)
 }

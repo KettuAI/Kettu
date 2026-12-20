@@ -154,10 +154,14 @@ export interface BotTaskFocus {
 
 export interface BotSpaceFileFocus {
   botId: string
-  /** Workspace-relative POSIX file path (e.g. `notes/review.md`). */
+  /** Workspace-relative or root-relative POSIX file path (e.g. `notes/review.md`). */
   path: string
   line: number | null
   seq: number
+  /** Authorized external root (e.g. Bot-granted project or folder) when outside the Bot workspace. */
+  root?: string
+  /** Optional Bot session ID authorizing reads from `root`. */
+  sessionId?: string
 }
 
 export interface BotSpaceFolderFocus {
@@ -352,8 +356,13 @@ export function openBotColumn(botId: string, view?: BotPanelView): void {
 
 let fileFocusSeq = 0
 
-/** Opens `botId`'s Files column and previews the workspace-relative file at `path`. */
-export function openBotSpaceFile(botId: string, path: string, line: number | null = null): void {
+/** Opens `botId`'s Files column and previews the file at `path` (in Bot workspace or a granted root). */
+export function openBotSpaceFile(
+  botId: string,
+  path: string,
+  line: number | null = null,
+  options?: { root?: string; sessionId?: string },
+): void {
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   if (!normalized) return
   guardDismissingMemoryDoc(botId, () => {
@@ -367,7 +376,14 @@ export function openBotSpaceFile(botId: string, path: string, line: number | nul
         closed,
         view: { ...s.view, [botId]: 'space' },
         overlay: botId,
-        fileFocus: { botId, path: normalized, line, seq },
+        fileFocus: {
+          botId,
+          path: normalized,
+          line,
+          seq,
+          ...(options?.root && { root: options.root }),
+          ...(options?.sessionId && { sessionId: options.sessionId }),
+        },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
         record: s.record === botId ? null : s.record,
         memoryDoc: s.memoryDoc?.botId === botId ? null : s.memoryDoc,

@@ -157,6 +157,45 @@ export function resolveHostPath(targetPath: string, projectPath?: string): strin
   return null
 }
 
+/**
+ * When `rawPath` is relative to `projectPath`, verifies that its canonical realpath remains inside
+ * `realpath(projectPath)` so symlinks cannot escape project or Bot-granted roots during downloads.
+ */
+export async function verifyProjectScopedRealPath(
+  resolved: string,
+  rawPath: string,
+  projectPath?: string,
+): Promise<{ ok: true; fsPath: string } | { ok: false; reason: 'not_found' | 'outside' }> {
+  if (!projectPath || projectPath.trim() === '') return { ok: true, fsPath: resolved }
+  const cleaned = rawPath.trim()
+  if (
+    cleaned === '~' ||
+    cleaned.startsWith('~/') ||
+    cleaned.startsWith('~\\') ||
+    path.isAbsolute(cleaned)
+  ) {
+    return { ok: true, fsPath: resolved }
+  }
+  let canonicalRoot: string
+  let canonicalTarget: string
+  try {
+    canonicalRoot = await realpath(path.resolve(projectPath.trim()))
+    canonicalTarget = await realpath(resolved)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: false, reason: 'not_found' }
+    return { ok: false, reason: 'outside' }
+  }
+  const win = process.platform === 'win32'
+  const rootKey = win ? canonicalRoot.toLowerCase() : canonicalRoot
+  const targetKey = win ? canonicalTarget.toLowerCase() : canonicalTarget
+  const prefix = rootKey.endsWith(path.sep) ? rootKey : `${rootKey}${path.sep}`
+  if (targetKey !== rootKey && !targetKey.startsWith(prefix)) {
+    return { ok: false, reason: 'outside' }
+  }
+  return { ok: true, fsPath: canonicalTarget }
+}
+
 export function defaultArchiveFilename(paths: readonly string[]): string {
   if (paths.length === 1) {
     const base = path.basename(paths[0]!.replace(/[\\/]+$/, ''))
@@ -212,6 +251,16 @@ export class HostFileTransferService {
       request.reject({ code: 'invalid_params', message: 'Invalid file path' })
       return
     }
+    const scoped = await verifyProjectScopedRealPath(resolved, rawPath, projectPath)
+    if (!scoped.ok) {
+      request.reject(
+        scoped.reason === 'not_found'
+          ? { code: 'not_found', message: 'File not found' }
+          : { code: 'invalid_params', message: 'File path escapes project root' },
+      )
+      return
+    }
+    const targetPath = scoped.fsPath
     const offset =
       typeof meta.offset === 'number' && Number.isSafeInteger(meta.offset) && meta.offset >= 0
         ? meta.offset
@@ -223,7 +272,7 @@ export class HostFileTransferService {
 
     let info
     try {
-      info = await stat(resolved)
+      info = await stat(targetPath)
     } catch {
       request.reject({ code: 'not_found', message: 'File not found' })
       return
@@ -248,7 +297,7 @@ export class HostFileTransferService {
 
     let handle: FileHandle
     try {
-      handle = await open(resolved, 'r')
+      handle = await open(targetPath, 'r')
     } catch {
       request.reject({ code: 'forbidden', message: 'Unable to open file for reading' })
       return
@@ -333,7 +382,15 @@ export class HostFileTransferService {
         request.reject({ code: 'invalid_params', message: `Invalid path: ${raw}` })
         return
       }
-      targets.push({ fsPath: resolved, archiveName: path.basename(resolved) })
+      const scoped = await verifyProjectScopedRealPath(resolved, raw, projectPath)
+      if (!scoped.ok) {
+        if (scoped.reason === 'outside') {
+          request.reject({ code: 'invalid_params', message: `Path escapes project root: ${raw}` })
+          return
+        }
+        continue
+      }
+      targets.push({ fsPath: scoped.fsPath, archiveName: path.basename(resolved) })
     }
 
     const abort = new AbortController()

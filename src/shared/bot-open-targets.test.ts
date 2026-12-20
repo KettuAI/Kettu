@@ -169,6 +169,86 @@ describe('bot open-target containment & browser visibility (#4660, #4751)', () =
       hostFile: `${workspace}/notes/review.md`,
     })
 
+    // Bot-granted project/folder files route to inline preview on Desktop local, remote, and Web (#7893).
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: workspace,
+        projectPath: workspace,
+        root: '/Users/dev/Reports',
+        grantedRoot: true,
+        path: 'Q4/summary.xlsx',
+        web: false,
+      }),
+    ).toEqual({
+      kind: 'bot-granted',
+      botId: 'bot-1',
+      root: '/Users/dev/Reports',
+      path: 'Q4/summary.xlsx',
+    })
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: workspace,
+        projectPath: workspace,
+        root: '/Users/dev/Reports',
+        grantedRoot: true,
+        path: 'Q4/summary.xlsx',
+        web: true,
+      }),
+    ).toEqual({
+      kind: 'bot-granted',
+      botId: 'bot-1',
+      root: '/Users/dev/Reports',
+      path: 'Q4/summary.xlsx',
+    })
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: remoteWorkspace,
+        projectPath: remoteWorkspace,
+        root: `kettu-host:${remoteHost}:/srv/Reports`,
+        grantedRoot: true,
+        path: 'deck.pptx',
+        web: false,
+      }),
+    ).toEqual({
+      kind: 'bot-granted',
+      botId: 'bot-1',
+      root: `kettu-host:${remoteHost}:/srv/Reports`,
+      path: 'deck.pptx',
+    })
+
+    // Granted root must still reject traversal and cross-host mismatches.
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: workspace,
+        projectPath: workspace,
+        root: '/Users/dev/Reports',
+        grantedRoot: true,
+        path: '../secret.txt',
+        web: true,
+      }).kind,
+    ).toBe('unsupported-remote')
+
+    expect(
+      resolveBotFileOpenTarget({
+        botId: 'bot-1',
+        workspacePath: workspace,
+        projectPath: workspace,
+        root: `kettu-host:${remoteHost}:/srv/Reports`,
+        grantedRoot: true,
+        path: 'deck.pptx',
+        web: false,
+      }),
+    ).toEqual({
+      kind: 'unsupported-remote',
+      hostFile: '/srv/Reports/deck.pptx',
+    })
+
     // Folder reveal routing mirrors workspace vs external local vs remote boundaries.
     expect(
       resolveBotFolderRevealTarget({

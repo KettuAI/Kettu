@@ -1562,6 +1562,13 @@ describe('createValidators', () => {
       projectPath: '/p',
       path: 'dist',
     })
+    expect(listFolder({ projectPath: '/p', path: 'dist', sessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'dist',
+      sessionId: 'bot-s1',
+    })
+    rejects(() => listFolder({ projectPath: '/p', path: 'dist', sessionId: '' }))
+    rejects(() => listFolder({ projectPath: '/p', path: 'dist', sessionId: 42 }))
     rejects(() => listFolder({ projectPath: '/p' }))
     rejects(() => listFolder({ projectPath: '/p', path: '' }))
     rejects(() => listFolder({ projectPath: '/p', path: '/etc' }))
@@ -1574,6 +1581,12 @@ describe('createValidators', () => {
       projectPath: '/p',
       path: 'docs/报告.md',
     })
+    expect(stat({ projectPath: '/p', path: 'docs/报告.md', sessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'docs/报告.md',
+      sessionId: 'bot-s1',
+    })
+    rejects(() => stat({ projectPath: '/p', path: 'docs/报告.md', sessionId: '' }))
     rejects(() => stat({ projectPath: '/p' }))
     rejects(() => stat({ projectPath: '/p', path: '' }))
     rejects(() => stat({ projectPath: '/p', path: '/etc/passwd' }))
@@ -1592,6 +1605,13 @@ describe('createValidators', () => {
       projectPath: '/p',
       path: 'src/a.ts',
     })
+    expect(read({ projectPath: '/p', path: 'src/a.ts', sessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'src/a.ts',
+      sessionId: 'bot-s1',
+    })
+    rejects(() => read({ projectPath: '/p', path: 'src/a.ts', sessionId: '' }))
+    rejects(() => read({ projectPath: '/p', path: 'src/a.ts', sessionId: 99 }))
     expect(read({ projectPath: '/p', path: 'logo.svg', asText: true })).toEqual({
       projectPath: '/p',
       path: 'logo.svg',
@@ -1648,6 +1668,13 @@ describe('createValidators', () => {
       path: '/a.png',
       sessionId: 's',
     })
+    expect(authorize({ projectPath: '/p', path: 'deck.pptx', grantSessionId: 'bot-s1' })).toEqual({
+      projectPath: '/p',
+      path: 'deck.pptx',
+      grantSessionId: 'bot-s1',
+    })
+    rejects(() => authorize({ projectPath: '/p', path: 'deck.pptx', grantSessionId: '' }))
+    rejects(() => authorize({ projectPath: '/p', path: 'deck.pptx', grantSessionId: 5 }))
     rejects(() => authorize({ projectPath: '/p', path: 'a.png', sessionId: 3 }))
     rejects(() => authorize({ projectPath: '/p', path: 'a.png', sessionId: '' }))
     rejects(() => authorize({ projectPath: '/p', path: 'a\0b.png' }))
