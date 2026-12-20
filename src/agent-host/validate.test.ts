@@ -3074,11 +3074,47 @@ describe('memory requests', () => {
       defaultBackend: 'builtin',
       layerOverrides: { global: pluginBackend, project: null },
     })
+    expect(
+      posix['memory.setProviders']({
+        defaultBackend: pluginBackend,
+        layerOverrides: { global: 'builtin' },
+        patch: { defaultBackend: pluginBackend },
+      }),
+    ).toEqual({
+      defaultBackend: pluginBackend,
+      layerOverrides: { global: 'builtin' },
+      patch: { defaultBackend: pluginBackend },
+    })
+    expect(
+      posix['memory.setProviders']({
+        patch: { layerOverrides: { global: pluginBackend, project: null, bot: undefined } },
+      }),
+    ).toEqual({
+      patch: { layerOverrides: { global: pluginBackend, project: null } },
+    })
     rejects(() => posix['memory.setProviders']({ defaultBackend: 'unknown-backend' }))
     rejects(() =>
       posix['memory.setProviders']({
         defaultBackend: 'builtin',
         layerOverrides: { workspace: 'builtin' },
+      }),
+    )
+    rejects(() => posix['memory.setProviders']({ patch: {} }))
+    rejects(() => posix['memory.setProviders']({ patch: { layerOverrides: {} } }))
+    rejects(() =>
+      posix['memory.setProviders']({ patch: { layerOverrides: { global: undefined } } }),
+    )
+    rejects(() => posix['memory.setProviders']({ patch: null }))
+    rejects(() => posix['memory.setProviders']({ patch: { defaultBackend: 'unknown-backend' } }))
+    rejects(() =>
+      posix['memory.setProviders']({
+        patch: { layerOverrides: { workspace: 'builtin' } },
+      }),
+    )
+    rejects(() =>
+      posix['memory.setProviders']({
+        layerOverrides: { global: 'builtin' },
+        patch: { layerOverrides: { global: 'builtin' } },
       }),
     )
 
@@ -4030,6 +4066,89 @@ describe('worktree requests', () => {
       text: 'Use dark theme tokens too',
       attachments: [{ kind: 'image', name: 'mock.png', dataUrl: 'data:image/png;base64,AA==' }],
     })
+    // #7074: optionalStepInputAttachments must preserve valid attachmentId and reject unsafe ids.
+    expect(
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [
+          {
+            kind: 'file',
+            name: ' brief.txt ',
+            mimeType: 'text/plain',
+            attachmentId: '550e8400-e29b-41d4-a716-446655440000',
+          },
+        ],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'brief',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'brief.txt',
+          mimeType: 'text/plain',
+          attachmentId: '550e8400-e29b-41d4-a716-446655440000',
+        },
+      ],
+    })
+    expect(
+      posix['tasks.retriggerStep']({
+        taskId: 't-0123456789ab',
+        stepId: 'build',
+        attachments: [
+          {
+            kind: 'file',
+            name: 'brief.txt',
+            mimeType: 'text/plain',
+            attachmentId: 'att_7074-ok',
+          },
+        ],
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'build',
+      attachments: [
+        {
+          kind: 'file',
+          name: 'brief.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'att_7074-ok',
+        },
+      ],
+    })
+    for (const badId of [
+      '',
+      '   ',
+      '../secret',
+      'nested/id',
+      'win\\id',
+      'id\0null',
+      'has space',
+      'a'.repeat(129),
+    ]) {
+      rejects(() =>
+        posix['tasks.retriggerStep']({
+          taskId: 't-0123456789ab',
+          stepId: 'build',
+          attachments: [{ kind: 'file', name: 'brief.txt', attachmentId: badId }],
+        }),
+      )
+    }
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'file', name: 'brief\0.txt', path: '/repo/brief.txt' }],
+      }),
+    )
+    rejects(() =>
+      posix['tasks.triggerInput']({
+        taskId: 't-0123456789ab',
+        stepId: 'brief',
+        attachments: [{ kind: 'file', name: 'brief.txt', path: '/repo/brief\0.txt' }],
+      }),
+    )
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',

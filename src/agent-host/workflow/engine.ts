@@ -74,6 +74,7 @@ import {
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
+import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
@@ -113,6 +114,7 @@ import {
 import {
   againPrompt,
   carryOnPrompt,
+  collectPromptAttachments,
   localStructuredAgainPrompt,
   localStructuredStepPrompt,
   notePrompt,
@@ -125,6 +127,8 @@ import {
   stepPrompt,
   structuredCarryOnPrompt,
   structuredResumePrompt,
+  type ResolvedStepAttachment,
+  type StepAttachmentResolver,
 } from './prompts'
 import {
   findRemoteTarget,
@@ -139,6 +143,10 @@ import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } fr
 
 /** Refused picks in a row before the task waits for the user. */
 export const MAX_PICK_REFUSALS = 3
+
+/** Per-file and total UTF-8 byte caps when embedding coordinator attachments for a remote step. */
+const REMOTE_ATTACHMENT_MAX_BYTES = 64 * 1024
+const REMOTE_ATTACHMENT_TOTAL_BYTES = 128 * 1024
 
 /** What the engine asks of the session manager for a step's session. */
 export interface TaskStepStart {
@@ -291,6 +299,18 @@ export interface TaskEvents {
   sessionBound?(sessionId: string): void
 }
 
+export interface TaskAttachments {
+  /** Validates an uploaded host attachment id and materializes it into a durable readable file path. */
+  materialize(attachmentId: string): Promise<MaterializedStepAttachment>
+  /** Releases draft attachment records once the task has persisted their materialized paths. */
+  release?(ids: readonly string[]): Promise<void>
+  /**
+   * Reads bounded UTF-8 text from an uploaded attachment already materialized inside this host's
+   * sent folder, for forwarding into remote workflow steps that cannot read the coordinator's disk.
+   */
+  readRemoteText?(attachment: StepInputAttachment, maxBytes: number): Promise<string | null>
+}
+
 export interface TaskEngineDeps {
   store: {
     put(task: TaskRecord): Promise<null>
@@ -368,6 +388,8 @@ export interface TaskEngineDeps {
   pullRequests?(sessionIds: readonly string[]): string[]
   /** Whether a file or folder a report hands over is there. */
   exists?(path: string): Promise<boolean>
+  /** Optional host attachment store bridge for step input / retrigger `attachmentId` resolution. */
+  attachments?: TaskAttachments
   /** 可选：跨主机步骤调度桥（接入主进程 HostSessions 或 Daemon 主机连接池）。 */
   remote?: TaskRemoteBridge
   log: LogFn
@@ -2738,6 +2760,15 @@ export class TaskEngine implements TaskSessionHooks {
       createdLaneWorktree = lanePrep.created
       const merged = await this.mergeArrivalsForLaunch(taskId, roundId, task, round)
       if (!merged) return
+      const localResolveAttachment = await this.resolveLocalPromptAttachments(
+        taskId,
+        roundId,
+        task,
+        round,
+      )
+      const promptOptions = localResolveAttachment
+        ? { resolveAttachment: localResolveAttachment }
+        : undefined
 
       let delivery: StepSendDelivery = 'sent'
       let delivered = false
@@ -2778,11 +2809,11 @@ export class TaskEngine implements TaskSessionHooks {
             if (structured) round.structuredReport = true
             const text = structured
               ? own
-                ? localStructuredStepPrompt(task, round, where)
-                : localStructuredAgainPrompt(task, round, where)
+                ? localStructuredStepPrompt(task, round, where, promptOptions)
+                : localStructuredAgainPrompt(task, round, where, promptOptions)
               : own
-                ? stepPrompt(task, round, where)
-                : againPrompt(task, round, where)
+                ? stepPrompt(task, round, where, promptOptions)
+                : againPrompt(task, round, where, promptOptions)
             return { kind: 'reuse', reusedId: existingSessionId, text }
           }
           const step = stepOf(task.workflow, round.stepId)!
@@ -2813,6 +2844,7 @@ export class TaskEngine implements TaskSessionHooks {
                 arrivals,
                 sentBack: round.sentBack,
                 retryNote: round.retryNote,
+                ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
                 blocked: null,
                 picker: null,
               })
@@ -2849,8 +2881,8 @@ export class TaskEngine implements TaskSessionHooks {
               prepare: prepared,
               options,
               ...(stepPermission ? { permission: { ...stepPermission } } : {}),
-              prompt: stepPrompt(task, round, where),
-              fallbackPrompt: localStructuredStepPrompt(task, round, where),
+              prompt: stepPrompt(task, round, where, promptOptions),
+              fallbackPrompt: localStructuredStepPrompt(task, round, where, promptOptions),
               title: round.generatedTitle ?? this.stepFallbackTitle(task, round),
               task: this.buildStepTaskRef(task, round),
               ...(step.role === undefined ? {} : { role: step.role }),
@@ -4455,6 +4487,16 @@ export class TaskEngine implements TaskSessionHooks {
     const { task, round, hostId, hostName, coordinatorName, where } = initial
 
     try {
+      const remoteResolveAttachment = await this.resolveRemotePromptAttachments(
+        taskId,
+        roundId,
+        task,
+        round,
+        coordinatorName,
+      )
+      const remotePromptOptions = remoteResolveAttachment
+        ? { resolveAttachment: remoteResolveAttachment }
+        : undefined
       let sessionId = initial.sessionId
       let baseLastTurnAt: number | null = null
       let sawActive = false
@@ -4482,8 +4524,8 @@ export class TaskEngine implements TaskSessionHooks {
             )
             return {
               text: own
-                ? remoteStepPrompt(task, round, where)
-                : remoteAgainPrompt(task, round, where),
+                ? remoteStepPrompt(task, round, where, remotePromptOptions)
+                : remoteAgainPrompt(task, round, where, remotePromptOptions),
               from: {
                 sessionId: task.from?.sessionId ?? task.id,
                 title: task.title,
@@ -4560,7 +4602,12 @@ export class TaskEngine implements TaskSessionHooks {
             projectPath: round.projectPath ?? null,
             options,
             ...(stepPermission?.level ? { permissionMode: stepPermission.level } : {}),
-            prompt: [{ type: 'text' as const, text: remoteStepPrompt(task, round, where) }],
+            prompt: [
+              {
+                type: 'text' as const,
+                text: remoteStepPrompt(task, round, where, remotePromptOptions),
+              },
+            ],
             title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
             ...(step.role === undefined ? {} : { role: step.role }),
             remoteStartedBy: {
@@ -4688,6 +4735,7 @@ export class TaskEngine implements TaskSessionHooks {
           arrivals: [round.lane],
           sentBack: round.sentBack,
           retryNote: round.retryNote,
+          ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
           blocked,
           picker: null,
         })
@@ -6318,6 +6366,147 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
+  private async materializeInputAttachments(
+    attachments: readonly StepInputAttachment[] | undefined,
+  ): Promise<{ materialized: StepInputAttachment[]; releaseIds: string[] }> {
+    if (!attachments || attachments.length === 0) {
+      return { materialized: [], releaseIds: [] }
+    }
+    const resolvedById = new Map<string, MaterializedStepAttachment>()
+    const materialized: StepInputAttachment[] = []
+    const releaseIds: string[] = []
+    for (const att of attachments) {
+      if (att.attachmentId !== undefined) {
+        if (!this.deps.attachments) {
+          throw invalidParams(t('session.noAttachments'))
+        }
+        let resolved = resolvedById.get(att.attachmentId)
+        if (!resolved) {
+          resolved = await this.deps.attachments.materialize(att.attachmentId)
+          resolvedById.set(att.attachmentId, resolved)
+          releaseIds.push(att.attachmentId)
+        }
+        const mimeType = att.mimeType ?? resolved.mimeType ?? undefined
+        materialized.push({
+          kind: att.kind,
+          name: att.name,
+          path: resolved.path,
+          attachmentId: att.attachmentId,
+          ...(mimeType ? { mimeType } : {}),
+          ...(att.dataUrl ? { dataUrl: att.dataUrl } : {}),
+        })
+      } else {
+        materialized.push({ ...att })
+      }
+    }
+    return { materialized, releaseIds }
+  }
+
+  private async releaseInputAttachments(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0 || !this.deps.attachments?.release) return
+    await this.deps.attachments.release(ids).catch((error: unknown) => {
+      this.deps.log(
+        'warn',
+        `Could not release workflow step attachments: ${(error as Error).message}`,
+      )
+    })
+  }
+
+  /**
+   * Fallback resolver for local step launches if a stored round ever holds an `attachmentId`
+   * without a materialized host `path`. Runs disk I/O outside `this.locked`.
+   */
+  private async resolveLocalPromptAttachments(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<StepAttachmentResolver | undefined> {
+    if (!this.deps.attachments) return undefined
+    const missingIds = await this.locked(() => {
+      if (!this.isStartingRound(taskId, roundId, task, round)) return []
+      const ids = new Set<string>()
+      for (const att of collectPromptAttachments(task, round)) {
+        if (att.attachmentId && !att.path) ids.add(att.attachmentId)
+      }
+      return [...ids]
+    })
+    if (missingIds.length === 0) return undefined
+    const resolvedPaths = new Map<string, string>()
+    for (const id of missingIds) {
+      try {
+        const materialized = await this.deps.attachments.materialize(id)
+        resolvedPaths.set(id, materialized.path)
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not materialize workflow attachment ${id}: ${(error as Error).message}`,
+        )
+      }
+    }
+    if (resolvedPaths.size === 0) return undefined
+    return (att) => {
+      if (!att.attachmentId || att.path) return undefined
+      return resolvedPaths.get(att.attachmentId)
+    }
+  }
+
+  /**
+   * Resolves coordinator-hosted uploaded attachments for remote worker steps so the remote agent
+   * receives bounded UTF-8 file text inline rather than an unreachable coordinator filesystem path.
+   */
+  private async resolveRemotePromptAttachments(
+    taskId: string,
+    roundId: string,
+    task: TaskRecord,
+    round: RoundRecord,
+    coordinatorName: string,
+  ): Promise<StepAttachmentResolver | undefined> {
+    const uploaded = await this.locked(() => {
+      if (!this.isStartingRound(taskId, roundId, task, round)) return []
+      const seen = new Set<string>()
+      const out: StepInputAttachment[] = []
+      for (const att of collectPromptAttachments(task, round)) {
+        if (!att.attachmentId || seen.has(att.attachmentId)) continue
+        seen.add(att.attachmentId)
+        out.push({ ...att })
+      }
+      return out
+    })
+    if (uploaded.length === 0) return undefined
+
+    const resolved = new Map<string, ResolvedStepAttachment>()
+    let remainingBytes = REMOTE_ATTACHMENT_TOTAL_BYTES
+    for (const att of uploaded) {
+      const id = att.attachmentId!
+      let effectivePath = att.path
+      if (!effectivePath && this.deps.attachments) {
+        try {
+          effectivePath = (await this.deps.attachments.materialize(id)).path
+        } catch {
+          effectivePath = undefined
+        }
+      }
+      if (effectivePath && this.deps.attachments?.readRemoteText && remainingBytes > 0) {
+        const budget = Math.min(REMOTE_ATTACHMENT_MAX_BYTES, remainingBytes)
+        const text = await this.deps.attachments.readRemoteText(
+          { ...att, path: effectivePath },
+          budget,
+        )
+        if (text !== null) {
+          remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(text, 'utf8'))
+          resolved.set(id, { path: null, text })
+          continue
+        }
+      }
+      resolved.set(id, {
+        path: null,
+        note: `stored on coordinator "${coordinatorName}"`,
+      })
+    }
+    return (att) => (att.attachmentId ? resolved.get(att.attachmentId) : undefined)
+  }
+
   /**
    * Submits user input (text, attachments, optional quick choice) on an `input` (`by: you`) step,
    * injecting it into downstream context and immediately triggering the next step(s).
@@ -6346,10 +6535,11 @@ export class TaskEngine implements TaskSessionHooks {
       const step = stepOf(task.workflow, round.stepId)!
       const text = params.text?.trim() || ''
       const choice = params.choice?.trim() || null
-      const attachments = params.attachments?.length
-        ? params.attachments.map((att) => ({ ...att }))
-        : []
-      if (step.input?.required === true && !text && !choice && attachments.length === 0) {
+      const rawAttachments = params.attachments ?? []
+      if (step.input?.allowAttachments === false && rawAttachments.length > 0) {
+        throw invalidParams(t('tasks.attachmentsNotAllowed'))
+      }
+      if (step.input?.required === true && !text && !choice && rawAttachments.length === 0) {
         throw invalidParams(t('tasks.inputRequired'))
       }
       const outcome = params.outcome
@@ -6366,6 +6556,8 @@ export class TaskEngine implements TaskSessionHooks {
             : t('tasks.outcomeRequired', { step: step.name }),
         )
       }
+      const { materialized: attachments, releaseIds } =
+        await this.materializeInputAttachments(rawAttachments)
       const userInput: StepUserInput = {
         text: text || null,
         at: this.now(),
@@ -6386,6 +6578,7 @@ export class TaskEngine implements TaskSessionHooks {
         })
       }
       await this.follow(task, round)
+      await this.releaseInputAttachments(releaseIds)
       return this.view(task)
     })
   }
@@ -6480,9 +6673,16 @@ export class TaskEngine implements TaskSessionHooks {
       if (!step) throw notFound(t('tasks.noStep'))
       const text = params.text?.trim() || ''
       const choice = params.choice?.trim() || null
-      const attachments = params.attachments?.length
-        ? params.attachments.map((att) => ({ ...att }))
-        : []
+      const rawAttachments = params.attachments ?? []
+      if (
+        step.by === 'you' &&
+        step.input?.allowAttachments === false &&
+        rawAttachments.length > 0
+      ) {
+        throw invalidParams(t('tasks.attachmentsNotAllowed'))
+      }
+      const { materialized: attachments, releaseIds } =
+        await this.materializeInputAttachments(rawAttachments)
       const hasInput = Boolean(text || choice || attachments.length > 0)
       const userInput: StepUserInput | null = hasInput
         ? {
@@ -6558,6 +6758,7 @@ export class TaskEngine implements TaskSessionHooks {
               })
             }
             await this.follow(task, fresh)
+            await this.releaseInputAttachments(releaseIds)
             return this.view(task)
           }
         }
@@ -6567,6 +6768,7 @@ export class TaskEngine implements TaskSessionHooks {
       this.armBreakerTimer()
       this.syncRemoteEvents()
       this.pump()
+      await this.releaseInputAttachments(releaseIds)
       return this.view(task)
     })
   }

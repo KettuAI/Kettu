@@ -6,6 +6,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   failedAfterTurnEnd,
@@ -57,6 +58,11 @@ import {
   serializeComposerQuotes,
   setDraftQuotes,
 } from '@renderer/features/session/composer/draft-quotes'
+import {
+  draftModelMentions,
+  restoreDraftModelMentions,
+  setDraftModelMentions,
+} from '@renderer/features/session/composer/model-mentions'
 import {
   draftMentions,
   restoreDraftMentions,
@@ -338,10 +344,10 @@ function draftIsPrompt(
 ): boolean {
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const withBrowser = formatBrowserAnnotationsPrompt(
-    readDraft(draft),
-    draftBrowserAnnotations(draft),
-  )
+  const withModels = serializeModelMentionsPrompt(readDraft(draft), draftModelMentions(draft), {
+    includeMode: true,
+  })
+  const withBrowser = formatBrowserAnnotationsPrompt(withModels, draftBrowserAnnotations(draft))
   const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
@@ -444,6 +450,7 @@ export async function createSession(
   let heldArtifacts: readonly AttachedArtifact[] = []
   let heldMentions: readonly PluginMentionRef[] = []
   let heldQuotes: readonly DraftQuote[] = []
+  let heldModelMentions: readonly ModelMentionRef[] = []
   let heldBrowserAnnotations: readonly BrowserElementAnnotation[] = []
   let heldDelegateTarget: DelegateTarget | null = null
   if (prompt !== null && draftIsPrompt(prompt, draftKey, expectedDraftText)) {
@@ -452,12 +459,14 @@ export async function createSession(
     heldArtifacts = draftArtifactAttachments(draftKey)
     heldMentions = draftMentions(draftKey)
     heldQuotes = draftQuotes(draftKey)
+    heldModelMentions = draftModelMentions(draftKey)
     heldBrowserAnnotations = draftBrowserAnnotations(draftKey)
     heldDelegateTarget = draftDelegateTarget(draftKey)
     setDraftAttachments(draftKey, [])
     setDraftArtifactAttachments(draftKey, [])
     setDraftMentions(draftKey, [])
     setDraftQuotes(draftKey, [])
+    setDraftModelMentions(draftKey, [])
     setDraftBrowserAnnotations(draftKey, [])
     setDraftDelegateTarget(draftKey, null)
     clearDraft(draftKey)
@@ -499,6 +508,7 @@ export async function createSession(
         heldText,
         heldMentions,
         heldQuotes,
+        heldModelMentions,
         heldArtifacts,
         heldBrowserAnnotations,
       })
@@ -554,6 +564,7 @@ export async function createSession(
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.
     if (prompt !== null && held) {
       restoreDraftQuotes(draftKey, heldQuotes)
+      restoreDraftModelMentions(draftKey, heldModelMentions)
       putBackDraft(draftKey, heldText, held)
       restoreDraftMentions(draftKey, heldMentions)
       if (heldArtifacts.length > 0) {

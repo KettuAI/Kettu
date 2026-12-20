@@ -80,7 +80,7 @@ export function PublishedListingPage({ id, back }: { id: string; back: () => voi
   const listing = published?.mine?.listings.find((l) => l.id === id) ?? null
   if (!listing || !published) {
     return (
-      <ListingFrame back={back} label={t('redesign.you.yourListings')}>
+      <ListingFrame back={back} label={t('redesign.you.yourListings')} preserveLabel>
         {loading || !published ? (
           <ListingSkeleton />
         ) : (
@@ -151,7 +151,13 @@ function ListingDetail({
   }
 
   return (
-    <ListingFrame back={back} label={t('redesign.you.yourListings')} rise>
+    <ListingFrame
+      back={back}
+      label={t('redesign.you.yourListings')}
+      crumb={listing.name}
+      preserveLabel
+      rise
+    >
       <header className="mx-hero">
         <ItemTile
           subject={listingSubject(listing, published.icons?.[listing.id] ?? null)}

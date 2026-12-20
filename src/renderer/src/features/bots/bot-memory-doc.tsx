@@ -65,7 +65,7 @@ import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import {
   backendDisplayName,
   backendDotTone,
-  buildResetLayerProviders,
+  buildResetLayerProviderChange,
   openExternalMemoryUrl,
   openMemoryBackendPlugin,
   openMemoryPluginsInMarketplace,
@@ -83,7 +83,7 @@ import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { closeBotMemoryDoc, type BotMemoryDocTarget } from '@renderer/stores/bot-panel'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import { useMemoryChanges } from '@renderer/stores/memory'
+import { enqueueMemoryProvidersChange, useMemoryChanges } from '@renderer/stores/memory'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   guardMainNavigation,
@@ -428,8 +428,12 @@ export function BotMemoryDocPage({ bot, target }: { bot: BotView; target: BotMem
     if (resetting) return
     setResetting(true)
     try {
-      const next = buildResetLayerProviders(providers, 'bot', backends)
-      await hostAt(home, 'memory.setProviders', next)
+      await enqueueMemoryProvidersChange(home, {
+        targets: ['layer:bot'],
+        fallbackBase: providers,
+        plan: (base) => buildResetLayerProviderChange(base, 'bot', backends),
+        submit: (update) => hostAt(home, 'memory.setProviders', update),
+      })
       await refreshBotMemoryOverview(home)
       toast(
         t('settings:memory.degraded.switchedBuiltinToast', {

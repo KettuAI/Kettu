@@ -289,6 +289,7 @@ import type {
   MemoryListResult,
   MemoryOverview,
   MemoryProvidersConfig,
+  MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
 import type {
@@ -4326,8 +4327,9 @@ export interface HostContract {
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
   'memory.setBotEnabled': { params: { enabled: boolean }; result: void }
-  // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
-  'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
+  // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`),
+  // supporting either full replacement config or a backward-compatible incremental `patch`.
+  'memory.setProviders': { params: MemoryProvidersUpdate; result: MemoryProvidersConfig }
   // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
   'memory.backendStatus': {
     params: { backendId: MemoryBackendId }

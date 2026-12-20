@@ -1,8 +1,15 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Attachments, blockBytes, resolvePath, sendAttachment } from './attachments'
+import {
+  Attachments,
+  blockBytes,
+  materializeStepAttachment,
+  readMaterializedAttachmentText,
+  resolvePath,
+  sendAttachment,
+} from './attachments'
 
 describe('Attachments.addFolder', () => {
   const dirs: string[] = []
@@ -540,6 +547,107 @@ describe('Attachments.addFile', () => {
       (entry) => entry !== 'sent',
     )
     expect(remaining).toEqual([])
+    await store.flush()
+  })
+
+  it('#7074: materializeStepAttachment writes durable readable sent copies and enforces security boundaries', async () => {
+    const { root, store } = await makeStore()
+    const marker = 'KETTU_7074_UNIQUE_TEXT_MARKER'
+    const encoded = new TextEncoder().encode(marker)
+    const uploaded = await store.add(
+      {
+        name: 'brief.txt',
+        mimeType: 'text/plain',
+        bytes: encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength),
+      },
+      null,
+    )
+
+    const materialized = await materializeStepAttachment(store, uploaded.id)
+    expect(materialized.path.startsWith(store.sentFolder)).toBe(true)
+    expect(materialized.path.endsWith('.txt')).toBe(true)
+    expect(materialized.mimeType).toBe('text/plain')
+
+    // Durable sent copy remains readable even after the temporary draft record is released.
+    await store.release([uploaded.id])
+    expect(() => store.get(uploaded.id)).toThrow()
+    expect(await readFile(materialized.path, 'utf8')).toBe(marker)
+
+    // Remote text reader reads bounded UTF-8 text from sentFolder only.
+    expect(
+      await readMaterializedAttachmentText(
+        store,
+        { attachmentId: uploaded.id, path: materialized.path },
+        1024,
+      ),
+    ).toBe(marker)
+    expect(
+      await readMaterializedAttachmentText(
+        store,
+        { attachmentId: uploaded.id, path: materialized.path },
+        4,
+      ),
+    ).toBeNull()
+    expect(
+      await readMaterializedAttachmentText(store, { path: materialized.path }, 1024),
+    ).toBeNull()
+
+    // Rejects arbitrary files outside sentFolder and symlinks escaping sentFolder.
+    const outsideFile = path.join(root, 'outside-secret.txt')
+    await writeFile(outsideFile, 'TOP_SECRET')
+    expect(
+      await readMaterializedAttachmentText(
+        store,
+        { attachmentId: uploaded.id, path: outsideFile },
+        1024,
+      ),
+    ).toBeNull()
+    const escapingLink = path.join(store.sentFolder, 'escape.txt')
+    await symlink(outsideFile, escapingLink)
+    expect(
+      await readMaterializedAttachmentText(
+        store,
+        { attachmentId: uploaded.id, path: escapingLink },
+        1024,
+      ),
+    ).toBeNull()
+
+    // Rejects unknown/released attachmentId and folder attachments.
+    await expect(materializeStepAttachment(store, uploaded.id)).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    await expect(materializeStepAttachment(store, 'unknown-id')).rejects.toMatchObject({
+      code: 'not_found',
+    })
+    const folderDir = path.join(root, 'folder-att')
+    await mkdir(folderDir, { recursive: true })
+    const folderAtt = await store.addFolder(folderDir, process.platform)
+    await expect(materializeStepAttachment(store, folderAtt.id)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+
+    // Rejects binary content in readMaterializedAttachmentText while still materializing cleanly.
+    const binBytes = Uint8Array.from([0, 1, 2, 3, 255])
+    const uploadedBin = await store.add(
+      {
+        name: 'data.bin',
+        mimeType: 'application/octet-stream',
+        bytes: binBytes.buffer.slice(
+          binBytes.byteOffset,
+          binBytes.byteOffset + binBytes.byteLength,
+        ),
+      },
+      null,
+    )
+    const materializedBin = await materializeStepAttachment(store, uploadedBin.id)
+    expect(await readFile(materializedBin.path)).toEqual(Buffer.from(binBytes))
+    expect(
+      await readMaterializedAttachmentText(
+        store,
+        { attachmentId: uploadedBin.id, path: materializedBin.path },
+        1024,
+      ),
+    ).toBeNull()
     await store.flush()
   })
 })

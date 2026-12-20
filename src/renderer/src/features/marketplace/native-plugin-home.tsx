@@ -51,7 +51,9 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
+import type { MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
+import { backLabelForTab } from './item-page-model'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { useNativePlugin, useNativePluginsStore } from './native-plugin-hooks'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
@@ -469,6 +471,8 @@ function DynamicIslandSettingsCard({ installed }: { installed: boolean }) {
 export interface NativePluginHomeProps {
   /** 要展示的 Tier 3 客户端原生插件 ID（例如 `sh.kettu.dynamic-island`）。 */
   id: NativePluginId
+  /** Rail tab this item was opened from. */
+  tab?: MarketplaceTab
   /** 点击返回按钮时的导航回调。 */
   back: () => void
   /** 可选自定义返回文案，默认 `Installed · Plugins` / `已安装 · 插件`。 */
@@ -483,7 +487,13 @@ export interface NativePluginHomeProps {
  * - 主栏展示崩溃/校验异常横幅、功能设置、出现位置、原生进程与权限安全卡片、以及卸载区与确认弹窗；
  * - 右栏展示运行档位、作用域、发布者、同步版本、磁盘占用、代码签名与开源协议。
  */
-export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativePluginHomeProps) {
+export function NativePluginHome({
+  id,
+  tab = 'plugins',
+  back,
+  backLabel,
+  onUninstalled,
+}: NativePluginHomeProps) {
   const { t } = useTranslation('marketplace')
   const locale = currentLocale()
   const { plugin, loading, error } = useNativePlugin(id)
@@ -500,10 +510,11 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
   >(null)
   const [confirmUninstall, setConfirmUninstall] = useState(false)
   const [sessionGuardOpen, setSessionGuardOpen] = useState(false)
+  const resolvedBackLabel = backLabel ?? backLabelForTab(tab, t)
 
   if (!plugin) {
     return (
-      <ListingFrame back={back} label={backLabel ?? t('nativePlugins.backLabel')}>
+      <ListingFrame back={back} label={resolvedBackLabel} preserveLabel={Boolean(backLabel)}>
         {loading && !error ? <ListingSkeleton /> : <Missing back={back} />}
       </ListingFrame>
     )
@@ -784,8 +795,9 @@ export function NativePluginHome({ id, back, backLabel, onUninstalled }: NativeP
   return (
     <ListingFrame
       back={back}
-      label={backLabel ?? t('v2.spaces.discover')}
-      crumb={t('page.tabs.plugins')}
+      label={resolvedBackLabel}
+      crumb={title}
+      preserveLabel={Boolean(backLabel)}
       rise
     >
       <header className="k-mkt-head">

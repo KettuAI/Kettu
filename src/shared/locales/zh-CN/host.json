@@ -1778,6 +1778,7 @@
     "notPerson": "这一步没有在等你回答",
     "notCollab": "这一步当前不支持手动完成推进",
     "inputRequired": "请先输入内容或添加附件再继续",
+    "attachmentsNotAllowed": "这一步不支持添加附件",
     "outcomeRequired": "请先选择一个分支再继续",
     "retriggerEmpty": "请输入补充说明或新指令后再重新触发此节点",
     "noOutcome": "{{step}} 没有“{{outcome}}”这个结果",

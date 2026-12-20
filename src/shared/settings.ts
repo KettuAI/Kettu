@@ -300,6 +300,8 @@ export interface SettingsFile {
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
     themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
+    /** macOS opt-in: also write custom app icon metadata to the signed .app bundle (off by default). */
+    macSyncAppBundleIcon: boolean
     trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
     effortStyle: EffortStyle // how the model picker draws adjustable effort levels
@@ -1115,6 +1117,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     colorTheme: BUILTIN_THEME_ID,
     themeMix: {},
     appIcon: 'kettu',
+    macSyncAppBundleIcon: false,
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
     effortStyle: 'morph',

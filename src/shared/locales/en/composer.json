@@ -586,6 +586,19 @@
     "botsDirectHint": "Start with @ to hand off directly",
     "delegateAgents": "Delegate to agent",
     "delegateAgentsHint": "Starts a child session",
+    "assignModelEntry": "Assign agent & model",
+    "assignModelEntryHint": "Pick agent, model, thinking level, or mode",
+    "assignModelGroup": "Assign agent & model",
+    "assignModelGroupHint": "↵ insert · → customize",
+    "openModelPicker": "Customize in agent & model picker",
+    "openModelPickerTooltip": "Open picker (→)",
+    "modelAssignInsert": "Insert",
+    "modelAssignUpdate": "Update",
+    "modelAssignFooterHint": "Click a model to select, press Enter or click Insert",
+    "modelAssignInherited": "Inherited",
+    "modelAssignModeCeilingNote": "Modes wider than this session are disabled",
+    "modelAssignLimit_one": "A message can include {{count}} agent & model assignment at most",
+    "modelAssignLimit_other": "A message can include {{count}} agent & model assignments at most",
     "projectSessions": "Project sessions",
     "projectSessionsHint": "Granted projects",
     "projectSessionsEmpty": "No active sessions in granted projects",
@@ -656,7 +669,10 @@
     "sessionLabel": "Referenced project sessions",
     "sessionId": "Session ID",
     "sessionProject": "Project",
-    "sessionHost": "Computer"
+    "sessionHost": "Computer",
+    "modelTargetId": "Model ID",
+    "modelProvider": "Provider",
+    "modelClickToEdit": "Click to edit"
   },
   "resize": {
     "label": "Resize the message box"

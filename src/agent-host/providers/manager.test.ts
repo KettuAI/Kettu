@@ -1994,4 +1994,95 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(manager.canPassThroughBareModelSync('codex', 'unbound')).toBe(false)
     manager.dispose()
   })
+
+  it('serializes concurrent per-agent binding mutations so overlapping calls never clobber each other', async () => {
+    const root = await makeTempDir()
+    const providerA = makeProvider({
+      id: 'prov-a',
+      name: 'Provider A',
+      endpoints: { anthropic: 'http://127.0.0.1:3425' },
+    })
+    const providerB = makeProvider({
+      id: 'prov-b',
+      name: 'Provider B',
+      endpoints: { anthropic: 'http://127.0.0.1:3426' },
+    })
+    const byId = new Map<string, ModelProvider>([
+      [providerA.id, providerA],
+      [providerB.id, providerB],
+    ])
+
+    let releaseFirstLookup!: () => void
+    const firstLookupGate = new Promise<void>((resolve) => {
+      releaseFirstLookup = resolve
+    })
+    let provALookups = 0
+
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': { bindings: [] },
+    }
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...byId.values()],
+        getProvider: async (id) => {
+          if (id === 'prov-a' && provALookups === 0) {
+            provALookups++
+            await firstLookupGate
+          }
+          return byId.get(id) ?? null
+        },
+        listPresets: async () => [],
+        readProviderKey: async () => 'sk-test',
+        importProvider: async () => providerA,
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    // Fire updateBinding(prov-a), updateBinding(prov-b), and setOfficialDisabled(true) concurrently.
+    const pA = manager.updateBinding('claude-code', { providerId: 'prov-a' })
+    const pB = manager.updateBinding('claude-code', { providerId: 'prov-b' })
+    const pOfficial = manager.setOfficialDisabled('claude-code', true)
+
+    releaseFirstLookup()
+    await Promise.all([pA, pB, pOfficial])
+
+    expect(manager.getConfig('claude-code').bindings.map((b) => b.providerId)).toEqual([
+      'prov-a',
+      'prov-b',
+    ])
+    expect(manager.getConfig('claude-code').officialDisabled).toBe(true)
+
+    // Failed mutation must not wedge subsequent mutations; disconnect reads fresh state inside lock.
+    const pFail = manager.updateBinding('claude-code', { providerId: 'missing-prov' })
+    const pDisconnect = manager.disconnectProvider('claude-code', 'prov-a')
+
+    await expect(pFail).rejects.toThrow('Unknown provider: missing-prov')
+    await pDisconnect
+
+    expect(manager.getConfig('claude-code').bindings.map((b) => b.providerId)).toEqual(['prov-b'])
+    expect(manager.getConfig('claude-code').officialDisabled).toBe(true)
+    manager.dispose()
+  })
 })

@@ -10,6 +10,8 @@ import { useComputerThings } from './computer-things'
 export interface ComputerSummary {
   needsAttention: number
   updatesCount: number
+  readyUpdateCount: number
+  installedCount: number
   byKind: Record<MarketplaceUpdateKind, MarketplaceKindCounts>
 }
 
@@ -32,6 +34,8 @@ export function useComputerSummary(enabled: boolean): ComputerSummary {
     const byKind = EMPTY_KINDS()
     let needsAttention = 0
     let updatesCount = 0
+    let reviewUpdates = 0
+    const uniqueThings = new Set<string>()
     const bump = (kind: MatrixKind, field: keyof MarketplaceKindCounts) => {
       byKind[kind][field] += 1
       if (field === 'attention') needsAttention += 1
@@ -42,8 +46,13 @@ export function useComputerSummary(enabled: boolean): ComputerSummary {
       const here = new Set<string>()
       for (const thing of things.get(computer.id) ?? []) {
         here.add(thing.key)
-        if (isAttention(thing.state)) bump(thing.kind, 'attention')
-        else if (thing.state === 'update') bump(thing.kind, 'updates')
+        uniqueThings.add(thing.key)
+        if (isAttention(thing.state)) {
+          bump(thing.kind, 'attention')
+          if (thing.state === 'review') reviewUpdates += 1
+        } else if (thing.state === 'update') {
+          bump(thing.kind, 'updates')
+        }
       }
       for (const failure of Object.values(failures)) {
         if (failure.hostId === computer.id && !here.has(failure.key)) {
@@ -51,6 +60,12 @@ export function useComputerSummary(enabled: boolean): ComputerSummary {
         }
       }
     }
-    return { needsAttention, updatesCount, byKind }
+    return {
+      needsAttention,
+      updatesCount,
+      readyUpdateCount: updatesCount + reviewUpdates,
+      installedCount: uniqueThings.size,
+      byKind,
+    }
   }, [computers, things, failures])
 }

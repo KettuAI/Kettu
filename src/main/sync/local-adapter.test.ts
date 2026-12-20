@@ -24,7 +24,7 @@ import {
   type SyncRemoteStatus,
   type SyncStorageBackend,
 } from '@shared/config-sync'
-import type { HostConfigSyncBridge } from '@shared/config-sync-bridge'
+import type { HostConfigSyncBridge, SyncUnavailableScope } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
@@ -60,7 +60,8 @@ import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from 
 import { SyncBackendError } from './cloud-backend'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
-import { ConfigSyncManager } from './manager'
+import { ConfigSyncManager, type SyncApplyBatch } from './manager'
+import type { ExportedSyncItems } from './provider'
 import { ConfigSyncService } from './service'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
@@ -5917,5 +5918,576 @@ describe('DesktopLocalSyncAdapter settings and client-prefs field-level merge (#
     expect(settingsA.get().general.sendKey).toBe('mod-enter')
     expect(settingsA.get().usage.sidebar).toBe('cost')
     expect(settingsA.get().usage.tokenUnit).toBe('kmb')
+  })
+})
+
+describe('DesktopLocalSyncAdapter restoreBackupState unavailableScopes protection (#7568)', () => {
+  function emptyExportedState(overrides: Partial<ExportedSyncItems> = {}): ExportedSyncItems {
+    return {
+      settings: {},
+      themes: {},
+      skills: {},
+      mcp: {},
+      workflows: {},
+      'commands-roles': {},
+      plugins: {},
+      optional: {},
+      memory: {},
+      secrets: {},
+      'hosts-network': {},
+      'tasks-board': {},
+      'client-prefs': {},
+      warnings: [],
+      ...overrides,
+    }
+  }
+
+  it('excludes capture-time unavailable hostAliases from destructive rollback while rolling back other hosts-network changes', async () => {
+    const dir = path.join(root, 'rollback-7568-capture-unavailable')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({ remote: { allowLanForwards: true } })
+    settings.addOwnRelay({
+      id: 'added-after-backup',
+      name: 'Added Relay',
+      url: 'https://added-relay.example',
+      pin: null,
+      enabled: true,
+    })
+
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    const removeHostAlias = vi.fn((hostId: string) => {
+      hostAliasesState.delete(hostId)
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      hostAliases: {
+        list: () =>
+          [...hostAliasesState.entries()].map(([hostId, val]) => ({
+            hostId,
+            ...val,
+          })),
+        apply: (alias) => {
+          hostAliasesState.set(alias.hostId, {
+            ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+            ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+          })
+        },
+        remove: removeHostAlias,
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const snapshot = emptyExportedState({
+        'hosts-network': {
+          'relay-prefs:default': {
+            kind: 'relay_prefs',
+            relayRegions: null,
+            relayMode: 'auto',
+            officialRelay: true,
+            communityRelay: true,
+            relayOrder: ['official', 'community'],
+            webhookRelayId: null,
+            allowUserForwards: true,
+            allowLanForwards: false,
+            inboxRequireConfirm: true,
+            inboxMinFreeBytes: 0,
+          },
+        },
+        unavailableScopes: ['hostsNetwork.hostAliases'],
+      })
+
+      await adapter.restoreBackupState(snapshot, { domains: ['hosts-network'] })
+
+      expect(capturedBatches).toHaveLength(1)
+      expect(capturedBatches[0]!.deletes).not.toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(capturedBatches[0]!.deletes).toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'own-relay:added-after-backup',
+      })
+      expect(removeHostAlias).not.toHaveBeenCalled()
+      expect(hostAliasesState.get('dev')).toEqual({ displayName: 'Laptop' })
+      expect(settings.get().remote.allowLanForwards).toBe(false)
+      expect(settings.get().remote.ownRelays.some((r) => r.id === 'added-after-backup')).toBe(false)
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('excludes restore-time unavailable hostAliases from destructive rollback', async () => {
+    const dir = path.join(root, 'rollback-7568-restore-unavailable')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    const removeHostAlias = vi.fn((hostId: string) => {
+      hostAliasesState.delete(hostId)
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      hostAliases: {
+        list: () => null,
+        apply: () => {},
+        remove: removeHostAlias,
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const genuinelyEmptySnapshot = emptyExportedState({
+        'hosts-network': {},
+      })
+
+      // 1. Real unavailable list() returning null at restore time.
+      await adapter.restoreBackupState(genuinelyEmptySnapshot, { domains: ['hosts-network'] })
+      expect(capturedBatches).toHaveLength(1)
+      expect(capturedBatches[0]!.deletes).not.toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(removeHostAlias).not.toHaveBeenCalled()
+      expect(hostAliasesState.get('dev')).toEqual({ displayName: 'Laptop' })
+
+      // 2. Restore-time readLocalInput reporting unavailableScopes alongside a present alias.
+      const readSpy = vi.spyOn(adapter, 'readLocalInput').mockResolvedValue({
+        settings: settings.get(),
+        themes: [],
+        skills: { disabledBuiltinSkills: [], refs: [] },
+        mcp: {
+          kettuBuiltin: { off: [], disabledGroups: [], disabledTools: [] },
+          servers: [],
+        },
+        workflows: [],
+        commandsRoles: [],
+        hostsNetwork: {
+          sshBookmarks: [],
+          sshCredentials: [],
+          ownRelays: [],
+          hostAliases: [{ hostId: 'dev', displayName: 'Laptop' }],
+        },
+        unavailableScopes: ['hostsNetwork.hostAliases'],
+      })
+      try {
+        await adapter.restoreBackupState(genuinelyEmptySnapshot, { domains: ['hosts-network'] })
+      } finally {
+        readSpy.mockRestore()
+      }
+
+      expect(capturedBatches).toHaveLength(2)
+      expect(capturedBatches[1]!.deletes).not.toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(removeHostAlias).not.toHaveBeenCalled()
+      expect(hostAliasesState.get('dev')).toEqual({ displayName: 'Laptop' })
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('deletes existing local host aliases when the backup snapshot was genuinely empty and available', async () => {
+    const dir = path.join(root, 'rollback-7568-genuinely-empty')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+
+    const hostAliasesState = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    const removeHostAlias = vi.fn((hostId: string) => {
+      hostAliasesState.delete(hostId)
+    })
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      hostAliases: {
+        list: () =>
+          [...hostAliasesState.entries()].map(([hostId, val]) => ({
+            hostId,
+            ...val,
+          })),
+        apply: () => {},
+        remove: removeHostAlias,
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const origApply = adapter.applyRemoteChanges.bind(adapter)
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return origApply(batch)
+    })
+
+    try {
+      const genuinelyEmptySnapshot = emptyExportedState({
+        'hosts-network': {},
+      })
+
+      await adapter.restoreBackupState(genuinelyEmptySnapshot, { domains: ['hosts-network'] })
+
+      expect(capturedBatches).toHaveLength(1)
+      expect(capturedBatches[0]!.deletes).toContainEqual({
+        domain: 'hosts-network',
+        itemId: 'host-alias:dev',
+      })
+      expect(removeHostAlias).toHaveBeenCalledTimes(1)
+      expect(removeHostAlias).toHaveBeenCalledWith('dev')
+      expect(hostAliasesState.has('dev')).toBe(false)
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('excludes other capture-time unavailableScopes across domains while still reconciling available sibling scopes', async () => {
+    const dir = path.join(root, 'rollback-7568-other-scopes')
+    await mkdir(dir, { recursive: true })
+    const settings = await SettingsStore.load(dir)
+    settings.update({
+      marketplace: {
+        skills: [
+          {
+            id: 'kettu:abcdefgh23',
+            name: 'skill-ref-1',
+            description: 'Available skill ref',
+            source: 'kettu',
+            origin: '@kettu/skill-ref-1',
+            version: '1.0.0',
+            agents: 'all',
+            on: true,
+          },
+        ],
+      },
+    })
+
+    const agentHost: HostConfigSyncBridge = {
+      readSnapshot: async () => ({
+        plugins: [
+          {
+            id: 'kettu:plugin-a',
+            source: { kind: 'kettu', id: 'plugin-a' },
+            development: false,
+            enabled: true,
+            installedAt: 1,
+            updatedAt: 1,
+            revision: null,
+            origin: '@kettu/plugin-a',
+            kept: { skills: [], servers: [], workflows: [] },
+            previous: null,
+            held: null,
+            updateError: null,
+            values: {},
+            contents: {
+              name: 'plugin-a',
+              title: 'Plugin A',
+              description: 'Test plugin',
+              version: '1.0.0',
+              author: null,
+              homepage: null,
+              repository: null,
+              license: null,
+              titles: {},
+              descriptions: {},
+              kettu: null,
+              icon: null,
+              skills: [],
+              servers: [],
+              commands: [],
+              roles: [],
+              workflows: [],
+              themes: [],
+              templates: [],
+              script: null,
+              permissions: [],
+              events: [],
+              settings: [],
+              tools: [],
+              views: [],
+              mentions: [],
+              links: [],
+              hooks: false,
+              warnings: [],
+            },
+          },
+        ],
+        customSkills: [
+          {
+            id: 'custom-skill-a',
+            name: 'custom-skill-a',
+            description: 'Local custom skill',
+            agents: 'all',
+            on: true,
+            files: [{ relativePath: 'SKILL.md', content: '# Custom Skill' }],
+          },
+        ],
+        botPersonas: [],
+        routines: [
+          {
+            id: 'routine-a',
+            name: 'Routine A',
+            prompt: 'Check status',
+            agentId: 'codex',
+            projectPath: null,
+            options: [],
+            trigger: { kind: 'schedule', schedule: { kind: 'cron', expression: '0 9 * * *' } },
+            scope: { level: 'read', web: false },
+            timeLimitMinutes: 15,
+            keptRunSessions: 10,
+            enabled: false,
+            createdAt: 1,
+            updatedAt: 1,
+            checkedThrough: 0,
+          },
+        ],
+        modelProviders: [
+          {
+            id: 'provider-a',
+            name: 'Provider A',
+            icon: 'sparkles',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            isLocal: false,
+            endpoints: { chat: 'https://api.example.com/v1' },
+            authKind: 'bearer',
+            headers: {},
+            key: { set: false, last4: null },
+            currency: null,
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+            models: [],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        memories: [
+          {
+            kind: 'memory',
+            layer: 'global',
+            id: 'mem-global-1',
+            title: 'Global Note',
+            description: 'Global scope memory',
+            body: 'Keep this global memory',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 100,
+          },
+          {
+            kind: 'memory',
+            layer: 'project',
+            id: 'mem-proj-1',
+            projectKey: 'proj-a',
+            title: 'Project Note',
+            description: 'Project scope memory',
+            body: 'Available project memory',
+            source: { agentId: null, sessionId: null },
+            updatedAt: 100,
+          },
+        ],
+        projectMetas: [
+          {
+            kind: 'project_meta',
+            key: 'proj-a',
+            name: 'Project A',
+          },
+        ],
+        unavailableScopes: [],
+        warnings: [],
+      }),
+      applyChanges: async () => ({ appliedCustomSkills: [], warnings: [] }),
+    }
+
+    const adapter = new DesktopLocalSyncAdapter({
+      userDataPath: dir,
+      settings,
+      agentHost,
+      ownRelayKeys: {
+        read: async () => ({ lab: 'lab-relay-key' }),
+        set: async () => {},
+        delete: async () => {},
+      },
+      cloudflareToken: {
+        read: async () => 'cf-token-value',
+        write: async () => {},
+      },
+    })
+
+    const capturedBatches: SyncApplyBatch[] = []
+    const applySpy = vi.spyOn(adapter, 'applyRemoteChanges').mockImplementation(async (batch) => {
+      capturedBatches.push(structuredClone(batch))
+      return { upserts: [] }
+    })
+
+    try {
+      const captureUnavailableScopes: SyncUnavailableScope[] = [
+        'plugins',
+        'skills.custom',
+        'optional.routines',
+        'memory.global',
+        'tasksBoard',
+        'secrets.ownRelay',
+      ]
+      const snapshot = emptyExportedState({
+        unavailableScopes: captureUnavailableScopes,
+      })
+
+      await adapter.restoreBackupState(snapshot, {
+        domains: ['plugins', 'skills', 'optional', 'memory', 'tasks-board', 'secrets'],
+        optionalDomains: {
+          botPersonas: true,
+          routines: true,
+          sshBookmarks: true,
+          modelProviders: true,
+        },
+      })
+
+      expect(capturedBatches).toHaveLength(1)
+      const deletes = capturedBatches[0]!.deletes
+
+      // Items whose scope was unavailable at capture time must survive.
+      expect(deletes).not.toContainEqual({ domain: 'plugins', itemId: 'kettu:plugin-a' })
+      expect(deletes).not.toContainEqual({ domain: 'skills', itemId: 'custom:custom-skill-a' })
+      expect(deletes).not.toContainEqual({ domain: 'optional', itemId: 'routine:routine-a' })
+      expect(deletes).not.toContainEqual({ domain: 'memory', itemId: 'global:mem-global-1' })
+      expect(deletes).not.toContainEqual({ domain: 'tasks-board', itemId: 'project:proj-a' })
+      expect(deletes).not.toContainEqual({
+        domain: 'secrets',
+        itemId: 'service:own-relay-key:lab',
+      })
+
+      // Sibling items whose scope WAS available at capture time must still be deleted.
+      expect(deletes).toContainEqual({ domain: 'skills', itemId: 'ref:kettu:abcdefgh23' })
+      expect(deletes).toContainEqual({
+        domain: 'optional',
+        itemId: 'model-provider:provider-a',
+      })
+      expect(deletes).toContainEqual({
+        domain: 'memory',
+        itemId: 'project:proj-a:mem-proj-1',
+      })
+      expect(deletes).toContainEqual({
+        domain: 'secrets',
+        itemId: 'service:cloudflare-token',
+      })
+    } finally {
+      applySpy.mockRestore()
+    }
+  })
+
+  it('end-to-end via ConfigSyncManager: rollback preserves local host aliases when hostAliases.list() returned null during backup capture', async () => {
+    const dirA = path.join(root, 'e2e-7568-a')
+    const dirB = path.join(root, 'e2e-7568-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+
+    const vault = new FakeSyncVaultServer()
+    const settingsA = await SettingsStore.load(dirA)
+    const settingsB = await SettingsStore.load(dirB)
+    settingsA.update({ remote: { allowLanForwards: false } })
+    settingsB.update({ remote: { allowLanForwards: false } })
+
+    const hostAliasesB = new Map<
+      string,
+      { displayName?: string | null; relayRoute?: HostRelayRoute }
+    >([['dev', { displayName: 'Laptop' }]])
+    let hostAliasesReadyB = true
+    const removeHostAliasB = vi.fn((hostId: string) => {
+      hostAliasesB.delete(hostId)
+    })
+
+    let clock = 1_700_000_000_000
+    const nextClock = () => (clock += 1_000)
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-e2e-7568',
+      deviceId: 'desktop-a-7568',
+      dataDir: path.join(dirA, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({ userDataPath: dirA, settings: settingsA }),
+      enabledDomains: ['hosts-network'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-e2e-7568',
+      deviceId: 'desktop-b-7568',
+      dataDir: path.join(dirB, 'sync'),
+      keyStore: new InMemorySyncKeyStore(),
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: dirB,
+        settings: settingsB,
+        hostAliases: {
+          list: () =>
+            hostAliasesReadyB
+              ? [...hostAliasesB.entries()].map(([hostId, val]) => ({ hostId, ...val }))
+              : null,
+          apply: (alias) => {
+            hostAliasesB.set(alias.hostId, {
+              ...(alias.displayName !== undefined ? { displayName: alias.displayName } : {}),
+              ...(alias.relayRoute !== undefined ? { relayRoute: alias.relayRoute } : {}),
+            })
+          },
+          remove: removeHostAliasB,
+        },
+      }),
+      enabledDomains: ['hosts-network'],
+      requireExecutableGate: false,
+      now: nextClock,
+    })
+
+    const { recoveryCode } = await managerA.initializeNewKey()
+    await managerB.importRecoveryCode(recoveryCode)
+
+    // Initial sync with Device B's host aliases unavailable, while Device A pushes a relay pref change.
+    expect((await managerA.sync()).status).toBe('ok')
+    hostAliasesReadyB = false
+    expect((await managerB.sync()).status).toBe('ok')
+
+    settingsA.update({ remote: { allowLanForwards: true } })
+    expect((await managerA.sync()).status).toBe('ok')
+
+    // Device B pulls the relay preference change while hostAliases.list() still returns null,
+    // creating a pre-sync backup whose unavailableScopes includes hostsNetwork.hostAliases.
+    const pullRes = await managerB.sync()
+    expect(pullRes.status).toBe('ok')
+    expect(pullRes.backupCreated).not.toBeNull()
+    expect(settingsB.get().remote.allowLanForwards).toBe(true)
+
+    // Host aliases become readable again before the user rolls back the relay change.
+    hostAliasesReadyB = true
+    await managerB.rollback(pullRes.backupCreated!.id)
+
+    expect(settingsB.get().remote.allowLanForwards).toBe(false)
+    expect(removeHostAliasB).not.toHaveBeenCalled()
+    expect(hostAliasesB.get('dev')).toEqual({ displayName: 'Laptop' })
   })
 })

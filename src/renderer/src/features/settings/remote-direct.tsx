@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
@@ -9,6 +9,7 @@ import {
   parseAddress,
   parsePort,
 } from '@shared/remote/address'
+import { resolveDirectPortCommit } from '@shared/settings-draft-input'
 import type { DirectAddress } from '@shared/remote/protocol'
 import {
   AlertDialog,
@@ -28,9 +29,7 @@ import { CONFIRM, ControlError, IconAction, SetButton, SetInput } from './contro
 import { BlockLine } from './rows'
 import { DIRECT_PORT_FIELD } from './remote-text'
 import { useApply } from './use-apply'
-
-const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
-  event.nativeEvent.isComposing || event.keyCode === 229
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 /** The direct connections' port; a new one takes effect after a warning. */
 export function DirectPortField({ label }: { label: string }) {
@@ -41,10 +40,17 @@ export function DirectPortField({ label }: { label: string }) {
   // A host added over SSH is reached through it alone, whatever its direct port.
   const direct = useOtherHost(hostId)?.ssh === undefined
   const port = useSettingsStore((s) => s.settings.remote.direct.port)
-  const [draft, setDraft] = useState<string | null>(null)
   const [asking, setAsking] = useState<number | null>(null)
   const [apply, error] = useApply()
   const shown = port === null ? '' : String(port)
+  const { draft, clear, inputProps } = useBlurCommitDraft({
+    value: shown,
+    onCommit: (currentDraft) => {
+      const resolved = resolveDirectPortCommit(currentDraft, port)
+      if (resolved.askPort !== null) setAsking(resolved.askPort)
+      return resolved.outcome
+    },
+  })
   if (readOnly) {
     return (
       <span data-selectable="" className={shown ? 'k-value k-mono' : 'k-value'}>
@@ -53,25 +59,10 @@ export function DirectPortField({ label }: { label: string }) {
     )
   }
   const invalid = draft !== null && draft.trim() !== '' && parsePort(draft) === null
-  const commit = (): void => {
-    if (draft === null) return
-    const next = parsePort(draft)
-    if (draft.trim() === '' || next === port) setDraft(null)
-    else if (next !== null) setAsking(next)
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
   const settle = (change: boolean): void => {
     if (change && asking !== null) apply({ remote: { direct: { port: asking } } })
     setAsking(null)
-    setDraft(null)
+    clear()
   }
   return (
     <>
@@ -80,16 +71,12 @@ export function DirectPortField({ label }: { label: string }) {
         id={DIRECT_PORT_FIELD}
         aria-label={label}
         aria-invalid={invalid || undefined}
-        value={draft ?? shown}
         inputMode="numeric"
         maxLength={5}
         spellCheck={false}
         autoComplete="off"
         className="k-input--short"
-        onFocus={() => setDraft((current) => current ?? shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
       <AlertDialog open={asking !== null} onOpenChange={(open) => !open && settle(false)}>
         <AlertDialogContent className={CONFIRM}>

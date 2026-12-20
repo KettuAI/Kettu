@@ -16,6 +16,8 @@ import {
   deliveryNextText,
   deliveryStopped,
   extractWorkDeliveryRules,
+  isLegacyBotWorkRoleContext,
+  sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
 } from './delivery'
 
@@ -402,5 +404,72 @@ describe('report_delivery misfilled rule fallback (#6822)', () => {
     expect(ctx).toContain('git delivery workflow rule')
     expect(ctx).toMatch(/pass null when rules only cover tests, builds, or reviews/i)
     expect(ctx).toMatch(/manual user merge/i)
+  })
+
+  it('detects and sanitizes legacy pre-#6628 <kettu-bot-work> blocks while leaving modern blocks untouched (#6863)', () => {
+    const legacyMixed = [
+      '<kettu-bot-work>',
+      'You are doing work for Kettu Bot "Dev Ops" (@dev-ops). This session changes code in its own git worktree on branch kettu/fix-6863; keep every change there and commit it.',
+      'Before delivering, run the checks the role file names.',
+      '',
+      '## Role instructions (ROLE.md)',
+      '你只负责统筹调度和结果验证。收到新会话先读 `rules/triage.md`，再把具体任务分派给工作会话执行。',
+      '',
+      '## Delivery rules',
+      '- Run `pnpm test` before delivery.',
+      '- Open a PR targeting `dev`.',
+      '</kettu-bot-work>',
+    ].join('\n')
+
+    expect(isLegacyBotWorkRoleContext(legacyMixed)).toBe(true)
+
+    const upgraded = sanitizeLegacyBotWorkContext(legacyMixed)
+    expect(isLegacyBotWorkRoleContext(upgraded)).toBe(false)
+    expect(upgraded).toContain('<kettu-bot-work>')
+    expect(upgraded).toContain('execution work session')
+    expect(upgraded).toContain('Kettu Bot "Dev Ops" (@dev-ops)')
+    expect(upgraded).toContain('on branch kettu/fix-6863')
+    expect(upgraded).toContain('## Delivery & check rules (apply only when changing code)')
+    expect(upgraded).toContain('Open a PR targeting `dev`.')
+    expect(upgraded).not.toContain('## Role instructions (ROLE.md)')
+    expect(upgraded).not.toContain('rules/triage.md')
+    expect(upgraded).not.toContain('统筹调度')
+
+    // Custom legacy wrapper without the standard v0.1.80 sentence still strips raw ROLE.md.
+    const customLegacy = [
+      '<kettu-bot-work>',
+      'Custom legacy worktree wrapper.',
+      '',
+      '## Role instructions (ROLE.md)',
+      'You are the main coordinator. Dispatch work sessions with start_session.',
+      '</kettu-bot-work>',
+    ].join('\n')
+    expect(isLegacyBotWorkRoleContext(customLegacy)).toBe(true)
+    const strippedCustom = sanitizeLegacyBotWorkContext(customLegacy)
+    expect(isLegacyBotWorkRoleContext(strippedCustom)).toBe(false)
+    expect(strippedCustom).toContain('Custom legacy worktree wrapper.')
+    expect(strippedCustom).not.toContain('## Role instructions (ROLE.md)')
+    expect(strippedCustom).not.toContain('start_session')
+
+    // Modern post-#6628 <kettu-bot-work> and <kettu-bot-context> pass through byte-for-byte.
+    const modern = deliveryContext({
+      botName: 'Dev Ops',
+      botHandle: 'dev-ops',
+      branch: 'kettu/fix-6863',
+      role: '## Delivery\n- Open a PR into `dev`.',
+    })
+    expect(isLegacyBotWorkRoleContext(modern)).toBe(false)
+    expect(sanitizeLegacyBotWorkContext(modern)).toBe(modern)
+
+    const mainContext = [
+      '<kettu-bot-context>',
+      'You are Kettu Bot "Dev Ops" (@dev-ops, id=bot-1).',
+      '',
+      '## Role instructions (ROLE.md)',
+      '你只负责统筹调度。',
+      '</kettu-bot-context>',
+    ].join('\n')
+    expect(isLegacyBotWorkRoleContext(mainContext)).toBe(false)
+    expect(sanitizeLegacyBotWorkContext(mainContext)).toBe(mainContext)
   })
 })

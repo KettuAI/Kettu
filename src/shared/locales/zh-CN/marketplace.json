@@ -102,7 +102,12 @@
     "registryNote": "来自官方 MCP Registry · 由个人发布，未经 Kettu 审核",
     "showAllCount": "查看全部 {{count}}",
     "tailNote": "没找到？可通过地址或命令添加 MCP 服务器，或从 GitHub 仓库添加技能、插件或工作流。",
-    "addFromGithub": "从 GitHub 添加"
+    "addFromGithub": "从 GitHub 添加",
+    "resultsTitle": "“{{query}}”的搜索结果",
+    "resultsSubtitle": "市场中共 {{total}} 项",
+    "resultsSubtitleWithInstalled": "市场中共 {{total}} 项 · 已安装 {{installed}} 项",
+    "installedOnlySubtitle": "已安装 {{installed}} 项",
+    "installedHeading": "已安装"
   },
   "install": {
     "title": "安装 {{name}}",
@@ -3921,5 +3926,26 @@
     "installFailed": "安装头像包失败。",
     "emptyInstalled": "尚未安装 Bot 头像包。可前往「发现 › 外观」浏览，或从本机文件夹安装。",
     "emptyDiscover": "市场暂未上架 Bot 头像包，可在「已安装 › 外观」从本机文件夹安装试用。"
+  },
+  "rail": {
+    "updates": "更新",
+    "searchPlaceholder": "搜索",
+    "openSections": "显示市场分区",
+    "closeSections": "关闭市场分区",
+    "signInCardTitle": "分享你的作品",
+    "signInCardBody": "登录即可发布技能、插件、工作流和主题。",
+    "discoverSubtitle": "安装一次，这台电脑上的每个智能体都能使用。",
+    "clearKindFilter": "显示全部已安装项"
+  },
+  "updatesPage": {
+    "readyHeading": "可更新",
+    "readyCount": "{{count}} 项可用",
+    "readyAndChecked": "{{count}} 项可用 · {{time}}检查过",
+    "upToDateTitle": "全部已是最新",
+    "upToDateSubtitle": "已安装的插件、技能、MCP 服务器、工作流和主题都已是最新版本。",
+    "upToDateChecked": "全部已是最新 · {{time}}检查过",
+    "asksForMore": "请求更多权限",
+    "autoUpdateNote": "不扩大已批准权限的更新会自动安装。你可以在此处更改：",
+    "settingsUpdatesLink": "设置 › 更新"
   }
 }

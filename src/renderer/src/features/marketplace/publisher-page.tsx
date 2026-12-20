@@ -109,7 +109,7 @@ export function PublisherPage({
     (visibleItems.length > 0 && visibleItems.every((entry) => entry.kind === 'theme'))
 
   return (
-    <ListingFrame back={back} label={backLabel} rise>
+    <ListingFrame back={back} label={backLabel} crumb={displayName} rise>
       <header className="mx-profile">
         {isOfficial ? (
           <span className="mx-av" data-size="lg" data-tone="kettu" aria-hidden="true">

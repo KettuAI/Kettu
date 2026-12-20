@@ -103,7 +103,12 @@
     "registryNote": "From the official MCP Registry · published by individuals, not reviewed by Kettu",
     "showAllCount": "Show all {{count}}",
     "tailNote": "Not here? Add an MCP server by URL or command, or a Skill, plugin or workflow from a GitHub repo.",
-    "addFromGithub": "Add from GitHub"
+    "addFromGithub": "Add from GitHub",
+    "resultsTitle": "Results for “{{query}}”",
+    "resultsSubtitle": "{{total}} across the Marketplace",
+    "resultsSubtitleWithInstalled": "{{total}} across the Marketplace · {{installed}} already installed",
+    "installedOnlySubtitle": "{{installed}} already installed",
+    "installedHeading": "Installed"
   },
   "install": {
     "title": "Install {{name}}",
@@ -4008,5 +4013,26 @@
     "installFailed": "Could not install avatar pack.",
     "emptyInstalled": "No Bot avatar packs installed yet. Browse Discover > Appearance or install one from a local folder.",
     "emptyDiscover": "No Marketplace Bot avatar packs published yet. You can still install a local pack in Installed > Appearance."
+  },
+  "rail": {
+    "updates": "Updates",
+    "searchPlaceholder": "Search",
+    "openSections": "Show Marketplace sections",
+    "closeSections": "Close Marketplace sections",
+    "signInCardTitle": "Share what you make",
+    "signInCardBody": "Sign in to publish Skills, plugins, workflows and themes.",
+    "discoverSubtitle": "Install once, and every agent on this computer can use it.",
+    "clearKindFilter": "Show all installed items"
+  },
+  "updatesPage": {
+    "readyHeading": "Ready",
+    "readyCount": "{{count}} ready",
+    "readyAndChecked": "{{count}} ready · checked {{time}}",
+    "upToDateTitle": "Everything is up to date",
+    "upToDateSubtitle": "All your installed plugins, Skills, MCP servers, workflows and themes are current.",
+    "upToDateChecked": "Everything is up to date · checked {{time}}",
+    "asksForMore": "Asks for more",
+    "autoUpdateNote": "Updates that change nothing you approved install on their own. Change this in",
+    "settingsUpdatesLink": "Settings › Updates"
   }
 }

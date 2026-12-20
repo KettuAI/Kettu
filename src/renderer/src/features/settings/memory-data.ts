@@ -11,8 +11,13 @@ import { onHost } from '@renderer/lib/host-paths'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useMemoryChanges } from '@renderer/stores/memory'
+import {
+  beginMemoryProvidersOverviewRead,
+  completeMemoryProvidersOverviewRead,
+  useMemoryChanges,
+} from '@renderer/stores/memory'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { resolveProvidersConfig } from './memory-providers'
 
 export const EXTERNAL_MEMORY_PAGE_SIZE = 30
 export const EXTERNAL_MEMORY_SEARCH_DEBOUNCE_MS = 300
@@ -34,7 +39,15 @@ export interface MemoryRead<T> {
  * Reads from the Settings host again whenever its memory changes. `key` names what `read` reads,
  * null for nothing; a new key starts from nothing rather than show what the last one read.
  */
-function useMemoryRead<T>(key: string | null, read: (() => Promise<T>) | null): MemoryRead<T> {
+function useMemoryRead<T, TToken = undefined>(
+  key: string | null,
+  read: (() => Promise<T>) | null,
+  options?: {
+    extraDep?: number
+    begin?: () => TToken
+    onResolved?: (value: T, token: TToken) => void
+  },
+): MemoryRead<T> {
   const { hostId } = useHostScope()
   const changes = useMemoryChanges(hostId)
   const [attempt, setAttempt] = useState(0)
@@ -44,12 +57,16 @@ function useMemoryRead<T>(key: string | null, read: (() => Promise<T>) | null): 
     value: null,
     error: null,
   })
+  const extraDep = options?.extraDep ?? 0
   useEffect(() => {
     if (at === null || read === null) return
     let live = true
+    const token = options?.begin?.() as TToken
     read().then(
       (value) => {
-        if (live) setState({ at, value, error: null })
+        if (!live) return
+        options?.onResolved?.(value, token)
+        setState({ at, value, error: null })
       },
       (reason: unknown) => {
         if (!live) return
@@ -65,7 +82,7 @@ function useMemoryRead<T>(key: string | null, read: (() => Promise<T>) | null): 
     }
     // `read` is made anew each render; `at` names what it reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [at, changes, attempt])
+  }, [at, changes, attempt, extraDep])
   const mine = at !== null && state.at === at
   return {
     value: mine ? state.value : null,
@@ -76,8 +93,26 @@ function useMemoryRead<T>(key: string | null, read: (() => Promise<T>) | null): 
 
 /** Settings › Memory's first read: the switch, global memory and the projects. */
 export function useMemoryOverview(enabled = true): MemoryRead<MemoryOverview> {
-  const { request } = useHostScope()
-  return useMemoryRead(enabled ? 'overview' : null, () => request('memory.overview', undefined))
+  const { hostId, request } = useHostScope()
+  const [reconcile, setReconcile] = useState(0)
+  return useMemoryRead(
+    enabled ? 'overview' : null,
+    enabled ? () => request('memory.overview', undefined) : null,
+    {
+      extraDep: reconcile,
+      begin: () => beginMemoryProvidersOverviewRead(hostId),
+      onResolved: (overview, token) => {
+        const status = completeMemoryProvidersOverviewRead(
+          hostId,
+          resolveProvidersConfig(overview),
+          token,
+        )
+        if (status === 'stale') {
+          setReconcile((n) => n + 1)
+        }
+      },
+    },
+  )
 }
 
 /** A project memory entry paired with the project it belongs to. */

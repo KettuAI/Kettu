@@ -61,7 +61,12 @@ import { useNow } from '@renderer/lib/use-now'
 import { botKey } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
+import {
+  ALL_MEMORY_PROJECTS,
+  chooseMemoryProject,
+  getMemoryProject,
+  useMemoryProvidersQueueState,
+} from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   guardSettingsNavigation,
@@ -108,10 +113,11 @@ export function MemoryEntryPage({ item }: { item: string }) {
     }
   }, [hostId, project])
 
+  const queueState = useMemoryProvidersQueueState(hostId)
   const layerStatus = parsed ? resolveLayerStatus(overview.value, parsed.scope.layer) : null
   const globalStatus = resolveLayerStatus(overview.value, 'global')
   const backends = overview.value?.availableBackends
-  const providers = resolveProvidersConfig(overview.value)
+  const providers = queueState.effective ?? resolveProvidersConfig(overview.value)
   const layerDegraded =
     layerStatus !== null &&
     layerStatus.backendId !== BUILTIN_MEMORY_BACKEND_ID &&

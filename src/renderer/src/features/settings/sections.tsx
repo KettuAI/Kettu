@@ -34,7 +34,6 @@ import {
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
-  normalizeSessionTitleConstraints,
   RUNNING_SENDS,
   SIDEBAR_PINS_MODES,
   THOUGHT_EXPAND_MODES,
@@ -141,8 +140,14 @@ import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent
 import type { ModelProvider } from '@shared/providers'
 import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
+import {
+  parseAutoFixMaxFailures,
+  resolveAutoFixMaxFailuresCommit,
+  resolveSessionTitleConstraintsCommit,
+} from '@shared/settings-draft-input'
 import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
 const useSettings = () => useHostScope().useSettingsStore((s) => s.settings)
@@ -600,47 +605,25 @@ export function SessionTitleConstraintsField({ text, label }: { text: ReactNode;
   const stored =
     useSettings().general.sessionTitleConstraints ??
     DEFAULT_SETTINGS.general.sessionTitleConstraints
-  const [draft, setDraft] = useState<string | null>(null)
-  const cancelled = useRef(false)
   const [apply, error] = useApply()
-  const commit = (): void => {
-    if (cancelled.current) {
-      cancelled.current = false
-      setDraft(null)
-      return
-    }
-    if (draft === null) return
-    const next = normalizeSessionTitleConstraints(draft)
-    setDraft(null)
-    if (next !== stored) apply({ general: { sessionTitleConstraints: next } })
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      cancelled.current = true
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: stored,
+    onCommit: (currentDraft) => {
+      const resolved = resolveSessionTitleConstraintsCommit(currentDraft, stored)
+      if (resolved.changed) apply({ general: { sessionTitleConstraints: resolved.value } })
+      return resolved.outcome
+    },
+  })
   return (
     <>
       <BlockLine text={text}>{error && <ControlError error={error} />}</BlockLine>
       <SetInput
         aria-label={label}
-        value={draft ?? stored}
         placeholder={t('general.sessionTitleConstraints.placeholder')}
         maxLength={MAX_SESSION_TITLE_CONSTRAINTS_CHARS}
         autoComplete="off"
         className="k-input--full"
-        onFocus={() => {
-          cancelled.current = false
-          setDraft(stored)
-        }}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -1671,43 +1654,21 @@ export function WorktreeLocation() {
   )
 }
 
-function parseAutoFixMaxFailures(text: string): number | null {
-  const trimmed = text.trim()
-  if (!/^\d+$/.test(trimmed)) return null
-  const value = Number(trimmed)
-  return Number.isInteger(value) && value >= AUTOFIX_FAILURES_MIN && value <= AUTOFIX_FAILURES_MAX
-    ? value
-    : null
-}
-
 /** Default consecutive PR AutoFix failure threshold before halting. */
 export function AutoFixMaxFailures() {
   const { t } = useTranslation('settings')
   const value = useSettings().git.autoFixMaxFailures
-  const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
   const shown = String(value)
+  const { draft, inputProps } = useBlurCommitDraft({
+    value: shown,
+    onCommit: (currentDraft) => {
+      const resolved = resolveAutoFixMaxFailuresCommit(currentDraft, value)
+      if (resolved.changed) apply({ git: { autoFixMaxFailures: resolved.value } })
+      return resolved.outcome
+    },
+  })
   const invalid = draft !== null && draft.trim() !== '' && parseAutoFixMaxFailures(draft) === null
-
-  const commit = (): void => {
-    if (draft === null) return
-    const next = parseAutoFixMaxFailures(draft)
-    if (draft.trim() !== '' && next === null) return
-    setDraft(null)
-    if (next !== null && next !== value) {
-      apply({ git: { autoFixMaxFailures: next } })
-    }
-  }
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
 
   return (
     <>
@@ -1724,16 +1685,12 @@ export function AutoFixMaxFailures() {
       <SetInput
         aria-label={t('git.autoFixMaxFailures.name')}
         aria-invalid={invalid || undefined}
-        value={draft ?? shown}
         inputMode="numeric"
         maxLength={2}
         spellCheck={false}
         autoComplete="off"
         className="k-input--short"
-        onFocus={() => setDraft((current) => current ?? shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )

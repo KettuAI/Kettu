@@ -8,7 +8,11 @@ import type {
   PluginMemoryBackendInfo,
 } from '@shared/memory'
 import { host, hostAt } from '@renderer/lib/host'
-import { useMemoryStore } from '@renderer/stores/memory'
+import {
+  beginMemoryProvidersOverviewRead,
+  completeMemoryProvidersOverviewRead,
+  useMemoryStore,
+} from '@renderer/stores/memory'
 import { EXTERNAL_MEMORY_PAGE_SIZE } from '@renderer/features/settings/memory-data'
 import {
   resolveLayerStatus,
@@ -67,12 +71,15 @@ export function refreshBotMemoryOverview(home: string | null): Promise<BotMemory
   const key = hostKey(home)
   const existing = overviewInFlight.get(key)
   if (existing) return existing
+  const token = beginMemoryProvidersOverviewRead(home)
   const promise = hostAt(home, 'memory.overview', undefined)
     .then((overview) => {
+      const providers = resolveProvidersConfig(overview)
+      completeMemoryProvidersOverviewRead(home, providers, token)
       const next: BotMemoryHostOverview = {
         enabled: overview.enabled,
         botEnabled: overview.botEnabled ?? overview.enabled,
-        providers: resolveProvidersConfig(overview),
+        providers,
         botLayer: resolveLayerStatus(overview, 'bot'),
         backends: overview.availableBackends ?? [],
       }

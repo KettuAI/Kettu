@@ -129,16 +129,10 @@ export function WorkflowListing({
   const [toggling, setToggling] = useState(false)
 
   const backLabel = backLabelForTab(tab, t)
-  const wfCrumb = t('page.tabs.workflow')
-  const openWfCrumb = () =>
-    openMarketplace({
-      tab: tab === 'installed' ? 'installed' : 'workflow',
-      ...(tab === 'installed' ? { subtab: 'workflows' as const } : {}),
-    })
 
   if (!entry) {
     return (
-      <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb}>
+      <ListingFrame back={back} label={backLabel}>
         {!loaded ? (
           <ListingSkeleton />
         ) : (
@@ -172,7 +166,7 @@ export function WorkflowListing({
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)
   return (
-    <ListingFrame back={back} label={backLabel} crumb={wfCrumb} onCrumb={openWfCrumb} rise>
+    <ListingFrame back={back} label={backLabel} crumb={name} rise>
       <header className="k-mkt-head">
         <ItemTile subject={workflowSubject(entry)} size="big" />
         <span className="k-mkt-head__title">

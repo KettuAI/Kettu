@@ -233,7 +233,7 @@ export function CommunityListingPage({
   tab: MarketplaceTab
   back: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const page = useCommunityListing(id, true)
   const backLabel = backLabelForTab(tab, t)
@@ -259,34 +259,9 @@ export function CommunityListingPage({
       </ListingFrame>
     )
   }
-  const kindCrumb = (() => {
-    switch (page.listing.listing.kind) {
-      case 'agent-plugin':
-      case 'plugin':
-        return { label: t('page.tabs.plugins'), tab: 'plugins' as const }
-      case 'workflow':
-        return { label: t('page.tabs.workflow'), tab: 'workflow' as const }
-      case 'skill':
-        return { label: t('page.tabs.skills'), tab: 'skills' as const }
-      case 'theme':
-      case 'avatar-pack':
-        return { label: t('page.tabs.themes'), tab: 'themes' as const }
-      case 'mcp-server':
-        return { label: t('sections.mcp'), tab: 'mcp' as const }
-    }
-  })()
+  const itemTitle = communityName(page.listing.listing, i18n.language)
   return (
-    <ListingFrame
-      back={back}
-      label={backLabel}
-      crumb={kindCrumb.label}
-      onCrumb={() =>
-        openMarketplace({
-          tab: tab === 'installed' ? 'installed' : kindCrumb.tab,
-        })
-      }
-      rise
-    >
+    <ListingFrame back={back} label={backLabel} crumb={itemTitle} rise>
       <Listed
         listing={page.listing.listing}
         server={page.listing.server}
