@@ -1,6 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import http from 'node:http'
-import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +7,7 @@ import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { Account } from './index'
 import { encodeRelayBytes } from '@shared/remote/relay'
+import { listenLoopback, type Loopback } from './loopback'
 import { AccountApi, type AccountFetch } from './service'
 import { accountFile, readAccount, writeAccount } from './store'
 
@@ -33,21 +33,6 @@ function deferred<T = void>() {
   return { promise, resolve, reject }
 }
 
-function expectPortClosed(redirectUri: string): Promise<void> {
-  const { hostname, port } = new URL(redirectUri)
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: hostname, port: Number(port) })
-    socket.once('connect', () => {
-      socket.destroy()
-      reject(new Error(`Expected loopback port ${port} to refuse connections`))
-    })
-    socket.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ECONNREFUSED') resolve()
-      else reject(error)
-    })
-  })
-}
-
 describe('Account.signIn', () => {
   let dir: string
   let file: string
@@ -56,6 +41,7 @@ describe('Account.signIn', () => {
   let fetchMock: ReturnType<typeof vi.fn<AccountFetch>>
   let statuses: ReturnType<Account['status']>[]
   let accounts: Account[]
+  let loopbacks: Loopback[]
 
   const load = async (overrides?: { timeoutMs?: number }): Promise<Account> => {
     const account = await Account.load({
@@ -79,6 +65,11 @@ describe('Account.signIn', () => {
         statuses.push(status)
       },
       log: silent,
+      listenLoopback: async (params) => {
+        const loopback = await listenLoopback(params)
+        loopbacks.push(loopback)
+        return loopback
+      },
       ...(overrides?.timeoutMs !== undefined ? { timeoutMs: overrides.timeoutMs } : {}),
     })
     accounts.push(account)
@@ -91,6 +82,7 @@ describe('Account.signIn', () => {
     cloud = true
     statuses = []
     accounts = []
+    loopbacks = []
     openBrowser = vi.fn(async () => {})
     fetchMock = vi.fn<AccountFetch>(async (url) => {
       switch (new URL(url).pathname) {
@@ -389,6 +381,8 @@ describe('Account.signIn', () => {
     })
     const account = await load({ timeoutMs: 600 })
     await account.signIn()
+    const loopback = loopbacks.at(-1)!
+    expect(loopback.listening).toBe(true)
     const parsed = new URL(openBrowser.mock.calls[0]![0])
     const redirectUri = parsed.searchParams.get('redirect_uri')!
     const state = parsed.searchParams.get('state')!
@@ -415,8 +409,9 @@ describe('Account.signIn', () => {
       profile: { id: 'acct-1', email: 'me@example.com' },
     })
 
-    // The callback port must already refuse new connections without waiting for timeout or stop().
-    await expectPortClosed(redirectUri)
+    // The callback server must already be closed without waiting for timeout or Account.stop().
+    expect(loopback.listening).toBe(false)
+    await loopback.closed
   })
 
   it('closes the loopback port when token exchange fails after the browser closes mid-callback', async () => {
@@ -427,6 +422,7 @@ describe('Account.signIn', () => {
     })
     const account = await load({ timeoutMs: 600 })
     await account.signIn()
+    const loopback = loopbacks.at(-1)!
     const parsed = new URL(openBrowser.mock.calls[0]![0])
     const redirectUri = parsed.searchParams.get('redirect_uri')!
     const state = parsed.searchParams.get('state')!
@@ -447,7 +443,8 @@ describe('Account.signIn', () => {
       expect(account.status()).toMatchObject({ state: 'signed-out', failure: 'service' })
     })
 
-    await expectPortClosed(redirectUri)
+    expect(loopback.listening).toBe(false)
+    await loopback.closed
   })
 
   it('closes the loopback port if Account.stop() is called while sign-in is exchanging a code', async () => {
@@ -458,6 +455,7 @@ describe('Account.signIn', () => {
     })
     const account = await load({ timeoutMs: 5_000 })
     await account.signIn()
+    const loopback = loopbacks.at(-1)!
     const parsed = new URL(openBrowser.mock.calls[0]![0])
     const redirectUri = parsed.searchParams.get('redirect_uri')!
     const state = parsed.searchParams.get('state')!
@@ -474,13 +472,14 @@ describe('Account.signIn', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
 
     account.stop()
-    await expectPortClosed(redirectUri)
+    expect(loopback.listening).toBe(false)
+    await loopback.closed
 
     tokenGate.resolve(
       json({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 3600 }),
     )
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(account.status().state).toBe('signed-out')
-    await expectPortClosed(redirectUri)
+    expect(loopback.listening).toBe(false)
   })
 })

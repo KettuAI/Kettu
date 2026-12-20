@@ -18,6 +18,10 @@ export interface Loopback {
   redirectUri: string
   /** The first callback that carries the state, or why none came. */
   result: Promise<CallbackResult>
+  /** Whether the loopback server is still listening for incoming connections. */
+  readonly listening: boolean
+  /** Resolves once the loopback server stops listening and all connections have closed. */
+  readonly closed: Promise<void>
   /** Answers the browser that brought a code or an error, then stops listening. */
   answer(reply: LoopbackReply): void
   close(): void
@@ -109,6 +113,9 @@ export function listenLoopback({
   flushTimeoutMs?: number
 }): Promise<Loopback> {
   const server = createServer()
+  const closedPromise = new Promise<void>((done) => {
+    server.once('close', done)
+  })
   let settled = false
   let closed = false
   let answering = false
@@ -236,6 +243,10 @@ export function listenLoopback({
       done({
         redirectUri: `http://127.0.0.1:${address.port}/callback`,
         result,
+        get listening() {
+          return server.listening
+        },
+        closed: closedPromise,
         answer: (reply) => {
           if (closed || answering) return
           answering = true

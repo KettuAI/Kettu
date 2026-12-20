@@ -93,6 +93,8 @@ export interface AccountOptions {
   refreshCooldownMs?: readonly number[]
   /** 返回当前已知的代理配置阻断原因（例如 Electron 不支持的带账密 SOCKS 代理），用于精确归因刷新失败。 */
   proxyWarning?: () => 'socks-proxy-auth' | null
+  /** Optional loopback listener override, mainly for observing server lifecycle in tests. */
+  listenLoopback?: typeof listenLoopback
 }
 
 const PROXY_ERROR_PATTERN =
@@ -448,7 +450,8 @@ export class Account {
     let loopback: Loopback
     this.startingSignIn = true
     try {
-      loopback = await listenLoopback({
+      const bindLoopback = this.options.listenLoopback ?? listenLoopback
+      loopback = await bindLoopback({
         state,
         timeoutMs: this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS,
       })

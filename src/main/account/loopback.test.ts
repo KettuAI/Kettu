@@ -3,21 +3,6 @@ import net from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { listenLoopback, type Loopback } from './loopback'
 
-function expectPortClosed(redirectUri: string): Promise<void> {
-  const { hostname, port } = new URL(redirectUri)
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: hostname, port: Number(port) })
-    socket.once('connect', () => {
-      socket.destroy()
-      reject(new Error(`Expected loopback port ${port} to refuse connections`))
-    })
-    socket.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ECONNREFUSED') resolve()
-      else reject(error)
-    })
-  })
-}
-
 function connectSocket(redirectUri: string): Promise<net.Socket> {
   const { hostname, port } = new URL(redirectUri)
   return new Promise((resolve, reject) => {
@@ -51,13 +36,14 @@ describe('listenLoopback', () => {
   })
 
   it('closes the listening port immediately when the browser disconnects before answer()', async () => {
-    const uris: string[] = []
+    const instances: Loopback[] = []
 
     // Repeat across multiple sign-ins with both TCP RST (http.get.destroy) and TCP FIN (socket.end).
     for (let i = 0; i < 3; i++) {
       const state = `state-disconnect-${i}`
       const loopback = await open({ state, timeoutMs: 5_000 })
-      uris.push(loopback.redirectUri)
+      instances.push(loopback)
+      expect(loopback.listening).toBe(true)
 
       if (i % 2 === 0) {
         const req = http.get(`${loopback.redirectUri}?code=code-${i}&state=${state}`)
@@ -81,12 +67,11 @@ describe('listenLoopback', () => {
       // Let the server observe socket close before answering, just as after an async token exchange.
       await new Promise((resolve) => setTimeout(resolve, 20))
       loopback.answer({ location: 'https://www.kettu.sh/signin/app/?done=1' })
-      await expectPortClosed(loopback.redirectUri)
+      expect(loopback.listening).toBe(false)
+      await loopback.closed
     }
 
-    for (const uri of uris) {
-      await expectPortClosed(uri)
-    }
+    expect(instances.filter((lb) => lb.listening)).toHaveLength(0)
   })
 
   it('preserves the 302 redirect and closes idle and lingering connections on answer()', async () => {
@@ -112,6 +97,7 @@ describe('listenLoopback', () => {
     expect(await loopback.result).toEqual({ kind: 'code', code: 'auth-1' })
 
     loopback.answer({ location: 'https://www.kettu.sh/signin/app/?done=1' })
+    expect(loopback.listening).toBe(false)
 
     const response = await responsePromise
     expect(response.status).toBe(302)
@@ -120,8 +106,7 @@ describe('listenLoopback', () => {
     expect(response.headers.get('referrer-policy')).toBe('no-referrer')
     expect(response.headers.get('connection')).toBe('close')
 
-    await Promise.all([idleClosed, partialClosed])
-    await expectPortClosed(loopback.redirectUri)
+    await Promise.all([idleClosed, partialClosed, loopback.closed])
   })
 
   it('stops accepting new connections immediately on answer() and force-closes a stalled client', async () => {
@@ -147,10 +132,10 @@ describe('listenLoopback', () => {
     // Oversized body fills the loopback send buffer while the paused peer never reads.
     loopback.answer({ status: 200, text: 'x'.repeat(8 * 1024 * 1024) })
 
-    // The listening port stops accepting new connections immediately before flushTimeoutMs fires.
-    await expectPortClosed(loopback.redirectUri)
+    // The listening handle stops accepting new connections synchronously before flushTimeoutMs fires.
+    expect(loopback.listening).toBe(false)
     // Once flushTimeoutMs elapses, closeAllConnections() tears down all remaining sockets.
-    await partialClosed
+    await Promise.all([partialClosed, loopback.closed])
 
     const stalledClosed = waitClose(stalled)
     stalled.resume()
@@ -178,9 +163,9 @@ describe('listenLoopback', () => {
     const startedAt = Date.now()
     first.answer({ status: 200, text: 'x'.repeat(8 * 1024 * 1024) })
     first.close()
-    await partialClosed
+    expect(first.listening).toBe(false)
+    await Promise.all([partialClosed, first.closed])
     expect(Date.now() - startedAt).toBeLessThan(2_000)
-    await expectPortClosed(first.redirectUri)
 
     const stalledClosed = waitClose(stalled)
     stalled.resume()
@@ -193,8 +178,9 @@ describe('listenLoopback', () => {
     )
     expect(await second.result).toEqual({ kind: 'code', code: 'cancel-1' })
     second.close()
+    expect(second.listening).toBe(false)
     expect((await waitingResponse).status).toBe(410)
-    await expectPortClosed(second.redirectUri)
+    await second.closed
 
     const third = await open({ state: 'state-cancel-gone', timeoutMs: 5_000 })
     const req = http.get(`${third.redirectUri}?code=cancel-2&state=state-cancel-gone`)
@@ -205,7 +191,8 @@ describe('listenLoopback', () => {
     await reqClosed
     await new Promise((resolve) => setTimeout(resolve, 20))
     third.close()
-    await expectPortClosed(third.redirectUri)
+    expect(third.listening).toBe(false)
+    await third.closed
   })
 
   it('closes the listening port and idle sockets when timeoutMs expires', async () => {
@@ -217,8 +204,8 @@ describe('listenLoopback', () => {
     const idleClosed = waitClose(idleSocket)
 
     expect(await loopback.result).toEqual({ kind: 'timeout' })
-    await idleClosed
-    await expectPortClosed(loopback.redirectUri)
+    expect(loopback.listening).toBe(false)
+    await Promise.all([idleClosed, loopback.closed])
   })
 
   it('rejects non-callback, mismatched-state, missing-code, and duplicate callbacks cleanly', async () => {
@@ -238,7 +225,8 @@ describe('listenLoopback', () => {
     expect((await fetch(`${loopback.redirectUri}?code=dup&state=state-valid`)).status).toBe(410)
 
     loopback.answer({ location: 'https://www.kettu.sh/signin/app/?done=1' })
+    expect(loopback.listening).toBe(false)
     expect((await validPromise).status).toBe(302)
-    await expectPortClosed(loopback.redirectUri)
+    await loopback.closed
   })
 })
