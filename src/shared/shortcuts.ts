@@ -203,6 +203,21 @@ const KEY_ALIASES: Readonly<Record<string, string>> = {
 const FUNCTION_KEY_RE = /^F(?:[1-9]|1[0-2])$/
 const LETTER_KEY_RE = /^[A-Z]$/
 const DIGIT_KEY_RE = /^[0-9]$/
+const LETTER_CODE_RE = /^Key([A-Z])$/
+const DIGIT_CODE_RE = /^Digit([0-9])$/
+const NUMPAD_DIGIT_CODE_RE = /^Numpad([0-9])$/
+
+// Physical Numpad1-Numpad9 keys emit navigation keys when NumLock is off on Windows/Linux.
+const NUMPAD_NAV_CODE_TO_KEY: Readonly<Record<string, string>> = {
+  Numpad1: 'End',
+  Numpad2: 'Down',
+  Numpad3: 'PageDown',
+  Numpad4: 'Left',
+  Numpad6: 'Right',
+  Numpad7: 'Home',
+  Numpad8: 'Up',
+  Numpad9: 'PageUp',
+}
 
 /** 在输入框/编辑器中容易劫持光标或编辑行为的主键集合。 */
 const TEXT_EDITING_KEYS: ReadonlySet<string> = new Set([
@@ -404,11 +419,27 @@ export interface ToggleWindowShortcutStatus {
   wayland: boolean
 }
 
+// Resolves physical Numpad0-Numpad9 events to digits when NumLock is on (or on macOS),
+// or to their navigation keys when NumLock is off, preventing false digit matches.
+function numpadDigitKeyFromEvent(event: ShortcutKeyEventLike): string | null {
+  const code = event.code ?? ''
+  const match = NUMPAD_DIGIT_CODE_RE.exec(code)
+  if (!match) return null
+  const digit = match[1]!
+  if (event.key === digit) return digit
+  const navKey = NUMPAD_NAV_CODE_TO_KEY[code]
+  if (navKey && canonicalKeyToken(event.key) === navKey) return navKey
+  return null
+}
+
 /** 从键盘事件中提取物理按键名，避免 Option/Shift 组合导致字符偏移。 */
 function keyFromEvent(event: ShortcutKeyEventLike): string | null {
   const code = event.code ?? ''
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3)
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+  const letterMatch = LETTER_CODE_RE.exec(code)
+  if (letterMatch) return letterMatch[1]!
+  const digitMatch = DIGIT_CODE_RE.exec(code)
+  if (digitMatch) return digitMatch[1]!
+  if (NUMPAD_DIGIT_CODE_RE.test(code)) return numpadDigitKeyFromEvent(event)
   if (FUNCTION_KEY_RE.test(code)) return code
   if (code in CODE_TO_KEY) return CODE_TO_KEY[code]!
 
@@ -599,6 +630,9 @@ export function matchesShortcutEvent(
   if (event.code) {
     if (event.code === expectedCode) return true
     if (parsed.key === 'Enter' && event.code === 'NumpadEnter') return true
+    if (NUMPAD_DIGIT_CODE_RE.test(event.code)) {
+      return numpadDigitKeyFromEvent(event) === parsed.key
+    }
     // 非美式键盘布局下，标点键的物理 code 与字符可能分离，允许按字符回退匹配（非字母且未按 Alt）。
     if (!LETTER_KEY_RE.test(parsed.key) && !DIGIT_KEY_RE.test(parsed.key) && !event.altKey) {
       const fallback =
