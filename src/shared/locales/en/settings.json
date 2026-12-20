@@ -991,7 +991,8 @@
     "refreshFailed": "Refresh failed",
     "refreshProblems": {
       "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
-      "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Proxy or switch to Environment & system."
+      "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Proxy or switch to Environment & system.",
+      "keychain": "The system keychain could not decrypt the saved sign-in right now. Unlock your system keychain and try again, or sign in again."
     },
     "reasons": {
       "account-page": "This computer was signed out from your account page.",
@@ -3959,11 +3960,13 @@
       "failed": "Cannot reach the Kettu relay",
       "authFailed": {
         "socks-proxy-auth": "Cannot reach the Kettu relay (unsupported proxy)",
-        "proxy": "Cannot reach the Kettu relay (proxy error)"
+        "proxy": "Cannot reach the Kettu relay (proxy error)",
+        "keychain": "Cannot reach the Kettu relay (keychain locked)"
       },
       "authFailedHint": {
         "socks-proxy-auth": "SOCKS proxies with a username or password are not supported by Electron, so account tokens cannot refresh and the Kettu relay cannot connect. Switch Settings › Advanced › Proxy to Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
-        "proxy": "Account tokens could not be refreshed through the current proxy, so the Kettu relay cannot connect. Check Settings › Advanced › Proxy; devices on your own network can still connect directly."
+        "proxy": "Account tokens could not be refreshed through the current proxy, so the Kettu relay cannot connect. Check Settings › Advanced › Proxy; devices on your own network can still connect directly.",
+        "keychain": "The system keychain could not decrypt your saved sign-in right now, so account tokens cannot refresh and the Kettu relay cannot connect. Unlock your system keychain and retry, or sign in again in Settings › Account."
       },
       "conflict": "Another copy of Kettu uses this identity",
       "conflictHint": "Another copy of Kettu signs in to the relay as this computer, as one started from a copied data folder. Quit it, then retry.",
