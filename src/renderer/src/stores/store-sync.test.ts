@@ -2254,6 +2254,395 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         { hostId: 'host-a', agentId: 'codex', ended: 'updated' },
       ])
     })
+
+    it('aborts remote update cleanly when stopped while initial sessions.list is pending (#8066)', async () => {
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const updatesMod = await import('./updates')
+      const { fleetHarnessKey } = await import('@shared/fleet-harness-updates')
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+
+      const hostId = '11111111111111111111111111111111'
+      const hostBId = '22222222222222222222222222222222'
+      const cliOffer = { version: '1.1.0', command: 'npm install -g @openai/codex@latest' }
+      const makeRemoteCodex = (hasUpdate: boolean) =>
+        makeAgentStatus('codex', {
+          cli: {
+            command: 'codex',
+            installed: {
+              path: '/usr/bin/codex',
+              version: hasUpdate ? '1.0.0' : '1.1.0',
+              variable: null,
+              problem: null,
+            },
+            method: 'npm',
+            update: hasUpdate ? cliOffer : null,
+            checkable: true,
+            newerVersion: hasUpdate ? '1.1.0' : null,
+          },
+          task: null,
+        })
+      const makeRemoteClaude = () =>
+        makeAgentStatus('claude-code', {
+          package: {
+            name: '@anthropic-ai/claude-agent-sdk',
+            version: '0.1.0',
+            installed: true,
+            isSdk: true,
+          },
+          update: { adapterVersion: '0.2.0', cliVersion: '2.0.0' },
+          task: null,
+        })
+
+      const resetState = () => {
+        harnessMod.stopFleetHarnessBatch()
+        sessionsMod.useSessionsStore.setState({ byId: {} })
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+            hosts: [
+              {
+                id: hostId,
+                name: 'Remote A',
+                platform: 'linux',
+                features: [],
+                connection: { state: 'online', relay: 'self' },
+              },
+              {
+                id: hostBId,
+                name: 'Remote B',
+                platform: 'linux',
+                features: [],
+                connection: { state: 'online', relay: 'self' },
+              },
+            ],
+          } as never,
+        })
+        agentsMod.useAgentsStore.setState({ hostsUpdated: {}, hostsTaskErrors: {} })
+        agentsMod.setHostAgents(hostId, [makeRemoteCodex(true), makeRemoteClaude()])
+        agentsMod.setHostAgents(hostBId, [makeRemoteCodex(true)])
+        updatesMod.useUpdatesStore.setState({
+          fleetHarnessWaiting: [],
+          fleetHarnessQueued: [],
+          fleetHarnessInstalling: [],
+          fleetHarnessBatch: [],
+        })
+      }
+
+      // 1. Stop while remote sessions.list is pending -> zero update requests once list resolves,
+      // and a subsequent fresh update click still dispatches and succeeds normally.
+      resetState()
+      const firstList = deferred<SessionSummary[]>()
+      const secondList = deferred<SessionSummary[]>()
+      let listCalls = 0
+      const dispatchedUpdates: Array<{ hostId: string | null; method: string; agentId: string }> =
+        []
+
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            listCalls += 1
+            return listCalls === 1 ? firstList.promise : secondList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+            if (targetHost === hostId && agentId === 'codex') {
+              agentsMod.hostAgentChanged(hostId, makeRemoteCodex(false))
+            }
+            return Promise.resolve()
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(listCalls).toBe(1)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+      expect(dispatchedUpdates).toEqual([])
+
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+      expect(hostAtMock).toHaveBeenCalledWith(hostId, 'agents.cancelTask', { agentId: 'codex' })
+
+      firstList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(dispatchedUpdates).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+      expect(agentsMod.useAgentsStore.getState().hostsTaskErrors[hostId]).toBeUndefined()
+
+      // Fresh update click afterwards works cleanly.
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(listCalls).toBe(2)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+      secondList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(dispatchedUpdates).toEqual([{ hostId, method: 'agents.updateCli', agentId: 'codex' }])
+      expect(agentsMod.useAgentsStore.getState().hostsUpdated[hostId]?.codex).toBe(true)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
+        { hostId, agentId: 'codex', ended: 'updated' },
+      ])
+
+      // 2. Stop while sessions.list is pending and list resolves with a running session -> must
+      // NOT transition into waiting or dispatch any update.
+      resetState()
+      dispatchedUpdates.length = 0
+      const runningList = deferred<SessionSummary[]>()
+      let runningListCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            runningListCalls += 1
+            return runningList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(runningListCalls).toBe(1)
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      runningList.resolve([
+        {
+          id: 'remote-running-1',
+          agentId: 'codex',
+          projectPath: onHost(hostId, '/repo'),
+          scratch: false,
+          title: null,
+          status: 'running',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+        } as SessionSummary,
+      ])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toEqual([])
+      expect(dispatchedUpdates).toEqual([])
+
+      // 3. Stop while sessions.list is pending and list rejects -> must NOT record task error.
+      resetState()
+      const failingList = deferred<SessionSummary[]>()
+      let failingListCalls = 0
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.list') {
+          failingListCalls += 1
+          return failingList.promise
+        }
+        return Promise.resolve()
+      })
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(failingListCalls).toBe(1)
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      failingList.reject(new Error('sessions.list timed out'))
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(agentsMod.useAgentsStore.getState().hostsTaskErrors[hostId]).toBeUndefined()
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toEqual([])
+
+      // 4. Stop and immediately start a fresh run BEFORE the old sessions.list settles -> old
+      // response must neither dispatch early nor clobber the new run, while the new run succeeds.
+      resetState()
+      dispatchedUpdates.length = 0
+      const staleList = deferred<SessionSummary[]>()
+      const freshList = deferred<SessionSummary[]>()
+      let overlapCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            overlapCalls += 1
+            return overlapCalls === 1 ? staleList.promise : freshList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+            if (targetHost === hostId && agentId === 'codex') {
+              agentsMod.hostAgentChanged(hostId, makeRemoteCodex(false))
+            }
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(overlapCalls).toBe(1)
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(overlapCalls).toBe(2)
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+
+      staleList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([
+        fleetHarnessKey(hostId, 'codex'),
+      ])
+
+      freshList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([{ hostId, method: 'agents.updateCli', agentId: 'codex' }])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessBatch).toMatchObject([
+        { hostId, agentId: 'codex', ended: 'updated' },
+      ])
+
+      // 5. stopFleetHarnessBatch(hostId) aborts hostId's in-flight sessions.list and queued
+      // follow-up while leaving another host's parallel update running cleanly.
+      resetState()
+      dispatchedUpdates.length = 0
+      const hostAList = deferred<SessionSummary[]>()
+      const hostBList = deferred<SessionSummary[]>()
+      let hostAListCalls = 0
+      let hostBListCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            hostAListCalls += 1
+            return hostAList.promise
+          }
+          if (targetHost === hostBId && method === 'sessions.list') {
+            hostBListCalls += 1
+            return hostBList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+            if (targetHost === hostBId && agentId === 'codex') {
+              agentsMod.hostAgentChanged(hostBId, makeRemoteCodex(false))
+            }
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([
+        { hostId, agentId: 'codex' },
+        { hostId, agentId: 'claude-code' },
+        { hostId: hostBId, agentId: 'codex' },
+      ])
+      await flushMicrotasks()
+      expect(hostAListCalls).toBe(1)
+      expect(hostBListCalls).toBe(1)
+      harnessMod.stopFleetHarnessBatch(hostId)
+      hostAList.resolve([])
+      hostBList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(dispatchedUpdates).toEqual([
+        { hostId: hostBId, method: 'agents.updateCli', agentId: 'codex' },
+      ])
+
+      // 6. Disconnect + reconnect while sessions.list is pending does not dispatch stale run.
+      resetState()
+      dispatchedUpdates.length = 0
+      const reconnectList = deferred<SessionSummary[]>()
+      let reconnectListCalls = 0
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.list') {
+            reconnectListCalls += 1
+            return reconnectList.promise
+          }
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+          }
+          return Promise.resolve()
+        },
+      )
+
+      harnessMod.updateFleetHarnesses([{ hostId, agentId: 'codex' }])
+      await flushMicrotasks()
+      expect(reconnectListCalls).toBe(1)
+      harnessMod.fleetHarnessHostClosed(hostId)
+      reconnectList.resolve([])
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([])
+
+      // 7. updateFleetHarnessNow cancelled while sessions.cancel is pending does not start update.
+      resetState()
+      dispatchedUpdates.length = 0
+      const cancelSession = deferred<void>()
+      sessionsMod.useSessionsStore.setState({
+        byId: {
+          'remote-running-2': {
+            id: 'remote-running-2',
+            agentId: 'codex',
+            projectPath: onHost(hostId, '/repo'),
+            scratch: false,
+            title: null,
+            status: 'running',
+            attention: 'none',
+            permissionCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+            parentId: null,
+            origin: 'user',
+            routine: null,
+            description: null,
+            missing: false,
+          } as SessionSummary,
+        },
+      })
+      hostAtMock.mockImplementation(
+        (targetHost: string | null, method: string, params?: unknown) => {
+          if (targetHost === hostId && method === 'sessions.cancel') return cancelSession.promise
+          if (method === 'agents.updateCli' || method === 'agents.update') {
+            const { agentId } = params as { agentId: string }
+            dispatchedUpdates.push({ hostId: targetHost, method, agentId })
+          }
+          return Promise.resolve()
+        },
+      )
+
+      const nowPromise = harnessMod.updateFleetHarnessNow(hostId, 'codex')
+      harnessMod.stopFleetHarnessUpdate(hostId, 'codex')
+      cancelSession.resolve()
+      await nowPromise
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(dispatchedUpdates).toEqual([])
+      expect(updatesMod.useUpdatesStore.getState().fleetHarnessInstalling).toEqual([])
+    })
   })
 
   describe('New Session custom-provider effort picks vs native prepared sessions (#6306)', () => {

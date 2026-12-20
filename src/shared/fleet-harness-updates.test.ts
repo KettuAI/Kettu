@@ -26,6 +26,7 @@ import {
   type FleetHarnessBatchEntry,
   type FleetHarnessHostInput,
   type FleetHarnessTarget,
+  type MultiHostHarnessRunControl,
 } from './fleet-harness-updates'
 import { deriveFleetNode, deriveFleetSummary } from './fleet-updates'
 import type { HostInfo } from './remote/host-admin'
@@ -584,6 +585,173 @@ describe('MultiHostHarnessQueue', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(runSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('invalidates the active run token on stop and isolates superseded runs from newer ones', async () => {
+    const runs: Array<{
+      target: FleetHarnessTarget
+      control: MultiHostHarnessRunControl
+      resolve: () => void
+    }> = []
+    let busyCodex = 0
+    let busyPi = 1
+
+    const queue = new MultiHostHarnessQueue({
+      run: async (target, control) => {
+        await new Promise<void>((resolve) => {
+          runs.push({ target, control, resolve })
+        })
+      },
+      busy: (hostId, agentId) => {
+        if (hostId === 'host-a' && agentId === 'pi') return busyPi
+        if (hostId === 'host-a' && agentId === 'codex') return busyCodex
+        return 0
+      },
+      watch: () => () => {},
+      changed: () => {},
+    })
+
+    // Start codex (installing), queue claude-code behind it, and keep pi waiting on host-a,
+    // plus an independent codex update on host-b.
+    queue.request([
+      { hostId: 'host-a', agentId: 'codex' },
+      { hostId: 'host-a', agentId: 'claude-code' },
+      { hostId: 'host-a', agentId: 'pi' },
+      { hostId: 'host-b', agentId: 'codex' },
+    ])
+
+    expect(runs).toHaveLength(2)
+    const runHostA1 = runs[0]!
+    const runHostB = runs[1]!
+    expect(runHostA1.control.isActive()).toBe(true)
+    expect(runHostB.control.isActive()).toBe(true)
+    expect(queue.isInstalling('host-a', 'codex')).toBe(true)
+
+    const genBeforeStop = queue.cancellationVersion('host-a', 'codex')
+    const genOtherHost = queue.cancellationVersion('host-b', 'codex')
+
+    // Stop host-a codex while its run is still pending.
+    const removed = queue.stop('host-a', 'codex')
+    expect(removed).toEqual([
+      fleetHarnessKey('host-a', 'codex'),
+      fleetHarnessKey('host-a', 'claude-code'),
+    ])
+    expect(runHostA1.control.isActive()).toBe(false)
+    expect(runHostB.control.isActive()).toBe(true)
+    expect(queue.isInstalling('host-a', 'codex')).toBe(false)
+    expect(queue.state()).toEqual({
+      waiting: [fleetHarnessKey('host-a', 'pi')],
+      queued: [],
+      installing: [fleetHarnessKey('host-b', 'codex')],
+    })
+    expect(queue.cancellationVersion('host-a', 'codex')).toBeGreaterThan(genBeforeStop)
+    expect(queue.cancellationVersion('host-b', 'codex')).toBe(genOtherHost)
+
+    // Stale holdWaiting with the invalidated runId is ignored.
+    busyCodex = 1
+    queue.holdWaiting('host-a', 'codex', runHostA1.control.runId)
+    expect(queue.state().waiting).toEqual([fleetHarnessKey('host-a', 'pi')])
+
+    // Start a fresh codex run on host-a BEFORE runHostA1 resolves.
+    busyCodex = 0
+    queue.request([{ hostId: 'host-a', agentId: 'codex' }])
+    expect(runs).toHaveLength(3)
+    const runHostA2 = runs[2]!
+    expect(runHostA2.control.runId).toBeGreaterThan(runHostA1.control.runId)
+    expect(runHostA2.control.isActive()).toBe(true)
+
+    // Queue another item behind runHostA2, then let stale runHostA1 finish.
+    queue.request([{ hostId: 'host-a', agentId: 'claude-code' }])
+    runHostA1.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Stale runHostA1 MUST NOT clear runHostA2's installing slot or start claude-code early.
+    expect(runHostA2.control.isActive()).toBe(true)
+    expect(runs).toHaveLength(3)
+    expect(queue.state().installing).toEqual([
+      fleetHarnessKey('host-a', 'codex'),
+      fleetHarnessKey('host-b', 'codex'),
+    ])
+    expect(queue.state().queued).toEqual([fleetHarnessKey('host-a', 'claude-code')])
+
+    // Finishing runHostA2 advances cleanly to claude-code.
+    runHostA2.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runs).toHaveLength(4)
+    expect(runs[3]!.target).toEqual({ hostId: 'host-a', agentId: 'claude-code' })
+    expect(runs[3]!.control.isActive()).toBe(true)
+
+    // Clean up remaining active runs.
+    busyPi = 0
+    queue.cancel()
+    expect(runHostB.control.isActive()).toBe(false)
+    expect(runs[3]!.control.isActive()).toBe(false)
+    expect(queue.state()).toEqual({ waiting: [], queued: [], installing: [] })
+  })
+
+  it('invalidates active runs on cancel(hostId), dropHost, and forget while draining remaining queued items', async () => {
+    const runs: Array<{
+      target: FleetHarnessTarget
+      control: MultiHostHarnessRunControl
+      resolve: () => void
+    }> = []
+
+    const queue = new MultiHostHarnessQueue({
+      run: async (target, control) => {
+        await new Promise<void>((resolve) => {
+          runs.push({ target, control, resolve })
+        })
+      },
+      busy: () => 0,
+      watch: () => () => {},
+      changed: () => {},
+    })
+
+    queue.request([
+      { hostId: 'host-a', agentId: 'codex' },
+      { hostId: 'host-a', agentId: 'claude-code' },
+      { hostId: 'host-b', agentId: 'codex' },
+      { hostId: 'host-c', agentId: 'codex' },
+    ])
+    expect(runs).toHaveLength(3)
+    const [runA, runB, runC] = runs
+
+    // Forgetting the active installing target on host-a cancels it and immediately drains claude-code.
+    queue.forget('host-a', 'codex')
+    expect(runA!.control.isActive()).toBe(false)
+    expect(runs).toHaveLength(4)
+    const runAClaude = runs[3]!
+    expect(runAClaude.target).toEqual({ hostId: 'host-a', agentId: 'claude-code' })
+    expect(runAClaude.control.isActive()).toBe(true)
+
+    // Host-scoped cancel clears host-a only without touching host-b or host-c.
+    queue.cancel('host-a')
+    expect(runAClaude.control.isActive()).toBe(false)
+    expect(runB!.control.isActive()).toBe(true)
+    expect(runC!.control.isActive()).toBe(true)
+
+    // dropHost invalidates host-b's active run and clears its installing slot.
+    const genB = queue.cancellationVersion('host-b', 'codex')
+    queue.dropHost('host-b')
+    expect(runB!.control.isActive()).toBe(false)
+    expect(queue.cancellationVersion('host-b', 'codex')).toBeGreaterThan(genB)
+    expect(queue.state().installing).toEqual([fleetHarnessKey('host-c', 'codex')])
+
+    // Resolving cancelled runs does not affect host-c.
+    runA!.resolve()
+    runAClaude.resolve()
+    runB!.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(runC!.control.isActive()).toBe(true)
+    expect(queue.state().installing).toEqual([fleetHarnessKey('host-c', 'codex')])
+
+    runC!.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(queue.state()).toEqual({ waiting: [], queued: [], installing: [] })
   })
 })
 
