@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -1086,6 +1086,98 @@ describeUnix('macOS LaunchAgent service operations', () => {
     expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
     expect(
       unloadedOnTimeout.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
+    ).toHaveLength(1)
+  })
+
+  it('migrates a legacy versioned plist to the stable versions/current path and preserves plist inode on subsequent upgrades (#7469)', async () => {
+    const stableCommand: ServiceCommand = {
+      program: '/Users/alice/.local/share/kettu/versions/current/node/bin/node',
+      args: ['/Users/alice/.local/share/kettu/versions/current/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1' },
+    }
+    const dataPath = path.join(root, 'data')
+
+    // Step 1: migrate legacy versioned OLD_PLIST -> stable versions/current plist.
+    const migration = makeDarwinDeps()
+    const plist = serviceFile(migration.deps)
+    await mkdir(migration.dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await installService(migration.deps, stableCommand, dataPath)
+    const migratedContent = await readFile(plist, 'utf8')
+    expect(migratedContent).toContain(stableCommand.program)
+    expect(migratedContent).toContain(stableCommand.args[0])
+    expect(migratedContent).not.toContain('0.1.82')
+    const statAfterMigration = await stat(plist)
+
+    // Step 2: subsequent upgrade runs with the identical stable versions/current command.
+    const upgrade = makeDarwinDeps({ dir: migration.dir })
+    await installService(upgrade.deps, stableCommand, dataPath)
+    const statAfterUpgrade = await stat(plist)
+    // Unchanged plist is linted and reloaded in-place without rewriting or rotating its inode.
+    expect(statAfterUpgrade.ino).toBe(statAfterMigration.ino)
+    expect(await readdir(upgrade.dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+    expect(upgrade.calls.map((c) => [c.command, c.args[0], c.args[1]])).toEqual([
+      ['launchctl', 'print', upgrade.domain],
+      ['launchctl', 'print', upgrade.target],
+      ['plutil', '-lint', plist],
+      ['launchctl', 'enable', upgrade.target],
+      ['launchctl', 'bootout', upgrade.target],
+      ['launchctl', 'bootstrap', upgrade.domain],
+    ])
+  })
+
+  it('handles unchanged-plist bootstrap failure without redundant rollback retries, while still rolling back on bootout timeout (#7469)', async () => {
+    const stableCommand: ServiceCommand = {
+      program: '/Users/alice/.local/share/kettu/versions/current/node/bin/node',
+      args: ['/Users/alice/.local/share/kettu/versions/current/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1' },
+    }
+    const dataPath = path.join(root, 'data')
+    const stablePlist = launchAgent(stableCommand, logPath(dataPath))
+
+    // Case 1: bootstrap fails on unchanged plist -> no extra rollback bootstrap after retry schedule.
+    const failBootstrap = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootstrap') return BOOTSTRAP_IO_ERR
+      return OK
+    })
+    const plist = serviceFile(failBootstrap.deps)
+    await mkdir(failBootstrap.dir, { recursive: true })
+    await writeFile(plist, stablePlist)
+
+    await expect(
+      installService(failBootstrap.deps, stableCommand, dataPath),
+    ).rejects.toBeInstanceOf(ServiceError)
+    expect(
+      failBootstrap.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
+    ).toHaveLength(LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS.length + 1)
+    expect(await readFile(plist, 'utf8')).toBe(stablePlist)
+
+    // Case 2: bootout times out after unloading on unchanged plist -> rollback re-bootstraps once.
+    let printTargetCount = 0
+    const timeoutBootout = makeDarwinDeps({ dir: failBootstrap.dir }, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'print' && args[1] === failBootstrap.target) {
+        printTargetCount++
+        return printTargetCount === 1 ? OK : NOT_LOADED
+      }
+      if (command === 'launchctl' && args[0] === 'bootout') {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          signal: 'SIGTERM',
+          timedOut: true,
+          timeoutMs: SERVICE_STOP_TIMEOUT_MS,
+        }
+      }
+      return OK
+    })
+
+    await expect(installService(timeoutBootout.deps, stableCommand, dataPath)).rejects.toThrow(
+      /launchctl bootout .* timed out after 120s/,
+    )
+    expect(
+      timeoutBootout.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
     ).toHaveLength(1)
   })
 })

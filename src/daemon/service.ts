@@ -4,7 +4,7 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DATA_ENV, logPath } from './paths'
 
@@ -314,6 +314,15 @@ async function writeFileAtomic(file: string, content: string | Buffer): Promise<
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
     throw error
+  }
+}
+
+async function isRegularFile(target: string): Promise<boolean> {
+  try {
+    const info = await lstat(target)
+    return info.isFile() && !info.isSymbolicLink()
+  } catch {
+    return false
   }
 }
 
@@ -901,15 +910,24 @@ export async function installService(
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
     const previousPlist = await readOptionalBuffer(file)
     const wasLoaded = await isLaunchAgentLoaded(deps, target)
+    const nextPlist = Buffer.from(launchAgent(command, log), 'utf8')
+    const plistUnchanged =
+      previousPlist !== null && previousPlist.equals(nextPlist) && (await isRegularFile(file))
     const stagedFile = stagedTempPath(file)
+    let stagedWritten = false
     let stagedReplaced = false
     let bootoutAttempted = false
     let bootoutSucceeded = false
+    let bootstrapAttempted = false
     try {
-      await writeFile(stagedFile, launchAgent(command, log), { mode: 0o644 })
-      const lint = await deps.run('plutil', ['-lint', stagedFile])
+      if (!plistUnchanged) {
+        await writeFile(stagedFile, nextPlist, { mode: 0o644 })
+        stagedWritten = true
+      }
+      const lintTarget = plistUnchanged ? file : stagedFile
+      const lint = await deps.run('plutil', ['-lint', lintTarget])
       if (lint.code !== 0 && lint.code !== 127) {
-        throw failure(`plutil -lint ${stagedFile}`, lint)
+        throw failure(`plutil -lint ${lintTarget}`, lint)
       }
       await must(deps, 'launchctl', ['enable', target])
       if (wasLoaded) {
@@ -923,12 +941,15 @@ export async function installService(
         }
         bootoutSucceeded = true
       }
-      await rename(stagedFile, file)
-      stagedReplaced = true
+      if (!plistUnchanged) {
+        await rename(stagedFile, file)
+        stagedReplaced = true
+      }
       // bootout can return before the old process is gone, which fails bootstrap until it exits.
       const retryDelays = wasLoaded
         ? LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS
         : LAUNCHD_SHORT_BOOTSTRAP_RETRY_DELAYS_MS
+      bootstrapAttempted = true
       const result = await bootstrapLaunchAgent(deps, domain, file, retryDelays)
       if (result.code !== 0) throw failure(`launchctl bootstrap ${domain} ${file}`, result)
       return { file, log, warning: null }
@@ -946,6 +967,7 @@ export async function installService(
         if (
           wasLoaded &&
           previousPlist !== null &&
+          (!plistUnchanged || !bootstrapAttempted) &&
           (bootoutSucceeded || (bootoutAttempted && !(await isLaunchAgentLoaded(deps, target))))
         ) {
           await bootstrapLaunchAgent(deps, domain, file, LAUNCHD_SHORT_BOOTSTRAP_RETRY_DELAYS_MS)
@@ -955,7 +977,7 @@ export async function installService(
       }
       throw error
     } finally {
-      if (!stagedReplaced) {
+      if (stagedWritten && !stagedReplaced) {
         await rm(stagedFile, { force: true }).catch(() => {})
       }
     }

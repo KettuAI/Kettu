@@ -1077,10 +1077,11 @@ async function run(
       )
     }
     await prepareDataFolder(installData)
+    const program = await realpath(process.execPath).catch(() => process.execPath)
     const script = await realpath(process.argv[1]!)
     const installed = await installService(
       service,
-      serviceCommand(process.execPath, script, process.env, SERVICE_ENV),
+      serviceCommand(program, script, process.env, SERVICE_ENV),
       installData,
     )
     const started = await until(async () => {
