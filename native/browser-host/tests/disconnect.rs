@@ -109,6 +109,12 @@ fn exits_and_emits_offline_when_tcp_server_closes_while_stdin_stays_open() {
         text.contains(r#""type":"host_offline""#),
         "unexpected stdout frame: {text}"
     );
+    assert!(
+        text.contains(r#""initiator":"desktop""#)
+            && text.contains(r#""reason":"desktop_ipc_eof""#)
+            && text.contains(r#""exitCode":0"#),
+        "expected desktop disconnect attribution in host_offline frame: {text}"
+    );
     let _ = fs::remove_file(&connect_file);
 }
 
@@ -215,5 +221,87 @@ fn sends_host_info_before_relaying_hello_and_welcome_frames() {
     server.join().expect("server thread");
     let status = wait_for_exit(&mut child, Duration::from_secs(1));
     assert!(status.success(), "expected exit 0, got {status}");
+    let _ = fs::remove_file(&connect_file);
+}
+
+#[test]
+fn notifies_desktop_with_host_closing_and_logs_stderr_when_browser_closes_stdin() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback tcp");
+    let port = listener.local_addr().unwrap().port();
+    let connect_file = unique_temp_path("browser-eof-connect.txt");
+    fs::write(
+        &connect_file,
+        format!("kettu-browser-host 1\nport={port}\ntoken=eof-token\n"),
+    )
+    .expect("write connect file");
+    #[cfg(unix)]
+    fs::set_permissions(&connect_file, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+
+    let server = thread::spawn(move || {
+        let (mut conn, _) = listener.accept().expect("accept bridge");
+        let auth = read_frame(&mut conn).expect("read auth");
+        assert_eq!(auth, br#"{"type":"auth","token":"eof-token"}"#);
+
+        let host_info = read_frame(&mut conn).expect("read hostInfo");
+        let host_info_text = String::from_utf8(host_info).expect("utf-8 hostInfo");
+        assert!(host_info_text.contains(r#""type":"hostInfo""#));
+        assert!(host_info_text.contains(r#""pid":"#));
+        assert!(!host_info_text.contains('/') && !host_info_text.contains('\\'));
+
+        let hello = read_frame(&mut conn).expect("read hello");
+        assert_eq!(hello, br#"{"type":"hello","instanceId":"inst-eof"}"#);
+        write_frame(&mut conn, br#"{"type":"welcome","appVersion":"0.1.88"}"#);
+
+        // Keep desktop IPC open until the browser closes stdin; expect hostClosing diagnostic frame.
+        let closing = read_frame(&mut conn).expect("read hostClosing frame");
+        let closing_text = String::from_utf8(closing).expect("utf-8 hostClosing");
+        assert!(
+            closing_text.contains(r#""type":"hostClosing""#)
+                && closing_text.contains(r#""initiator":"browser""#)
+                && closing_text.contains(r#""reason":"browser_stdin_eof""#)
+                && closing_text.contains(r#""exitCode":0"#),
+            "unexpected hostClosing frame: {closing_text}"
+        );
+        assert!(
+            !closing_text.contains('/') && !closing_text.contains('\\'),
+            "hostClosing frame leaked local path: {closing_text}"
+        );
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kettu-browser-host"))
+        .env("KETTU_BROWSER_CONNECT_FILE", &connect_file)
+        .env_remove("KETTU_BROWSER_SOCKET")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kettu-browser-host");
+
+    let mut stdin = child.stdin.take().expect("take stdin");
+    let mut stdout = child.stdout.take().expect("take stdout");
+    let mut stderr = child.stderr.take().expect("take stderr");
+
+    write_frame(&mut stdin, br#"{"type":"hello","instanceId":"inst-eof"}"#);
+    let welcome = read_frame(&mut stdout).expect("read welcome");
+    assert_eq!(welcome, br#"{"type":"welcome","appVersion":"0.1.88"}"#);
+
+    // Simulate Edge/Chrome closing the Native Messaging port when the MV3 SW stops.
+    drop(stdin);
+    server.join().expect("server thread");
+    let status = wait_for_exit(&mut child, Duration::from_secs(1));
+    assert!(status.success(), "expected exit 0, got {status}");
+
+    let mut stderr_text = String::new();
+    stderr.read_to_string(&mut stderr_text).expect("read stderr");
+    assert!(
+        stderr_text.contains("initiator=browser")
+            && stderr_text.contains("reason=browser_stdin_eof")
+            && stderr_text.contains("exit_code=0"),
+        "unexpected stderr diagnostic: {stderr_text}"
+    );
+    assert!(
+        !stderr_text.contains('/') && !stderr_text.contains('\\'),
+        "stderr leaked local path: {stderr_text}"
+    );
     let _ = fs::remove_file(&connect_file);
 }

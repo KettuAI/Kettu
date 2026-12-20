@@ -6393,4 +6393,77 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates sessions.create authorizedRoots and rejects empty, relative, scratch, or traversal paths (#8109)', () => {
+    const create = posix['sessions.create']
+    expect(
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/packages/core',
+        authorizedRoots: ['/srv/app', '/srv/app', '/srv/shared'],
+      }),
+    ).toEqual({
+      agentId: 'codex',
+      projectPath: '/srv/app/packages/core',
+      authorizedRoots: ['/srv/app', '/srv/shared'],
+    })
+
+    // Empty array, non-array, scratch projectPath, relative root, NUL, and `..` traversal fail closed.
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: [],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: '/srv/app',
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: null,
+        authorizedRoots: ['/srv/app'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: ['relative/app'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: ['/srv/app/\0bad'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: ['/srv/app/../outside'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/escape/../outside',
+        authorizedRoots: ['/srv/app'],
+      }),
+    )
+    rejects(() =>
+      create({
+        agentId: 'codex',
+        projectPath: '/srv/app/sub',
+        authorizedRoots: Array.from({ length: 33 }, (_, i) => `/srv/root-${i}`),
+      }),
+    )
+  })
 })

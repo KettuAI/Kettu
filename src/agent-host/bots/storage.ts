@@ -28,6 +28,7 @@ import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
+  BOT_MAX_AUTHORIZED_ROOTS,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -59,6 +60,7 @@ import {
   normalizeBotRelocation,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
+  normalizeIgnoredRemoteSessionIds,
   BOT_PAUSED_CALLS_KEPT,
   BOT_TERMINAL_STATUSES,
   type BotPausedCall,
@@ -1360,6 +1362,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       : 'darwin'
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
+  const ignoredRemoteSessionIds = normalizeIgnoredRemoteSessionIds(o.ignoredRemoteSessionIds)
   return {
     id: o.id,
     botId: o.botId,
@@ -1373,6 +1376,12 @@ function parseRequest(raw: unknown): BotRequest | null {
     projectName: o.projectName,
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
+    ...(Array.isArray(o.authorizedRoots) &&
+    o.authorizedRoots.length > 0 &&
+    o.authorizedRoots.length <= BOT_MAX_AUTHORIZED_ROOTS &&
+    o.authorizedRoots.every((item) => typeof item === 'string' && item.trim() !== '')
+      ? { authorizedRoots: o.authorizedRoots.map((item) => item.trim()) }
+      : {}),
     ...(o.workspace === true ? { workspace: true as const } : {}),
     ...(typeof o.parentRequestId === 'string' && o.parentRequestId.length > 0
       ? { parentRequestId: o.parentRequestId }
@@ -1411,6 +1420,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       : {}),
     branch: typeof o.branch === 'string' ? o.branch : null,
     sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
+    ...(ignoredRemoteSessionIds ? { ignoredRemoteSessionIds } : {}),
     status: o.status as BotRequest['status'],
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,

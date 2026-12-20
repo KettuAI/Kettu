@@ -884,8 +884,13 @@ function formatRowStatus(
       return { text: t('limits.notStarted'), tone: 'idle' }
     case 'covered':
       return {
-        text: status.coveredBy === 'credits' ? t('quota.usingCredits') : t('quota.usingExtraUsage'),
-        tone: 'warn',
+        text:
+          status.coveredBy === 'resourcePack'
+            ? t('quota.usingResourcePack')
+            : status.coveredBy === 'credits'
+              ? t('quota.usingCredits')
+              : t('quota.usingExtraUsage'),
+        tone: status.tone === 'neutral' ? '' : 'warn',
       }
     case 'amount': {
       const amt = item.ring.limit.amount!
@@ -1312,7 +1317,7 @@ function QuotaBarRow({
             </div>
           )}
           {analysis.covered && (
-            <div className="k-u-qtip__r" data-tone="warn">
+            <div className="k-u-qtip__r" data-tone={status.tone || undefined}>
               <span>{t('quota.tip.status')}</span>
               <b>{status.text}</b>
             </div>

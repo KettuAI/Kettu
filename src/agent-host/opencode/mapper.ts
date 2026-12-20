@@ -18,8 +18,10 @@ import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { callsOnlyRowless, listsOnlyRowless } from '../acp/kettu-calls'
 import { replayedBlock } from '../acp/mapper'
+import { patchFiles } from '../cline/mapper'
 import { diffHunks, fenced } from '../codex/mapper'
 import { t } from '../i18n'
+import { extractPatchInputPaths } from '../patch-paths'
 import {
   addEntry,
   commandDescription,
@@ -62,6 +64,7 @@ const QUESTION = 'question'
 /** Code Mode's tool: a script that calls MCP tools as `tools.<server>.<tool>`. */
 const EXECUTE = 'execute'
 const TODO_TOOLS: ReadonlySet<string> = new Set(['todowrite', 'todo_write'])
+const EDIT_ACTIONS: ReadonlySet<string> = new Set(['edit', 'write', 'patch', 'apply_patch'])
 const DATA_URL = /^data:([^;,]+);base64,([\s\S]+)$/
 
 type ToolChanges = Partial<Omit<ToolEntry, 'kind' | 'id'>>
@@ -101,6 +104,75 @@ function absolute(cwd: string, file: string): string {
 function shown(cwd: string, file: string): string {
   const relative = path.relative(cwd, absolute(cwd, file))
   return relative === '' || relative.startsWith('..') || path.isAbsolute(relative) ? file : relative
+}
+
+function fileLocationsOf(input: Record<string, unknown>, cwd: string): ToolEntry['locations'] {
+  const out: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  for (const key of ['path', 'filePath', 'file_path'] as const) {
+    const candidate = str(input[key])
+    if (!candidate) continue
+    const resolved = absolute(cwd, candidate)
+    if (!seen.has(resolved)) {
+      seen.add(resolved)
+      out.push({ path: resolved })
+    }
+  }
+  return out
+}
+
+function actionToolKind(action: string): ToolEntry['toolKind'] {
+  if (EDIT_ACTIONS.has(action)) return 'edit'
+  if (action === 'delete') return 'delete'
+  if (action === 'move') return 'move'
+  return 'other'
+}
+
+function isConcreteResourcePath(resource: string): boolean {
+  const trimmed = resource.trim()
+  return (
+    trimmed !== '' && !trimmed.includes('*') && !trimmed.includes('?') && !trimmed.includes('\0')
+  )
+}
+
+function mergeConcreteResourceLocations(
+  existing: ToolEntry['locations'],
+  request: PermissionRequestInfo,
+  cwd: string,
+): ToolEntry['locations'] {
+  const actionKind = actionToolKind(request.action)
+  if (actionKind !== 'edit' && actionKind !== 'delete' && actionKind !== 'move') return existing
+  const seen = new Set(existing.map((loc) => loc.path))
+  const merged = [...existing]
+  for (const resource of request.resources) {
+    if (!isConcreteResourcePath(resource)) continue
+    const resolved = absolute(cwd, resource.trim())
+    if (!seen.has(resolved)) {
+      seen.add(resolved)
+      merged.push({ path: resolved })
+    }
+  }
+  return merged
+}
+
+function standaloneResourceLocations(
+  request: PermissionRequestInfo,
+  cwd: string,
+): ToolEntry['locations'] {
+  const actionKind = actionToolKind(request.action)
+  if (actionKind !== 'edit' && actionKind !== 'delete' && actionKind !== 'move') return []
+  if (request.resources.length === 0) return []
+  const out: ToolEntry['locations'] = []
+  const seen = new Set<string>()
+  for (const resource of request.resources) {
+    if (!isConcreteResourcePath(resource)) return []
+    const resolved = absolute(cwd, resource.trim())
+    if (!seen.has(resolved)) {
+      seen.add(resolved)
+      out.push({ path: resolved })
+    }
+  }
+  return out
 }
 
 /** The entry of the `ordinal`th reply an assistant message holds. */
@@ -146,11 +218,12 @@ function scriptTools(code: string): string[] {
 
 /** What the thread shows of a call before its result: its title, kind, files and input. */
 export function toolFacts(name: string, input: Record<string, unknown>, cwd: string): ToolFacts {
-  const file = str(input.path) ?? str(input.filePath)
+  const file = str(input.path) ?? str(input.filePath) ?? str(input.file_path)
+  const fileLocations = fileLocationsOf(input, cwd)
   const at = (kind: ToolEntry['toolKind'], title: string): ToolFacts => ({
     title,
     toolKind: kind,
-    locations: file ? [{ path: absolute(cwd, file) }] : [],
+    locations: fileLocations,
     content: [],
   })
   const search = (query: string | null, where: string | null): string =>
@@ -203,8 +276,26 @@ export function toolFacts(name: string, input: Record<string, unknown>, cwd: str
       return facts
     }
     case 'patch':
-    case 'apply_patch':
-      return { title: t('codex.tool.editFiles'), toolKind: 'edit', locations: [], content: [] }
+    case 'apply_patch': {
+      const paths = extractPatchInputPaths(input, cwd)
+      const patchText =
+        str(input.patchText) ??
+        str(input.patch_text) ??
+        str(input.patch) ??
+        str(input.input) ??
+        str(input.diff) ??
+        ''
+      const files = patchText ? patchFiles(patchText, cwd) : []
+      return {
+        title:
+          paths.length === 1
+            ? t('dsh.tool.editFile', { path: shown(cwd, paths[0]!) })
+            : t('codex.tool.editFiles'),
+        toolKind: 'edit',
+        locations: paths.map((entry) => ({ path: entry })),
+        content: files.map((entry) => ({ type: 'diff', ...entry })),
+      }
+    }
     case 'glob':
     case 'grep':
       return {
@@ -562,17 +653,42 @@ export class SessionMapper {
     const callId = request.source?.type === 'tool' ? request.source.id : request.id
     const call = this.calls.get(callId)
     if (call) call.held = false
-    if (findActiveToolEntryId(ctx, callId)) return { callId, output: out }
+    const existingId = findActiveToolEntryId(ctx, callId)
+    if (existingId) {
+      const existing = ctx.thread.byId[existingId]
+      if (
+        existing?.kind === 'tool' &&
+        existing.locations.length > 0 &&
+        (existing.toolKind === 'edit' ||
+          existing.toolKind === 'delete' ||
+          existing.toolKind === 'move')
+      ) {
+        const merged = mergeConcreteResourceLocations(existing.locations, request, this.cwd)
+        if (merged.length > existing.locations.length) {
+          this.row(ctx, out, callId, { locations: merged })
+        }
+      }
+      return { callId, output: out }
+    }
     if (call) {
+      const facts = toolFacts(call.name, call.input, this.cwd)
+      const locations =
+        facts.locations.length > 0 &&
+        (facts.toolKind === 'edit' || facts.toolKind === 'delete' || facts.toolKind === 'move')
+          ? mergeConcreteResourceLocations(facts.locations, request, this.cwd)
+          : facts.locations
       this.row(ctx, out, callId, {
-        ...toolFacts(call.name, call.input, this.cwd),
+        ...facts,
+        locations,
         status: 'in_progress',
       })
     } else {
+      const toolKind = actionToolKind(request.action)
       const what = request.resources.filter((resource) => resource !== '*').join(', ')
       this.row(ctx, out, callId, {
         title: what ? `${request.action}: ${what}` : request.action,
-        toolKind: 'other',
+        toolKind,
+        locations: standaloneResourceLocations(request, this.cwd),
         status: 'in_progress',
       })
     }

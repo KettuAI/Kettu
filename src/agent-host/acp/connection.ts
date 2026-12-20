@@ -262,6 +262,7 @@ import { AgyBackgroundWait, agyTailReader, type AgyTailReader } from './agy-back
 import { AgyCommands } from './agy-commands'
 import {
   AgyContextEstimator,
+  agySkillCommandNames,
   readAgyContextSnapshot,
   readAgyMaxGenIdx,
   scanAgySkillsOnDisk,
@@ -1110,10 +1111,15 @@ export class AcpConnection implements AgentConnection {
   private readonly healRetryAfter = new Map<string, number>()
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
   private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
+  /** Working directory recorded before session/load or session/resume so mid-resume commands tag immediately. */
+  private readonly agySkillCwds = new Map<string, string>()
   /** Skill names discovered on disk for each agy working directory, to tag skills as stackable. */
-  private readonly agySkillNames = new Map<string, ReadonlySet<string>>()
+  private readonly agySkillNames = new Map<
+    string,
+    { names: ReadonlySet<string>; scannedAt: number }
+  >()
   /** In-flight disk skill scans per agy working directory, to avoid duplicate concurrent scans. */
-  private readonly agySkillScans = new Map<string, Promise<void>>()
+  private readonly agySkillScans = new Map<string, Promise<ReadonlySet<string> | undefined>>()
   /** Latest raw commands received per agy session, re-mapped once disk skill scan finishes. */
   private readonly agyRawCommands = new Map<
     string,
@@ -1732,6 +1738,7 @@ export class AcpConnection implements AgentConnection {
           env: hooks.home && hooks.env ? withHome(hooks.env, hooks.home, platform) : hooks.env,
           platform,
           ...(agyHome ? { home: agyHome } : {}),
+          ...(hooks.agyGeminiDir ? { geminiDir: hooks.agyGeminiDir } : {}),
           ...(hooks.isBusy ? { canSpawnCli: () => !hooks.isBusy!() } : {}),
         })
       this.offersFullAccess = () => this.fullAccess
@@ -2178,8 +2185,9 @@ export class AcpConnection implements AgentConnection {
           this.agyAcpUsageSupported = true
         }
         const cwd = this.agySkillCwdOf(sessionId)
-        const skills = cwd ? this.agySkillNames.get(cwd) : undefined
+        const skills = cwd ? this.agySkillsForCwd(cwd) : undefined
         this.agyRawCommands.set(sessionId, { commands: update.availableCommands, skills })
+        if (cwd) this.refreshAgySkillsIfStale(cwd)
         return mapSessionUpdate(update, ctx, skills)
       }
       let mappedUpdate = update
@@ -2831,6 +2839,7 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
     this.sessionProcesses.delete(sessionId)
+    this.agySkillCwds.delete(sessionId)
     this.agyRawCommands.delete(sessionId)
     if (this.agyUsageGuest && this.agyUsageGuest.pid !== null) {
       const stillAlive = [...this.sessionProcesses.values()].some(
@@ -2892,6 +2901,7 @@ export class AcpConnection implements AgentConnection {
     for (const commands of this.agyCommands.values()) commands.dispose()
     this.agyCommands.clear()
     this.sessionProcesses.clear()
+    this.agySkillCwds.clear()
     this.agySkillNames.clear()
     this.agySkillScans.clear()
     this.agyRawCommands.clear()
@@ -3606,6 +3616,7 @@ export class AcpConnection implements AgentConnection {
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
     const noPersist = this.codebuddyNoPersist && options.hidden !== undefined
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full || noPersist)
@@ -3624,10 +3635,10 @@ export class AcpConnection implements AgentConnection {
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
       if (this.agy) {
         this.agyHidden.add(response.sessionId)
-        this.scanAgySkills(response.sessionId, cwd)
+        await this.finishAgySkillScan(response.sessionId, cwd, skillScan)
       }
     } else {
-      this.openedAgy(response.sessionId, cwd, options)
+      await this.openedAgy(response.sessionId, cwd, options, skillScan)
       this.agyMetrics?.onNewSession(response.sessionId)
     }
     const hasNativeModelOption = this.hasNativeModelOption(response.configOptions)
@@ -3699,6 +3710,9 @@ export class AcpConnection implements AgentConnection {
           ),
         ),
       )
+    const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
     try {
@@ -3706,7 +3720,10 @@ export class AcpConnection implements AgentConnection {
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
       const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
-      if (!missingModel) throw error
+      if (!missingModel) {
+        if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+        throw error
+      }
       const recovered = await this.recoverOmpModelRestore(
         'load',
         sessionId,
@@ -3715,7 +3732,10 @@ export class AcpConnection implements AgentConnection {
         missingModel,
         sendLoad,
       )
-      if (!recovered) throw error
+      if (!recovered) {
+        if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+        throw error
+      }
       if (recovered.detached) return recovered.setup
       response = recovered.response
       modelFallback = recovered.modelFallback
@@ -3725,7 +3745,7 @@ export class AcpConnection implements AgentConnection {
     this.readPlan(response._meta)
     this.recordSessionProcess(sessionId, response._meta)
     this.allowWithoutAsking(sessionId, options)
-    this.openedAgy(sessionId, cwd, options)
+    await this.openedAgy(sessionId, cwd, options, skillScan)
     this.agyMetrics?.onExistingSession(sessionId)
     await this.agySwarm?.refresh(sessionId)
     await this.subagents?.replay(sessionId)
@@ -3830,6 +3850,9 @@ export class AcpConnection implements AgentConnection {
       this.agyCleanResumes.add(sessionId)
       this.agySuppressedMessages.delete(sessionId)
     }
+    const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     let modelFallback: SessionSetup['modelFallback']
     try {
@@ -3838,7 +3861,10 @@ export class AcpConnection implements AgentConnection {
       if (!full) {
         this.clearAgyCleanResume(sessionId)
         const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
-        if (!missingModel) throw error
+        if (!missingModel) {
+          if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+          throw error
+        }
         const recovered = await this.recoverOmpModelRestore(
           'resume',
           sessionId,
@@ -3847,7 +3873,10 @@ export class AcpConnection implements AgentConnection {
           missingModel,
           () => open(false),
         )
-        if (!recovered) throw error
+        if (!recovered) {
+          if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+          throw error
+        }
         if (recovered.detached) return recovered.setup
         response = recovered.response
         modelFallback = recovered.modelFallback
@@ -3860,7 +3889,10 @@ export class AcpConnection implements AgentConnection {
         } catch (fallbackError) {
           this.clearAgyCleanResume(sessionId)
           const missingModel = this.omp ? parseOmpModelRestoreError(fallbackError) : null
-          if (!missingModel) throw fallbackError
+          if (!missingModel) {
+            if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+            throw fallbackError
+          }
           const recovered = await this.recoverOmpModelRestore(
             'resume',
             sessionId,
@@ -3869,7 +3901,10 @@ export class AcpConnection implements AgentConnection {
             missingModel,
             () => open(false),
           )
-          if (!recovered) throw fallbackError
+          if (!recovered) {
+            if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+            throw fallbackError
+          }
           if (recovered.detached) return recovered.setup
           response = recovered.response
           modelFallback = recovered.modelFallback
@@ -3879,7 +3914,7 @@ export class AcpConnection implements AgentConnection {
     this.readPlan(response._meta)
     this.recordSessionProcess(sessionId, response._meta)
     this.allowWithoutAsking(sessionId, options)
-    this.openedAgy(sessionId, cwd, options)
+    await this.openedAgy(sessionId, cwd, options, skillScan)
     this.agyMetrics?.onExistingSession(sessionId)
     // Its process started again, without the sub-agents or background commands it ran.
     this.clearSessionCommands(sessionId)
@@ -3924,10 +3959,16 @@ export class AcpConnection implements AgentConnection {
   }
 
   /** Records the cwd and MCP servers for each agy session and discovers disk skills for tagging. */
-  private openedAgy(sessionId: string, cwd: string, options: SessionOptions): void {
+  private async openedAgy(
+    sessionId: string,
+    cwd: string,
+    options: SessionOptions,
+    skillScan: Promise<ReadonlySet<string> | undefined> | null = null,
+  ): Promise<void> {
     if (!this.agy) return
     this.agyOpened.set(sessionId, { cwd, options })
-    this.scanAgySkills(sessionId, cwd)
+    this.agySkillCwds.set(sessionId, cwd)
+    await this.finishAgySkillScan(sessionId, cwd, skillScan)
   }
 
   private agySkillCwdOf(sessionId: string): string | undefined {
@@ -3935,17 +3976,31 @@ export class AcpConnection implements AgentConnection {
     const seen = new Set<string>()
     while (id && !seen.has(id)) {
       seen.add(id)
-      const cwd = this.agyOpened.get(id)?.cwd ?? this.hiddenCwds.get(id)
+      const cwd =
+        this.agyOpened.get(id)?.cwd ?? this.hiddenCwds.get(id) ?? this.agySkillCwds.get(id)
       if (cwd !== undefined) return cwd
       id = this.subagentParents.get(id)
     }
     return undefined
   }
 
+  private agySkillsForCwd(cwd: string): ReadonlySet<string> | undefined {
+    return this.agySkillNames.get(cwd)?.names
+  }
+
+  private refreshAgySkillsIfStale(cwd: string): void {
+    if (!this.agy || this.isClosed) return
+    const cached = this.agySkillNames.get(cwd)
+    if (cached && Date.now() - cached.scannedAt < AGY_SKILL_SCAN_TTL_MS) return
+    void this.ensureAgySkills(cwd)
+  }
+
   private retagAgyCommands(cwd: string, names: ReadonlySet<string>, onlyRoot?: string): void {
-    if (names.size === 0 || this.isClosed) return
+    if (this.isClosed) return
     for (const [id, entry] of this.agyRawCommands) {
-      if (entry.commands.length === 0 || entry.skills === names) continue
+      if (entry.commands.length === 0) continue
+      if (entry.skills === undefined && names.size === 0) continue
+      if (sameStringSet(entry.skills, names)) continue
       if (onlyRoot !== undefined && this.agyRootOf(id) !== onlyRoot) continue
       if (this.agySkillCwdOf(id) !== cwd) continue
       const target = this.targets.get(id)
@@ -3960,33 +4015,55 @@ export class AcpConnection implements AgentConnection {
     }
   }
 
-  private scanAgySkills(sessionId: string, cwd: string): void {
-    if (!this.agy) return
+  private ensureAgySkills(cwd: string): Promise<ReadonlySet<string> | undefined> {
+    if (!this.agy || this.isClosed) return Promise.resolve(undefined)
     const cached = this.agySkillNames.get(cwd)
-    if (cached) {
+    if (cached && Date.now() - cached.scannedAt < AGY_SKILL_SCAN_TTL_MS) {
       this.agySkillNames.delete(cwd)
       this.agySkillNames.set(cwd, cached)
-      this.retagAgyCommands(cwd, cached, sessionId)
-      return
+      return Promise.resolve(cached.names)
     }
-    if (this.agySkillScans.has(cwd)) return
+    const existing = this.agySkillScans.get(cwd)
+    if (existing) return existing
     const home = this.agyHomeDir() ?? os.homedir()
     const scan = scanAgySkillsOnDisk(cwd, home, this.hooks.agyGeminiDir)
       .then((entries) => {
-        if (this.isClosed) return
-        const names = new Set(entries.map((entry) => entry.name))
+        if (this.isClosed) return undefined
+        const names = agySkillCommandNames(entries)
         this.agySkillNames.delete(cwd)
-        this.agySkillNames.set(cwd, names)
+        this.agySkillNames.set(cwd, { names, scannedAt: Date.now() })
         while (this.agySkillNames.size > 64) {
           this.agySkillNames.delete(this.agySkillNames.keys().next().value!)
         }
         this.retagAgyCommands(cwd, names)
+        return names
       })
-      .catch(() => {})
+      .catch(() => this.agySkillNames.get(cwd)?.names)
       .finally(() => {
         if (this.agySkillScans.get(cwd) === scan) this.agySkillScans.delete(cwd)
       })
     this.agySkillScans.set(cwd, scan)
+    return scan
+  }
+
+  private async finishAgySkillScan(
+    sessionId: string,
+    cwd: string,
+    skillScan: Promise<ReadonlySet<string> | undefined> | null,
+  ): Promise<void> {
+    if (!this.agy || this.isClosed) return
+    const pending = skillScan ?? this.ensureAgySkills(cwd)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const names = await Promise.race([
+      pending,
+      new Promise<ReadonlySet<string> | undefined>((resolve) => {
+        timer = setTimeout(() => resolve(this.agySkillsForCwd(cwd)), AGY_SKILL_AWAIT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+    if (names) this.retagAgyCommands(cwd, names, sessionId)
   }
 
   /** 构造 Antigravity 旧版 CLI 不支持原生 `session/fork` 的降级提示错误。 */
@@ -4105,6 +4182,7 @@ export class AcpConnection implements AgentConnection {
       )
     }
     let full = this.fullAccess && options.fullAccess === true && !options.hidden
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full)
@@ -4152,10 +4230,10 @@ export class AcpConnection implements AgentConnection {
       if (options.hidden) {
         this.agyHidden.add(response.sessionId)
         this.agyDirtyHidden.add(response.sessionId)
-        this.scanAgySkills(response.sessionId, cwd)
+        await this.finishAgySkillScan(response.sessionId, cwd, skillScan)
       } else {
         if (agyStoreDir !== null) this.agyAppDataDirs.set(response.sessionId, agyStoreDir)
-        this.openedAgy(response.sessionId, cwd, options)
+        await this.openedAgy(response.sessionId, cwd, options, skillScan)
         this.agyMetrics?.onExistingSession(response.sessionId)
       }
     }
@@ -7718,6 +7796,19 @@ export class AcpConnection implements AgentConnection {
       setTimeout(() => void this.deleteSession(sessionId).catch(failed), delay).unref()
     }
   }
+}
+
+/** Cache lifetime for disk-scanned agy skill names before re-scanning for newly installed plugins. */
+const AGY_SKILL_SCAN_TTL_MS = 30_000
+/** Upper bound for awaiting a local agy disk skill scan before falling back to async re-tagging. */
+const AGY_SKILL_AWAIT_MS = 2_000
+
+function sameStringSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string>): boolean {
+  if (!a || a.size !== b.size) return false
+  for (const item of b) {
+    if (!a.has(item)) return false
+  }
+  return true
 }
 
 /** 返回将 `mode` 选项值覆盖为 `mode` 后的配置副本。 */

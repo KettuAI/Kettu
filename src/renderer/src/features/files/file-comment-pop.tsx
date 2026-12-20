@@ -6,7 +6,12 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { QUOTE_LIMIT } from '@renderer/features/session/entries/quote-block'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
-import { clearReviewDraft, getReviewDraft, setReviewDraft } from '@renderer/stores/file-reviews'
+import {
+  clearReviewDraft,
+  getReviewDraft,
+  reviewDraftKey,
+  setReviewDraft,
+} from '@renderer/stores/file-reviews'
 import { lineRef } from './file-quote'
 import { nameOf } from './paths'
 
@@ -23,6 +28,10 @@ const EDGE = 10
 
 interface FileCommentPopProps {
   panel: string
+  /** Optional primary project path owning `panel`, used to remap drafts on rename/delete. */
+  projectPath?: string
+  /** Optional unique draft cache key (e.g. multi-root tab id); defaults to `path`. */
+  draftPath?: string
   path: string
   range: [number, number]
   text: string
@@ -37,6 +46,8 @@ interface FileCommentPopProps {
  */
 export function FileCommentPop({
   panel,
+  projectPath,
+  draftPath,
   path,
   range,
   text,
@@ -46,7 +57,14 @@ export function FileCommentPop({
 }: FileCommentPopProps) {
   const { t } = useTranslation(['files', 'artifacts'])
   const [startLine, endLine] = range
-  const [body, setBody] = useState(() => getReviewDraft(panel, path, startLine, endLine))
+  const draftKeyPath = draftPath ?? path
+  const draftKey = reviewDraftKey(panel, draftKeyPath, startLine, endLine)
+  const [body, setBody] = useState(() => getReviewDraft(panel, draftKeyPath, startLine, endLine))
+  const [loadedDraftKey, setLoadedDraftKey] = useState(draftKey)
+  if (loadedDraftKey !== draftKey) {
+    setLoadedDraftKey(draftKey)
+    setBody(getReviewDraft(panel, draftKeyPath, startLine, endLine))
+  }
   const popRef = useRef<HTMLDivElement>(null)
   const reduce = useReducedMotionConfig()
 
@@ -76,18 +94,18 @@ export function FileCommentPop({
 
   const updateBody = (next: string) => {
     setBody(next)
-    setReviewDraft(panel, path, startLine, endLine, next)
+    setReviewDraft(panel, draftKeyPath, startLine, endLine, next, projectPath)
   }
 
   const submit = () => {
     const trimmed = body.trim()
     if (!trimmed) return
-    clearReviewDraft(panel, path, startLine, endLine)
+    clearReviewDraft(panel, draftKeyPath, startLine, endLine)
     onSubmit(trimmed)
   }
 
   const cancel = () => {
-    clearReviewDraft(panel, path, startLine, endLine)
+    clearReviewDraft(panel, draftKeyPath, startLine, endLine)
     onCancel()
   }
 

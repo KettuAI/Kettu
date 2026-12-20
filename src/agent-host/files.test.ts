@@ -30,6 +30,7 @@ import {
   parsePreservableMacosXattrs,
   preserveFileMode,
   writeAll,
+  type FilesLimits,
   type InPlaceHandle,
   type RunSystemCommand,
 } from './files'
@@ -1111,6 +1112,7 @@ describe('FilesService read and write size limits', () => {
       path: 'oversize.html',
       size: HTML_PREVIEW_LIMIT + 1,
       limit: HTML_PREVIEW_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
 
     // Non-HTML files remain capped at FILE_READ_LIMIT (1 MB).
@@ -1119,12 +1121,14 @@ describe('FilesService read and write size limits', () => {
       path: 'notes.txt',
       size: FILE_READ_LIMIT + 1,
       limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
     expect(await files.read(root, 'backup.html.bak')).toEqual({
       kind: 'too-large',
       path: 'backup.html.bak',
       size: FILE_READ_LIMIT + 1,
       limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
 
     // Agent-owned HTML files read through readAllowed follow the same HTML vs non-HTML limits.
@@ -1140,6 +1144,7 @@ describe('FilesService read and write size limits', () => {
       path: path.join(root, 'oversize.html'),
       size: HTML_PREVIEW_LIMIT + 1,
       limit: HTML_PREVIEW_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
     expect(
       await files.readAllowed(path.join(root, 'notes.txt'), path.join(root, 'notes.txt')),
@@ -1148,6 +1153,7 @@ describe('FilesService read and write size limits', () => {
       path: path.join(root, 'notes.txt'),
       size: FILE_READ_LIMIT + 1,
       limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
 
     // Saving edits on a 2.5 MB HTML file succeeds, while > 10 MB HTML and > 1 MB non-HTML fail.
@@ -1179,6 +1185,7 @@ describe('FilesService read and write size limits', () => {
       path: 'a.txt',
       size: 11,
       limit: 10,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
     expect((await files.read(base, 'a.html')).kind).toBe('text')
     expect(await files.read(base, 'b.html')).toEqual({
@@ -1186,6 +1193,7 @@ describe('FilesService read and write size limits', () => {
       path: 'b.html',
       size: 51,
       limit: 50,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
     })
   })
 
@@ -2608,5 +2616,283 @@ describe('FilesService search preview windowing (#7251)', () => {
       matches: [{ path: 'long.txt', line: 1, text: '…needle' }],
       truncated: true,
     })
+  })
+})
+
+describe('FilesService non-git content search size limits (#7250)', () => {
+  async function createSearchWorkspace(withGit: boolean, limits?: Partial<FilesLimits>) {
+    const exec = withGit ? createExec(() => process.env).exec : noGit
+    const base = await realpath(await tempFolder('kettu-files-scan-limit-'))
+    const root = path.join(base, 'project')
+    await mkdir(root)
+    if (withGit) {
+      const init = await exec('git', ['init', '-q'], { cwd: root, timeoutMs: 10_000 })
+      expect(init.code).toBe(0)
+    }
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits,
+    })
+    return { root, files }
+  }
+
+  function paddedHtml(firstLine: string, totalBytes: number): string {
+    const head = `${firstLine}\n`
+    const pad = totalBytes - Buffer.byteLength(head, 'utf8')
+    expect(pad).toBeGreaterThanOrEqual(0)
+    return `${head}${' '.repeat(pad)}`
+  }
+
+  it('matches editable 1,048,577-byte HTML files in non-git folders just like git grep', async () => {
+    const nonGit = await createSearchWorkspace(false)
+    const gitRepo = await createSearchWorkspace(true)
+
+    const exact1MiB = paddedHtml('<p>marker</p>', FILE_READ_LIMIT)
+    const over1MiB = paddedHtml('<p>marker</p>', FILE_READ_LIMIT + 1)
+    expect(Buffer.byteLength(exact1MiB, 'utf8')).toBe(1_048_576)
+    expect(Buffer.byteLength(over1MiB, 'utf8')).toBe(1_048_577)
+
+    await writeFile(path.join(nonGit.root, 'site.html'), exact1MiB)
+    expect(await nonGit.files.search(nonGit.root, 'marker')).toEqual({
+      matches: [{ path: 'site.html', line: 1, text: '<p>marker</p>' }],
+      truncated: false,
+    })
+
+    await writeFile(path.join(nonGit.root, 'site.html'), over1MiB)
+    await writeFile(path.join(gitRepo.root, 'site.html'), over1MiB)
+
+    const readBack = await nonGit.files.read(nonGit.root, 'site.html')
+    expect(readBack.kind).toBe('text')
+    if (readBack.kind === 'text') {
+      expect(readBack.editable).toBe(true)
+      expect(readBack.size).toBe(1_048_577)
+      expect(readBack.text.startsWith('<p>marker</p>\n')).toBe(true)
+    }
+
+    const nonGitResult = await nonGit.files.search(nonGit.root, 'marker')
+    const gitResult = await gitRepo.files.search(gitRepo.root, 'marker')
+    expect(nonGitResult).toEqual({
+      matches: [{ path: 'site.html', line: 1, text: '<p>marker</p>' }],
+      truncated: false,
+    })
+    expect(nonGitResult).toEqual(gitResult)
+  })
+
+  it('matches uppercase .HTM and exact HTML_PREVIEW_LIMIT HTML files in non-git folders', async () => {
+    const { root, files } = await createSearchWorkspace(false)
+    await writeFile(
+      path.join(root, 'PAGE.HTM'),
+      paddedHtml('<p>marker-htm</p>', FILE_READ_LIMIT + 1),
+    )
+    await writeFile(
+      path.join(root, 'upper.html'),
+      paddedHtml('<p>marker-max</p>', HTML_PREVIEW_LIMIT),
+    )
+
+    expect(await files.search(root, 'marker-htm')).toEqual({
+      matches: [{ path: 'PAGE.HTM', line: 1, text: '<p>marker-htm</p>' }],
+      truncated: false,
+    })
+    expect(await files.search(root, 'marker-max')).toEqual({
+      matches: [{ path: 'upper.html', line: 1, text: '<p>marker-max</p>' }],
+      truncated: false,
+    })
+  })
+
+  it('sets truncated when non-git search skips genuinely oversized text or HTML files', async () => {
+    const { root: plainRoot, files: plainFiles } = await createSearchWorkspace(false)
+    await writeFile(
+      path.join(plainRoot, 'notes.txt'),
+      paddedHtml('marker in oversized text', FILE_READ_LIMIT + 1),
+    )
+    await writeFile(
+      path.join(plainRoot, 'backup.html.bak'),
+      paddedHtml('marker in backup', FILE_READ_LIMIT + 1),
+    )
+    expect(await plainFiles.search(plainRoot, 'marker')).toEqual({
+      matches: [],
+      truncated: true,
+    })
+
+    const { root: htmlRoot, files: htmlFiles } = await createSearchWorkspace(false)
+    await writeFile(
+      path.join(htmlRoot, 'oversize.html'),
+      paddedHtml('<p>marker-over</p>', HTML_PREVIEW_LIMIT + 1),
+    )
+    expect(await htmlFiles.search(htmlRoot, 'marker-over')).toEqual({
+      matches: [],
+      truncated: true,
+    })
+
+    // Still returns matches from smaller sibling files while signaling truncation.
+    await writeFile(path.join(htmlRoot, 'small.txt'), 'marker-over in sibling\n')
+    expect(await htmlFiles.search(htmlRoot, 'marker-over')).toEqual({
+      matches: [{ path: 'small.txt', line: 1, text: 'marker-over in sibling' }],
+      truncated: true,
+    })
+  })
+
+  it('does not falsely set truncated when skipping oversized binary files', async () => {
+    const { root, files } = await createSearchWorkspace(false)
+    const oversizedPng = Buffer.alloc(FILE_READ_LIMIT + 1, 0x41)
+    oversizedPng[8] = 0
+    const oversizedBinaryHtml = Buffer.alloc(HTML_PREVIEW_LIMIT + 1, 0x42)
+    oversizedBinaryHtml[100] = 0
+    const midBinary = Buffer.alloc(16_384, 0x43)
+    midBinary[4] = 0
+
+    await writeFile(path.join(root, 'photo.png'), oversizedPng)
+    await writeFile(path.join(root, 'blob.html'), oversizedBinaryHtml)
+    await writeFile(path.join(root, 'icon.bin'), midBinary)
+    await writeFile(path.join(root, 'readme.txt'), 'plain content without query\n')
+
+    expect(await files.search(root, 'absent-marker')).toEqual({
+      matches: [],
+      truncated: false,
+    })
+  })
+
+  it('enforces custom read, htmlRead, and total scanBytes budgets deterministically', async () => {
+    const { root: capRoot, files: capFiles } = await createSearchWorkspace(false, {
+      read: 100,
+      htmlRead: 500,
+    })
+    await writeFile(path.join(capRoot, 'page.html'), paddedHtml('<p>hit</p>', 300))
+    await writeFile(path.join(capRoot, 'plain.txt'), paddedHtml('hit', 101))
+    expect(await capFiles.search(capRoot, 'hit')).toEqual({
+      matches: [{ path: 'page.html', line: 1, text: '<p>hit</p>' }],
+      truncated: true,
+    })
+
+    const { root: budgetRoot, files: budgetFiles } = await createSearchWorkspace(false, {
+      scanBytes: 120,
+    })
+    await writeFile(path.join(budgetRoot, 'a.html'), paddedHtml('<p>other</p>', 80))
+    await writeFile(path.join(budgetRoot, 'b.html'), paddedHtml('<p>target</p>', 80))
+    await writeFile(path.join(budgetRoot, 'c.txt'), paddedHtml('target', 30))
+    expect(await budgetFiles.search(budgetRoot, 'target')).toEqual({
+      matches: [{ path: 'c.txt', line: 1, text: 'target' }],
+      truncated: true,
+    })
+    expect(await budgetFiles.search(budgetRoot, 'missing-everywhere')).toEqual({
+      matches: [],
+      truncated: true,
+    })
+
+    // Exhausting scanBytes exactly followed only by a binary file does not falsely flag truncation.
+    const { root: exactRoot, files: exactFiles } = await createSearchWorkspace(false, {
+      scanBytes: 64,
+    })
+    await writeFile(path.join(exactRoot, 'a.txt'), paddedHtml('alpha', 64))
+    const tailBin = Buffer.alloc(64, 0x61)
+    tailBin[0] = 0
+    await writeFile(path.join(exactRoot, 'z.bin'), tailBin)
+    expect(await exactFiles.search(exactRoot, 'absent')).toEqual({
+      matches: [],
+      truncated: false,
+    })
+  })
+})
+
+describe('FilesService binary and too-large version conflict handling (#7247)', () => {
+  it('versions binary files on read and enforces optimistic conflict checks on write', async () => {
+    const { root, files } = await setup()
+    const target = path.join(root, 'sample.txt')
+    await writeFile(target, 'A')
+
+    const initial = await files.read(root, 'sample.txt', true)
+    expect(initial.kind).toBe('text')
+    if (initial.kind !== 'text') return
+
+    // External overwrite turns the file into binary containing NUL bytes.
+    const bin1 = Buffer.from([0x41, 0x00, 0x42, 0x00])
+    await writeFile(target, bin1)
+
+    const binaryRead = await files.read(root, 'sample.txt', true)
+    expect(binaryRead).toEqual({
+      kind: 'binary',
+      path: 'sample.txt',
+      size: 4,
+      version: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+    if (binaryRead.kind !== 'binary') return
+    expect(binaryRead.version).not.toBe(initial.version)
+
+    // Writing against the stale text version still fails with conflict.
+    await rejectsWith(files.write(root, 'sample.txt', 'B', initial.version), 'conflict')
+    expect(await readFile(target)).toEqual(bin1)
+
+    // Writing against the binary read's version succeeds once.
+    const written = await files.write(root, 'sample.txt', 'B', binaryRead.version)
+    expect(written.size).toBe(1)
+    expect(await readFile(target, 'utf8')).toBe('B')
+
+    // Another external binary modification after reading still triggers conflict.
+    await writeFile(target, bin1)
+    const beforeSecondEdit = await files.read(root, 'sample.txt', true)
+    expect(beforeSecondEdit.kind).toBe('binary')
+    if (beforeSecondEdit.kind !== 'binary') return
+
+    const bin2 = Buffer.from([0x41, 0x00, 0x42, 0x01])
+    await writeFile(target, bin2)
+    await rejectsWith(files.write(root, 'sample.txt', 'B', beforeSecondEdit.version), 'conflict')
+    expect(await readFile(target)).toEqual(bin2)
+  })
+
+  it('versions oversized files on read without loading full content and rejects subsequent changes', async () => {
+    const { root, files } = await setup()
+    const target = path.join(root, 'sample.txt')
+    await writeFile(target, 'A')
+
+    const initial = await files.read(root, 'sample.txt', true)
+    expect(initial.kind).toBe('text')
+    if (initial.kind !== 'text') return
+
+    // External overwrite exceeds the 1 MiB text read limit by 1 byte.
+    const largeA = Buffer.alloc(FILE_READ_LIMIT + 1, 0x41)
+    await writeFile(target, largeA)
+
+    const largeRead = await files.read(root, 'sample.txt', true)
+    expect(largeRead).toEqual({
+      kind: 'too-large',
+      path: 'sample.txt',
+      size: FILE_READ_LIMIT + 1,
+      limit: FILE_READ_LIMIT,
+      version: expect.stringMatching(/^stat:[0-9a-f]{64}$/),
+    })
+    if (largeRead.kind !== 'too-large') return
+
+    // Stale text version is rejected with conflict.
+    await rejectsWith(files.write(root, 'sample.txt', 'B', initial.version), 'conflict')
+    expect((await stat(target)).size).toBe(FILE_READ_LIMIT + 1)
+
+    // Matching the oversize version allows keeping user edits once.
+    const written = await files.write(root, 'sample.txt', 'B', largeRead.version)
+    expect(written.size).toBe(1)
+    expect(await readFile(target, 'utf8')).toBe('B')
+
+    // An external rewrite to another oversized payload (same size) after read is rejected.
+    await writeFile(target, largeA)
+    const snap1 = await files.read(root, 'sample.txt', true)
+    expect(snap1.kind).toBe('too-large')
+    if (snap1.kind !== 'too-large') return
+
+    const largeC = Buffer.alloc(FILE_READ_LIMIT + 1, 0x43)
+    await writeFile(target, largeC)
+    await rejectsWith(files.write(root, 'sample.txt', 'B', snap1.version), 'conflict')
+    expect((await readFile(target)).subarray(0, 4).toString('utf8')).toBe('CCCC')
+
+    // Shrinking back below the limit after capturing an oversize version also conflicts.
+    const snap2 = await files.read(root, 'sample.txt', true)
+    expect(snap2.kind).toBe('too-large')
+    if (snap2.kind !== 'too-large') return
+
+    await writeFile(target, 'C')
+    await rejectsWith(files.write(root, 'sample.txt', 'B', snap2.version), 'conflict')
+    expect(await readFile(target, 'utf8')).toBe('C')
   })
 })

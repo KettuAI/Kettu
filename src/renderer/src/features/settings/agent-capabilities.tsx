@@ -70,6 +70,7 @@ const NOTE_KEYS: Readonly<Record<CapabilityNoteKey, string>> = {
   noSilentSessionDelete: 'agents.capabilities.notes.noSilentSessionDelete',
   piExtensionRequired: 'agents.capabilities.notes.piExtensionRequired',
   sideChatHiddenCopyOnly: 'agents.capabilities.notes.sideChatHiddenCopyOnly',
+  zcodeMcpMinVersion: 'agents.capabilities.notes.zcodeMcpMinVersion',
 }
 
 function CapabilityRow({ item }: { item: ResolvedHarnessCapability }) {

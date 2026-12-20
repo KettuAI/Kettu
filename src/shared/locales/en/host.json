@@ -512,6 +512,8 @@
     "tokens": "Tokens",
     "usage": "Usage",
     "unlimited": "Unlimited",
+    "resource_pack": "Resource pack",
+    "org_resource_pack": "Org resource pack",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -526,6 +528,8 @@
     "budget": "monthly budget",
     "usage": "usage",
     "unlimited": "unlimited",
+    "resource_pack": "resource pack",
+    "org_resource_pack": "org resource pack",
     "scoped": "{{scope}} {{window}}"
   },
   "agent": {
@@ -1473,6 +1477,10 @@
     },
     "model": {
       "name": "Model"
+    },
+    "permission": {
+      "allowAlways": "Always allow in this session",
+      "reject": "Deny"
     },
     "provider": {
       "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",

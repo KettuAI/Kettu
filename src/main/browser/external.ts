@@ -40,6 +40,7 @@ import {
   type ExtensionConnection,
   type ExtensionDebuggerDetachMeta,
   type ExtensionDesktopStatePayload,
+  type ExtensionDisconnectInfo,
   type ExtensionOverlayConflict,
   type ExtensionTabControlPayload,
   type ExtensionTabRecord,
@@ -72,6 +73,14 @@ const EXTENSION_OVERLAY_RETRY_MS = 250
 const TAB_SWITCH_DETACH_RECONCILE_MS = 250
 /** Bounded timeout for probing `tabs.list` when an older extension sends raw `canceled_by_user`. */
 const LEGACY_DETACH_PROBE_TIMEOUT_MS = 1_500
+/** Timeout for `tabs.list` requests so wedged/half-open extension pipes do not hang for 20s. */
+const EXTENSION_TABS_LIST_TIMEOUT_MS = 8_000
+/** Fast liveness ping timeout after an extension request times out. */
+const EXTENSION_TIMEOUT_PROBE_MS = 2_000
+/** Bounded wait window for an extension to reconnect after a mid-request disconnect/eviction. */
+const EXTENSION_RECONNECT_WAIT_MS = 2_500
+/** Latency threshold above which manual extension pings log a diagnostic warning. */
+const SLOW_EXTENSION_PING_WARN_MS = 1_000
 const MOBILE_PHONE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36'
 const MOBILE_TABLET_UA =
@@ -224,6 +233,14 @@ export interface ExternalBrowserDeps {
   extensionOverlayRetryMs?: number
   /** Test seam: overrides the tab-switch detach reconciliation grace window in milliseconds. */
   tabSwitchDetachReconcileMs?: number
+  /** Test seam: overrides extension `tabs.list` request timeout in milliseconds. */
+  extensionTabsListTimeoutMs?: number
+  /** Test seam: overrides the fast ping timeout after an extension request times out. */
+  extensionTimeoutProbeMs?: number
+  /** Test seam: overrides manual `pingExtensionInstance` timeout in milliseconds. */
+  extensionPingTimeoutMs?: number
+  /** Test seam: overrides the bounded reconnect wait window after a mid-flight extension drop. */
+  extensionReconnectWaitMs?: number
 }
 
 function isAllowedExternalUrl(url: string): boolean {
@@ -367,9 +384,15 @@ export class ExternalBrowserManager {
   /** Recent foreground `canceled_by_user` takeovers eligible for instant reversal if a tab-switch activation arrives right after. */
   private readonly recentCanceledByUserTakeovers = new Map<string, AmbiguousDetachTakeover>()
   private lastDefaultEngine: SessionBrowserEngine
-  /** Chrome 144+ 直连模式每个目标当前隔离世界 ID 与归属代次，供输入通行门与心跳续约复用。 */
+  /** Chrome 144+ direct-mode isolated world ID and generation per target. */
   private readonly directOverlayWorlds = new Map<string, DirectOverlayWorld>()
   private directHeartbeatTimer: ReturnType<typeof setInterval> | null = null
+  /** Waiters notified when an extension instance reconnects within a short recovery window. */
+  private readonly extensionReconnectWaiters = new Set<{
+    instanceId: string | null
+    resolve(conn: ExtensionConnection | null): void
+    timer: ReturnType<typeof setTimeout>
+  }>()
 
   constructor(private readonly deps: ExternalBrowserDeps) {
     this.lastDefaultEngine = this.defaultEngine()
@@ -377,8 +400,8 @@ export class ExternalBrowserManager {
       appVersion: deps.appVersion ?? '0.0.0',
       ...deps.extensionServerOptions,
       events: {
-        onConnect: (conn) => this.handleExtensionConnect(conn),
-        onDisconnect: (conn) => this.handleExtensionDisconnect(conn),
+        onConnect: (conn, reconnectGapMs) => this.handleExtensionConnect(conn, reconnectGapMs),
+        onDisconnect: (conn, info) => this.handleExtensionDisconnect(conn, info),
         onCdpEvent: (conn, tabId, method, params) =>
           this.handleExtensionCdpEvent(conn, tabId, method, params),
         onDebuggerDetached: (conn, tabId, reason, meta) =>
@@ -477,11 +500,32 @@ export class ExternalBrowserManager {
       return { ok: false, error: 'Extension profile is not connected' }
     }
     try {
-      const latencyMs = await conn.ping()
+      const latencyMs = await conn.ping(this.deps.extensionPingTimeoutMs)
+      if (latencyMs >= SLOW_EXTENSION_PING_WARN_MS) {
+        this.deps.log(
+          'warn',
+          `Slow extension ping: ${conn.browserName} · ${conn.profileName} (${latencyMs}ms, pid=${conn.hostPid ?? 'unknown'})`,
+        )
+      }
       return { ok: true, latencyMs }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      const message = error instanceof Error ? error.message : String(error)
+      // Evict a wedged/half-open connection when a loopback ping times out so Settings updates
+      // immediately and the native host exits for fast extension reconnect.
+      if (conn.alive && /timed out/i.test(message)) {
+        this.extensionServer.evictConnection(conn, 'Extension ping timed out', {
+          initiator: 'desktop',
+          reason: 'manual_ping_timeout',
+          exitCode: null,
+        })
+      }
+      return { ok: false, error: message }
     }
+  }
+
+  /** Probes connected browser extensions immediately after system resume or a clock jump. */
+  probeExtensionsOnResume(): void {
+    this.extensionServer.probeAllConnectionsNow()
   }
 
   /** 同步渲染进程当前聚焦的会话摘要；若存在暂存共享标签且新焦点为普通会话，立即自动认领。 */
@@ -1128,6 +1172,11 @@ export class ExternalBrowserManager {
 
   /** Closes the Native Messaging IPC server during app shutdown. */
   async shutdown(): Promise<void> {
+    for (const waiter of this.extensionReconnectWaiters) {
+      clearTimeout(waiter.timer)
+      waiter.resolve(null)
+    }
+    this.extensionReconnectWaiters.clear()
     this.disconnect()
     await this.extensionServer.close()
   }
@@ -2007,7 +2056,26 @@ export class ExternalBrowserManager {
 
     if (isExt) {
       extConn = this.requireExtensionConnection(sessionId)
-      await this.refreshExtensionTabs(extConn)
+      const requestedInstanceId = extConn.instanceId
+      try {
+        await this.refreshExtensionTabs(extConn)
+      } catch (err) {
+        // If a live connection dropped or was evicted mid-list, wait briefly for fast extension
+        // reconnect and retry the read-only list once before surfacing unavailable.
+        if (args.action === 'list' && !extConn.alive) {
+          const recovered = await this.waitForExtensionReconnect(requestedInstanceId)
+          if (recovered) {
+            extConn = recovered
+            await this.refreshExtensionTabs(extConn)
+          } else {
+            throw new ToolFailure('unavailable', EXTENSION_UNAVAILABLE)
+          }
+        } else if (!extConn.alive) {
+          throw new ToolFailure('unavailable', EXTENSION_UNAVAILABLE)
+        } else {
+          throw err
+        }
+      }
       this.activeExtensionSessionId = sessionId
     } else {
       cdpClient = await this.ensureConnected()
@@ -2541,8 +2609,58 @@ export class ExternalBrowserManager {
     return conn
   }
 
+  private waitForExtensionReconnect(
+    preferredInstanceId: string | null,
+  ): Promise<ExtensionConnection | null> {
+    const immediate = this.extensionServer.getConnection(preferredInstanceId)
+    if (
+      immediate?.alive &&
+      (!preferredInstanceId || immediate.instanceId === preferredInstanceId)
+    ) {
+      return Promise.resolve(immediate)
+    }
+    const waitMs = this.deps.extensionReconnectWaitMs ?? EXTENSION_RECONNECT_WAIT_MS
+    if (waitMs <= 0) return Promise.resolve(null)
+    return new Promise<ExtensionConnection | null>((resolve) => {
+      const waiter = {
+        instanceId: preferredInstanceId,
+        resolve: (conn: ExtensionConnection | null) => {
+          this.extensionReconnectWaiters.delete(waiter)
+          resolve(conn)
+        },
+        timer: setTimeout(() => {
+          this.extensionReconnectWaiters.delete(waiter)
+          resolve(null)
+        }, waitMs),
+      }
+      waiter.timer.unref?.()
+      this.extensionReconnectWaiters.add(waiter)
+    })
+  }
+
   private async refreshExtensionTabs(conn: ExtensionConnection): Promise<ExtensionTabRecord[]> {
-    const res = await conn.request<{ tabs?: ExtensionTabRecord[] }>('tabs.list')
+    const timeoutMs = this.deps.extensionTabsListTimeoutMs ?? EXTENSION_TABS_LIST_TIMEOUT_MS
+    let res: { tabs?: ExtensionTabRecord[] }
+    try {
+      res = await conn.request<{ tabs?: ExtensionTabRecord[] }>('tabs.list', undefined, timeoutMs)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (conn.alive && /timed out/i.test(message)) {
+        const probeTimeoutMs = this.deps.extensionTimeoutProbeMs ?? EXTENSION_TIMEOUT_PROBE_MS
+        const probeOk = await conn
+          .ping(probeTimeoutMs)
+          .then(() => true)
+          .catch(() => false)
+        if (!probeOk && conn.alive) {
+          this.extensionServer.evictConnection(conn, 'Extension request tabs.list timed out', {
+            initiator: 'desktop',
+            reason: 'request_timeout_probe_failed',
+            exitCode: null,
+          })
+        }
+      }
+      throw error
+    }
     const tabs = Array.isArray(res?.tabs) ? res.tabs : []
     const liveIds = new Set<string>()
     for (const tab of tabs) {
@@ -2601,12 +2719,28 @@ export class ExternalBrowserManager {
     return id
   }
 
-  private handleExtensionConnect(conn: ExtensionConnection): void {
+  private handleExtensionConnect(conn: ExtensionConnection, reconnectGapMs?: number | null): void {
+    const details = [
+      `v${conn.extensionVersion}`,
+      ...(conn.hostPid !== null ? [`pid=${conn.hostPid}`] : []),
+      ...(reconnectGapMs !== null && reconnectGapMs !== undefined
+        ? [`reconnectGapMs=${reconnectGapMs}`]
+        : []),
+      ...(conn.reconnectReport?.reason ? [`extReason=${conn.reconnectReport.reason}`] : []),
+      ...(conn.reconnectReport?.swRestarted ? ['swRestarted=true'] : []),
+    ]
     this.deps.log(
       'info',
-      `Extension connected: ${conn.browserName} · ${conn.profileName} (v${conn.extensionVersion})`,
+      `Extension connected: ${conn.browserName} · ${conn.profileName} (${details.join(', ')})`,
     )
+    for (const waiter of [...this.extensionReconnectWaiters]) {
+      if (waiter.instanceId === null || waiter.instanceId === conn.instanceId) {
+        clearTimeout(waiter.timer)
+        waiter.resolve(conn)
+      }
+    }
     this.deps.onExtensionConnectionsChanged?.('connect')
+    this.emitAllSessions()
     void this.refreshExtensionTabs(conn)
       .then(() => {
         this.clearStaleExtensionOverlaysOnConnect(conn)
@@ -2618,8 +2752,29 @@ export class ExternalBrowserManager {
       })
   }
 
-  private handleExtensionDisconnect(conn: ExtensionConnection): void {
-    this.deps.log('info', `Extension disconnected: ${conn.browserName} · ${conn.profileName}`)
+  private handleExtensionDisconnect(
+    conn: ExtensionConnection,
+    info?: ExtensionDisconnectInfo,
+  ): void {
+    const details = info
+      ? [
+          `initiator=${info.initiator}`,
+          `reason=${info.reason}`,
+          ...(info.exitCode !== null ? [`exitCode=${info.exitCode}`] : []),
+          ...(info.hostPid !== null ? [`pid=${info.hostPid}`] : []),
+          `uptimeMs=${info.connectedDurationMs}`,
+          `lastInboundAgoMs=${info.lastInboundAgoMs}`,
+          ...(info.missedHeartbeats > 0 ? [`missedHeartbeats=${info.missedHeartbeats}`] : []),
+          ...(info.lastPingLatencyMs !== null
+            ? [`lastPingLatencyMs=${info.lastPingLatencyMs}`]
+            : []),
+        ]
+      : []
+    const summary =
+      details.length > 0
+        ? `Extension disconnected: ${conn.browserName} · ${conn.profileName} (${details.join(', ')})`
+        : `Extension disconnected: ${conn.browserName} · ${conn.profileName}`
+    this.deps.log(info && info.reason !== 'desktop_shutdown' ? 'warn' : 'info', summary)
     this.markInstanceOverlaysStaleOnDisconnect(conn.instanceId)
     const deadIds: string[] = []
     for (const [id, target] of this.extTargets) {

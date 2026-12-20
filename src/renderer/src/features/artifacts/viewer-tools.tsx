@@ -11,6 +11,7 @@ import {
   type CommentAnchor,
   type CommentThread,
 } from '@shared/artifact-comments'
+import { returnToLatestVersion } from '@shared/artifact-compare'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import type { CanvasDoc } from '@shared/canvas-doc'
@@ -865,7 +866,9 @@ export function useViewerTools(input: ToolsInput) {
     setForcedDraft(null)
     editor?.clearPin()
     editor?.clearPick()
-    setViewerState(id, (s) => ({ right: null, version: s.right === 'history' ? null : s.version }))
+    setViewerState(id, (s) =>
+      s.right === 'history' ? { right: null, ...returnToLatestVersion() } : { right: null },
+    )
   }
   const propsShown =
     input.mode === 'edit' &&

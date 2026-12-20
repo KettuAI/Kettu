@@ -7,6 +7,7 @@ import { BrowserWindow, session as electronSession, shell, WebContentsView } fro
 import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
 import {
   AGENT_VIEWPORT,
+  BROWSER_DIALOG_LIMITS,
   BROWSER_NO_WINDOW,
   BROWSER_PARTITION,
   canonicalBrowserUrl,
@@ -14,19 +15,23 @@ import {
   desktopViewportFor,
   fitPageViewport,
   isAnnotatableBrowserUrl,
+  isBrowserDialogType,
   isUsableBrowserFrame,
   MAX_SESSION_TABS,
   PAGE_SIZES,
   samePageSize,
   SIZE_LINE_ROOM,
   type BrowserBounds,
+  type BrowserCertError,
   type BrowserConsoleError,
   type BrowserConsoleErrorsEvent,
   type BrowserDevToolsFreezeResult,
   type BrowserDevToolsMode,
+  type BrowserDialogType,
   type BrowserElementAnnotatedEvent,
   type BrowserFindOptions,
   type BrowserFindResult,
+  type BrowserJavaScriptDialog,
   type BrowserNotice,
   type BrowserOriginAnswer,
   type BrowserOriginDecision,
@@ -35,6 +40,7 @@ import {
   type PageSize,
   type PanePageSizeMode,
 } from '@shared/browser'
+import { httpFallbackUrlForSslError, isCertErrorDescription } from '@shared/browser-address'
 import {
   IDLE_CONTROL,
   type ControlAgent,
@@ -58,6 +64,12 @@ import {
   parseBindingMessage,
   sanitizeAnnotatedPayload,
 } from './annotate'
+import {
+  BrowserCertExceptions,
+  buildBrowserCertError,
+  certFingerprintSha256,
+  httpsOriginOf,
+} from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
@@ -187,6 +199,8 @@ interface Tab {
   lastUrl: string | null
   lastTitle: string | null
   notice: BrowserNotice | null
+  /** Pending main-frame TLS certificate error waiting on explicit user decision. */
+  pendingCertError: BrowserCertError | null
   /** 最近一次可见或离开视野的时间戳（用于上限 LRU 与隐藏空闲释放计时）。 */
   lastShown: number
   /** 当前页面视图是否处于屏幕可见状态，用于在从可见切换为隐藏瞬间刷新 `lastShown`。 */
@@ -242,6 +256,10 @@ interface Tab {
   devtoolsHostWindow: BrowserWindow | null
   /** Whether `devtoolsView` is currently marked visible on its host window. */
   devtoolsShown: boolean
+  /** Pending interactive JS dialog (`alert`, `confirm`, `prompt`, `beforeunload`) waiting on the user. */
+  dialog: BrowserJavaScriptDialog | null
+  /** True while `destroy()` is tearing down this tab so any `beforeunload` dialog auto-accepts. */
+  closing: boolean
   /** Recent console errors and uncaught exceptions captured over CDP. */
   consoleErrors: BrowserConsoleError[]
   /** Monotonic id counter for console errors captured on this tab. */
@@ -270,6 +288,22 @@ function delay(ms: number): Promise<void> {
 
 function abortReason(signal?: AbortSignal): unknown {
   return signal?.reason ?? new Error('aborted')
+}
+
+function normalizeDialogType(value: unknown): BrowserDialogType {
+  return isBrowserDialogType(value) ? value : 'alert'
+}
+
+function clampDialogText(value: unknown, max: number): string {
+  if (typeof value !== 'string') return ''
+  return value.length > max ? value.slice(0, max) : value
+}
+
+function normalizeDialogUrl(value: unknown, fallback: string | null): string | null {
+  if (typeof value === 'string' && value.length > 0) {
+    return value.slice(0, BROWSER_DIALOG_LIMITS.url)
+  }
+  return fallback ? fallback.slice(0, BROWSER_DIALOG_LIMITS.url) : null
 }
 
 /** What a page's view shows now, or null when it cannot be read in time. */
@@ -536,6 +570,9 @@ export class BrowserViews {
   private idleReleaseTimer: ReturnType<typeof setTimeout> | null = null
   private schedulingIdleRelease = false
   private readonly idleReleaseMs: number
+  private readonly certExceptions = new BrowserCertExceptions()
+  private nextDialogId = 1
+  private nextCertErrorId = 1
 
   constructor(private readonly deps: BrowserViewsDeps) {
     this.idleReleaseMs = deps.idleReleaseMs ?? IDLE_TAB_RELEASE_MS
@@ -604,6 +641,90 @@ export class BrowserViews {
     this.origins.answer(sessionId, requestId, decision)
   }
 
+  /**
+   * Answers a pending interactive JavaScript dialog on a tab in `sessionId`. Ignores stale or
+   * unknown dialog ids so duplicate clicks or late IPC messages never affect a later dialog.
+   */
+  answerDialog(sessionId: string, dialogId: number, accept: boolean, promptText?: string): boolean {
+    const browser = this.browsers.get(sessionId)
+    if (!browser) return false
+    const tab = this.tabsOf(browser).find((candidate) => candidate.dialog?.id === dialogId)
+    if (!tab || !tab.dialog) return false
+    const dialog = tab.dialog
+    tab.dialog = null
+    this.emitTab(tab)
+    const contents = this.contentsOf(tab)
+    if (contents?.debugger.isAttached()) {
+      const accepted = dialog.type === 'alert' ? true : accept
+      const params: Record<string, unknown> = { accept: accepted }
+      if (dialog.type === 'prompt' && accepted) {
+        params.promptText = promptText ?? dialog.defaultPrompt
+      }
+      void contents.debugger.sendCommand('Page.handleJavaScriptDialog', params).catch(() => {})
+    }
+    this.scheduleIdleRelease()
+    return true
+  }
+
+  /**
+   * Explicitly grants a session-only in-memory TLS exception for the currently pending certificate
+   * error on `sessionId`'s selected tab and reloads that URL. Strictly gated on manual user control
+   * (never callable by agents or read-only Bot sessions, and keyed by main's own observed
+   * `(origin, cert SHA-256 fingerprint)`).
+   */
+  acceptCertError(sessionId: string, certErrorId: number): boolean {
+    if (this.isReadOnly(sessionId) || !this.paneControl(sessionId)) return false
+    const browser = this.browsers.get(sessionId)
+    if (!browser) return false
+    const tab = this.selectedTab(browser)
+    const pending = tab?.pendingCertError
+    if (!tab || !pending || pending.id !== certErrorId) return false
+    const granted = this.certExceptions.grant({
+      origin: pending.origin,
+      fingerprint: pending.fingerprint,
+      subject: pending.subject,
+      issuer: pending.issuer,
+      validStart: pending.validStart,
+      validExpiry: pending.validExpiry,
+      error: pending.error,
+    })
+    if (!granted) return false
+    tab.pendingCertError = null
+    tab.notice = null
+    this.open(tab, pending.url)
+    this.emitAll()
+    return true
+  }
+
+  /**
+   * Revokes an in-memory TLS exception for `origin`, closes pooled session connections so Chromium
+   * cannot reuse an existing TLS socket, and reloads any open tabs at that origin to re-enforce TLS.
+   */
+  async revokeCertException(sessionId: string, origin: string): Promise<boolean> {
+    if (this.isReadOnly(sessionId)) return false
+    const canonical = httpsOriginOf(origin)
+    if (!canonical) return false
+    if (!this.certExceptions.revoke(canonical)) return false
+    if (typeof this.browserSession.closeAllConnections === 'function') {
+      await this.browserSession.closeAllConnections().catch(() => {})
+    }
+    for (const tab of this.tabs.values()) {
+      const tabUrl = this.urlOf(tab)
+      if (!tabUrl || httpsOriginOf(tabUrl) !== canonical) continue
+      const contents = this.contentsOf(tab)
+      if (!contents || contents.isDestroyed()) continue
+      tab.pendingCertError = null
+      tab.notice = null
+      if (typeof contents.reloadIgnoringCache === 'function') {
+        contents.reloadIgnoringCache()
+      } else {
+        contents.reload()
+      }
+    }
+    this.emitAll()
+    return true
+  }
+
   /** Whether `url` currently requires user origin approval for `sessionId`. */
   needsOriginApproval(sessionId: string, url: string): boolean {
     return this.origins.needsAsking(sessionId, url)
@@ -649,6 +770,11 @@ export class BrowserViews {
     const browser = this.browser(sessionId)
     browser.agent = agent
     browser.readOnly = readOnly
+    if (readOnly) {
+      for (const tab of this.tabsOf(browser)) {
+        if (tab.dialog) this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
+      }
+    }
     for (const other of this.browsers.values()) {
       if (other !== browser && other.shown) {
         other.shown = false
@@ -1192,6 +1318,11 @@ export class BrowserViews {
     for (const { browser, tab } of toPark) {
       const view = tab.view
       if (!view) continue
+      this.dismissPendingDialog(tab, {
+        acceptBeforeUnload: true,
+        notifyAgent: this.isAgentControlled(tab),
+        emit: false,
+      })
       if (!closingWindow.isDestroyed()) closingWindow.contentView.removeChildView(view)
       hidden.contentView.addChildView(view)
       tab.hostWindow = hidden
@@ -1264,6 +1395,9 @@ export class BrowserViews {
     const id = browser.strip.agent
     const tab =
       (id ? this.tabs.get(id) : undefined) ?? this.addTab(browser, { select: true, agent: true })
+    if (tab.dialog) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, notifyAgent: true, emit: true })
+    }
     await this.fix(tab)
     if (!this.isTabAlive(tab)) {
       return { ok: false, error: 'The page closed.' }
@@ -1345,6 +1479,9 @@ export class BrowserViews {
     if (!history.canGoBack()) {
       return { ok: false, error: 'There is no page before this one.' }
     }
+    if (tab.dialog) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, notifyAgent: true, emit: true })
+    }
     const wait = this.waitForNavigation(tab)
     try {
       history.goBack()
@@ -1394,6 +1531,9 @@ export class BrowserViews {
         error: tab.released ? 'The page was released to save memory.' : 'The page closed.',
       }
     }
+    if (tab.dialog) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, notifyAgent: true, emit: true })
+    }
     const wait = this.waitForNavigation(tab)
     try {
       contents.reload()
@@ -1415,6 +1555,9 @@ export class BrowserViews {
     if (!this.hasWindow()) throw new NoBrowserWindowError()
     const tab = this.agentTabOf(sessionId)
     if (!tab) return
+    if (tab.dialog) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, notifyAgent: true, emit: true })
+    }
     await this.fix(tab)
     if (!this.isTabAlive(tab)) return
     if (tab.released && !tab.view && tab.lastUrl) {
@@ -1615,6 +1758,9 @@ export class BrowserViews {
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
+    if (tab.dialog && this.shouldAutoHandleDialog(tab)) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, notifyAgent: true, emit: true })
+    }
     await this.fix(tab)
     if (!this.isTabAlive(tab)) return
     if (tab.released && !tab.view && tab.lastUrl) {
@@ -1939,13 +2085,21 @@ export class BrowserViews {
   }
 
   back(sessionId: string): void {
-    const history = this.selected(sessionId)?.view?.webContents.navigationHistory
-    if (history?.canGoBack()) history.goBack()
+    const tab = this.selected(sessionId)
+    const history = tab?.view?.webContents.navigationHistory
+    if (tab && history?.canGoBack()) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
+      history.goBack()
+    }
   }
 
   forward(sessionId: string): void {
-    const history = this.selected(sessionId)?.view?.webContents.navigationHistory
-    if (history?.canGoForward()) history.goForward()
+    const tab = this.selected(sessionId)
+    const history = tab?.view?.webContents.navigationHistory
+    if (tab && history?.canGoForward()) {
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
+      history.goForward()
+    }
   }
 
   /**
@@ -1968,9 +2122,15 @@ export class BrowserViews {
       if (this.holdsInput(tab) || !this.paneControl(tab.sessionId)) return true
       const history = tab.view?.webContents.navigationHistory
       if (direction === 'back') {
-        if (history?.canGoBack()) history.goBack()
+        if (history?.canGoBack()) {
+          this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
+          history.goBack()
+        }
       } else {
-        if (history?.canGoForward()) history.goForward()
+        if (history?.canGoForward()) {
+          this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
+          history.goForward()
+        }
       }
       return true
     }
@@ -2304,8 +2464,13 @@ export class BrowserViews {
   }
 
   async clearData(): Promise<void> {
+    const hadExceptions = this.certExceptions.clear()
+    if (hadExceptions && typeof this.browserSession.closeAllConnections === 'function') {
+      await this.browserSession.closeAllConnections().catch(() => {})
+    }
     await this.browserSession.clearStorageData()
     await this.browserSession.clearCache()
+    if (hadExceptions) this.emitAll()
   }
 
   /** Tears down a session's browser completely and notifies listeners that it ended and was removed. */
@@ -2513,6 +2678,7 @@ export class BrowserViews {
       lastUrl: null,
       lastTitle: null,
       notice: null,
+      pendingCertError: null,
       lastShown: Date.now(),
       shown: false,
       loading: false,
@@ -2539,6 +2705,8 @@ export class BrowserViews {
       devtoolsWindow: null,
       devtoolsHostWindow: null,
       devtoolsShown: false,
+      dialog: null,
+      closing: false,
       consoleErrors: [],
       consoleErrorSeq: 0,
       consoleErrorFlushTimer: null,
@@ -2788,15 +2956,18 @@ export class BrowserViews {
   private reloadTab(tab: Tab): void {
     this.syncHostFocus(tab.hostWindow)
     void this.disableAnnotate(tab)
+    this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
+    tab.pendingCertError = null
     tab.notice = null
     if (tab.view) tab.view.webContents.reload()
     else if (tab.lastUrl) this.open(tab, tab.lastUrl)
-    else this.emitTab(tab)
+    this.emitTab(tab)
   }
 
   /** Loads `url` in the tab, making its page when it has none. */
   private open(tab: Tab, url: string): void {
     void this.disableAnnotate(tab)
+    this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
     const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
     if (hadView) {
@@ -2809,6 +2980,7 @@ export class BrowserViews {
     this.syncHostFocus(tab.hostWindow)
     tab.lastUrl = url
     tab.lastTitle = null
+    tab.pendingCertError = null
     tab.notice = null
     tab.loading = true
     this.place(tab)
@@ -2890,6 +3062,7 @@ export class BrowserViews {
         (tab.loading ||
           tab.asking ||
           tab.pending !== null ||
+          tab.dialog !== null ||
           tab.devtoolsMode !== 'closed' ||
           tab.frameSubscribers.size > 0)
       return {
@@ -3210,6 +3383,7 @@ export class BrowserViews {
     const debuggerSession = contents.debugger
     if (debuggerSession.isAttached() && typeof debuggerSession.detach === 'function') {
       if (tab.annotating || tab.annotateToken !== null) void this.disableAnnotate(tab, false)
+      this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
       try {
         debuggerSession.detach()
       } catch (error) {
@@ -3476,10 +3650,13 @@ export class BrowserViews {
 
   private destroy(tab: Tab): void {
     tab.shown = false
+    tab.closing = true
+    this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
     this.clearFocusRestore(tab)
     this.clearConsoleErrorFlush(tab)
     this.closeDevToolsForTab(tab, false)
     tab.findActive = false
+    tab.pendingCertError = null
     tab.consoleErrors = []
     if (this.overlayTab === tab.id) {
       this.overlay.hide()
@@ -3500,10 +3677,17 @@ export class BrowserViews {
     tab.annotateToken = null
     tab.annotateContextId = null
     tab.annotateOp += 1
-    if (!view) return
+    if (!view) {
+      tab.closing = false
+      return
+    }
     this.deps.closed?.(tab.id)
     if (hostWindow && !hostWindow.isDestroyed()) hostWindow.contentView.removeChildView(view)
-    if (!view.webContents.isDestroyed()) view.webContents.close()
+    try {
+      if (!view.webContents.isDestroyed()) view.webContents.close()
+    } finally {
+      tab.closing = false
+    }
     if (keepHostFocus || wasTabFocused) this.restoreHostFocus(hostWindow)
     this.reclaimHiddenWindowIfIdle()
     this.scheduleIdleRelease()
@@ -3619,15 +3803,19 @@ export class BrowserViews {
     })
     contents.on('did-start-navigation', (details) => {
       if (!details.isMainFrame) return
+      if (details.url.startsWith('chrome-error://')) return
       this.syncHostFocus(tab.hostWindow)
       void this.disableAnnotate(tab, details.isSameDocument)
+      if (!details.isSameDocument) tab.pendingCertError = null
       tab.notice = null
       emit()
     })
     contents.on('did-navigate', (_event, url, code) => {
       void this.disableAnnotate(tab, false)
+      if (tab.dialog) tab.dialog = null
       if (tab.findActive) this.clearFind(tab, true)
       if (tab.consoleErrors.length > 0) this.resetConsoleErrors(tab, false)
+      if (code > 0) tab.pendingCertError = null
       if (isAllowedNavigation(url)) tab.lastUrl = url
       this.syncDevToolsWindowTitle(tab)
       // A page that failed to load commits too, with no response.
@@ -3666,12 +3854,59 @@ export class BrowserViews {
         this.closeDevToolsForTab(tab)
       }
     })
-    contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    contents.on('certificate-error', (event, url, error, certificate, callback, isMainFrame) => {
+      event.preventDefault()
+      const origin = httpsOriginOf(url)
+      const fingerprint = certFingerprintSha256(certificate)
+      if (!origin || !fingerprint) {
+        callback(false)
+        return
+      }
+      const check = this.certExceptions.check(origin, fingerprint)
+      if (check.allowed) {
+        callback(true)
+        return
+      }
+      if (check.invalidated) {
+        // Server presented a different certificate fingerprint; immediately clear stale badges.
+        this.emitAll()
+      }
+      callback(false)
+      if (!isMainFrame) return
+      const certError = buildBrowserCertError({
+        id: this.nextCertErrorId++,
+        url,
+        origin,
+        error,
+        certificate,
+        fingerprint,
+      })
+      tab.pendingCertError = certError
+      tab.notice = { kind: 'cert-error', error: certError }
+      emit()
+    })
+    contents.on('did-fail-load', (_event, code, description, validatedURL, isMainFrame) => {
       // -3 is ERR_ABORTED, which a cancelled or replaced navigation reports.
       if (!isMainFrame || code === -3) return
       void this.disableAnnotate(tab, false)
       log.warn(`A page failed to load: ${description} (${code})`)
-      tab.notice = { kind: 'load-failed', description }
+      const pendingCert = tab.pendingCertError
+      const failedUrl = validatedURL || tab.lastUrl
+      if (
+        pendingCert &&
+        (isCertErrorDescription(description, code) ||
+          (failedUrl !== null && httpsOriginOf(failedUrl) === pendingCert.origin))
+      ) {
+        tab.notice = { kind: 'cert-error', error: pendingCert }
+      } else {
+        tab.pendingCertError = null
+        const httpFallbackUrl = httpFallbackUrlForSslError(failedUrl, description, code)
+        tab.notice = {
+          kind: 'load-failed',
+          description,
+          ...(httpFallbackUrl ? { httpFallbackUrl } : {}),
+        }
+      }
       tab.loading = false
       emit()
       if (tab.asking) return
@@ -3691,6 +3926,7 @@ export class BrowserViews {
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
+      tab.dialog = null
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
@@ -3716,7 +3952,13 @@ export class BrowserViews {
     }
     contents.on('will-navigate', guard)
     contents.on('will-redirect', guard)
-    contents.on('will-prevent-unload', (event) => event.preventDefault())
+    contents.on('will-prevent-unload', (event) => {
+      event.preventDefault()
+      if (tab.dialog?.type === 'beforeunload') {
+        tab.dialog = null
+        emit()
+      }
+    })
     contents.setWindowOpenHandler((details) => this.windowOpen(tab, details))
     contents.on('before-input-event', (event, input) => {
       // A new tab, find bar, and DevTools toggle are the user's own, whoever has this tab.
@@ -3739,6 +3981,17 @@ export class BrowserViews {
       // The overlay takes the keyboard while the agent has the page; a key that still reaches the
       // page, before the overlay is up, is held back as well.
       const held = this.holdsInput(tab)
+      if (
+        !held &&
+        tab.dialog !== null &&
+        input.type === 'keyDown' &&
+        !input.isAutoRepeat &&
+        input.key === 'Escape'
+      ) {
+        event.preventDefault()
+        this.answerDialog(tab.sessionId, tab.dialog.id, tab.dialog.type === 'alert')
+        return
+      }
       if (
         !held &&
         tab.annotating &&
@@ -3817,10 +4070,11 @@ export class BrowserViews {
       this.clearFocusRestore(tab)
       notifyWindowChildBlur(tab.hostWindow)
     })
-    this.silenceDialogs(tab.id, contents)
+    this.watchDialogs(tab.id, contents)
     contents.once('destroyed', () => {
       // The view drops its contents once they are destroyed, so it is compared itself.
       if (tab.view !== view) return
+      tab.dialog = null
       this.clearFocusRestore(tab)
       this.clearConsoleErrorFlush(tab)
       this.closeDevToolsForTab(tab, false)
@@ -4166,11 +4420,17 @@ export class BrowserViews {
     const key = pageKey(input, process.platform)
     const history = tab.view?.webContents.navigationHistory
     if (key === 'back') {
-      if (history?.canGoBack()) history.goBack()
+      if (history?.canGoBack()) {
+        this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
+        history.goBack()
+      }
       return true
     }
     if (key === 'forward') {
-      if (history?.canGoForward()) history.goForward()
+      if (history?.canGoForward()) {
+        this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: true })
+        history.goForward()
+      }
       return true
     }
     if (key === 'reload') {
@@ -4181,10 +4441,113 @@ export class BrowserViews {
   }
 
   /**
-   * Answers alert, confirm and prompt at once, so a page that opens one never holds up an agent
-   * or the pane. Chromium reports them only over the DevTools protocol.
+   * Whether a JS dialog on `tab` must be auto-handled immediately rather than waiting for
+   * interactive user input in the browser pane: active agent control, automated navigation,
+   * read-only Bot work sessions, tab teardown, or headless/hidden-window tabs.
    */
-  private silenceDialogs(tabId: string, contents: WebContents): void {
+  private shouldAutoHandleDialog(tab: Tab): boolean {
+    if (tab.closing) return true
+    if (this.isReadOnly(tab.sessionId)) return true
+    if (this.isAgentControlled(tab)) return true
+    if (tab.pending !== null) return true
+    const visible = this.visibleWindow()
+    if (!visible) return true
+    const hidden = this.liveHiddenWindow()
+    if (hidden && tab.hostWindow === hidden) return true
+    return false
+  }
+
+  /**
+   * Dismisses a pending interactive dialog on `tab` and unblocks Chromium over CDP when needed
+   * (e.g. tab close, navigation, debugger recovery, or an agent taking control of the tab).
+   */
+  private dismissPendingDialog(
+    tab: Tab,
+    options?: {
+      acceptBeforeUnload?: boolean
+      notifyAgent?: boolean
+      emit?: boolean
+      sendCdp?: boolean
+    },
+  ): void {
+    const pending = tab.dialog
+    if (!pending) return
+    tab.dialog = null
+    const accept =
+      pending.type === 'alert' ||
+      (pending.type === 'beforeunload' && options?.acceptBeforeUnload !== false)
+    if (options?.sendCdp !== false) {
+      const contents = this.contentsOf(tab)
+      if (contents?.debugger.isAttached()) {
+        void contents.debugger
+          .sendCommand('Page.handleJavaScriptDialog', { accept })
+          .catch(() => {})
+      }
+    }
+    if (options?.notifyAgent) {
+      this.deps.dialogOpened?.(tab.id, pending.type, accept)
+    }
+    if (options?.emit !== false) {
+      this.emitTab(tab)
+    }
+  }
+
+  /**
+   * Routes a CDP `Page.javascriptDialogOpening` event either to immediate auto-handling (when an
+   * agent or non-interactive flow owns the tab) or to an interactive non-blocking dialog in the
+   * browser pane while the user browses manually.
+   */
+  private handleJavaScriptDialogOpening(
+    tabId: string,
+    debuggerSession: Electron.Debugger,
+    params: Record<string, unknown>,
+  ): void {
+    const type = normalizeDialogType(params.type)
+    const tab = this.tabs.get(tabId)
+    if (!tab || this.shouldAutoHandleDialog(tab)) {
+      const accepted = type === 'alert' || type === 'beforeunload'
+      if (tab?.dialog) {
+        tab.dialog = null
+        this.emitTab(tab)
+      }
+      void debuggerSession
+        .sendCommand('Page.handleJavaScriptDialog', { accept: accepted })
+        .catch(() => {})
+      this.deps.dialogOpened?.(tabId, type, accepted)
+      return
+    }
+    if (tab.annotating || tab.annotateToken !== null) {
+      tab.annotateOp += 1
+      tab.annotating = false
+      tab.annotateToken = null
+      tab.annotateContextId = null
+    }
+    tab.dialog = {
+      id: this.nextDialogId++,
+      tabId,
+      type,
+      message: clampDialogText(params.message, BROWSER_DIALOG_LIMITS.message),
+      defaultPrompt:
+        type === 'prompt'
+          ? clampDialogText(params.defaultPrompt, BROWSER_DIALOG_LIMITS.defaultPrompt)
+          : '',
+      url: normalizeDialogUrl(params.url, this.urlOf(tab)),
+    }
+    this.emitTab(tab)
+    this.scheduleIdleRelease()
+    // Move keyboard focus from the paused page back to the host window so the dialog bar can
+    // receive Enter/Escape or prompt typing immediately without stealing OS focus from other apps.
+    if (this.isShown(tab) && this.isHostWindowFocused(tab.hostWindow)) {
+      tab.hostWindow.webContents.focus()
+    }
+  }
+
+  /**
+   * Attaches CDP to watch page annotations, console errors, and JavaScript dialogs.
+   * Agent-controlled or headless tabs auto-handle dialogs immediately so tool calls never hang;
+   * manual browsing tabs present an interactive per-tab dialog in the browser pane.
+   */
+  private watchDialogs(tabId: string, contents: WebContents): void {
     const debuggerSession = contents.debugger
     try {
       if (!debuggerSession.isAttached()) debuggerSession.attach('1.3')
@@ -4192,6 +4555,19 @@ export class BrowserViews {
       log.warn(`Could not watch a page's dialogs: ${(error as Error).message}`)
       return
     }
+    // Electron's default `-run-dialog` listener opens a window-blocking OS modal for alert/confirm
+    // and synchronously cancels prompt() with false before CDP can answer. Detaching it once CDP
+    // is attached lets Page.handleJavaScriptDialog own alert, confirm, and prompt cleanly.
+    if (typeof contents.removeAllListeners === 'function') {
+      contents.removeAllListeners('-run-dialog')
+    }
+    contents.on('-cancel-dialogs' as never, () => {
+      const tab = this.tabs.get(tabId)
+      if (tab?.dialog) {
+        this.dismissPendingDialog(tab, { acceptBeforeUnload: false, emit: true })
+        this.scheduleIdleRelease()
+      }
+    })
     debuggerSession.on('message', (_event, method, params) => {
       if (method === 'Runtime.bindingCalled') {
         const record = params as { name?: unknown; payload?: unknown }
@@ -4217,13 +4593,21 @@ export class BrowserViews {
         }
         return
       }
+      if (method === 'Page.javascriptDialogClosed') {
+        const tab = this.tabs.get(tabId)
+        if (tab?.dialog) {
+          tab.dialog = null
+          this.emitTab(tab)
+          this.scheduleIdleRelease()
+        }
+        return
+      }
       if (method !== 'Page.javascriptDialogOpening') return
-      const type = (params as { type?: string }).type
-      const accepted = type === 'alert'
-      void debuggerSession
-        .sendCommand('Page.handleJavaScriptDialog', { accept: accepted })
-        .catch(() => {})
-      this.deps.dialogOpened?.(tabId, type ?? 'alert', accepted)
+      this.handleJavaScriptDialogOpening(
+        tabId,
+        debuggerSession,
+        (params ?? {}) as Record<string, unknown>,
+      )
     })
     void debuggerSession.sendCommand('Page.enable').catch(() => {})
     void debuggerSession.sendCommand('Runtime.enable').catch(() => {})
@@ -4234,8 +4618,10 @@ export class BrowserViews {
   private canAnnotate(tab: Tab): boolean {
     const contents = this.contentsOf(tab)
     if (!contents || contents.isCrashed() || !contents.debugger.isAttached()) return false
+    if (tab.dialog !== null) return false
     if (
       tab.notice?.kind === 'load-failed' ||
+      tab.notice?.kind === 'cert-error' ||
       tab.notice?.kind === 'crashed' ||
       tab.notice?.kind === 'unresponsive'
     ) {
@@ -4518,6 +4904,10 @@ export class BrowserViews {
     if (browser?.strip.has(tab.id)) this.emit(browser)
   }
 
+  private emitAll(): void {
+    for (const browser of this.browsers.values()) this.emit(browser)
+  }
+
   private emit(browser: Browser): void {
     const tabs: BrowserTab[] = this.tabsOf(browser).map((tab) => ({
       id: tab.id,
@@ -4531,12 +4921,18 @@ export class BrowserViews {
     }))
     const selected = this.selectedTab(browser)
     const contents = this.contentsOf(selected)
+    const selectedUrl = selected ? this.urlOf(selected) : null
+    const selectedOrigin = selectedUrl ? httpsOriginOf(selectedUrl) : null
+    const certException =
+      selectedOrigin && selected?.notice?.kind !== 'cert-error'
+        ? this.certExceptions.get(selectedOrigin)
+        : null
     this.deps.send({
       sessionId: browser.sessionId,
       tabs,
       selected: browser.strip.selected,
       agentTab: browser.strip.agent,
-      url: selected ? this.urlOf(selected) : null,
+      url: selectedUrl,
       page: contents !== null,
       viewport: selected ? this.viewportOf(selected) : null,
       agentUsed: selected?.used ?? false,
@@ -4545,8 +4941,10 @@ export class BrowserViews {
       canGoBack: contents?.navigationHistory.canGoBack() ?? false,
       canGoForward: contents?.navigationHistory.canGoForward() ?? false,
       notice: selected?.notice ?? null,
+      certException,
       control: this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL,
       originRequest: this.origins.requestOf(browser.sessionId),
+      dialog: selected?.dialog ?? null,
       annotating: selected?.annotating ?? false,
       devtoolsMode: selected?.devtoolsMode ?? 'closed',
       consoleErrorCount: selected?.consoleErrors.length ?? 0,
@@ -4560,6 +4958,13 @@ export class BrowserViews {
       for (const tab of this.tabsOf(browser)) {
         if ((tab.annotating || tab.annotateToken !== null) && this.holdsInput(tab)) {
           void this.disableAnnotate(tab)
+        }
+        if (tab.dialog && this.shouldAutoHandleDialog(tab)) {
+          this.dismissPendingDialog(tab, {
+            acceptBeforeUnload: true,
+            notifyAgent: true,
+            emit: false,
+          })
         }
       }
       // Agent 结束对浏览器控制时，从此刻重新开始隐藏空闲计时，避免长回合结束后立刻被回收。

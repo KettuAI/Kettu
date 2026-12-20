@@ -44,12 +44,29 @@ function createStubProbeStream(): {
   return { stream, cancel }
 }
 
+interface BoundLoopback {
+  server: net.Server
+  port: number
+  closed: Promise<void>
+  sockets: Set<net.Socket>
+}
+
+const activeServers = new Set<BoundLoopback>()
+
 function bindRealLoopback(
   port: number,
   onConnection: (socket: net.Socket) => void,
-): Promise<{ server: net.Server; port: number }> {
+): Promise<BoundLoopback> {
   return new Promise((resolve, reject) => {
-    const server = net.createServer({ allowHalfOpen: true }, onConnection)
+    const sockets = new Set<net.Socket>()
+    const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+      onConnection(socket)
+    })
+    const closed = new Promise<void>((resolveClose) => {
+      server.once('close', () => resolveClose())
+    })
     const onError = (error: NodeJS.ErrnoException): void => {
       server.close()
       reject(error)
@@ -64,7 +81,10 @@ function bindRealLoopback(
         reject(new Error('Failed to obtain bound port'))
         return
       }
-      resolve({ server, port: boundPort })
+      const entry: BoundLoopback = { server, port: boundPort, closed, sockets }
+      activeServers.add(entry)
+      void closed.finally(() => activeServers.delete(entry))
+      resolve(entry)
     })
   })
 }
@@ -77,6 +97,7 @@ function canConnectLoopback(port: number): Promise<boolean> {
       if (settled) return
       settled = true
       socket.removeAllListeners()
+      socket.on('error', () => {})
       socket.destroy()
       resolve(connected)
     }
@@ -85,12 +106,32 @@ function canConnectLoopback(port: number): Promise<boolean> {
   })
 }
 
+async function expectLoopbackClosed(bound: BoundLoopback): Promise<void> {
+  // Assert directly on the bound net.Server handle instead of probing the released ephemeral port:
+  // under parallel worker_threads (fork/exec fd inheritance) or concurrent port allocation on
+  // Linux CI, net.connect() to a closed ephemeral port can falsely succeed.
+  expect(bound.server.listening).toBe(false)
+  expect(bound.server.address()).toBeNull()
+  await bound.closed
+}
+
 const activeManagers: PluginForwardsManager[] = []
 
-afterEach(() => {
+afterEach(async () => {
   while (activeManagers.length > 0) {
     activeManagers.pop()?.dispose('test cleanup')
   }
+  const remaining = [...activeServers]
+  activeServers.clear()
+  for (const entry of remaining) {
+    for (const socket of [...entry.sockets]) {
+      socket.destroy()
+    }
+    if (entry.server.listening) {
+      entry.server.close()
+    }
+  }
+  await Promise.all(remaining.map((entry) => entry.closed))
 })
 
 describe('PluginForwardsManager concurrency and cancellation guards', () => {
@@ -250,14 +291,13 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
   it('closes the bound local TCP server immediately when closeByPlugin runs during listenLoopback', async () => {
     const bindReady = createDeferred<void>()
     const releaseBind = createDeferred<void>()
-    let boundPort = 0
+    let bound: BoundLoopback | null = null
     const onChanged = vi.fn()
 
     const manager = new PluginForwardsManager({
       openDataStream: vi.fn(async () => createStubProbeStream().stream),
       listenLoopback: async (port, onConnection) => {
-        const bound = await bindRealLoopback(port, onConnection)
-        boundPort = bound.port
+        bound = await bindRealLoopback(port, onConnection)
         bindReady.resolve()
         await releaseBind.promise
         return bound
@@ -268,8 +308,10 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
 
     const openPromise = manager.open('plugin-a', { hostId: 'host-1', remotePort: 4001 })
     await bindReady.promise
-    expect(boundPort).toBeGreaterThan(0)
-    expect(await canConnectLoopback(boundPort)).toBe(true)
+    expect(bound).not.toBeNull()
+    expect(bound!.port).toBeGreaterThan(0)
+    expect(bound!.server.listening).toBe(true)
+    expect(await canConnectLoopback(bound!.port)).toBe(true)
 
     expect(manager.closeByPlugin('plugin-a', 'Plugin uninstalled')).toBe(0)
     releaseBind.resolve()
@@ -281,14 +323,14 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
     expect(manager.list('plugin-a')).toEqual([])
     expect(manager.listActiveAsUserForwards()).toEqual([])
     expect(onChanged).not.toHaveBeenCalled()
-    expect(await canConnectLoopback(boundPort)).toBe(false)
+    await expectLoopbackClosed(bound!)
   })
 
   it('cancels all in-flight opens on closeAll(), closes bound listeners, and allows later opens', async () => {
     const probeA = createDeferred<MuxStream>()
     const bindBReady = createDeferred<void>()
     const releaseBindB = createDeferred<void>()
-    let boundPortB = 0
+    let boundB: BoundLoopback | null = null
     let pauseNextBind = true
 
     const manager = new PluginForwardsManager({
@@ -302,7 +344,7 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
         const bound = await bindRealLoopback(port, onConnection)
         if (pauseNextBind) {
           pauseNextBind = false
-          boundPortB = bound.port
+          boundB = bound
           bindBReady.resolve()
           await releaseBindB.promise
         }
@@ -315,7 +357,9 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
     const openB = manager.open('plugin-b', { hostId: 'host-1', remotePort: 5002 })
 
     await bindBReady.promise
-    expect(await canConnectLoopback(boundPortB)).toBe(true)
+    expect(boundB).not.toBeNull()
+    expect(boundB!.server.listening).toBe(true)
+    expect(await canConnectLoopback(boundB!.port)).toBe(true)
 
     // No tunnels are registered yet, but closeAll() must still invalidate both in-flight opens.
     expect(manager.closeAll('Closed by host owner')).toBe(0)
@@ -332,7 +376,7 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
       message: 'Closed by host owner',
     })
     expect(manager.listActiveAsUserForwards()).toEqual([])
-    expect(await canConnectLoopback(boundPortB)).toBe(false)
+    await expectLoopbackClosed(boundB!)
 
     // Subsequent open() after Disconnect All still works normally.
     const fresh = await manager.open('plugin-a', { hostId: 'host-1', remotePort: 5003 })
@@ -351,6 +395,7 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
         callIndex += 1
         return callIndex === 1 ? staleProbe.promise : freshProbe.promise
       }),
+      listenLoopback: bindRealLoopback,
     })
     activeManagers.push(manager)
 
@@ -378,14 +423,13 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
     let allowed = true
     const bindReady = createDeferred<void>()
     const releaseBind = createDeferred<void>()
-    let boundPort = 0
+    let bound: BoundLoopback | null = null
 
     const manager = new PluginForwardsManager({
       openDataStream: vi.fn(async () => createStubProbeStream().stream),
       canOpen: () => allowed,
       listenLoopback: async (port, onConnection) => {
-        const bound = await bindRealLoopback(port, onConnection)
-        boundPort = bound.port
+        bound = await bindRealLoopback(port, onConnection)
         bindReady.resolve()
         await releaseBind.promise
         return bound
@@ -395,12 +439,14 @@ describe('PluginForwardsManager concurrency and cancellation guards', () => {
 
     const openRevoked = manager.open('plugin-a', { hostId: 'host-1', remotePort: 7001 })
     await bindReady.promise
+    expect(bound).not.toBeNull()
+    expect(bound!.server.listening).toBe(true)
     allowed = false
     releaseBind.resolve()
 
     await expect(openRevoked).rejects.toMatchObject({ code: 'forbidden' })
     expect(manager.listActiveAsUserForwards()).toEqual([])
-    expect(await canConnectLoopback(boundPort)).toBe(false)
+    await expectLoopbackClosed(bound!)
 
     // dispose() rejects any future opens without calling openDataStream.
     allowed = true

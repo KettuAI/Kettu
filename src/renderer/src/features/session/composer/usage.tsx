@@ -17,6 +17,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { AgentAccount, ContextList, PlanLimit } from '@shared/agent-host'
+import { selectActiveModelLimit } from '@shared/plan-limits'
 import {
   CONTEXT_REFRESH_MS,
   type ContextDefinitionEstimate,
@@ -131,23 +132,9 @@ const HOUR = 60 * MINUTE
 const contextTone = (share: number): UsageTone =>
   usageTone({ usedPercent: share * 100, state: 'ok' })
 
-/** Active model's tightest non-expired plan limit: reached first, then highest used, then soonest reset. */
+/** Active model's tightest non-expired plan limit, switching to active resource packs when covered. */
 function activeModelLimit(limits: PlanLimit[], now: number): PlanLimit | null {
-  const active = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
-  if (active.length === 0) return null
-  const resets = (l: PlanLimit): number => l.resetsAt ?? Infinity
-  const reached = active
-    .filter((l) => l.state === 'reached')
-    .sort(
-      (a, b) =>
-        Number(Boolean(a.extraUsage)) - Number(Boolean(b.extraUsage)) || resets(b) - resets(a),
-    )[0]
-  if (reached) return reached
-  return (
-    [...active].sort(
-      (a, b) => (b.usedPercent ?? -1) - (a.usedPercent ?? -1) || resets(a) - resets(b),
-    )[0] ?? null
-  )
+  return selectActiveModelLimit(limits, now)
 }
 
 const RING_TONE = {

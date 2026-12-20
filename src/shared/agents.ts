@@ -312,6 +312,18 @@ export const canonicalClaudeModel = (id: string): string =>
     .replace(/-\d{8}$/, '')
     .toLowerCase()
 
+const SYNTHETIC_CLAUDE_GATEWAY_ALIAS_RE =
+  /^(?:(?:anthropic\/|mythos-|claude-)magpie-\d{10}|magpie-\d{10}\.anthropic\.\S+)$/
+
+/**
+ * Whether `id` is an opaque gateway-generated compatibility alias (such as Magpie's hashed
+ * Claude Desktop and Claude Science aliases written into `~/.claude/settings.json`'s
+ * `modelSettings`) rather than a user-facing Claude Code model identifier.
+ */
+export function isSyntheticClaudeGatewayAlias(id: string): boolean {
+  return SYNTHETIC_CLAUDE_GATEWAY_ALIAS_RE.test(canonicalClaudeModel(id.trim()))
+}
+
 /** Whether the agent's page edits Claude Code's common settings, which only its agents have. */
 export function takesClaudeSettings(id: AgentId): boolean {
   return harnessOf(id) === 'claude-code'

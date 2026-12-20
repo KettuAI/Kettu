@@ -3,7 +3,7 @@
 
 import { execFile, type ExecFileException } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { constants, type Stats } from 'node:fs'
+import { constants, type BigIntStats, type Stats } from 'node:fs'
 import {
   access,
   chmod,
@@ -57,6 +57,8 @@ export interface FilesLimits {
   matchChars: number
   /** Files the search reads when the project is not in a repository. */
   scanFiles: number
+  /** Total file bytes the non-git search reads before skipping remaining files. */
+  scanBytes: number
   /** Directory levels below the project the walk reads. */
   depth: number
   /** Empty folders the list names. */
@@ -72,6 +74,7 @@ const DEFAULT_LIMITS: FilesLimits = {
   search: FILE_SEARCH_LIMIT,
   matchChars: FILE_MATCH_CHARS,
   scanFiles: 5_000,
+  scanBytes: 64 * 1024 * 1024,
   depth: 20,
   folders: 5_000,
   folderScan: 20_000,
@@ -81,6 +84,7 @@ const GIT_MAX_BUFFER = 64 * 1024 * 1024
 // The same prefix git looks at to call a file binary.
 const BINARY_PROBE_BYTES = 8_000
 const SCAN_BATCH = 16
+const SCAN_BATCH_BYTES = 16 * 1024 * 1024
 const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set(['.git', 'node_modules'])
 const EMPTY_SEARCH: FileSearch = { matches: [], truncated: false }
 // Copies named after a taken name: `name copy.ext`, then `name copy 2.ext` and on.
@@ -272,6 +276,16 @@ function decode(bytes: Buffer): { text: string; editable: boolean } {
 }
 
 const versionOf = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+
+// Prefix distinguishes stat+sample tokens for >limit files from raw SHA-256 content hashes.
+const OVERSIZE_VERSION_PREFIX = 'stat:'
+const OVERSIZE_SAMPLE_BYTES = 8 * 1024
+
+/** `FileContent` with a version token on `binary` and `too-large` results for conflict checks. */
+export type VersionedFileContent =
+  | Exclude<FileContent, { kind: 'binary' | 'too-large' }>
+  | (Extract<FileContent, { kind: 'binary' }> & { version: string })
+  | (Extract<FileContent, { kind: 'too-large' }> & { version: string })
 
 // Windows refuses to replace a file another program holds open; a write in place still works.
 const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -479,14 +493,49 @@ export async function readBytes(
   handle: Pick<InPlaceHandle, 'read'>,
   length: number,
 ): Promise<Buffer> {
+  return readBytesAt(handle, 0, length)
+}
+
+async function readBytesAt(
+  handle: Pick<InPlaceHandle, 'read'>,
+  position: number,
+  length: number,
+): Promise<Buffer> {
   const buffer = Buffer.allocUnsafe(length)
   let filled = 0
   while (filled < length) {
-    const { bytesRead } = await handle.read(buffer, filled, length - filled, filled)
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, position + filled)
     if (bytesRead === 0) break
     filled += bytesRead
   }
   return buffer.subarray(0, filled)
+}
+
+/**
+ * Computes a conflict-check token for a file larger than the read limit without loading it into
+ * memory: combines device, inode, byte size, nanosecond mtime, and bounded head/mid/tail samples.
+ */
+async function oversizeVersionFromHandle(handle: FileHandle, info: BigIntStats): Promise<string> {
+  const hash = createHash('sha256')
+  hash.update(
+    `${info.dev.toString()}:${info.ino.toString()}:${info.size.toString()}:${info.mtimeNs.toString()}\0`,
+  )
+  if (info.size <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    const size = Number(info.size)
+    const sample = Math.min(OVERSIZE_SAMPLE_BYTES, size)
+    const head = sample > 0 ? await readBytesAt(handle, 0, sample) : Buffer.alloc(0)
+    const midStart = Math.max(0, Math.floor((size - sample) / 2))
+    const mid = midStart > 0 ? await readBytesAt(handle, midStart, sample) : Buffer.alloc(0)
+    const tailStart = Math.max(0, size - sample)
+    const tail =
+      tailStart > midStart ? await readBytesAt(handle, tailStart, sample) : Buffer.alloc(0)
+    for (const chunk of [head, mid, tail]) {
+      hash.update(`${chunk.byteLength}:`)
+      hash.update(chunk)
+      hash.update('\0')
+    }
+  }
+  return `${OVERSIZE_VERSION_PREFIX}${hash.digest('hex')}`
 }
 
 /** Writes all of `data` starting at `startOffset`, looping across short writes and failing on zero progress. */
@@ -678,6 +727,18 @@ export type UploadSource = { bytes: ArrayBuffer } | { path: string }
 
 /** Makes a new entry at a path where nothing may be, and leaves nothing there when it fails. */
 type MakeAt = (at: string) => Promise<void>
+
+type PreparedScanFile =
+  | { kind: 'skip' }
+  | { kind: 'oversized' }
+  | {
+      kind: 'read'
+      relative: string
+      real: string
+      size: number
+      limit: number
+      probedNonBinary: boolean
+    }
 
 class KeyLock {
   private readonly tails = new Map<string, Promise<void>>()
@@ -1115,19 +1176,19 @@ export class FilesService {
    * bytes say so; `asText` reads
    * it as any other file. A paired `device` gets media described instead of granted.
    */
-  read(root: string, relativePath: string, asText?: boolean): Promise<FileContent>
+  read(root: string, relativePath: string, asText?: boolean): Promise<VersionedFileContent>
   read(
     root: string,
     relativePath: string,
     asText: boolean | undefined,
     device: boolean,
-  ): Promise<FileContent | DeviceFileContent>
+  ): Promise<VersionedFileContent | DeviceFileContent>
   async read(
     root: string,
     relativePath: string,
     asText = false,
     device = false,
-  ): Promise<FileContent | DeviceFileContent> {
+  ): Promise<VersionedFileContent | DeviceFileContent> {
     const relative = this.normalize(relativePath)
     const real = await this.resolveInside(root, relative)
     const info = await this.fileStat(real, relative)
@@ -1138,30 +1199,107 @@ export class FilesService {
       const grant = await this.deps.media(real, info)
       if (grant) return { kind: 'media', path: relative, grant }
     }
-    return this.content(real, relative, info)
+    return this.content(real, relative)
   }
 
   /**
    * The regular file at `real`, a real path the caller has allowed, read as `read` reads a file
    * named as no media, under the name `shown`.
    */
-  async readAllowed(real: string, shown: string): Promise<FileContent> {
-    return this.content(real, shown, await this.fileStat(real, shown))
+  async readAllowed(real: string, shown: string): Promise<VersionedFileContent> {
+    await this.fileStat(real, shown)
+    return this.content(real, shown)
   }
 
   private readLimit(shown: string): number {
     return fileReadLimit(shown, this.limits.read, this.limits.htmlRead)
   }
 
-  private async content(real: string, shown: string, info: Stats): Promise<FileContent> {
-    const { size } = info
+  private async content(real: string, shown: string): Promise<VersionedFileContent> {
     const limit = this.readLimit(shown)
-    if (size > limit) {
-      return { kind: 'too-large', path: shown, size, limit }
+    let handle: FileHandle
+    try {
+      handle = await open(real, 'r')
+    } catch (error) {
+      throw this.fsError(error, shown)
     }
-    const bytes = await this.readFile(real, size)
-    if (isBinary(bytes)) return { kind: 'binary', path: shown, size }
-    return { kind: 'text', path: shown, size, ...decode(bytes), version: versionOf(bytes) }
+    try {
+      const current = await handle.stat({ bigint: true })
+      if (!current.isFile()) {
+        throw invalidParams(
+          t('files.notFile', { path: shown }),
+          current.isDirectory() ? { reason: 'is_directory' } : undefined,
+        )
+      }
+      const size = Number(current.size)
+      if (size > limit) {
+        const version = await oversizeVersionFromHandle(handle, current)
+        return { kind: 'too-large', path: shown, size, limit, version }
+      }
+      let bytes = await readBytes(handle, size)
+      // Re-check for growth during the read so we never hash a truncated prefix.
+      const probe = Buffer.allocUnsafe(1)
+      const { bytesRead } = await handle.read(probe, 0, 1, bytes.byteLength)
+      if (bytesRead > 0) {
+        const grown = await handle.stat({ bigint: true })
+        const grownSize = Number(grown.size)
+        if (grownSize > limit) {
+          const version = await oversizeVersionFromHandle(handle, grown)
+          return { kind: 'too-large', path: shown, size: grownSize, limit, version }
+        }
+        const rest = await readBytesAt(handle, bytes.byteLength, grownSize - bytes.byteLength)
+        bytes = Buffer.concat([bytes, rest])
+      }
+      if (isBinary(bytes)) {
+        return { kind: 'binary', path: shown, size: bytes.byteLength, version: versionOf(bytes) }
+      }
+      return {
+        kind: 'text',
+        path: shown,
+        size: bytes.byteLength,
+        ...decode(bytes),
+        version: versionOf(bytes),
+      }
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      throw this.fsError(error, shown)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  private async matchesVersion(
+    real: string,
+    relative: string,
+    expectedVersion: string,
+    limit: number,
+  ): Promise<boolean> {
+    let handle: FileHandle
+    try {
+      handle = await open(real, 'r')
+    } catch (error) {
+      throw this.fsError(error, relative)
+    }
+    try {
+      const info = await handle.stat({ bigint: true })
+      if (!info.isFile()) return false
+      const size = Number(info.size)
+      if (size > limit) {
+        if (!expectedVersion.startsWith(OVERSIZE_VERSION_PREFIX)) return false
+        return (await oversizeVersionFromHandle(handle, info)) === expectedVersion
+      }
+      if (expectedVersion.startsWith(OVERSIZE_VERSION_PREFIX)) return false
+      const bytes = await readBytes(handle, size)
+      const probe = Buffer.allocUnsafe(1)
+      const { bytesRead } = await handle.read(probe, 0, 1, bytes.byteLength)
+      if (bytesRead > 0) return false
+      return versionOf(bytes) === expectedVersion
+    } catch (error) {
+      if (error instanceof HostError) throw error
+      throw this.fsError(error, relative)
+    } finally {
+      await handle.close()
+    }
   }
 
   /**
@@ -1242,8 +1380,7 @@ export class FilesService {
         if (this.lockKey(currentReal) !== key) return null
         const info = await this.fileStat(currentReal, relative)
         if (version !== null) {
-          const current = info.size > limit ? null : await this.readFile(currentReal, info.size)
-          if (current === null || versionOf(current) !== version) {
+          if (!(await this.matchesVersion(currentReal, relative, version, limit))) {
             throw new HostError('conflict', t('files.changedSinceRead', { path: relative }))
           }
         }
@@ -2055,56 +2192,157 @@ export class FilesService {
 
   /** Search for a project that git cannot answer for: reads the walk's files one by one. */
   private async scan(root: string, query: string): Promise<FileSearch> {
-    const { paths, truncated: partial } = await this.walk(root, this.limits.scanFiles)
+    const { paths, truncated: walkTruncated } = await this.walk(root, this.limits.scanFiles)
     const needle = query.toLowerCase()
     const matches: FileMatch[] = []
+    let truncated = walkTruncated
+    let remainingBytes = this.limits.scanBytes
+
     for (let from = 0; from < paths.length; from += SCAN_BATCH) {
-      const batch = await Promise.all(
-        paths
-          .slice(from, from + SCAN_BATCH)
-          .map((file) => this.scanFile(root, file, query, needle)),
+      if (remainingBytes <= 0 && truncated) break
+      const candidates = await Promise.all(
+        paths.slice(from, from + SCAN_BATCH).map((file) => this.prepareScanFile(root, file)),
       )
-      for (const found of batch) {
-        for (const match of found) {
-          if (matches.length >= this.limits.search) return { matches, truncated: true }
-          matches.push(match)
+
+      const toScan: Array<Extract<PreparedScanFile, { kind: 'read' }>> = []
+      for (const candidate of candidates) {
+        if (candidate.kind === 'skip') continue
+        if (candidate.kind === 'oversized') {
+          truncated = true
+          if (remainingBytes <= 0) break
+          continue
+        }
+        if (candidate.size > remainingBytes) {
+          if (!truncated) {
+            if (candidate.probedNonBinary) {
+              truncated = true
+            } else {
+              const binary = await this.isBinaryFile(candidate.real, candidate.size).catch(
+                () => true,
+              )
+              if (!binary) truncated = true
+            }
+          }
+          if (remainingBytes <= 0 && truncated) break
+          continue
+        }
+        remainingBytes -= candidate.size
+        toScan.push(candidate)
+      }
+
+      // Bound concurrent in-flight file bytes so multi-megabyte HTML files do not all allocate at once.
+      let cursor = 0
+      while (cursor < toScan.length) {
+        const chunk: Array<Extract<PreparedScanFile, { kind: 'read' }>> = []
+        let chunkBytes = 0
+        while (cursor < toScan.length) {
+          const item = toScan[cursor]!
+          if (chunk.length > 0 && chunkBytes + item.size > SCAN_BATCH_BYTES) break
+          chunk.push(item)
+          chunkBytes += item.size
+          cursor++
+        }
+        const maxMatches = Math.max(1, this.limits.search - matches.length + 1)
+        const results = await Promise.all(
+          chunk.map((item) => this.scanPreparedFile(item, query, needle, maxMatches)),
+        )
+        for (const result of results) {
+          if (result.skipped) truncated = true
+          for (const match of result.matches) {
+            if (matches.length >= this.limits.search) return { matches, truncated: true }
+            matches.push(match)
+          }
+          if (matches.length >= this.limits.search && truncated) {
+            return { matches, truncated: true }
+          }
         }
       }
     }
-    return { matches, truncated: partial }
+    return { matches, truncated }
   }
 
-  /** Up to one more match than the search limit, so the caller can tell it was exceeded. */
-  private async scanFile(
-    root: string,
-    relative: string,
-    query: string,
-    needle: string,
-  ): Promise<FileMatch[]> {
-    let bytes: Buffer
+  private async isBinaryFile(real: string, size: number): Promise<boolean> {
+    const handle = await open(real, 'r')
+    try {
+      const probe = await readBytes(handle, Math.min(size, BINARY_PROBE_BYTES))
+      return isBinary(probe)
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /**
+   * Resolves a walk entry for non-git scanning, aligning per-file byte limits with `readLimit`
+   * (1 MiB default, 10 MB for HTML) and probing only the binary prefix for oversized or large files.
+   */
+  private async prepareScanFile(root: string, relative: string): Promise<PreparedScanFile> {
     try {
       const real = await this.resolveInside(root, relative)
       const info = await stat(real)
-      if (!info.isFile() || info.size > this.limits.read) return []
-      bytes = await this.readFile(real, info.size)
+      if (!info.isFile() || info.size === 0) return { kind: 'skip' }
+      const limit = this.readLimit(relative)
+      if (info.size > limit) {
+        const binary = await this.isBinaryFile(real, info.size)
+        return binary ? { kind: 'skip' } : { kind: 'oversized' }
+      }
+      if (info.size > BINARY_PROBE_BYTES) {
+        const binary = await this.isBinaryFile(real, info.size)
+        if (binary) return { kind: 'skip' }
+        return { kind: 'read', relative, real, size: info.size, limit, probedNonBinary: true }
+      }
+      return { kind: 'read', relative, real, size: info.size, limit, probedNonBinary: false }
     } catch {
       // Like grep, skip what cannot be read: it vanished, or it points out of the project.
-      return []
+      return { kind: 'skip' }
     }
-    if (isBinary(bytes)) return []
+  }
+
+  /** Up to `maxMatches` matches from one prepared file, or `skipped` if it grew past its limit. */
+  private async scanPreparedFile(
+    item: Extract<PreparedScanFile, { kind: 'read' }>,
+    query: string,
+    needle: string,
+    maxMatches: number,
+  ): Promise<{ matches: FileMatch[]; skipped: boolean }> {
+    let bytes: Buffer
+    try {
+      const handle = await open(item.real, 'r')
+      try {
+        const info = await handle.stat()
+        if (!info.isFile() || info.size === 0) return { matches: [], skipped: false }
+        if (info.size > item.limit) {
+          const probe = await readBytes(handle, Math.min(info.size, BINARY_PROBE_BYTES))
+          return { matches: [], skipped: !isBinary(probe) }
+        }
+        bytes = await readBytes(handle, info.size)
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      // Like grep, skip what cannot be read: it vanished, or it points out of the project.
+      return { matches: [], skipped: false }
+    }
+    if (isBinary(bytes)) return { matches: [], skipped: false }
     const found: FileMatch[] = []
-    const lines = bytes.toString('utf8').split('\n')
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index]!
-      if (!line.toLowerCase().includes(needle)) continue
-      found.push({
-        path: relative,
-        line: index + 1,
-        text: formatFileMatchPreview(line, query, this.limits.matchChars),
-      })
-      if (found.length > this.limits.search) break
+    const text = bytes.toString('utf8')
+    let start = 0
+    let lineNumber = 1
+    while (start <= text.length) {
+      const end = text.indexOf('\n', start)
+      const line = end < 0 ? text.slice(start) : text.slice(start, end)
+      if (line.length > 0 && line.toLowerCase().includes(needle)) {
+        found.push({
+          path: item.relative,
+          line: lineNumber,
+          text: formatFileMatchPreview(line, query, this.limits.matchChars),
+        })
+        if (found.length >= maxMatches) break
+      }
+      if (end < 0) break
+      start = end + 1
+      lineNumber++
     }
-    return found
+    return { matches: found, skipped: false }
   }
 
   /** The path as `/`-separated segments, or `invalid_params` when it could leave the project. */

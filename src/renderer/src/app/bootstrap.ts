@@ -2,6 +2,7 @@ import type { HostEvent } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { FrontBotTracker, FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { consumePageRecoveryHash } from '@shared/page-recovery'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -237,6 +238,7 @@ import {
   hostRequestsOpened,
 } from '@renderer/features/settings/host-requests'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
+import { withAutomaticNavigation } from './navigation-context'
 import { followWindowTitle } from './window-title'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
@@ -620,11 +622,13 @@ export async function retryHostState(): Promise<void> {
 }
 
 let launched = false
+let recoveredFromPageCrash = false
 // The sessions of the panes a launch kept for hosts not listed yet.
 const waitingSessions = new Set<string>()
 
 /** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
 async function hydrateSavedLaunchSessions(): Promise<void> {
+  if (recoveredFromPageCrash) return
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
   if (!hostSupportsArchivedLazy(null)) return
   const { byId } = useSessionsStore.getState()
@@ -663,7 +667,8 @@ function finishLaunch(): void {
   const over = main.kind === 'artifact' && main.back.kind === 'launch' ? main : null
   const { byId } = useSessionsStore.getState()
   const target = launchTarget({
-    enabled: useSettingsStore.getState().settings.general.restoreLastSession,
+    enabled:
+      !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession,
     layout: savedLayout,
     lastSessionId,
     main: over ? over.back : main,
@@ -679,26 +684,28 @@ function finishLaunch(): void {
       )
     },
   })
-  if (target?.kind === 'layout') {
-    for (const pane of allPanes(target.layout)) {
-      const view = pane.view
-      const hostId = view.kind === 'session' ? hostOfPath(view.projectPath) : null
-      if (view.kind === 'session' && hostId !== null && !byId[view.sessionId]) {
-        learnSessionHosts(hostId, [view.sessionId])
-        waitingSessions.add(view.sessionId)
+  withAutomaticNavigation(() => {
+    if (target?.kind === 'layout') {
+      for (const pane of allPanes(target.layout)) {
+        const view = pane.view
+        const hostId = view.kind === 'session' ? hostOfPath(view.projectPath) : null
+        if (view.kind === 'session' && hostId !== null && !byId[view.sessionId]) {
+          learnSessionHosts(hostId, [view.sessionId])
+          waitingSessions.add(view.sessionId)
+        }
       }
+      restoreLayout(target.layout)
+    } else if (target?.kind === 'session') {
+      resetLayout(target.summary.projectPath, null)
+      openSession(target.summary.id, target.summary.projectPath)
+    } else if (target) {
+      // New session alone, with the target host's default agent, in the selected project.
+      const selectedProject = useViewStore.getState().projectPath
+      const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
+      resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
     }
-    restoreLayout(target.layout)
-  } else if (target?.kind === 'session') {
-    resetLayout(target.summary.projectPath, null)
-    openSession(target.summary.id, target.summary.projectPath)
-  } else if (target) {
-    // New session alone, with the target host's default agent, in the selected project.
-    const selectedProject = useViewStore.getState().projectPath
-    const targetHost = selectedProject !== null ? hostOfPath(selectedProject) : null
-    resetLayout(selectedProject, readHostDefaultAgent(targetHost, useAgentsStore.getState()))
-  }
-  if (over) openArtifact(over.id, over.history ? { history: true } : {})
+    if (over) openArtifact(over.id, over.history ? { history: true } : {})
+  })
 }
 
 const frontSessions = new FrontSessionsTracker()
@@ -827,6 +834,7 @@ let wasDisconnected = false
  * failed to load.
  */
 export function bootstrap(): Promise<unknown> {
+  recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
   syncPlatformStyles(platform)

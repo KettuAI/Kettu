@@ -16,6 +16,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isDirectoryReadError } from '@shared/files'
 import { PortRequestError } from '@shared/port-rpc'
@@ -1802,5 +1803,95 @@ describe('HostFileTransferService short-write and persistence guards (#7526)', (
     } finally {
       await chmod(lockedFile, 0o644)
     }
+  })
+
+  it('preserves same-name files from different directories and fails cleanly past depth 64 (#7223, #7225)', async () => {
+    const env = await setupFileTransferEnv()
+
+    // 1. Multi-select A/note.txt and B/note.txt (and reversed order) archives both intact.
+    await mkdir(path.join(env.remoteFilesDir, 'A'), { recursive: true })
+    await mkdir(path.join(env.remoteFilesDir, 'B'), { recursive: true })
+    await writeFile(path.join(env.remoteFilesDir, 'A', 'note.txt'), 'AAA', 'utf8')
+    await writeFile(path.join(env.remoteFilesDir, 'B', 'note.txt'), 'BBB', 'utf8')
+    await writeFile(path.join(env.remoteFilesDir, 'A', 'x.txt'), 'XXX', 'utf8')
+    await writeFile(path.join(env.remoteFilesDir, 'A', 'y.txt'), 'YYY', 'utf8')
+
+    const crossZipPath = path.join(env.localOutDir, 'cross-dir.zip')
+    const crossRes = await pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      paths: ['A/note.txt', 'B/note.txt'],
+      destPath: crossZipPath,
+    })
+    expect(crossRes.entryCount).toBe(2)
+    const crossZip = await JSZip.loadAsync(await readFile(crossZipPath))
+    expect(Object.keys(crossZip.files).sort()).toEqual(['A/note.txt', 'B/note.txt'])
+    expect(await crossZip.file('A/note.txt')?.async('string')).toBe('AAA')
+    expect(await crossZip.file('B/note.txt')?.async('string')).toBe('BBB')
+
+    // Reversed selection order still preserves both distinct paths and contents.
+    const revZipPath = path.join(env.localOutDir, 'cross-dir-rev.zip')
+    const revRes = await pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      paths: ['B/note.txt', 'A/note.txt'],
+      destPath: revZipPath,
+    })
+    expect(revRes.entryCount).toBe(2)
+    const revZip = await JSZip.loadAsync(await readFile(revZipPath))
+    expect(Object.keys(revZip.files).sort()).toEqual(['A/note.txt', 'B/note.txt'])
+    expect(await revZip.file('A/note.txt')?.async('string')).toBe('AAA')
+    expect(await revZip.file('B/note.txt')?.async('string')).toBe('BBB')
+
+    // Same-folder multi-select keeps clean basenames.
+    const sameZipPath = path.join(env.localOutDir, 'same-dir.zip')
+    const sameRes = await pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      paths: ['A/x.txt', 'A/y.txt'],
+      destPath: sameZipPath,
+    })
+    expect(sameRes.entryCount).toBe(2)
+    const sameZip = await JSZip.loadAsync(await readFile(sameZipPath))
+    expect(Object.keys(sameZip.files).sort()).toEqual(['x.txt', 'y.txt'])
+    expect(await sameZip.file('x.txt')?.async('string')).toBe('XXX')
+    expect(await sameZip.file('y.txt')?.async('string')).toBe('YYY')
+
+    // 2. Depth 64 succeeds; depth 65 rejects cleanly without producing a partial ZIP.
+    const deep = path.join(env.remoteFilesDir, 'deep')
+    await mkdir(deep)
+    await writeFile(path.join(deep, 'top.txt'), 'top', 'utf8')
+    let cur = deep
+    let d63 = deep
+    for (let level = 1; level <= 64; level++) {
+      cur = path.join(cur, 'd')
+      await mkdir(cur)
+      if (level === 63) d63 = cur
+    }
+    const d64 = cur
+    await writeFile(path.join(d63, 'ok.txt'), 'ok', 'utf8')
+
+    const okDepthZipPath = path.join(env.localOutDir, 'depth-64.zip')
+    const okDepthRes = await pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      paths: ['deep'],
+      destPath: okDepthZipPath,
+    })
+    expect(okDepthRes.entryCount).toBe(3)
+
+    await writeFile(path.join(d64, 'lost.txt'), 'lost', 'utf8')
+    const failDepthZipPath = path.join(env.localOutDir, 'depth-65.zip')
+    const depthErr = await pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: env.remoteFilesDir,
+      paths: ['deep'],
+      destPath: failDepthZipPath,
+    }).catch((e: unknown) => e)
+    expect(depthErr).toBeInstanceOf(PortRequestError)
+    expect(depthErr).toMatchObject({
+      code: 'invalid_params',
+      data: {
+        archivePath: `deep/${'d/'.repeat(64)}lost.txt`,
+        errno: 'DEPTH_LIMIT',
+      },
+    })
+    expect((depthErr as Error).message).toMatch(/depth.*64/i)
+    await expect(stat(failDepthZipPath)).rejects.toThrow()
   })
 })

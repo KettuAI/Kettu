@@ -4450,6 +4450,58 @@ li[data-row-exit='dust'] > * {
 .kp-addr[data-invalid] {
   box-shadow: inset 0 0 0 1px var(--danger);
 }
+.kp-addr[data-cert-warning] {
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+}
+.kp-addr__warn {
+  color: var(--warning);
+}
+.kp-cert-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 0.85);
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  color: var(--warning);
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.kp-cert-chip:last-child {
+  margin-right: -5px;
+}
+.kp-cert-chip:not([data-readonly]) {
+  cursor: pointer;
+}
+.kp-cert-chip:not([data-readonly]):hover {
+  background: var(--settings-warn-bg);
+}
+.kp-cert-chip__revoke {
+  opacity: 0.72;
+}
+.kp-cert-chip:not([data-readonly]):hover .kp-cert-chip__revoke {
+  opacity: 1;
+}
+.kp-addr:has(> .kp-cert-chip) {
+  container: kp-cert-addr / inline-size;
+}
+.kp-addr:has(> .kp-cert-chip):has(> .ksi-addr-chip) {
+  container-name: kp-cert-addr ksi-addr;
+}
+@container kp-cert-addr (inline-size < 340px) {
+  .kp-cert-chip > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 .kp-addr input {
   flex: 1;
   min-width: 0;
@@ -4576,6 +4628,180 @@ li[data-row-exit='dust'] > * {
   text-decoration: underline;
   text-decoration-color: var(--border-strong);
   text-underline-offset: 3px;
+}
+.kp-notice__acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  margin-left: auto;
+}
+.kp-notice__acts .kp-link {
+  margin-left: 0;
+}
+.kp-cert-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(8px * var(--spacing-scale));
+  margin: 0 8px 6px;
+  background: var(--warning-tint);
+  box-shadow:
+    0 0 0 var(--hairline) var(--tone-amber-edge),
+    var(--elevation-control);
+  color: var(--text-secondary);
+}
+.kp-cert-bar__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kp-cert-bar__icon {
+  flex: none;
+  color: var(--warning);
+}
+.kp-cert-bar__title {
+  min-width: 0;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.kp-cert-bar__code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 0.75);
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--warning);
+}
+.kp-cert-bar__desc {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.kp-cert-bar__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kp-cert-bar__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
+}
+.kp-cert-bar__toggle:hover {
+  color: var(--text-primary);
+}
+.kp-cert-bar__acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  margin-left: auto;
+}
+.kp-cert-bar__proceed {
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+.kp-cert-bar__proceed:hover {
+  background: var(--settings-warn-bg);
+}
+.kp-cert-bar__details {
+  display: grid;
+  gap: calc(5px * var(--spacing-scale));
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  font-size: calc(11.5px * var(--type-scale-small));
+  line-height: 1.45;
+}
+.kp-cert-bar__row {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) minmax(0, 1fr);
+  gap: calc(8px * var(--spacing-scale));
+  align-items: baseline;
+}
+.kp-cert-bar__row dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kp-cert-bar__row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.kp-cert-bar__mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+.kp-jsdialog {
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(8px * var(--spacing-scale));
+  margin: 0 8px 6px;
+}
+.kp-jsdialog__head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.kp-jsdialog__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kp-jsdialog__message {
+  margin: 0;
+  max-height: 120px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kp-jsdialog__input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--text-primary);
+  outline: none;
+}
+.kp-jsdialog__input::placeholder {
+  color: var(--text-disabled);
+}
+.kp-jsdialog__input:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--focus),
+    0 0 0 2px var(--bg-hover);
+}
+.kp-jsdialog__acts {
+  align-items: center;
 }
 /* The page itself is a view main draws over this frame, so the frame's ring and the glow of an
    agent driving it sit outside it. */
@@ -13511,16 +13737,52 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-model-picker .ui-mdpc__pop {
   width: min(360px, calc(100vw - 32px));
 }
-/* On the Model Picker's button the leaving name gives way at once, so the button never widens to
-   hold both names and the name always matches the mark beside it. */
-.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out] {
+/* Outgoing swap items yield at once on both the trigger and footer caption so the trigger never
+   widens to hold two labels and the footer never shows overlapping old/new caption text. */
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out],
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item[data-out] {
   display: none;
+  opacity: 0;
+  pointer-events: none;
 }
-/* The Model Picker's last row keeps one line, ending in an ellipsis, so the menu never changes height. */
+/* Keep the footer caption constrained to one truncated line while keeping key hints separate. */
+.kettu-model-picker .ui-mdpc__foot {
+  min-width: 0;
+}
+.kettu-model-picker .ui-mdpc__caption {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+}
 .kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item {
   display: block;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.kettu-model-picker .ui-mdpc__keys {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+/* Safe static fallback for any outgoing swap item when reduced motion disables CSS animations. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out],
+:root[data-motion-none] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 /* The Model Picker's effort as one track with a sliding thumb, as the composer's segmented
    controls draw it. */
@@ -15430,10 +15692,11 @@ body[data-sidebar-sorting]
 .kettu-pg-empty {
   display: flex;
   align-items: center;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 5px 8px;
   border-radius: var(--radius-sm);
   font-size: var(--text-small);
+  line-height: 1.45;
   color: var(--faint);
 }
 .kettu-pg-empty[data-drop='into'] {
@@ -16028,6 +16291,25 @@ body[data-sidebar-sorting]
   padding: 8px 10px;
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-proj__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-proj__more-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 :is(.kettu-settings, .kettu-sd) .k-ar-tb {
@@ -19734,6 +20016,7 @@ button.kettu-wf-node.is-selected {
 }
 .ui-mdpc .kettu-assign-confirm {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   height: 26px;

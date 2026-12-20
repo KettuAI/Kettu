@@ -192,8 +192,27 @@
   "notice": {
     "downloadBlocked": "Downloads are blocked in Kettu's browser",
     "loadFailed": "This page did not load: {{error}}",
+    "openWithHttp": "Open with http://",
     "crashed": "This page crashed",
     "unresponsive": "This page stopped responding"
+  },
+  "cert": {
+    "title": "Certificate not trusted for {{origin}}",
+    "description": "This site presented a self-signed or untrusted certificate. Review the details before continuing.",
+    "showDetails": "Certificate details",
+    "hideDetails": "Hide details",
+    "subject": "Issued to",
+    "issuer": "Issued by",
+    "validity": "Validity",
+    "validityRange": "{{start}} – {{end}}",
+    "fingerprint": "SHA-256 fingerprint",
+    "errorCode": "Error",
+    "unknown": "Unknown",
+    "continueAnyway": "Continue anyway (this session only)",
+    "exceptionBadge": "Certificate exception",
+    "exceptionRevoke": "Revoke certificate exception for {{origin}}",
+    "exceptionTooltip": "Certificate exception active for {{origin}} (this session only) · Click to revoke and re-enforce TLS",
+    "exceptionTooltipReadOnly": "Certificate exception active for {{origin}} (this session only)"
   },
   "origin": {
     "decision": {
@@ -208,6 +227,17 @@
       "timeout": "Not answered in time"
     },
     "asks": "{{agent}} wants to open"
+  },
+  "dialog": {
+    "page": "This page",
+    "says": "{{site}} says",
+    "beforeUnloadTitle": "Leave {{site}}?",
+    "beforeUnloadBody": "Changes you made may not be saved.",
+    "promptPlaceholder": "Enter response",
+    "ok": "OK",
+    "cancel": "Cancel",
+    "leave": "Leave",
+    "stay": "Stay"
   },
   "tabs": {
     "label": "Tabs",

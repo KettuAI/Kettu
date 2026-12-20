@@ -1,6 +1,7 @@
 // A comment on a passage goes as the passage in a Markdown blockquote with the comment after it.
 
 import { fileQuote } from '@renderer/features/files/file-quote'
+import { rootFileDisplayPath } from '@renderer/features/files/multi-root'
 import { QUOTE_LIMIT, quoteBlock } from './quote-block'
 
 export { QUOTE_LIMIT, quoteBlock }
@@ -9,6 +10,8 @@ export interface QuotableComment {
   passage: string
   comment: string
   file?: {
+    projectPath?: string
+    root?: string
     path: string
     startLine: number
     endLine: number
@@ -24,7 +27,10 @@ export function commentsMessage(comments: readonly QuotableComment[], text: stri
   if (comments.length === 0) return text
   const parts = comments.map((c) => {
     const quoted = c.file
-      ? fileQuote(c.file.path, { lines: [c.file.startLine, c.file.endLine], text: c.file.text })
+      ? fileQuote(rootFileDisplayPath(c.file.root, c.file.path, c.file.projectPath), {
+          lines: [c.file.startLine, c.file.endLine],
+          text: c.file.text,
+        })
       : quoteBlock(c.passage)
     return `${quoted}\n\n${c.comment.trim()}`
   })

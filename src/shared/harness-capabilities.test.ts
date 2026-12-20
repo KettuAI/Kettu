@@ -52,3 +52,26 @@ describe('resolveHarnessCapabilities for Antigravity rewind', () => {
     })
   })
 })
+
+describe('resolveHarnessCapabilities for ZCode MCP', () => {
+  it('marks MCP as supported by default and when mcpHttp is true, and downgrades when mcpHttp is false', () => {
+    expect(resolveHarnessCapabilities('zcode').find((item) => item.id === 'mcp')).toEqual({
+      id: 'mcp',
+      status: 'supported',
+    })
+    expect(
+      resolveHarnessCapabilities('zcode', { mcpHttp: true }).find((item) => item.id === 'mcp'),
+    ).toEqual({
+      id: 'mcp',
+      status: 'supported',
+    })
+    expect(
+      resolveHarnessCapabilities('zcode', { mcpHttp: false }).find((item) => item.id === 'mcp'),
+    ).toEqual({
+      id: 'mcp',
+      status: 'unavailable',
+      gapReason: 'upstream',
+      note: 'zcodeMcpMinVersion',
+    })
+  })
+})

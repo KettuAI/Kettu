@@ -87,6 +87,8 @@ export {
 /** File location metadata when a composer comment comes from the Files pane's inline review. */
 export interface DraftFileComment {
   projectPath: string
+  /** Attached workspace root folder when the file lives outside `projectPath`. */
+  root?: string
   path: string
   startLine: number
   endLine: number
@@ -144,6 +146,7 @@ function isFileComment(value: unknown): value is DraftFileComment {
   return (
     isRecord(value) &&
     typeof value.projectPath === 'string' &&
+    (value.root === undefined || typeof value.root === 'string') &&
     typeof value.path === 'string' &&
     typeof value.startLine === 'number' &&
     typeof value.endLine === 'number' &&

@@ -2421,6 +2421,10 @@
   --kb-clip-from: inherit;
 }
 
+.ks-session-stage > .ks-session-stage__main > .ks-session-stage__body > .kstar-foot-slot {
+  --kb-rail-width: inherit;
+}
+
 .ks-session-stage
   > .ks-session-stage__main
   > .ks-session-stage__body
@@ -2554,7 +2558,11 @@
 .ks-session-stage[data-floating-board='true']
   > .ks-session-stage__main
   > .ks-session-stage__body
-  > .ks-drop-overlay {
+  > .ks-drop-overlay,
+.ks-session-stage[data-floating-board='true']
+  > .ks-session-stage__main
+  > .ks-session-stage__body
+  > .kstar-foot-slot {
   right: var(--kb-rail-width, 0px);
 }
 
@@ -3179,7 +3187,11 @@
   .ks-session-stage[data-floating-board='true']
     > .ks-session-stage__main
     > .ks-session-stage__body
-    > .ks-drop-overlay {
+    > .ks-drop-overlay,
+  .ks-session-stage[data-floating-board='true']
+    > .ks-session-stage__main
+    > .ks-session-stage__body
+    > .kstar-foot-slot {
     right: 0;
   }
 

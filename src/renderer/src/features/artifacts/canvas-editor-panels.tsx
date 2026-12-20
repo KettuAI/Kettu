@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PageParam, ParamValue } from '@shared/artifact-params'
@@ -12,6 +12,7 @@ import { dropUnsaved, keepUnsaved, unsavedAt, unsavedSlot } from '@renderer/stor
 import { ColorInput } from './edit-panel'
 import type { EditorFrame } from './editor'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
+import { useUnsaved } from './unsaved'
 import { useEditRun } from './use-edit-run'
 
 const tweakCoordinator = createArtifactTweakCoordinator()
@@ -112,6 +113,15 @@ function TweakBody({
         ? { state: 'pending' }
         : null,
   )
+  const mountedRef = useRef(true)
+  const valuesRef = useRef(values)
+  const frameOfRef = useRef(frameOf)
+  const undoingRef = useRef(false)
+  const failedUndoRef = useRef(false)
+  useEffect(() => {
+    valuesRef.current = values
+    frameOfRef.current = frameOf
+  })
   const [saver] = useState(() =>
     tweakCoordinator.open({
       artifactId,
@@ -138,6 +148,18 @@ function TweakBody({
       onDropUnsaved: () => dropUnsaved(artifactId, slot),
     }),
   )
+  const markUndone = run.undone
+  useEffect(() => {
+    saver.setOnUndone((made, restored) => {
+      failedUndoRef.current = false
+      markUndone(made)
+      if (!mountedRef.current) return
+      valuesRef.current = restored
+      setValues(restored)
+      frameOfRef.current()?.params(restored)
+    })
+    return () => saver.setOnUndone(null)
+  }, [saver, markUndone])
   // The frame shows kept, in-flight, or just-committed tweaks again until they change or save.
   useEffect(() => {
     const restore: Values = {
@@ -165,46 +187,82 @@ function TweakBody({
   }, [saver, version])
   // Flush pending tweaks before switching page, collapsing the Tweak panel, closing, or unloading.
   useEffect(() => {
+    mountedRef.current = true
     saver.attach()
     const onPageHide = () => {
       void saver.flushIfScheduled()
     }
     window.addEventListener('pagehide', onPageHide)
     return () => {
+      mountedRef.current = false
       window.removeEventListener('pagehide', onPageHide)
       saver.dispose()
     }
   }, [saver])
 
+  const runUndo = async (): Promise<boolean> => {
+    if (readOnly || !run.undo) return false
+    saver.setVersion(version)
+    undoingRef.current = true
+    failedUndoRef.current = false
+    try {
+      const made = await run.undo(() => saver.undo(baseline))
+      undoingRef.current = false
+      if (made === null) return false
+      if (mountedRef.current) {
+        valuesRef.current = baseline
+        setValues(baseline)
+        frameOfRef.current()?.params(baseline)
+      }
+      return true
+    } catch (reason: unknown) {
+      undoingRef.current = false
+      failedUndoRef.current = true
+      run.failed(reason)
+      return false
+    }
+  }
+
+  const undo = !readOnly && run.undo ? () => void runUndo() : null
+
+  const saveNow = async (): Promise<boolean> => {
+    if (failedUndoRef.current && run.undo) {
+      return runUndo()
+    }
+    return saver.retry()
+  }
+
+  const discard = () => {
+    failedUndoRef.current = false
+    saver.cancel()
+    run.dismiss()
+  }
+
+  useUnsaved(artifactId, run.save?.state === 'failed', {
+    slot,
+    isDirty: run.isFailed,
+    save: saveNow,
+    discard,
+  })
+
   const write = () => {
-    void saver.retry()
+    void saveNow()
   }
 
   const change = (next: Values) => {
     if (readOnly) return
-    setValues((was) => ({ ...was, ...next }))
+    const resyncAll = undoingRef.current || failedUndoRef.current
+    failedUndoRef.current = false
+    const merged = { ...valuesRef.current, ...next }
+    valuesRef.current = merged
+    setValues(merged)
     frameOf()?.params(next)
-    saver.change(next)
+    saver.change(resyncAll ? merged : next)
   }
 
   const changed = params.filter((p) => values[p.name] !== baseline[p.name])
   const reset = (names: readonly string[]) =>
     change(Object.fromEntries(names.map((name) => [name, baseline[name]!])))
-
-  const undo = run.undo
-    ? () => {
-        saver.cancel()
-        void run.undo?.().then(
-          (made) => {
-            if (made === null) return
-            saver.noteRestored(made, baseline)
-            setValues(baseline)
-            frameOf()?.params(baseline)
-          },
-          (reason: unknown) => run.failed(reason),
-        )
-      }
-    : null
 
   return (
     <>

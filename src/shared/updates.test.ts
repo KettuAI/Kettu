@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import enUpdates from './locales/en/updates.json'
+import zhUpdates from './locales/zh-CN/updates.json'
 import {
   BETA_VOTING_CLOSED_ERROR_CODE,
   betaApprovalPercent,
@@ -6,6 +8,13 @@ import {
   isBetaPromptEligible,
   isBetaVotingClosedError,
   isBetaVotingOpen,
+  isSameReleaseVersion,
+  resolveAppNoticeReleaseNotesTarget,
+  resolveFleetTargetReleaseNotesTarget,
+  resolveReleaseNotesErrorBodyKind,
+  resolveReleaseNotesEyebrowState,
+  resolveSelfFleetReleaseNotesTarget,
+  resolveUpdateStatusReleaseNotesTarget,
   shouldDismissUpdatedNoticeOnReleaseNotesClose,
   shouldShowUpdatesHeroActions,
   transitionReleaseNotesOpen,
@@ -46,6 +55,13 @@ describe('shouldDismissUpdatedNoticeOnReleaseNotesClose (#5788)', () => {
     expect(
       shouldDismissUpdatedNoticeOnReleaseNotesClose(
         { version: '0.1.73', context: 'pending' },
+        updatedStatus,
+      ),
+    ).toBe(false)
+
+    expect(
+      shouldDismissUpdatedNoticeOnReleaseNotesClose(
+        { version: '0.1.73', context: 'available' },
         updatedStatus,
       ),
     ).toBe(false)
@@ -214,9 +230,20 @@ describe('beta verification helpers', () => {
       }),
     ).toBe(false)
 
-    // Non-testing gate statuses disqualify voting and prompt eligibility even if isActiveBeta stays true (#6505).
+    // Active beta in `blocked` status stays open for voting so majority approvals can recover the gate (#8110).
+    const blockedOpenStatus = {
+      ...base.status!,
+      isActiveBeta: true,
+      gateStatus: 'blocked' as const,
+    }
+    expect(isBetaVotingOpen(blockedOpenStatus)).toBe(true)
+    expect(isBetaPromptEligible({ ...base, status: blockedOpenStatus })).toBe(true)
+    expect(isBetaVotingOpen({ ...base.status!, isActiveBeta: false, gateStatus: 'blocked' })).toBe(
+      false,
+    )
+
+    // Settled/promoted/abandoned gate statuses disqualify voting and prompt eligibility even if isActiveBeta stays true (#6505).
     for (const closedGate of [
-      'blocked',
       'abandoned',
       'rolling_out',
       'paused',
@@ -434,5 +461,428 @@ describe('web & desktop updates hero and about summary helpers (#6149)', () => {
       highlight: false,
       checkedAt: 1_700_000_500_000,
     })
+  })
+})
+
+describe('release notes context, error body, and locale invariants (#8068)', () => {
+  it('distinguishes installed, downloaded pending, and undownloaded available error & eyebrow states', () => {
+    expect(isSameReleaseVersion('v1.2.0', '1.2.0')).toBe(true)
+    expect(isSameReleaseVersion('1.0.0', '1.2.0')).toBe(false)
+
+    // Installed version opened from About / up-to-date Settings > Updates.
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'about',
+        canRestart: false,
+        version: '1.0.0',
+        fromVersion: null,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('installed')
+    expect(
+      resolveReleaseNotesEyebrowState({
+        context: 'about',
+        canRestart: false,
+        version: 'v1.0.0',
+        fromVersion: null,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('about')
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'about',
+        canRestart: false,
+        version: '1.0.0',
+      }),
+    ).toBe('installed')
+
+    // Post-update notes for the currently running version.
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'updated',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.2.0',
+      }),
+    ).toBe('installed')
+    expect(
+      resolveReleaseNotesEyebrowState({
+        context: 'updated',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.2.0',
+      }),
+    ).toBe('updated')
+
+    // Downloaded update ready to restart.
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'pending',
+        canRestart: true,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('pending')
+    expect(
+      resolveReleaseNotesEyebrowState({
+        context: 'pending',
+        canRestart: true,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('pending')
+
+    // Pending context whose restartability is no longer true must never claim installed or ready.
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'pending',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+    expect(
+      resolveReleaseNotesEyebrowState({
+        context: 'pending',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: null,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+
+    // Undownloaded available update must never claim the version is already installed.
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'available',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+    expect(
+      resolveReleaseNotesEyebrowState({
+        context: 'available',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: null,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+
+    // Defensive fallback: even if a caller passes `about` or `updated` for a non-installed version
+    // (or `about` with an upgrade span), never report it as already installed.
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'about',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'about',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: null,
+      }),
+    ).toBe('available')
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'about',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: null,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: 'updated',
+        canRestart: false,
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+  })
+
+  it('resolves Settings > Updates self-node release notes targets across available, ready, and installed phases', () => {
+    const availableTarget = resolveSelfFleetReleaseNotesTarget({
+      currentVersion: '1.0.0',
+      targetVersion: '1.2.0',
+      phase: 'available',
+      localState: { kind: 'available', version: '1.2.0', mode: 'install' },
+    })
+    expect(availableTarget).toEqual({
+      version: '1.2.0',
+      fromVersion: '1.0.0',
+      context: 'available',
+    })
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: availableTarget.context,
+        canRestart: false,
+        version: availableTarget.version,
+        fromVersion: availableTarget.fromVersion,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('available')
+
+    // Downloading, link-only skipped, or failed download for a newer version stay in `available`.
+    for (const phase of ['downloading', 'skipped', 'failed']) {
+      expect(
+        resolveSelfFleetReleaseNotesTarget({
+          currentVersion: '1.0.0',
+          targetVersion: '1.2.0',
+          phase,
+          localState: { kind: 'downloading', version: '1.2.0', percent: 40, manual: true },
+        }),
+      ).toEqual({
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        context: 'available',
+      })
+    }
+
+    // Stale ready version 1.1.0 does not turn available 1.2.0 into pending.
+    expect(
+      resolveSelfFleetReleaseNotesTarget({
+        currentVersion: '1.0.0',
+        targetVersion: '1.2.0',
+        phase: 'available',
+        localState: { kind: 'ready', version: '1.1.0' },
+      }),
+    ).toEqual({
+      version: '1.2.0',
+      fromVersion: '1.0.0',
+      context: 'available',
+    })
+
+    // Downloaded ready / held / confirming / restarting phases map to `pending`.
+    for (const phase of [
+      'ready',
+      'ready_self_hold',
+      'awaiting_confirmation',
+      'waiting_idle',
+      'awaiting_host',
+      'restarting',
+    ]) {
+      const pendingTarget = resolveSelfFleetReleaseNotesTarget({
+        currentVersion: '1.0.0',
+        targetVersion: '1.2.0',
+        phase,
+        localState: { kind: 'ready', version: '1.2.0' },
+      })
+      expect(pendingTarget).toEqual({
+        version: '1.2.0',
+        fromVersion: '1.0.0',
+        context: 'pending',
+      })
+      expect(
+        resolveReleaseNotesErrorBodyKind({
+          context: pendingTarget.context,
+          canRestart: true,
+          version: pendingTarget.version,
+          fromVersion: pendingTarget.fromVersion,
+          currentVersion: '1.0.0',
+        }),
+      ).toBe('pending')
+    }
+
+    // Failed restart while the package itself is still downloaded and ready keeps `pending`.
+    expect(
+      resolveSelfFleetReleaseNotesTarget({
+        currentVersion: '1.0.0',
+        targetVersion: '1.2.0',
+        phase: 'failed',
+        localState: { kind: 'ready', version: '1.2.0' },
+      }),
+    ).toEqual({
+      version: '1.2.0',
+      fromVersion: '1.0.0',
+      context: 'pending',
+    })
+
+    // Up-to-date or same-version targets map to `about` (installed).
+    const installedTarget = resolveSelfFleetReleaseNotesTarget({
+      currentVersion: '1.0.0',
+      targetVersion: null,
+      phase: 'uptodate',
+      localState: { kind: 'idle', checkedAt: 1_700_000_000_000 },
+    })
+    expect(installedTarget).toEqual({
+      version: '1.0.0',
+      fromVersion: null,
+      context: 'about',
+    })
+    expect(
+      resolveReleaseNotesErrorBodyKind({
+        context: installedTarget.context,
+        canRestart: false,
+        version: installedTarget.version,
+        fromVersion: installedTarget.fromVersion,
+        currentVersion: '1.0.0',
+      }),
+    ).toBe('installed')
+    expect(
+      resolveSelfFleetReleaseNotesTarget({
+        currentVersion: '1.0.0',
+        targetVersion: 'v1.0.0',
+        phase: 'uptodate',
+      }),
+    ).toEqual({
+      version: '1.0.0',
+      fromVersion: null,
+      context: 'about',
+    })
+  })
+
+  it('resolves account menu, fleet sidebar card, and app notice release notes targets accurately', () => {
+    expect(resolveUpdateStatusReleaseNotesTarget(null)).toBeNull()
+    expect(
+      resolveUpdateStatusReleaseNotesTarget({
+        current: '1.0.0',
+        updatedFrom: null,
+        state: { kind: 'available', version: '1.2.0', mode: 'install' },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveUpdateStatusReleaseNotesTarget({
+        current: '1.0.0',
+        updatedFrom: null,
+        state: { kind: 'downloading', version: '1.2.0', percent: 50, manual: true },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveUpdateStatusReleaseNotesTarget({
+        current: '1.0.0',
+        updatedFrom: null,
+        state: { kind: 'moving', version: '1.2.0' },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveUpdateStatusReleaseNotesTarget({
+        current: '1.0.0',
+        updatedFrom: null,
+        state: { kind: 'ready', version: '1.2.0' },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'pending' })
+    expect(
+      resolveUpdateStatusReleaseNotesTarget({
+        current: '1.2.0',
+        updatedFrom: '1.0.0',
+        state: { kind: 'idle', checkedAt: null },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'updated' })
+    expect(
+      resolveUpdateStatusReleaseNotesTarget({
+        current: '1.0.0',
+        updatedFrom: null,
+        state: { kind: 'idle', checkedAt: null },
+      }),
+    ).toEqual({ version: '1.0.0', fromVersion: null, context: 'about' })
+
+    expect(
+      resolveFleetTargetReleaseNotesTarget({
+        targetVersion: '1.2.0',
+        currentVersion: '1.0.0',
+        localState: { kind: 'available', version: '1.2.0', mode: 'install' },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveFleetTargetReleaseNotesTarget({
+        targetVersion: '1.2.0',
+        currentVersion: '1.0.0',
+        localState: { kind: 'ready', version: '1.2.0' },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'pending' })
+    expect(
+      resolveFleetTargetReleaseNotesTarget({
+        targetVersion: '1.2.0',
+        currentVersion: 'v1.2.0',
+        localState: { kind: 'idle', checkedAt: null },
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: null, context: 'about' })
+    expect(
+      resolveFleetTargetReleaseNotesTarget({
+        targetVersion: '1.2.0',
+        currentVersion: null,
+        localState: null,
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: null, context: 'available' })
+
+    expect(
+      resolveAppNoticeReleaseNotesTarget({
+        notice: { kind: 'available', version: '1.2.0' },
+        currentVersion: '1.0.0',
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveAppNoticeReleaseNotesTarget({
+        notice: { kind: 'link', version: '1.2.0' },
+        currentVersion: '1.0.0',
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveAppNoticeReleaseNotesTarget({
+        notice: { kind: 'downloading', version: '1.2.0' },
+        currentVersion: '1.0.0',
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'available' })
+    expect(
+      resolveAppNoticeReleaseNotesTarget({
+        notice: { kind: 'ready', version: '1.2.0' },
+        currentVersion: '1.0.0',
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'pending' })
+    expect(
+      resolveAppNoticeReleaseNotesTarget({
+        notice: { kind: 'updated', version: '1.2.0', from: '1.0.0' },
+        currentVersion: '1.2.0',
+      }),
+    ).toEqual({ version: '1.2.0', fromVersion: '1.0.0', context: 'updated' })
+  })
+
+  it('maintains en and zh-CN key parity and non-misleading copy for errorLoadBodyAvailable', () => {
+    const collectBaseKeys = (obj: Record<string, unknown>, prefix = ''): string[] => {
+      const out = new Set<string>()
+      for (const [key, value] of Object.entries(obj)) {
+        const baseKey = key.replace(/_(?:one|other)$/, '')
+        const fullKey = prefix ? `${prefix}.${baseKey}` : baseKey
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          for (const nested of collectBaseKeys(value as Record<string, unknown>, fullKey)) {
+            out.add(nested)
+          }
+        } else {
+          out.add(fullKey)
+        }
+      }
+      return [...out].sort()
+    }
+
+    expect(collectBaseKeys(enUpdates.releaseNotes)).toEqual(collectBaseKeys(zhUpdates.releaseNotes))
+
+    const enAvailable = enUpdates.releaseNotes.errorLoadBodyAvailable
+    const zhAvailable = zhUpdates.releaseNotes.errorLoadBodyAvailable
+    expect(enAvailable).toBeTruthy()
+    expect(zhAvailable).toBeTruthy()
+    expect(enAvailable).not.toBe(enUpdates.releaseNotes.errorLoadBody)
+    expect(enAvailable).not.toBe(enUpdates.releaseNotes.errorLoadBodyPending)
+    expect(zhAvailable).not.toBe(zhUpdates.releaseNotes.errorLoadBody)
+    expect(zhAvailable).not.toBe(zhUpdates.releaseNotes.errorLoadBodyPending)
+
+    // Available-update fetch failure must never claim the version is installed or ready to install.
+    expect(enAvailable).not.toMatch(/installed|downloaded|ready to install/i)
+    expect(zhAvailable).not.toMatch(/已装好|已就绪/)
   })
 })

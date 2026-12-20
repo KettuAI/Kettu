@@ -199,9 +199,11 @@ function SaveThemeForm({
                 </span>
               </div>
             </div>
-            <div className="mx-quiet-banner">
-              <span>{t('marketplace:themes.tweaks.saveDialog.doneReadyNote')}</span>
-            </div>
+            {onPublishExported && publishSource && (
+              <div className="mx-quiet-banner">
+                <span>{t('marketplace:themes.tweaks.saveDialog.doneReadyNote')}</span>
+              </div>
+            )}
           </div>
         </SettingsDialogBody>
         <SettingsDialogFooter

@@ -9,6 +9,7 @@ import {
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
+import { extractMutationInputPaths, extractPatchInputPaths } from '../patch-paths'
 import {
   addEntry,
   addTokenTotals,
@@ -49,7 +50,9 @@ function num(value: unknown): number | null {
 export function zcodeToolKind(toolName: string): ToolKind {
   const lower = toolName.toLowerCase()
   if (/^(?:read|view|cat|inspect|read_?file|list_?dir)/.test(lower)) return 'read'
-  if (/^(?:write|edit|patch|replace|multi_?edit|create_?file|apply_?patch)/.test(lower)) {
+  if (
+    /^(?:write|edit|patch|replace|multi_?edit|notebook_?edit|create_?file|apply_?patch)/.test(lower)
+  ) {
     return 'edit'
   }
   if (/^(?:delete|remove|rm)/.test(lower)) return 'delete'
@@ -132,12 +135,25 @@ function toolContentOf(text: string): ToolContent[] {
   return text ? [{ type: 'markdown', markdown: text }] : []
 }
 
-function extractToolLocations(input: unknown): { path: string }[] {
+/** Extracts target file locations from a ZCode tool call payload for mapping and scope checks. */
+export function extractZCodeToolLocations(toolName: string, input: unknown): { path: string }[] {
+  const lower = toolName.toLowerCase()
+  if (/^(?:patch|apply_?patch)/.test(lower)) {
+    return extractPatchInputPaths(input).map((target) => ({ path: target }))
+  }
+  const kind = zcodeToolKind(toolName)
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') {
+    return extractMutationInputPaths(kind, input).map((target) => ({ path: target }))
+  }
   if (!isRecord(input)) return []
   const out: { path: string }[] = []
+  const seen = new Set<string>()
   for (const key of ['filePath', 'file_path', 'path', 'targetPath', 'target_path']) {
     const candidate = str(input[key])
-    if (candidate) out.push({ path: candidate })
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate)
+      out.push({ path: candidate })
+    }
   }
   return out
 }
@@ -226,6 +242,19 @@ export class ZCodeTurnMapper {
     this.closeThought(ctx, out)
     this.closeAgentText(out)
     return out.patches.length > 0 || out.effects.length > 0 ? out : null
+  }
+
+  /** Creates or updates a tool entry before prompting for permission so cards bind to the live row. */
+  announceTool(
+    toolCallId: string,
+    toolName: string,
+    rawInput: unknown,
+    ctx: MapperContext,
+  ): { toolEntryId: string; output: MapperOutput } {
+    const status = this.tools.get(toolCallId)?.entry.status ?? 'pending'
+    const output = this.ensureTool(toolCallId, toolName, rawInput, status, ctx)
+    const entryId = this.tools.get(toolCallId)!.entryId
+    return { toolEntryId: entryId, output }
   }
 
   private mapModelStreaming(
@@ -474,7 +503,7 @@ export class ZCodeTurnMapper {
     const existing = this.tools.get(toolCallId)
     const rawText = rawInputText(rawInput)
     const description = commandDescription(rawInput)
-    const locations = extractToolLocations(rawInput)
+    const locations = extractZCodeToolLocations(toolName, rawInput)
 
     if (existing) {
       const before = existing.entry.status

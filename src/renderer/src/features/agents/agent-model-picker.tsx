@@ -116,6 +116,7 @@ import {
   useSwitchLine,
 } from '@renderer/features/session/composer/switch-options'
 import {
+  pickScopeKey,
   useSelectPick,
   useSelectPicks,
   useSwitchPicks,
@@ -262,6 +263,8 @@ export interface UnifiedModelPick {
 export interface AgentModelPickerProps {
   /** Host whose agents and options this picker shows; null for this computer. */
   hostId: string | null
+  /** Owning session id when `surface === 'session'`; isolates optimistic picks per session. */
+  sessionId?: string | null
   /** Currently active agent (or pending switch target); null when none is chosen yet. */
   agentId: AgentId | null
   /** Agents shown in the rail. */
@@ -405,6 +408,7 @@ const POPUP_CLOSE_SETTLE_MS = 260
 
 export const AgentModelPicker = memo(function AgentModelPicker({
   hostId,
+  sessionId = null,
   agentId,
   agents,
   config,
@@ -767,14 +771,26 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const currentSelectOpts = currentConfig.filter(isModelConfigSelect)
   const currentSwitchOpts = currentConfig.filter((o) => o.type === 'boolean')
 
+  const currentPickScope = pickScopeKey([
+    surface,
+    hostId,
+    sessionId,
+    activeAgentId,
+    pendingSwitch,
+    effectiveActiveProvider?.providerId ?? null,
+    owner ?? null,
+  ])
   const noopSelect: Select = useCallback(() => Promise.resolve(true), [])
   const currentOptionHandler = onChangeOption ?? noopSelect
   const [curModelVal, pickCurModel] = useSelectPick(currentModelOpt, currentOptionHandler, {
     showPending: true,
+    scopeKey: currentPickScope,
   })
-  const [curEffortVal, pickCurEffort] = useSelectPick(currentEffortOpt, currentOptionHandler)
-  const curSelectPicks = useSelectPicks(currentOptionHandler)
-  const curSwitchPicks = useSwitchPicks(currentOptionHandler)
+  const [curEffortVal, pickCurEffort] = useSelectPick(currentEffortOpt, currentOptionHandler, {
+    scopeKey: currentPickScope,
+  })
+  const curSelectPicks = useSelectPicks(currentOptionHandler, currentPickScope)
+  const curSwitchPicks = useSwitchPicks(currentOptionHandler, currentPickScope)
 
   const botOwnLists = useMemo(
     () =>

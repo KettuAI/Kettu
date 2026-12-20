@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,6 +7,8 @@ import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
+  BROWSER_DIALOG_LIMITS,
+  BROWSER_TOOL_NAMES,
   MAX_SESSION_TABS,
   type BrowserBounds,
   type BrowserOriginAnswer,
@@ -15,6 +18,7 @@ import type { SurfaceControl } from '@shared/control'
 
 class FakeDebugger extends EventEmitter {
   private attached = false
+  readonly commands: { method: string; params?: Record<string, unknown> }[] = []
   sendCommandHandler:
     ((method: string, params?: Record<string, unknown>) => Promise<unknown>) | null = null
 
@@ -31,6 +35,7 @@ class FakeDebugger extends EventEmitter {
   }
 
   async sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    this.commands.push({ method, params })
     if (this.sendCommandHandler) return this.sendCommandHandler(method, params)
     return {}
   }
@@ -47,7 +52,9 @@ class FakeWebContents extends EventEmitter {
   historyIndex = -1
   goBackCount = 0
   goBackHandler: (() => void) | null = null
+  goForwardCount = 0
   reloadCount = 0
+  reloadIgnoringCacheCount = 0
   reloadHandler: (() => void) | null = null
   readonly navigationHistory = {
     canGoBack: () => this.historyIndex > 0,
@@ -59,7 +66,9 @@ class FakeWebContents extends EventEmitter {
       this.goBackCount += 1
       this.goBackHandler?.()
     },
-    goForward: () => {},
+    goForward: () => {
+      this.goForwardCount += 1
+    },
   }
   readonly loadedUrls: string[] = []
   url = ''
@@ -83,6 +92,8 @@ class FakeWebContents extends EventEmitter {
   constructor() {
     super()
     this.ipc.handle = vi.fn()
+    // Simulate Electron's default `-run-dialog` listener installed on every new WebContents.
+    this.on('-run-dialog', () => {})
   }
 
   async loadURL(url: string): Promise<void> {
@@ -96,6 +107,11 @@ class FakeWebContents extends EventEmitter {
 
   reload(): void {
     this.reloadCount += 1
+    this.reloadHandler?.()
+  }
+
+  reloadIgnoringCache(): void {
+    this.reloadIgnoringCacheCount += 1
     this.reloadHandler?.()
   }
 
@@ -256,6 +272,7 @@ class FakeBrowserWindow extends EventEmitter {
 }
 
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
+const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('electron', () => ({
   BrowserWindow: FakeBrowserWindow,
@@ -277,6 +294,7 @@ vi.mock('electron', () => ({
       setPermissionCheckHandler: () => {},
       setDevicePermissionHandler: () => {},
       on: () => {},
+      closeAllConnections: closeAllConnectionsSpy,
       clearStorageData: async () => {},
       clearCache: async () => {},
     }),
@@ -297,6 +315,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
 
   afterEach(async () => {
     createdViews.length = 0
+    closeAllConnectionsSpy.mockClear()
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
@@ -311,8 +330,10 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const origins = await BrowserOriginStore.load(dir)
     let activeWindow: FakeBrowserWindow | null = initialWindow
     let currentControl: SurfaceControl = { kind: 'idle' }
+    const injectingTabs = new Set<string>()
     const hiddenWindows: FakeBrowserWindow[] = []
     const states: BrowserState[] = []
+    const dialogsOpened: { tabId: string; type: string; accepted: boolean }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
     const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
 
@@ -332,7 +353,11 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       originAnswered: (request) => {
         originAnswers.push(request)
       },
+      dialogOpened: (tabId, type, accepted) => {
+        dialogsOpened.push({ tabId, type, accepted })
+      },
       control: () => currentControl,
+      isInjecting: (tabId) => injectingTabs.has(tabId),
       send: (state) => {
         states.push(state)
       },
@@ -389,6 +414,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       external,
       tools,
       states,
+      dialogsOpened,
       hiddenWindows,
       originRequests,
       originAnswers,
@@ -397,6 +423,10 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       },
       setControl(next: SurfaceControl) {
         currentControl = next
+      },
+      setInjecting(tabId: string, active: boolean) {
+        if (active) injectingTabs.add(tabId)
+        else injectingTabs.delete(tabId)
       },
     }
   }
@@ -1318,5 +1348,724 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       expect.objectContaining({ id: nav2Req.id, sessionId, decision: 'deny' }),
     )
     expect(createdViews).toHaveLength(viewsBeforeSelfClose)
+  })
+
+  it('presents interactive alert, confirm, prompt, and beforeunload dialogs during manual browsing (#7241)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, dialogsOpened } = await setup(win)
+    const sessionId = 'sess-js-dialog-manual'
+    const bounds: BrowserBounds = { x: 400, y: 60, width: 720, height: 640, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, bounds)
+    const tabId = views.newTab(sessionId)!
+    views.navigate(sessionId, 'https://app.example.com/settings')
+
+    const view = createdViews[0]!
+    const dbg = view.webContents.debugger
+    const dialogCommands = () =>
+      dbg.commands.filter((cmd) => cmd.method === 'Page.handleJavaScriptDialog')
+
+    // Electron's default `-run-dialog` listener is removed once CDP attaches so native OS modals
+    // and synchronous prompt() cancellation cannot conflict with CDP handling.
+    expect(view.webContents.listenerCount('-run-dialog')).toBe(0)
+
+    // 1. window.alert() waits interactively, shifts focus to host window, and accepts via answerDialog.
+    win.webContents.focused = false
+    view.webContents.focused = true
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Saved changes',
+      url: 'https://app.example.com/settings',
+    })
+    expect(dialogCommands()).toHaveLength(0)
+    expect(dialogsOpened).toHaveLength(0)
+    expect(win.webContents.focused).toBe(true)
+    const alertDialog = states.at(-1)?.dialog
+    expect(alertDialog).toMatchObject({
+      tabId,
+      type: 'alert',
+      message: 'Saved changes',
+      defaultPrompt: '',
+      url: 'https://app.example.com/settings',
+    })
+
+    // Answering with an unknown id is a safe no-op.
+    expect(views.answerDialog(sessionId, alertDialog!.id + 99, true)).toBe(false)
+    expect(dialogCommands()).toHaveLength(0)
+
+    // Answering alert always sends accept: true and clears state; duplicate clicks are ignored.
+    expect(views.answerDialog(sessionId, alertDialog!.id, false)).toBe(true)
+    expect(views.answerDialog(sessionId, alertDialog!.id, true)).toBe(false)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommands()).toEqual([
+      { method: 'Page.handleJavaScriptDialog', params: { accept: true } },
+    ])
+
+    // 2. window.confirm() supports both accept (true) and cancel (false) plus long-message clamping.
+    const hugeMessage = 'x'.repeat(BROWSER_DIALOG_LIMITS.message + 200)
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: hugeMessage,
+      url: 'https://app.example.com/settings',
+    })
+    const confirmAccept = states.at(-1)?.dialog
+    expect(confirmAccept?.type).toBe('confirm')
+    expect(confirmAccept?.message.length).toBe(BROWSER_DIALOG_LIMITS.message)
+    expect(views.answerDialog(sessionId, confirmAccept!.id, true)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true })
+
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Delete item?',
+      url: 'https://app.example.com/settings',
+    })
+    const confirmCancel = states.at(-1)?.dialog
+    expect(confirmCancel?.id).toBeGreaterThan(confirmAccept!.id)
+    expect(views.answerDialog(sessionId, confirmCancel!.id, false)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: false })
+
+    // 3. window.prompt() preserves defaultPrompt, forwards custom text or empty string, and cancels without promptText.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Rename workspace',
+      defaultPrompt: 'Untitled',
+      url: 'https://app.example.com/settings',
+    })
+    const promptCustom = states.at(-1)?.dialog
+    expect(promptCustom).toMatchObject({
+      type: 'prompt',
+      message: 'Rename workspace',
+      defaultPrompt: 'Untitled',
+    })
+    expect(views.answerDialog(sessionId, promptCustom!.id, true, 'Production')).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true, promptText: 'Production' })
+
+    // Empty string submitted on OK must send `promptText: ''`, NOT fall back to defaultPrompt.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Optional note',
+      defaultPrompt: 'Default note',
+      url: 'https://app.example.com/settings',
+    })
+    const promptEmpty = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, promptEmpty!.id, true, '')).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true, promptText: '' })
+
+    // Cancelling prompt sends `{ accept: false }` with no promptText so JS receives null.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Enter token',
+      defaultPrompt: 'abc',
+      url: 'https://app.example.com/settings',
+    })
+    const promptCancel = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, promptCancel!.id, false, 'ignored')).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: false })
+
+    // 4. beforeunload presents Leave (accept: true) and Stay (accept: false) interactively,
+    // and will-prevent-unload clears any pending beforeunload prompt without trapping unload.
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+      url: 'https://app.example.com/settings',
+    })
+    const buStay = states.at(-1)?.dialog
+    expect(buStay?.type).toBe('beforeunload')
+    expect(views.answerDialog(sessionId, buStay!.id, false)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: false })
+
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+      url: 'https://app.example.com/settings',
+    })
+    const buLeave = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, buLeave!.id, true)).toBe(true)
+    expect(dialogCommands().at(-1)?.params).toEqual({ accept: true })
+
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+      url: 'https://app.example.com/settings',
+    })
+    expect(states.at(-1)?.dialog?.type).toBe('beforeunload')
+    const unloadEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-prevent-unload', unloadEvent)
+    expect(unloadEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    // 5. Chained dialogs triggered synchronously inside handleJavaScriptDialog stay intact.
+    dbg.sendCommandHandler = async (method) => {
+      if (method === 'Page.handleJavaScriptDialog') {
+        dbg.sendCommandHandler = null
+        dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+          type: 'alert',
+          message: 'Step 2',
+          url: 'https://app.example.com/settings',
+        })
+      }
+      return {}
+    }
+    dbg.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Step 1?',
+      url: 'https://app.example.com/settings',
+    })
+    const step1 = states.at(-1)?.dialog
+    expect(views.answerDialog(sessionId, step1!.id, true)).toBe(true)
+    const step2 = states.at(-1)?.dialog
+    expect(step2).toMatchObject({ type: 'alert', message: 'Step 2' })
+    expect(views.answerDialog(sessionId, step2!.id, true)).toBe(true)
+    expect(states.at(-1)?.dialog).toBeNull()
+  })
+
+  it('auto-handles dialogs for agent-controlled, headless, and read-only tabs while keeping takeover and user tabs interactive (#7241)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, dialogsOpened, setControl, setInjecting, setVisibleWindow } =
+      await setup(win)
+    const sessionId = 'sess-js-dialog-modes'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 60, width: 720, height: 640, radius: 10 })
+
+    // Create an agent tab (tabA) and a separate manual user tab (tabB).
+    const tabA = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/agent')
+    const viewA = createdViews.at(-1)!
+    const tabB = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/user')
+    const viewB = createdViews.at(-1)!
+
+    const dialogCommandsOf = (view: FakeWebContentsView) =>
+      view.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === 'Page.handleJavaScriptDialog',
+      )
+
+    // 1. While agent actively controls tabA, dialogs on tabA auto-handle immediately,
+    // while manual tabB in the same session still presents an interactive dialog.
+    setControl({ kind: 'agent', acting: true })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Agent alert',
+    })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Agent confirm',
+    })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Agent prompt',
+      defaultPrompt: 'x',
+    })
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+    })
+
+    expect(dialogCommandsOf(viewA).map((c) => c.params)).toEqual([
+      { accept: true },
+      { accept: false },
+      { accept: false },
+      { accept: true },
+    ])
+    expect(dialogsOpened).toEqual([
+      { tabId: tabA, type: 'alert', accepted: true },
+      { tabId: tabA, type: 'confirm', accepted: false },
+      { tabId: tabA, type: 'prompt', accepted: false },
+      { tabId: tabA, type: 'beforeunload', accepted: true },
+    ])
+
+    // tabB is selected and NOT the agent tab -> interactive dialog stays pending.
+    viewB.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Manual tabB confirm?',
+    })
+    expect(dialogCommandsOf(viewB)).toHaveLength(0)
+    expect(states.at(-1)?.dialog).toMatchObject({ tabId: tabB, message: 'Manual tabB confirm?' })
+
+    // Switching tabs hides tabB's dialog bar and shows tabA (null), switching back restores tabB's dialog.
+    views.selectTab(sessionId, tabA)
+    expect(states.at(-1)?.dialog).toBeNull()
+    views.selectTab(sessionId, tabB)
+    expect(states.at(-1)?.dialog).toMatchObject({ tabId: tabB, message: 'Manual tabB confirm?' })
+    expect(views.answerDialog(sessionId, states.at(-1)!.dialog!.id, true)).toBe(true)
+
+    // 2. When the user takes over (`you`) or answers `browser_ask_user` (`asks`), tabA becomes interactive!
+    views.selectTab(sessionId, tabA)
+    setControl({ kind: 'you', since: Date.now() })
+    views.controlChanged(sessionId)
+    const beforeTakeoverCount = dialogCommandsOf(viewA).length
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Confirm while taken over?',
+    })
+    expect(dialogCommandsOf(viewA)).toHaveLength(beforeTakeoverCount)
+    expect(states.at(-1)?.dialog).toMatchObject({
+      tabId: tabA,
+      message: 'Confirm while taken over?',
+    })
+
+    // Handing control back to the agent auto-dismisses the pending manual dialog so the agent never hangs!
+    setControl({ kind: 'agent', acting: false })
+    views.controlChanged(sessionId)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(viewA).at(-1)?.params).toEqual({ accept: false })
+    expect(dialogsOpened.at(-1)).toEqual({ tabId: tabA, type: 'confirm', accepted: false })
+
+    // `asks` state also lets the user answer dialogs interactively.
+    setControl({
+      kind: 'asks',
+      ask: { id: 1, step: 'sign_in', target: '127.0.0.1:3000', reason: 'Sign in' },
+    })
+    views.controlChanged(sessionId)
+    const beforeAskCount = dialogCommandsOf(viewA).length
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: '2FA code',
+      defaultPrompt: '',
+    })
+    expect(dialogCommandsOf(viewA)).toHaveLength(beforeAskCount)
+    const askDialog = states.at(-1)?.dialog
+    expect(askDialog).toMatchObject({ tabId: tabA, type: 'prompt', message: '2FA code' })
+    expect(views.answerDialog(sessionId, askDialog!.id, true, '123456')).toBe(true)
+    expect(dialogCommandsOf(viewA).at(-1)?.params).toEqual({ accept: true, promptText: '123456' })
+
+    // 3. Active input injection (`isInjecting`) auto-handles even when session control is idle.
+    setControl({ kind: 'idle' })
+    views.controlChanged(sessionId)
+    setInjecting(tabB, true)
+    const beforeInjectCount = dialogCommandsOf(viewB).length
+    viewB.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Injected click confirm',
+    })
+    expect(dialogCommandsOf(viewB)).toHaveLength(beforeInjectCount + 1)
+    expect(dialogCommandsOf(viewB).at(-1)?.params).toEqual({ accept: false })
+    setInjecting(tabB, false)
+
+    // 4. Read-only Bot work session auto-handles immediately and dismisses any prior dialog.
+    views.show(sessionId, null, true)
+    const beforeRoCount = dialogCommandsOf(viewA).length
+    viewA.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Read-only confirm',
+    })
+    expect(dialogCommandsOf(viewA)).toHaveLength(beforeRoCount + 1)
+    expect(dialogCommandsOf(viewA).at(-1)?.params).toEqual({ accept: false })
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    // 5. Headless / no visible window auto-handles immediately so background tabs never stall.
+    views.show(sessionId, null, false)
+    setVisibleWindow(null)
+    const beforeHeadlessCount = dialogCommandsOf(viewB).length
+    viewB.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Headless prompt',
+    })
+    expect(dialogCommandsOf(viewB)).toHaveLength(beforeHeadlessCount + 1)
+    expect(dialogCommandsOf(viewB).at(-1)?.params).toEqual({ accept: false })
+  })
+
+  it('cleans up pending JS dialogs on tab close, navigation, reload, history step, window close, CDP close, and crash (#7241)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win, { idleReleaseMs: 50 })
+    const sessionId = 'sess-js-dialog-cleanup'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 400, y: 60, width: 720, height: 640, radius: 10 })
+
+    const dialogCommandsOf = (view: FakeWebContentsView) =>
+      view.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === 'Page.handleJavaScriptDialog',
+      )
+
+    // 1. Tab close dismisses confirm (accept: false) and ignores CDP errors cleanly;
+    // closing a tab with a pending beforeunload sends accept: true.
+    const keepTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/keep')
+    const keepView = createdViews.at(-1)!
+    keepView.webContents.emit('did-stop-loading')
+
+    const closeConfirmTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/close-confirm')
+    const closeConfirmView = createdViews.at(-1)!
+    closeConfirmView.webContents.debugger.sendCommandHandler = async (method) => {
+      if (method === 'Page.handleJavaScriptDialog') throw new Error('No dialog is showing')
+      return {}
+    }
+    closeConfirmView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Close while open?',
+    })
+    expect(states.at(-1)?.dialog?.tabId).toBe(closeConfirmTab)
+    expect(() => views.closeTab(sessionId, closeConfirmTab)).not.toThrow()
+    expect(dialogCommandsOf(closeConfirmView).at(-1)?.params).toEqual({ accept: false })
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    const closeUnloadTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/close-unload')
+    const closeUnloadView = createdViews.at(-1)!
+    closeUnloadView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'beforeunload',
+      message: '',
+    })
+    views.closeTab(sessionId, closeUnloadTab)
+    expect(dialogCommandsOf(closeUnloadView).at(-1)?.params).toEqual({ accept: true })
+
+    // 2. Navigation, reload, back/forward, CDP Page.javascriptDialogClosed, and Electron -cancel-dialogs clear cleanly.
+    views.selectTab(sessionId, keepTab)
+    keepView.webContents.historyEntries = [
+      { url: 'http://127.0.0.1:3000/prev' },
+      { url: 'http://127.0.0.1:3000/keep' },
+      { url: 'http://127.0.0.1:3000/next' },
+    ]
+    keepView.webContents.historyIndex = 1
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before navigate',
+    })
+    expect(states.at(-1)?.dialog).not.toBeNull()
+    views.navigate(sessionId, 'http://127.0.0.1:3000/other')
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'prompt',
+      message: 'Before reload',
+    })
+    views.reload(sessionId)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before back',
+    })
+    views.back(sessionId)
+    expect(keepView.webContents.goBackCount).toBe(1)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before forward',
+    })
+    views.forward(sessionId)
+    expect(keepView.webContents.goForwardCount).toBe(1)
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    // External CDP close clears pending dialog without sending another handleJavaScriptDialog.
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Closed externally',
+    })
+    const countBeforeClosed = dialogCommandsOf(keepView).length
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogClosed', {
+      result: true,
+      userInput: '',
+    })
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView)).toHaveLength(countBeforeClosed)
+
+    // Electron `-cancel-dialogs` dismisses and clears pending dialog.
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Cancelled by Chromium',
+    })
+    keepView.webContents.emit('-cancel-dialogs', { resetState: true })
+    expect(states.at(-1)?.dialog).toBeNull()
+    expect(dialogCommandsOf(keepView).at(-1)?.params).toEqual({ accept: false })
+
+    // Renderer-initiated navigation (`did-navigate`) and crash (`render-process-gone`) clear stale dialog.
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'Navigated away',
+    })
+    keepView.webContents.emit('did-navigate', {}, 'http://127.0.0.1:3000/committed', 200)
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    keepView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Before crash',
+    })
+    keepView.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+    expect(states.at(-1)?.dialog).toBeNull()
+
+    // 3. Background tab with a pending interactive dialog is preserved across idle release until answered.
+    const bgTab = views.newTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/bg-dialog')
+    const bgView = createdViews.at(-1)!
+    bgView.webContents.emit('did-stop-loading')
+    bgView.webContents.debugger.emit('message', {}, 'Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Keep me alive',
+    })
+    views.selectTab(sessionId, keepTab)
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(views.tabContents(bgTab)).not.toBeNull()
+
+    // 4. Closing the host window (`detachWindow`) dismisses all pending dialogs cleanly.
+    views.detachWindow(win as unknown as BrowserWindow)
+    expect(dialogCommandsOf(bgView).at(-1)?.params).toEqual({ accept: false })
+  })
+
+  it('handles TLS certificate errors per-(origin, sha256) in memory, revokes immediately, blocks agents from auto-accepting, and offers HTTP fallback on private IP SSL errors (#3536)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, setControl } = await setup(win)
+    const sessionId = 'sess-cert-3536'
+    const bounds: BrowserBounds = { x: 420, y: 48, width: 640, height: 720, radius: 12 }
+    views.show(sessionId, null)
+    views.setBounds(sessionId, bounds)
+
+    const makeCert = (seed: string, subjectName = '192.168.1.50', issuerName = 'Internal CA') => {
+      const digest = createHash('sha256').update(seed).digest()
+      const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0').toUpperCase()).join(':')
+      return {
+        hex,
+        cert: {
+          data: '',
+          fingerprint: `sha256/${digest.toString('base64')}`,
+          subjectName,
+          issuerName,
+          serialNumber: '01',
+          validStart: 1_700_000_000,
+          validExpiry: 1_800_000_000,
+          subject: {
+            commonName: subjectName,
+            organizations: ['Lab'],
+            organizationUnits: [],
+            locality: '',
+            state: '',
+            country: '',
+          },
+          issuer: {
+            commonName: issuerName,
+            organizations: ['Lab'],
+            organizationUnits: [],
+            locality: '',
+            state: '',
+            country: '',
+          },
+        },
+      }
+    }
+
+    const emitCertError = (
+      view: FakeWebContentsView,
+      url: string,
+      cert: ReturnType<typeof makeCert>['cert'],
+      error = 'net::ERR_CERT_AUTHORITY_INVALID',
+      isMainFrame = true,
+    ) => {
+      let prevented = false
+      let trusted: boolean | null = null
+      view.webContents.emit(
+        'certificate-error',
+        {
+          preventDefault: () => {
+            prevented = true
+          },
+        },
+        url,
+        error,
+        cert,
+        (ok: boolean) => {
+          trusted = ok
+        },
+        isMainFrame,
+      )
+      return { prevented, trusted }
+    }
+
+    const cert1 = makeCert('lan-cert-v1')
+    const cert2 = makeCert('lan-cert-v2')
+    const targetUrl = 'https://192.168.1.50:8443/dashboard'
+    const origin = 'https://192.168.1.50:8443'
+
+    // 1. Manual navigation hitting an untrusted cert rejects by default and surfaces cert-error details.
+    views.navigate(sessionId, targetUrl)
+    const view = createdViews.at(-1)!
+    const firstAttempt = emitCertError(view, targetUrl, cert1.cert)
+    expect(firstAttempt).toEqual({ prevented: true, trusted: false })
+
+    // Subsequent did-fail-load preserves the cert-error banner rather than degrading to generic load-failed.
+    view.webContents.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', targetUrl, true)
+    const afterFail = states.at(-1)!
+    expect(afterFail.certException).toBeNull()
+    expect(afterFail.notice?.kind).toBe('cert-error')
+    if (afterFail.notice?.kind !== 'cert-error') throw new Error('expected cert-error notice')
+    expect(afterFail.notice.error).toMatchObject({
+      origin,
+      url: targetUrl,
+      error: 'ERR_CERT_AUTHORITY_INVALID',
+      subject: '192.168.1.50 (Lab)',
+      issuer: 'Internal CA (Lab)',
+      validStart: 1_700_000_000_000,
+      validExpiry: 1_800_000_000_000,
+      fingerprint: cert1.hex,
+    })
+
+    // Wrong / stale certErrorId is ignored.
+    const certErrorId = afterFail.notice.error.id
+    expect(views.acceptCertError(sessionId, certErrorId + 99)).toBe(false)
+
+    // 2. Explicit user acceptance grants exact (origin, sha256) in memory and reloads targetUrl.
+    expect(views.acceptCertError(sessionId, certErrorId)).toBe(true)
+    expect(views.acceptCertError(sessionId, certErrorId)).toBe(false)
+    expect(view.webContents.loadedUrls.at(-1)).toBe(targetUrl)
+
+    // Matching (origin, sha256) on main frame and same-origin subresource now passes.
+    expect(
+      emitCertError(view, targetUrl, cert1.cert, 'net::ERR_CERT_AUTHORITY_INVALID', true),
+    ).toEqual({
+      prevented: true,
+      trusted: true,
+    })
+    expect(
+      emitCertError(
+        view,
+        `${origin}/api/health`,
+        cert1.cert,
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        false,
+      ),
+    ).toEqual({
+      prevented: true,
+      trusted: true,
+    })
+    view.webContents.emit('did-navigate', {}, targetUrl, 200)
+    view.webContents.emit('did-stop-loading')
+    expect(states.at(-1)?.notice).toBeNull()
+    expect(states.at(-1)?.certException).toMatchObject({
+      origin,
+      fingerprint: cert1.hex,
+    })
+
+    // 3. Different origin (different port) and subresource from another origin are still rejected
+    // without spoofing the main page's notice.
+    expect(
+      emitCertError(
+        view,
+        'https://192.168.1.50:9443/sub.js',
+        cert1.cert,
+        'net::ERR_CERT_AUTHORITY_INVALID',
+        false,
+      ),
+    ).toEqual({ prevented: true, trusted: false })
+    expect(states.at(-1)?.notice).toBeNull()
+    expect(states.at(-1)?.certException?.origin).toBe(origin)
+
+    // 4. Rotated certificate fingerprint on the same origin is rejected AND invalidates the stale exception.
+    expect(emitCertError(view, targetUrl, cert2.cert)).toEqual({ prevented: true, trusted: false })
+    view.webContents.emit('did-fail-load', {}, -202, 'ERR_CERT_AUTHORITY_INVALID', targetUrl, true)
+    const afterRotate = states.at(-1)!
+    expect(afterRotate.certException).toBeNull()
+    expect(afterRotate.notice?.kind).toBe('cert-error')
+    if (afterRotate.notice?.kind !== 'cert-error')
+      throw new Error('expected cert-error after rotation')
+    expect(afterRotate.notice.error.fingerprint).toBe(cert2.hex)
+
+    // Re-accept cert2, then verify revoke immediately clears exception, closes pooled connections,
+    // reloads ignoring cache, and blocks subsequent TLS attempts.
+    expect(views.acceptCertError(sessionId, afterRotate.notice.error.id)).toBe(true)
+    expect(states.at(-1)?.certException?.fingerprint).toBe(cert2.hex)
+
+    const reloadsBeforeRevoke = view.webContents.reloadIgnoringCacheCount
+    expect(await views.revokeCertException(sessionId, origin)).toBe(true)
+    expect(closeAllConnectionsSpy).toHaveBeenCalledTimes(1)
+    expect(view.webContents.reloadIgnoringCacheCount).toBe(reloadsBeforeRevoke + 1)
+    expect(states.at(-1)?.certException).toBeNull()
+    expect(emitCertError(view, targetUrl, cert2.cert)).toEqual({ prevented: true, trusted: false })
+
+    // 5. Agent security boundary: agent-controlled tabs NEVER auto-accept cert errors, navigation
+    // fails cleanly, acceptCertError is rejected while agent holds input, and no agent tool can grant exceptions.
+    expect(BROWSER_TOOL_NAMES.some((name) => name.includes('cert'))).toBe(false)
+    const agentSession = 'sess-agent-cert-3536'
+    views.show(agentSession, null)
+    views.setBounds(agentSession, bounds)
+    views.setStrictOrigins(agentSession, false)
+    setControl({ kind: 'agent', acting: true })
+    const agentUrl = 'https://10.0.0.42:8443/internal'
+    const loadPromise = views.load(agentSession, agentUrl)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const agentTabId = views.agentTab(agentSession)!
+    const agentContents = views.tabContents(agentTabId) as unknown as FakeWebContents
+    const agentView = createdViews.find((candidate) => candidate.webContents === agentContents)!
+    expect(agentView).toBeDefined()
+    const agentCertAttempt = emitCertError(agentView, agentUrl, cert1.cert)
+    expect(agentCertAttempt).toEqual({ prevented: true, trusted: false })
+    agentView.webContents.emit(
+      'did-fail-load',
+      {},
+      -202,
+      'ERR_CERT_AUTHORITY_INVALID',
+      agentUrl,
+      true,
+    )
+    const agentResult = await loadPromise
+    expect(agentResult).toEqual({ ok: false, error: 'ERR_CERT_AUTHORITY_INVALID' })
+    const agentState = states.filter((s) => s.sessionId === agentSession).at(-1)!
+    expect(agentState.notice?.kind).toBe('cert-error')
+    if (agentState.notice?.kind === 'cert-error') {
+      // Blocked while agent owns the tab.
+      expect(views.acceptCertError(agentSession, agentState.notice.error.id)).toBe(false)
+    }
+
+    // Read-only Bot sessions cannot grant or revoke certificate exceptions.
+    setControl({ kind: 'idle' })
+    const roSession = 'sess-ro-cert-3536'
+    views.show(roSession, null, true)
+    views.setBounds(roSession, bounds)
+    views.navigate(roSession, targetUrl)
+    const roView = createdViews.at(-1)!
+    emitCertError(roView, targetUrl, cert1.cert)
+    const roState = states.filter((s) => s.sessionId === roSession).at(-1)!
+    if (roState.notice?.kind === 'cert-error') {
+      expect(views.acceptCertError(roSession, roState.notice.error.id)).toBe(false)
+    }
+    expect(await views.revokeCertException(roSession, origin)).toBe(false)
+
+    // 6. ERR_SSL_PROTOCOL_ERROR on private/LAN IP offers httpFallbackUrl; public IP does NOT.
+    views.navigate(sessionId, 'https://192.168.1.50:8080/app?x=1')
+    view.webContents.emit(
+      'did-fail-load',
+      {},
+      -107,
+      'ERR_SSL_PROTOCOL_ERROR',
+      'https://192.168.1.50:8080/app?x=1',
+      true,
+    )
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_SSL_PROTOCOL_ERROR',
+      httpFallbackUrl: 'http://192.168.1.50:8080/app?x=1',
+    })
+
+    views.navigate(sessionId, 'https://8.8.8.8:8443/app')
+    view.webContents.emit(
+      'did-fail-load',
+      {},
+      -107,
+      'ERR_SSL_PROTOCOL_ERROR',
+      'https://8.8.8.8:8443/app',
+      true,
+    )
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_SSL_PROTOCOL_ERROR',
+    })
+
+    // 7. clearData() clears all in-memory certificate exceptions and closes connections.
+    views.navigate(sessionId, targetUrl)
+    emitCertError(view, targetUrl, cert1.cert)
+    const beforeClear = states.filter((s) => s.sessionId === sessionId).at(-1)!
+    if (beforeClear.notice?.kind !== 'cert-error')
+      throw new Error('expected cert-error before clear')
+    expect(views.acceptCertError(sessionId, beforeClear.notice.error.id)).toBe(true)
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).not.toBeNull()
+    await views.clearData()
+    expect(states.filter((s) => s.sessionId === sessionId).at(-1)?.certException).toBeNull()
+    expect(emitCertError(view, targetUrl, cert1.cert)).toEqual({ prevented: true, trusted: false })
   })
 })

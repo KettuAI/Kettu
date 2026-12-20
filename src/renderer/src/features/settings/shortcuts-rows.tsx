@@ -6,9 +6,9 @@ import {
   findToggleWindowConflict,
   formatShortcutForPlatform,
   isCustomizedShortcut,
-  resetShortcutOverride,
   resolveShortcut,
   shortcutKeyCapsForPlatform,
+  tryResetShortcutOverride,
   validateCustomShortcut,
   validateGlobalShortcut,
   withShortcutOverride,
@@ -127,8 +127,25 @@ export function ShortcutRecorderControl({
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
   const effective = resolveShortcut(def.id, overrides)
   const customized = isCustomizedShortcut(def.id, overrides, platform)
-  const [message, setMessage] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<{
+    text: string
+    overrides: typeof overrides
+    stopShortcut: typeof stopShortcut
+    toggleWindowShortcut: typeof toggleWindowShortcut
+  } | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const message =
+    feedback &&
+    feedback.overrides === overrides &&
+    feedback.stopShortcut === stopShortcut &&
+    feedback.toggleWindowShortcut === toggleWindowShortcut
+      ? feedback.text
+      : null
+
+  const setMessage = (text: string | null) => {
+    setFeedback(text ? { text, overrides, stopShortcut, toggleWindowShortcut } : null)
+  }
 
   const persistOverrides = (next: ReturnType<typeof withShortcutOverride>) => {
     setBusy(true)
@@ -187,6 +204,20 @@ export function ShortcutRecorderControl({
     persistOverrides(next)
   }
 
+  const resetOne = () => {
+    onRecordingChange(null)
+    const result = tryResetShortcutOverride(overrides, def.id, platform, {
+      desktop: !isWeb,
+      stopShortcut,
+      toggleWindowShortcut,
+    })
+    if (!result.ok) {
+      setMessage(conflictLabel(result.conflict, t, tShell))
+      return
+    }
+    persistOverrides(result.overrides)
+  }
+
   const caps = shortcutKeyCapsForPlatform(effective, platform)
   const defaultDisplay = formatShortcutForPlatform(def.defaultKeys, platform)
   const alertText =
@@ -204,10 +235,7 @@ export function ShortcutRecorderControl({
             size="sm"
             disabled={busy}
             title={t('shortcuts.resetOneTitle', { shortcut: defaultDisplay })}
-            onClick={() => {
-              onRecordingChange(null)
-              persistOverrides(resetShortcutOverride(overrides, def.id))
-            }}
+            onClick={resetOne}
           >
             {t('shortcuts.resetOne')}
           </SetButton>

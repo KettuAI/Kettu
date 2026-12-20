@@ -37,8 +37,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { filterProjectPaths } from '@shared/file-location'
-import { collectVisibleExternalSymlinks, folderEntryCount } from '@shared/files'
+import {
+  collectVisibleExternalSymlinks,
+  folderEntryCount,
+  resolveTreeEditTarget,
+} from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { resolveSingleRootOpenFile } from '@shared/multi-root-tree'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -249,22 +254,6 @@ function withDraft(rows: TreeRow[], adding: Extract<TreeEdit, { kind: 'new' }> |
   return [...rows.slice(0, at), draft, ...rows.slice(at)]
 }
 
-/** The path a typed name gives inside `folder`, or why it cannot be one. */
-function typedPath(
-  typed: string,
-  folder: string,
-): { path: string } | { problem: 'invalid' } | null {
-  const segments = typed
-    .trim()
-    .split(/[\\/]/)
-    .filter((segment) => segment !== '')
-  if (segments.length === 0) return null
-  if (segments.some((segment) => segment === '.' || segment === '..' || segment === '.git')) {
-    return { problem: 'invalid' }
-  }
-  return { path: joinPath(folder, segments.join('/')) }
-}
-
 /** What the tree is for a project: its folders and files, open or not, and what one does to them. */
 export function FileTree({
   projectPath,
@@ -345,14 +334,18 @@ export function FileTree({
   // A file opened from the conversation shows in the tree, its folders opened, and chosen.
   const [revealed, setRevealed] = useState(() => columnOf(columnKey).revealed)
   const [scrollFolder, setScrollFolder] = useState<string | null>(null)
+  const openRelativePath = useMemo(
+    () => resolveSingleRootOpenFile(projectPath, openPath),
+    [projectPath, openPath],
+  )
   if (openPath !== revealed) {
     setRevealed(openPath)
     setScrollFolder(null)
-    // An agent's own file, by its absolute path, is in no folder of the tree.
-    if (openPath && !/^(?:\/|[a-z]:[\\/])/i.test(openPath)) {
-      setExpanded(new Set([...expanded, ...foldersAbove(openPath)]))
-      setSelected(new Set([openPath]))
-      setAnchor(openPath)
+    // An agent's own file or a file from another workspace root is in no folder of this tree.
+    if (openRelativePath) {
+      setExpanded(new Set([...expanded, ...foldersAbove(openRelativePath)]))
+      setSelected(new Set([openRelativePath]))
+      setAnchor(openRelativePath)
     }
   }
   // 响应文件夹定位请求：展开祖先目录与目标目录本身，高亮选中并滚动到该行。
@@ -410,7 +403,7 @@ export function FileTree({
 
   const adding = edit?.kind === 'new' ? edit : null
   const rows = withDraft(treeRows(index, expanded), adding)
-  const openIndex = openPath ? rows.findIndex((r) => r.path === openPath) : -1
+  const openIndex = openRelativePath ? rows.findIndex((r) => r.path === openRelativePath) : -1
   const scrollFolderIndex =
     scrollFolder === null ? -1 : rows.findIndex((r) => r.path === scrollFolder)
 
@@ -649,33 +642,31 @@ export function FileTree({
       box.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
       return
     }
+    const target = resolveTreeEditTarget(typed, current)
     if (current.kind === 'new') {
-      const target = typedPath(typed, current.folder)
-      if (!target || 'problem' in target) return
+      if (target.kind !== 'path') return
       if (await createEntry(projectPath, target.path, current.type)) {
         showPaths([target.path])
         if (current.type === 'file') onOpenFile?.()
       }
       return
     }
-    const target = typedPath(typed, folderOf(current.path))
-    if (!target || 'problem' in target || target.path === current.path) {
+    if (target.kind !== 'path') {
       setFocusPath(current.path)
       return
     }
-    if (await renameEntry(projectPath, current.path, target.path)) {
+    if (await renameEntry(projectPath, current.path, target.path, targetHostId)) {
       showPaths([target.path], [{ from: current.path, to: target.path }])
     } else setFocusPath(current.path)
   }
 
   /** Why a typed name cannot be used, as the field says while it is typed. */
   const nameProblem = (typed: string): string | null => {
-    const folder =
-      edit?.kind === 'new' ? edit.folder : edit?.kind === 'rename' ? folderOf(edit.path) : ''
-    const target = typedPath(typed, folder)
-    if (!target) return null
-    if ('problem' in target) return t('tree.nameInvalid')
-    const own = edit?.kind === 'rename' ? edit.path : null
+    if (!edit) return null
+    const target = resolveTreeEditTarget(typed, edit)
+    if (target.kind === 'invalid') return t('tree.nameInvalid')
+    if (target.kind !== 'path') return null
+    const own = edit.kind === 'rename' ? edit.path : null
     // Only a change of case names the row itself, which the host renames.
     if (own !== null && target.path.toLowerCase() === own.toLowerCase()) return null
     const parentEntry = index.get(folderOf(target.path))
@@ -835,7 +826,7 @@ export function FileTree({
     const copy = !!(event.nativeEvent as globalThis.MouseEvent | undefined)?.altKey
     if (copy) void copyEntries(projectPath, paths, folder).then((copies) => showPaths(copies))
     else {
-      void moveEntries(projectPath, paths, folder).then((arrived) =>
+      void moveEntries(projectPath, paths, folder, targetHostId).then((arrived) =>
         showPaths(arrived, movesOf(paths, folder, arrived)),
       )
     }
@@ -952,7 +943,7 @@ export function FileTree({
                     open={expanded.has(row.path)}
                     ignored={dimmed(row.path)}
                     loading={row.folder && reads[row.path]?.status === 'loading'}
-                    current={row.path === openPath}
+                    current={row.path === openRelativePath}
                     chosen={selected.has(row.path)}
                     cut={[...cut].some((path) => isWithin(row.path, path))}
                     drop={dropping !== null && dropping !== '' && isWithin(row.path, dropping)}

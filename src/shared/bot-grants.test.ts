@@ -477,6 +477,14 @@ describe('wider grant detection for Bot-proposed create_bot cards', () => {
         remoteHost,
       ]),
     ).toMatchObject({ ok: false, code: 'dangerous_path' })
+    expect(
+      resolveAuthorizedTarget(
+        { authorizedHosts: hosts },
+        'host-linux',
+        '/srv/shared/notes/sub/../ideas',
+        [localHost, remoteHost],
+      ),
+    ).toMatchObject({ ok: false, code: 'invalid_path' })
   })
 })
 

@@ -365,4 +365,135 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
     expect(stuck.isError).toBe(true)
     expect(textOf(stuck)).toContain('refused the picks too often')
   })
+
+  it('#8087: formats mixed parallel outcomes without claiming waiting or person branches started', async () => {
+    const callReport = async (next: CheckNext) => {
+      const tools = makeTools({
+        report: async () => ({
+          accepted: true,
+          checks: [{ check: 'step_open', ok: true, detail: null }],
+          next,
+          facts: null,
+        }),
+      })
+      return tools.call(STEP_CALLER, REPORT_TOOL, { outcome: 'Done', note: 'finished' })
+    }
+    const callPick = async (next: CheckNext) => {
+      const tools = makeTools({
+        pick: async () => ({
+          accepted: true,
+          checks: [{ step: 'front', lines: [{ check: 'step', ok: true, detail: null }] }],
+          next,
+        }),
+      })
+      return tools.call(STEP_CALLER, PICK_TOOL, {
+        picks: [{ step: 'front', agent: 'claude-code', reason: 'best fit' }],
+      })
+    }
+
+    const startAndBlocked = await callReport({
+      kind: 'mixed',
+      started: ['front'],
+      waiting: {
+        steps: ['back'],
+        reason: 'agent codex is disabled',
+        needsUser: true,
+      },
+    })
+    expect(startAndBlocked.isError).toBeUndefined()
+    expect(startAndBlocked.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'mixed',
+        started: ['front'],
+        waiting: {
+          steps: ['back'],
+          reason: 'agent codex is disabled',
+          needsUser: true,
+        },
+      },
+    })
+    expect(textOf(startAndBlocked)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step back has not started yet and is waiting: agent codex is disabled. ' +
+        'User intervention is required before it can start. Your step is done.',
+    )
+
+    const startAndJoin = await callReport({
+      kind: 'mixed',
+      started: ['front'],
+      waiting: { steps: ['join'] },
+    })
+    expect(textOf(startAndJoin)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step join has not started yet and is waiting for other parallel branches to finish before starting (no user action needed). ' +
+        'Your step is done.',
+    )
+
+    const startAndPerson = await callReport({
+      kind: 'mixed',
+      started: ['front'],
+      person: ['approve'],
+    })
+    expect(textOf(startAndPerson)).toBe(
+      'Report accepted. Kettu started the next step: front. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+
+    const waitAndPerson = await callReport({
+      kind: 'mixed',
+      waiting: {
+        steps: ['back'],
+        reason: 'target host "mini" is offline',
+        needsUser: true,
+      },
+      person: ['approve'],
+    })
+    expect(textOf(waitAndPerson)).not.toContain('Kettu started')
+    expect(textOf(waitAndPerson)).toBe(
+      'Report accepted. Next step back has not started yet and is waiting: target host "mini" is offline. ' +
+        'User intervention is required before it can start. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+
+    const allThree = await callReport({
+      kind: 'mixed',
+      started: ['front', 'docs'],
+      waiting: {
+        steps: ['back'],
+        reason: 'agent codex is disabled',
+        needsUser: true,
+      },
+      person: ['approve', 'signoff'],
+    })
+    expect(textOf(allThree)).toBe(
+      'Report accepted. Kettu started the next steps: front, docs. ' +
+        'Next step back has not started yet and is waiting: agent codex is disabled. ' +
+        'User intervention is required before it can start. ' +
+        'Next steps approve, signoff are waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+
+    const pickedMixed = await callPick({
+      kind: 'mixed',
+      started: ['front'],
+      person: ['approve'],
+    })
+    expect(pickedMixed.isError).toBeUndefined()
+    expect(textOf(pickedMixed)).toBe(
+      'Picked. Kettu started the next step: front. ' +
+        'Next step approve is waiting for user input before the task can continue. ' +
+        'Your step is done.',
+    )
+
+    const emptyMixed = await callReport({ kind: 'mixed' })
+    expect(textOf(emptyMixed)).toBe('Report accepted. Your step is done.')
+
+    const pureMultiPerson = await callReport({ kind: 'person', steps: ['approve', 'signoff'] })
+    expect(textOf(pureMultiPerson)).toBe(
+      'Report accepted. Next steps approve, signoff are waiting for user input before the task can continue. Your step is done.',
+    )
+  })
 })

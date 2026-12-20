@@ -213,6 +213,47 @@ export function resolvedScopeAnswer(
   return request.options.find((option) => option.kind === 'allow_once')?.id ?? null
 }
 
+/** Whether a tool kind mutates files and is therefore subject to workflow `allowed_paths`. */
+export function isFileMutationToolKind(toolKind: ToolKind): boolean {
+  return toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move'
+}
+
+/**
+ * Whether a tool call violates an active workflow step `allowed_paths` allowlist.
+ * Non-file-mutating tool kinds return false; file-mutating tools fail closed (`true`) when
+ * locations are empty, blank, unresolvable, outside the project, or outside every allowlist entry.
+ */
+export function isOutsideStepAllowedPaths(
+  input: {
+    allowedPaths: readonly string[] | undefined
+    projectPath: string
+    toolKind: ToolKind
+    locations: readonly { path: string }[]
+    platform: Platform
+  },
+  fsOps: ScopeFs = DEFAULT_SCOPE_FS,
+): boolean {
+  const { allowedPaths, projectPath, toolKind, locations, platform } = input
+  if (!allowedPaths || allowedPaths.length === 0) return false
+  if (!isFileMutationToolKind(toolKind)) return false
+  if (locations.length === 0) return true
+  const rawPaths = locations.map((loc) => loc.path)
+  if (rawPaths.some((target) => typeof target !== 'string' || target.trim() === '')) return true
+  const prepared = prepareScopeCheck(projectPath, rawPaths, platform, [], undefined, fsOps)
+  if (prepared === null) return true
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const fold = platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
+  return prepared.locations.some((resolved) => {
+    const rel = p.relative(prepared.projectPath, resolved)
+    if (!rel || rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel)) return true
+    const target = fold(rel.replace(/\\/g, '/'))
+    return !allowedPaths.some((pattern) => {
+      const clean = fold(pattern.replace(/\/+$/, ''))
+      return target === clean || target.startsWith(`${clean}/`)
+    })
+  })
+}
+
 function separator(platform: Platform): string {
   return platform === 'win32' ? '\\' : '/'
 }

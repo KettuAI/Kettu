@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { useTranslation } from 'react-i18next'
 import type { ParsedReleaseNotes, ReleaseItem } from '@shared/release-notes-parser'
-import type { ReleaseHighlightLang, ReleaseHighlightTheme } from '@shared/updates'
+import {
+  resolveReleaseNotesEyebrowState,
+  type ReleaseHighlightLang,
+  type ReleaseHighlightTheme,
+} from '@shared/updates'
 import {
   getCachedReleaseHighlight,
   releaseNotesCacheKey,
@@ -127,20 +131,31 @@ export function buildEyebrow({
   t,
   context,
   canRestart,
+  version,
   normalizedFrom,
+  currentVersion,
   releaseCount,
   dateLabel,
 }: {
   t: ReturnType<typeof useTranslation<'updates'>>['t']
   context: ReleaseNotesContext
   canRestart: boolean
+  version?: string | null
   normalizedFrom: string | null
+  currentVersion?: string | null
   releaseCount: number
   dateLabel: string | null
 }): string {
   const isMulti = releaseCount > 1
+  const eyebrowState = resolveReleaseNotesEyebrowState({
+    context,
+    canRestart,
+    version,
+    fromVersion: normalizedFrom,
+    currentVersion,
+  })
 
-  if (context === 'pending' && canRestart) {
+  if (eyebrowState === 'pending') {
     if (isMulti) {
       return normalizedFrom
         ? t('releaseNotes.eyebrow.pendingFromRange', { from: normalizedFrom, count: releaseCount })
@@ -151,7 +166,7 @@ export function buildEyebrow({
       : t('releaseNotes.eyebrow.pending')
   }
 
-  if (context === 'updated') {
+  if (eyebrowState === 'updated') {
     if (isMulti && normalizedFrom) {
       return t('releaseNotes.eyebrow.updatedFromRange', {
         from: normalizedFrom,
@@ -168,7 +183,7 @@ export function buildEyebrow({
       : t('releaseNotes.eyebrow.about')
   }
 
-  if (normalizedFrom) {
+  if (eyebrowState === 'available') {
     if (isMulti) {
       return t('releaseNotes.eyebrow.availableRange', { count: releaseCount })
     }

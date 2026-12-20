@@ -209,6 +209,24 @@ export function countByCategory(things: readonly InboxThing[]): InboxCategoryCou
   return counts
 }
 
+/** Counts per-computer occurrences per type chip (`all` plus each of the four categories). */
+export function countOccurrencesByCategory(things: readonly InboxThing[]): InboxCategoryCounts {
+  const counts: InboxCategoryCounts = {
+    all: 0,
+    'sign-in': 0,
+    'not-installed': 0,
+    review: 0,
+    setup: 0,
+  }
+  for (const thing of things) {
+    for (const occ of thing.occurrences) {
+      counts.all += 1
+      counts[occ.category] += 1
+    }
+  }
+  return counts
+}
+
 /**
  * Groups active occurrences by computer, sorted by item count descending, then this computer
  * first, then alphabetical by computer name. Within each computer, blocking issues come first.
@@ -224,8 +242,8 @@ export function groupInboxByComputer(
   const computerMap = new Map(computers.map((c) => [c.id, c]))
 
   for (const thing of things) {
-    if (filterCategory !== 'all' && thing.category !== filterCategory) continue
     for (const occ of thing.occurrences) {
+      if (filterCategory !== 'all' && occ.category !== filterCategory) continue
       if (onlyHostId !== undefined && occ.hostId !== onlyHostId) continue
       const list = byHost.get(occ.hostId)
       if (list) list.push(occ)
@@ -414,15 +432,97 @@ export function pruneToastedAt(
 }
 
 /**
+ * Whether `issueId` is currently suppressed from firing an immediate toast (e.g. just returned
+ * from snooze or appeared while the inbox was open). Suppression never outlives the 24-hour toast
+ * cooldown.
+ */
+export function isToastSuppressed(
+  suppressedAt: Readonly<Record<string, number>>,
+  issueId: string,
+  now: number,
+): boolean {
+  const at = suppressedAt[issueId]
+  if (at === undefined || !Number.isFinite(at)) return false
+  return now - at < INBOX_TOAST_COOLDOWN_MS
+}
+
+/**
+ * Drops toast suppression entries that have aged past the 24-hour cooldown and, when `activeIds`
+ * is provided (full online scope), entries whose issue is no longer active.
+ */
+export function pruneToastSuppressions(
+  suppressedAt: Readonly<Record<string, number>>,
+  now: number,
+  activeIds?: ReadonlySet<string>,
+): Record<string, number> {
+  const next: Record<string, number> = {}
+  for (const [id, at] of Object.entries(suppressedAt)) {
+    if (!Number.isFinite(at)) continue
+    if (now - at >= INBOX_TOAST_COOLDOWN_MS) continue
+    if (activeIds && !activeIds.has(id)) continue
+    next[id] = at
+  }
+  return next
+}
+
+/** Records immediate toast suppression timestamps for `ids` while evicting expired entries. */
+export function recordToastSuppressions(
+  suppressedAt: Readonly<Record<string, number>>,
+  ids: readonly string[],
+  now: number,
+): Record<string, number> {
+  const next = pruneToastSuppressions(suppressedAt, now)
+  for (const id of ids) {
+    next[id] = now
+  }
+  return next
+}
+
+/** Removes suppression entries for `ids` (e.g. resolved or re-snoozed) and evicts expired entries. */
+export function clearToastSuppressions(
+  suppressedAt: Readonly<Record<string, number>>,
+  ids: readonly string[],
+  now: number,
+): Record<string, number> {
+  const drop = new Set(ids)
+  const next: Record<string, number> = {}
+  for (const [id, at] of Object.entries(suppressedAt)) {
+    if (drop.has(id)) continue
+    if (!Number.isFinite(at)) continue
+    if (now - at >= INBOX_TOAST_COOLDOWN_MS) continue
+    next[id] = at
+  }
+  return next
+}
+
+/**
+ * Identifies active items that were not active in the previous snapshot and are not currently
+ * suppressed (e.g. just woke from snooze). Used to tag "Just now" while the inbox is open and
+ * pulse the page-head count.
+ */
+export function findNewlyAppearedThings(
+  active: readonly InboxThing[],
+  previousActiveIds: ReadonlySet<string>,
+  suppressedAt: Readonly<Record<string, number>>,
+  now: number,
+): InboxThing[] {
+  return active.filter(
+    (item) => !previousActiveIds.has(item.id) && !isToastSuppressed(suppressedAt, item.id, now),
+  )
+}
+
+/**
  * Picks at most one blocking item to surface in a bottom toast. Returns null when the inbox is
  * already open, when no blocking items exist, or when every blocking item is either snoozed,
- * suppressed (e.g. just woke from snooze), or already toasted within 24 hours.
+ * suppressed within the 24-hour cooldown (e.g. just woke from snooze or appeared while the inbox
+ * was open), or already toasted within 24 hours.
  */
 export function pickBlockingToast(
   active: readonly InboxThing[],
   options: {
     inboxOpen: boolean
     toastedAt: Readonly<Record<string, number>>
+    suppressedAt?: Readonly<Record<string, number>>
     suppressIds?: ReadonlySet<string>
     now: number
   },
@@ -431,6 +531,9 @@ export function pickBlockingToast(
   for (const item of active) {
     if (item.severity !== 'blocking') continue
     if (options.suppressIds?.has(item.id)) continue
+    if (options.suppressedAt && isToastSuppressed(options.suppressedAt, item.id, options.now)) {
+      continue
+    }
     if (!canToastIssue(options.toastedAt, item.id, options.now)) continue
     return item
   }

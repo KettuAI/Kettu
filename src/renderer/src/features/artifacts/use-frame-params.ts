@@ -1,64 +1,47 @@
-import { useEffect, useState } from 'react'
-import { paramsRange, parseParams, type PageParam } from '@shared/artifact-params'
-import type { CanvasPage } from '@shared/canvas-doc'
-import { BoundedMap } from '@renderer/lib/bounded-map'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  createFrameParamsController,
+  createFrameParamsLoader,
+  type FrameParamsPage,
+} from '@shared/artifact-frame-params'
+import type { PageParam } from '@shared/artifact-params'
 import { host } from '@renderer/lib/host'
 
-/** The most frames whose files are read for their parameters at once. */
-const READ_FRAMES = 60
+const EMPTY: ReadonlyMap<string, PageParam[]> = new Map()
 
-/** Each version's files are fixed, so what one declares is read once. */
-const read = new BoundedMap<string, Promise<PageParam[]>>(80)
+/** Each version's files are fixed, so what one declares is read once across canvas editors. */
+const loader = createFrameParamsLoader({
+  readFile: (input) => host('artifacts.file', input),
+})
 
-function paramsOf(artifactId: string, version: number, file: string): Promise<PageParam[]> {
-  const key = `${artifactId}:${version}:${file}`
-  let found = read.get(key)
-  if (!found) {
-    found = host('artifacts.file', { id: artifactId, version, path: file }).then(
-      ({ bytes }) => {
-        const html = new TextDecoder().decode(bytes)
-        const range = paramsRange(html)
-        return range ? parseParams(html.slice(range.start, range.end)) : []
-      },
-      () => [],
-    )
-    read.set(key, found)
-  }
-  return found
-}
-
-/** The parameters the frames declare, by frame id; a frame that declares none is left out. */
+/**
+ * The parameters the frames declare, by frame id; a frame that declares none is left out.
+ * Preloads a bounded prefix of the canvas while prioritizing and loading `priorityId` on demand
+ * so frames beyond the preload cap still expose their `data-kettu-params` in Tweak.
+ */
 export function useFrameParams(
   artifactId: string,
   version: number | null,
-  pages: readonly CanvasPage[],
+  pages: readonly FrameParamsPage[],
+  priorityId: string | null = null,
 ): ReadonlyMap<string, PageParam[]> {
-  const [found, setFound] = useState<{
-    artifactId: string
-    params: Map<string, PageParam[]>
-  } | null>(null)
-  const wanted = pages.slice(0, READ_FRAMES)
-  const key = `${artifactId}:${version}:${wanted.map((p) => `${p.id}=${p.file}`).join(',')}`
+  const [controller] = useState(() => createFrameParamsController({ loader }))
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  )
+  const pagesKey = useMemo(() => pages.map((p) => `${p.id}\0${p.file}`).join('\n'), [pages])
+
   useEffect(() => {
-    if (version === null) return
-    let live = true
-    void Promise.all(wanted.map((p) => paramsOf(artifactId, version, p.file))).then((all) => {
-      if (!live) return
-      const params = new Map<string, PageParam[]>()
-      all.forEach((list, i) => {
-        if (list.length > 0) params.set(wanted[i]!.id, list)
-      })
-      setFound({ artifactId, params })
-    })
-    return () => {
-      live = false
-    }
-    // `key` names the frames and their files; `wanted` changes with them.
+    controller.update({ artifactId, version, pages, priorityId })
+    // `pagesKey` tracks every frame's id and file path; layout-only updates do not re-run loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [controller, artifactId, version, pagesKey, priorityId])
+
+  useEffect(() => () => controller.dispose(), [controller])
+
   // A new version keeps showing what the last one declared until its files are read, so the
   // Tweaks panel does not empty and lose its state after each save.
-  return found?.artifactId === artifactId ? found.params : EMPTY
+  return snapshot.artifactId === artifactId ? snapshot.params : EMPTY
 }
-
-const EMPTY: ReadonlyMap<string, PageParam[]> = new Map()

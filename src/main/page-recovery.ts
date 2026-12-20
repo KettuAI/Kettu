@@ -3,6 +3,7 @@
 // left hidden or empty with nothing said.
 
 import { app, BrowserWindow, dialog } from 'electron'
+import { PAGE_RECOVERY_HASH } from '@shared/page-recovery'
 import { t } from './i18n'
 import { createLogger } from './log'
 import { loadRenderer } from './renderer'
@@ -105,9 +106,11 @@ export function revivePage(window: BrowserWindow): boolean {
 }
 
 // Not webContents.reload(): a page that died before its first load has no address to reload.
+// Pass PAGE_RECOVERY_HASH so bootstrap lands on a clean New session view instead of immediately
+// re-opening a session that just crashed the renderer.
 function reload(window: BrowserWindow, page: Page): void {
   page.failed = false
-  void loadRenderer(window).catch((error: unknown) =>
+  void loadRenderer(window, 'index', PAGE_RECOVERY_HASH).catch((error: unknown) =>
     log.error('Could not load the renderer', error),
   )
 }

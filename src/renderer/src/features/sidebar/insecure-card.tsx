@@ -8,6 +8,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NoticeCard } from '@renderer/features/updates/update-notice'
 import { setInsecureHidden, useInsecureState } from '@renderer/stores/insecure-notice'
@@ -48,10 +49,40 @@ export function InsecureCard() {
 }
 
 /** By the account row once the notice is dismissed on this page: a click shows it again. */
-export function InsecureMark() {
+export function InsecureMark({
+  placement = 'footer',
+  tabIndex,
+}: {
+  placement?: 'footer' | 'activity-bar'
+  tabIndex?: number
+} = {}) {
   const { t } = useTranslation('web')
   if (useInsecureState() !== 'hidden') return null
   const label = t('insecure.show')
+  if (placement === 'activity-bar') {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          delay={500}
+          render={
+            <button
+              type="button"
+              data-ab-item="insecure"
+              tabIndex={tabIndex}
+              aria-label={label}
+              onClick={() => setInsecureHidden(false)}
+              className="kettu-ab-btn"
+            />
+          }
+        >
+          <Glyph icon={Shield01Icon} size={20} strokeWidth={1.65} className="text-warning" />
+        </TooltipTrigger>
+        <TooltipContent side="right" sideOffset={8}>
+          {label}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
   return (
     <button
       type="button"

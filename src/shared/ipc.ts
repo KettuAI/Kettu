@@ -698,11 +698,21 @@ export interface IpcInvokeContract {
   'sharing:set-auto': { args: [enabled: boolean]; result: SharingResult }
   // Main reads the version's HTML from the host, so the page never comes from the renderer.
   'sharing:publish': {
-    args: [id: string, version: number, target: SharingTarget, access: ShareAccess]
+    args: [
+      id: string,
+      version: number,
+      target: SharingTarget,
+      access: ShareAccess,
+      code: string | null,
+    ]
     result: SharingResult
   }
   'sharing:update': { args: [id: string, version: number]; result: SharingResult }
-  'sharing:set-access': { args: [id: string, access: ShareAccess]; result: SharingResult }
+  'sharing:set-access': {
+    args: [id: string, access: ShareAccess, code: string | null]
+    result: SharingResult
+  }
+  'sharing:set-code': { args: [id: string, code: string]; result: SharingResult }
   'sharing:new-code': { args: [id: string]; result: SharingResult }
   'sharing:open-link': { args: [id: string]; result: SharingOpenResult }
   'sharing:visitors': { args: [id: string]; result: number | null }
@@ -1003,6 +1013,21 @@ export interface IpcInvokeContract {
   'browser:answer-origin': {
     args: [sessionId: string, requestId: number, decision: BrowserOriginDecision]
     result: void
+  }
+  /** Answers a pending JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) on a tab. */
+  'browser:answer-dialog': {
+    args: [sessionId: string, dialogId: number, accept: boolean, promptText: string | null]
+    result: void
+  }
+  /** Explicitly accepts a pending TLS certificate error on the selected tab for this app run only. */
+  'browser:accept-cert-error': {
+    args: [sessionId: string, certErrorId: number]
+    result: boolean
+  }
+  /** Revokes an in-memory TLS certificate exception for `origin` and reloads matching tabs. */
+  'browser:revoke-cert-exception': {
+    args: [sessionId: string, origin: string]
+    result: boolean
   }
   /** The user's own browsers and profiles, with how many sites have sign-ins in each. */
   'sign-ins:sources': { args: []; result: SignInSource[] }
@@ -1483,12 +1508,15 @@ export interface KettuApi {
       version: number,
       target: SharingTarget,
       access: ShareAccess,
+      code?: string | null,
     ): Promise<SharingResult>
     /** Puts the version on the artifact's page, at the same URL. */
     update(id: string, version: number): Promise<SharingResult>
-    /** Changes who can open a Kettu page, at the same URL. */
-    setAccess(id: string, access: ShareAccess): Promise<SharingResult>
-    /** Draws a Kettu page a new access code. */
+    /** Changes who can open a Kettu page, at the same URL; optionally sets a custom access code. */
+    setAccess(id: string, access: ShareAccess, code?: string | null): Promise<SharingResult>
+    /** Sets a custom 4–16 char alphanumeric access code on a code-protected Kettu page. */
+    setCode(id: string, code: string): Promise<SharingResult>
+    /** Draws a Kettu page a new random access code. */
     newCode(id: string): Promise<SharingResult>
     /** An address that opens the page for its publisher, without its code or a sign-in. */
     openLink(id: string): Promise<SharingOpenResult>
@@ -2036,6 +2064,17 @@ export interface KettuApi {
       requestId: number,
       decision: BrowserOriginDecision,
     ): Promise<void>
+    /** Answers a pending JavaScript dialog on the session's browser tab. */
+    answerDialog(
+      sessionId: string,
+      dialogId: number,
+      accept: boolean,
+      promptText?: string | null,
+    ): Promise<void>
+    /** Explicitly accepts a pending TLS certificate error on the selected tab for this app run only. */
+    acceptCertError(sessionId: string, certErrorId: number): Promise<boolean>
+    /** Revokes an in-memory TLS certificate exception for `origin` and reloads to re-enforce TLS. */
+    revokeCertException(sessionId: string, origin: string): Promise<boolean>
     /** The sites each project always lets agents open. */
     allowedSites(): Promise<AllowedSites[]>
     removeAllowedSite(projectPath: string, origin: string): Promise<void>

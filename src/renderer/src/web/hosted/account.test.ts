@@ -413,6 +413,84 @@ describe('HostedAccount refresh', () => {
       profile: { name: 'Ada Updated' },
     })
   })
+
+  it('retains rotated tokens in memory on storage write failure and flushes without clobbering newer tab tokens (#8095)', async () => {
+    let now = 1_700_000_000_000
+    let failPut = true
+    const shared: Shared = { record: structuredClone(SIGNED_IN), held: Promise.resolve() }
+    const sentTokens: string[] = []
+    const used = new Set<string>()
+    let n = 1
+    const refresh = vi.fn(async (_client: string, token: string) => {
+      sentTokens.push(token)
+      if (used.has(token)) {
+        throw new AccountServiceError('invalid_grant', 'reused', 400, 'refresh_token_reused')
+      }
+      used.add(token)
+      n++
+      return { accessToken: `a${n}`, refreshToken: `r${n}`, accessExpiresAt: now + 300_000 }
+    })
+
+    const url = new URL('/', ORIGIN)
+    const account = new HostedAccount({
+      accountUrl: SITE,
+      client: { name: 'Safari', os: 'iPhone', version: '1.0.0' },
+      locale: () => 'en',
+      now: () => now,
+      env: {
+        api: api({ refresh }),
+        record: {
+          get: async () => shared.record,
+          put: async (value) => {
+            if (failPut) throw new Error('QuotaExceededError')
+            shared.record = structuredClone(value)
+          },
+          remove: async () => {
+            shared.record = undefined
+          },
+        },
+        session: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        lock: (work) => {
+          const run = shared.held.then(work, work)
+          shared.held = run.catch(() => undefined)
+          return run
+        },
+        page: { origin: ORIGIN, pathname: url.pathname, href: url.href, assign: () => {} },
+        broadcast: () => {},
+        changed: () => {},
+      },
+    })
+    await account.load()
+
+    // Initial rotation fails storage put: access token is still usable and r2 is retained in memory.
+    expect(await account.accessToken()).toBe('a2')
+    expect(shared.record).toMatchObject({ refreshToken: 'r1' })
+
+    // Next refresh past expiry must send r2 (never reusing r1).
+    now += 400_000
+    expect(await account.accessToken()).toBe('a3')
+    expect(sentTokens).toEqual(['r1', 'r2'])
+    expect(shared.record).toMatchObject({ refreshToken: 'r1' })
+
+    // Once storage recovers, a cached accessToken() call flushes r3 without re-refreshing.
+    failPut = false
+    expect(await account.accessToken()).toBe('a3')
+    expect(sentTokens).toEqual(['r1', 'r2'])
+    expect(shared.record).toMatchObject({ refreshToken: 'r3' })
+
+    // If another tab writes a newer token r9 while a pending write waits, flushing adopts r9.
+    failPut = true
+    now += 400_000
+    expect(await account.accessToken()).toBe('a4')
+    shared.record = { ...structuredClone(SIGNED_IN), refreshToken: 'r9' }
+    failPut = false
+    expect(await account.accessToken()).toBe('a4')
+    expect(shared.record).toMatchObject({ refreshToken: 'r9' })
+    now += 400_000
+    expect(await account.accessToken()).toBe('a5')
+    expect(sentTokens).toEqual(['r1', 'r2', 'r3', 'r9'])
+    expect(shared.record).toMatchObject({ refreshToken: 'r5' })
+  })
 })
 
 describe('HostedAccount relayGroups hydration and persistence', () => {

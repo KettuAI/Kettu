@@ -41,8 +41,15 @@ import type { FileReviewItem } from '@renderer/stores/file-reviews'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
 import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
+import {
+  createLineBreaksExtension,
+  createReloadSpec,
+  editorLineBreaks,
+  isEditorStateDirty,
+  serializeEditorState,
+} from './code-editor-line-breaks'
 import { noteRange } from './code-note-mark'
-import { lineBreakOf, lineChange } from './editor-text'
+import { splitEditorText, type LineBreak } from './editor-text'
 
 type TextContent = Extract<FileContent, { kind: 'text' }>
 
@@ -450,11 +457,18 @@ function createBuffer(
   colors: Extension,
   filenamePath = path,
 ): Buffer {
+  const parsed = splitEditorText(content.text)
+  let baseBreaks: readonly LineBreak[] = parsed.breaks
   const buffer: Buffer = {
     path,
     version: content.version,
     base: Text.empty,
     state: EditorState.create(),
+    serialize: (state) => serializeEditorState(state),
+    isDirty: (state, base) => isEditorStateDirty(state, base, baseBreaks),
+    markSaved: (state) => {
+      baseBreaks = editorLineBreaks(state)
+    },
     scroll: null,
     jumped: -1,
   }
@@ -465,8 +479,9 @@ function createBuffer(
     EditorState.phrases.of(phrases()),
     keymap.of([indentWithTab]),
     EditorView.lineWrapping,
-    // The file's own line break, so saving writes back the bytes it read.
-    EditorState.lineSeparator.of(lineBreakOf(content.text)),
+    // Track each physical line break separately so CodeMirror splits mixed CRLF/LF/CR files into
+    // true lines without rewriting untouched disk line endings on save.
+    createLineBreaksExtension(parsed),
     theme.of(colors),
     language.of([]),
     loadLanguage(matchEditorLanguage(filenamePath)),
@@ -480,52 +495,25 @@ function createBuffer(
       buffer.state = update.state
       if (!update.docChanged || update.transactions.some((tr) => tr.annotation(fromDisk))) return
       // The buffer's path, which follows the file when it is renamed or moved.
-      setDirty(projectPath, buffer.path, !update.state.doc.eq(buffer.base))
+      setDirty(projectPath, buffer.path, isEditorStateDirty(update.state, buffer.base, baseBreaks))
     }),
   ]
-  buffer.state = EditorState.create({ doc: content.text, extensions })
+  buffer.state = EditorState.create({ doc: Text.of(parsed.lines), extensions })
   buffer.base = buffer.state.doc
   return buffer
 }
 
-/** Starts the file's buffer over from `content` and shows it in `editor`. */
-function startBuffer(
-  editor: EditorView,
-  projectPath: string,
-  path: string,
-  content: TextContent,
-  colors: Extension,
-  filenamePath = path,
-): void {
-  const buffer = createBuffer(projectPath, path, content, colors, filenamePath)
-  putBuffer(projectPath, buffer)
-  editor.setState(buffer.state)
-}
-
 /** The text on disk changed and there are no edits: take it, keeping what did not change. */
-function reload(
-  view: EditorView,
-  projectPath: string,
-  buffer: Buffer,
-  content: TextContent,
-  colors: Extension,
-  filenamePath = buffer.path,
-): void {
-  const { state } = view
-  if (lineBreakOf(content.text) !== state.lineBreak) {
-    startBuffer(view, projectPath, buffer.path, content, colors, filenamePath)
-    return
-  }
-  const change = lineChange(state.doc.toJSON(), content.text.split(state.lineBreak))
+function reload(view: EditorView, buffer: Buffer, content: TextContent): void {
+  const spec = createReloadSpec(view.state.doc, content.text)
   view.dispatch({
-    ...(change && {
-      changes: { ...change, insert: Text.of(change.insert.length ? change.insert : ['']) },
-    }),
-    effects: readOnly.reconfigure(EditorState.readOnly.of(!content.editable)),
+    ...(spec.changes && { changes: spec.changes }),
+    effects: [readOnly.reconfigure(EditorState.readOnly.of(!content.editable)), spec.effect],
     annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)],
   })
   buffer.version = content.version
   buffer.base = view.state.doc
+  buffer.markSaved?.(view.state)
 }
 
 /** Resolves the 1-based line number at viewport coordinate `clientY`. */
@@ -746,9 +734,9 @@ export default function CodeEditor({
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.dirty) return
     if (content.version !== buffer.version) {
-      reload(editor, projectPath, buffer, content, colors.current, file.relativePath ?? file.path)
+      reload(editor, buffer, content)
     }
-  }, [projectPath, file.path, file.relativePath, file.dirty, content])
+  }, [projectPath, file.path, file.dirty, content])
 
   // Sync inline review highlights, hovered review emphasis, and active gutter-drag/draft selection.
   useEffect(() => {

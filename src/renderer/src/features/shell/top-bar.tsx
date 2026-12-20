@@ -270,9 +270,15 @@ export function SidebarToggle({ className }: { className?: string }) {
       useViewStore.subscribe((state, previous) => {
         const at = document.activeElement
         if (state.sidebarCollapsed && !previous.sidebarCollapsed) {
-          if (at?.closest('.ui-as-side')) button.current?.focus()
+          if (at?.closest('.ui-as-side') && !at.closest('.kettu-ab-bar')) button.current?.focus()
         } else if (!state.sidebarDrawer && previous.sidebarDrawer) {
-          if (!at || at === document.body || at.closest('.ui-as-side')) button.current?.focus()
+          if (
+            !at ||
+            at === document.body ||
+            (at.closest('.ui-as-side') && !at.closest('.kettu-ab-bar'))
+          ) {
+            button.current?.focus()
+          }
         }
       }),
     [],

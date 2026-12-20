@@ -15,7 +15,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { RELEASES_URL } from '@shared/updates'
+import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -225,29 +225,9 @@ function useHelpItems(close: () => void): ProfileMenuItem[] {
       shortcut: latest ?? undefined,
       onSelect: () => {
         close()
-        if (latest) {
-          const isReady = state?.kind === 'ready' && state.version === latest
-          const isPendingOrAvailable =
-            (state?.kind === 'ready' ||
-              state?.kind === 'available' ||
-              state?.kind === 'downloading') &&
-            state.version === latest
-          const fromVersion = isPendingOrAvailable
-            ? status?.current && status.current !== latest
-              ? status.current
-              : null
-            : status?.updatedFrom && status.current === latest
-              ? status.updatedFrom
-              : null
-          openReleaseNotes({
-            version: latest,
-            fromVersion,
-            context: isReady
-              ? 'pending'
-              : fromVersion && !isPendingOrAvailable
-                ? 'updated'
-                : 'about',
-          })
+        const target = resolveUpdateStatusReleaseNotesTarget(status)
+        if (target) {
+          openReleaseNotes(target)
         } else {
           openPage(RELEASES_URL)
         }

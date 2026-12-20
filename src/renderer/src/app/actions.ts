@@ -180,6 +180,7 @@ import {
   closeLayoutSession,
   closeSplitPane,
   expandPinnedGroup,
+  handDraftBoardPanel,
   handDraftBrowserPanel,
   newSessionAt,
   newSessionNoProjectPanel,
@@ -192,6 +193,7 @@ import {
 } from '@renderer/stores/view'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
+import { withAutomaticNavigation } from './navigation-context'
 import {
   clearManualWhere,
   setManualWhere,
@@ -583,6 +585,9 @@ export async function createSession(
     } else {
       if (transferredBrowser && draftBrowserPanel !== null) {
         handDraftBrowserPanel(draftBrowserPanel, summary.id)
+      }
+      if (draftBrowserPanel !== null) {
+        handDraftBoardPanel(draftBrowserPanel, summary.id)
       }
       if (!parentId) {
         clearSubmittedNewSessionDraft({
@@ -1433,19 +1438,23 @@ export function closeUnlistedPanes(waiting: Set<string>): void {
       void hydrateSessionSummary(targetSessionId, hostId, { includeFamily: true }).then((found) => {
         if (found || useSessionsStore.getState().byId[targetSessionId]) return
         forgetSessionHost(targetSessionId)
-        const { layout, main } = useViewStore.getState()
-        if (isSplit(layout)) {
-          if (allPanes(layout).some((p) => p.id === paneId)) closeSplitPane(paneId)
-        } else if (main.kind === 'session' && main.sessionId === targetSessionId) {
-          newSessionInPlace()
-        }
+        withAutomaticNavigation(() => {
+          const { layout, main } = useViewStore.getState()
+          if (isSplit(layout)) {
+            if (allPanes(layout).some((p) => p.id === paneId)) closeSplitPane(paneId)
+          } else if (main.kind === 'session' && main.sessionId === targetSessionId) {
+            newSessionInPlace()
+          }
+        })
       })
       continue
     }
     forgetSessionHost(view.sessionId)
-    const { layout, main } = useViewStore.getState()
-    if (isSplit(layout)) closeSplitPane(pane.id)
-    else if (main.kind === 'session' && main.sessionId === view.sessionId) newSessionInPlace()
+    withAutomaticNavigation(() => {
+      const { layout, main } = useViewStore.getState()
+      if (isSplit(layout)) closeSplitPane(pane.id)
+      else if (main.kind === 'session' && main.sessionId === view.sessionId) newSessionInPlace()
+    })
   }
 }
 

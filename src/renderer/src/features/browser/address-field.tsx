@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type Ref } from 'react'
-import { Globe02Icon, SquareLock02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Globe02Icon, SquareLock02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { cn } from '@renderer/lib/utils'
@@ -13,6 +13,7 @@ export function AddressField({
   url,
   onNavigate,
   readOnly = false,
+  certWarning = false,
   className,
   autoFocus,
   ref,
@@ -21,6 +22,8 @@ export function AddressField({
   url: string | null
   onNavigate: (url: string) => void
   readOnly?: boolean
+  /** True when the current page has a TLS certificate error or active certificate exception. */
+  certWarning?: boolean
   className?: string
   autoFocus?: boolean
   ref?: Ref<HTMLInputElement>
@@ -47,14 +50,20 @@ export function AddressField({
     return true
   }
 
-  const secure = url && !editing ? isSecure(url) : false
+  const showCertWarning = Boolean(url && !editing && certWarning)
+  const secure = url && !editing && !showCertWarning ? isSecure(url) : false
 
   return (
     <label
       className={cn('kp-addr app-region-no-drag', className)}
       data-invalid={invalid || undefined}
+      data-cert-warning={showCertWarning || undefined}
     >
-      <PaneIcon icon={secure ? SquareLock02Icon : Globe02Icon} size={14} />
+      <PaneIcon
+        icon={showCertWarning ? Alert02Icon : secure ? SquareLock02Icon : Globe02Icon}
+        size={14}
+        className={showCertWarning ? 'kp-addr__warn' : undefined}
+      />
       <input
         ref={ref}
         readOnly={readOnly}

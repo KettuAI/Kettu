@@ -450,6 +450,9 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       const stderr = isCrow
         ? createAcpStderrTracker(child.stderr, { platform, env: launchEnv })
         : undefined
+      const effectiveAgyGeminiDir =
+        options.agyGeminiDir ??
+        (harnessOf(context.def.id) === 'antigravity' ? geminiDirFromArgs(args) : undefined)
       const connection = connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
@@ -458,9 +461,9 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
           env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
-        options.agyGeminiDir || stderr
+        effectiveAgyGeminiDir || stderr
           ? {
-              ...(options.agyGeminiDir ? { agyGeminiDir: options.agyGeminiDir } : {}),
+              ...(effectiveAgyGeminiDir ? { agyGeminiDir: effectiveAgyGeminiDir } : {}),
               ...(stderr ? { stderr } : {}),
             }
           : undefined,

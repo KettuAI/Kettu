@@ -22,6 +22,56 @@ export interface PartAsk {
   token: string
   offset: number
   length: number
+  /** True when the worker reports streaming download lifecycle via `kettu-media-transfer`. */
+  reportsTransfer?: boolean
+}
+
+/** Error reported when the source file changes or truncates during a chunked read or download. */
+export const FILE_CHANGED_ERROR = 'The file changed on its host during download. Please retry.'
+
+/** Snapshot of a file's observable identity used to verify chunk consistency across reads. */
+export interface FileVersion {
+  size: number
+  mtimeMs?: number
+  version?: string
+  etag?: string
+}
+
+export function normalizeMtimeMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function optionalVersionString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+export function fileVersionOf(part: {
+  size: number
+  mtimeMs?: unknown
+  version?: unknown
+  etag?: unknown
+}): FileVersion {
+  const mtimeMs = normalizeMtimeMs(part.mtimeMs)
+  const version = optionalVersionString(part.version)
+  const etag = optionalVersionString(part.etag)
+  return {
+    size: part.size,
+    ...(mtimeMs === undefined ? {} : { mtimeMs }),
+    ...(version === undefined ? {} : { version }),
+    ...(etag === undefined ? {} : { etag }),
+  }
+}
+
+/**
+ * Returns true when a subsequent chunk's metadata diverges from the transfer baseline.
+ * Tolerates legacy hosts that omit `mtimeMs`, `version`, and `etag` across all chunks.
+ */
+export function hasFileChanged(baseline: FileVersion, current: FileVersion): boolean {
+  if (current.size !== baseline.size) return true
+  if (baseline.mtimeMs !== undefined && current.mtimeMs !== baseline.mtimeMs) return true
+  if (baseline.version !== undefined && current.version !== baseline.version) return true
+  if (baseline.etag !== undefined && current.etag !== baseline.etag) return true
+  return false
 }
 
 /** The page's answer: the bytes and what the file is now, or why there are none. */
@@ -31,11 +81,26 @@ export type Part =
       name: string
       mimeType: string
       size: number
+      mtimeMs?: number
+      version?: string
+      etag?: string
       offset: number
       length: number
       bytes: ArrayBuffer
     }
-  | { kind: 'not_found' | 'failed' | 'cancelled' }
+  | { kind: 'not_found' | 'failed' | 'cancelled'; error?: string }
+
+/** Streaming download status reported by the media worker back to the owning page. */
+export interface MediaTransferUpdate {
+  type: 'kettu-media-transfer'
+  token: string
+  state: 'running' | 'done' | 'error' | 'cancelled'
+  bytesDone: number
+  bytesTotal: number
+  error?: string
+}
+
+export type MediaTransferReport = Omit<MediaTransferUpdate, 'type' | 'token'>
 
 /** Asks the page for a part; `signal` gives it up, and the page cancels it on the host. */
 export type AskPart = (offset: number, length: number, signal?: AbortSignal) => Promise<Part>
@@ -72,17 +137,59 @@ export async function respondMedia(
   request: Request,
   ask: AskPart,
   save: boolean,
+  onTransfer?: (update: MediaTransferReport) => void,
 ): Promise<{ response: Response; done: Promise<void> }> {
+  let transferSettled = false
+  const report = (update: MediaTransferReport): void => {
+    if (!onTransfer || transferSettled) return
+    if (update.state !== 'running') transferSettled = true
+    onTransfer(update)
+  }
+  const failPart = (
+    part: Exclude<Part, { kind: 'granted' }>,
+    bytesDone: number,
+    bytesTotal: number,
+  ): void => {
+    if (part.kind === 'cancelled') {
+      report({ state: 'cancelled', bytesDone, bytesTotal })
+      return
+    }
+    report({
+      state: 'error',
+      bytesDone,
+      bytesTotal,
+      error:
+        part.error ??
+        (part.kind === 'not_found'
+          ? 'File not found on host'
+          : 'The file is no longer available on its host'),
+    })
+  }
   const answered = (response: Response) => ({ response, done: Promise.resolve() })
-  if (request.method !== 'GET' && request.method !== 'HEAD') return answered(status(405))
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    report({ state: 'error', bytesDone: 0, bytesTotal: 0, error: 'Unsupported download method' })
+    return answered(status(405))
+  }
   const header = request.headers.get('range')
-  const about = await ask(0, 0)
-  if (about.kind !== 'granted') return answered(status(about.kind === 'not_found' ? 404 : 502))
+  const about = await ask(0, 0, request.signal)
+  if (about.kind !== 'granted') {
+    if (request.method === 'GET') failPart(about, 0, 0)
+    return answered(status(about.kind === 'not_found' ? 404 : 502))
+  }
+  const initialVersion = fileVersionOf(about)
   let size = about.size
   // The first part says how large the file is now; a file that changed is read again by it.
   for (let tries = 0; tries < 2; tries++) {
     const range = header === null ? null : parseRange(header, size)
     if (range === 'unsatisfiable') {
+      if (request.method === 'GET') {
+        report({
+          state: 'error',
+          bytesDone: 0,
+          bytesTotal: size,
+          error: 'Requested file range is unsatisfiable',
+        })
+      }
       return answered(status(416, { 'Content-Range': `bytes */${size}` }))
     }
     const start = range?.start ?? 0
@@ -96,17 +203,61 @@ export async function respondMedia(
     }
     const code = range ? 206 : 200
     if (request.method === 'HEAD' || size === 0) {
+      if (request.method === 'GET' && size === 0) {
+        report({ state: 'done', bytesDone: 0, bytesTotal: 0 })
+      }
       return answered(new Response(null, { status: code, headers }))
     }
-    const first = await ask(start, Math.min(PART_BYTES, end - start + 1))
-    if (first.kind !== 'granted') return answered(status(first.kind === 'not_found' ? 404 : 502))
+    const first = await ask(start, Math.min(PART_BYTES, end - start + 1), request.signal)
+    if (first.kind !== 'granted') {
+      failPart(first, start, size)
+      return answered(status(first.kind === 'not_found' ? 404 : 502))
+    }
+    const firstVersion = fileVersionOf(first)
+    if (start > 0 && hasFileChanged(initialVersion, firstVersion)) {
+      report({
+        state: 'error',
+        bytesDone: start,
+        bytesTotal: size,
+        error: FILE_CHANGED_ERROR,
+      })
+      return answered(status(502))
+    }
     if (first.size !== size) {
       size = first.size
       continue
     }
-    const { body, done } = rest(ask, first.bytes, start + first.length, end)
+    if (
+      first.length === 0 ||
+      first.offset !== start ||
+      first.bytes.byteLength !== first.length ||
+      start + first.length > end + 1
+    ) {
+      report({
+        state: 'error',
+        bytesDone: start,
+        bytesTotal: size,
+        error: FILE_CHANGED_ERROR,
+      })
+      return answered(status(502))
+    }
+    const { body, done } = rest(
+      ask,
+      first.bytes,
+      start + first.length,
+      end,
+      size,
+      firstVersion,
+      report,
+    )
     return { response: new Response(body, { status: code, headers }), done }
   }
+  report({
+    state: 'error',
+    bytesDone: 0,
+    bytesTotal: size,
+    error: FILE_CHANGED_ERROR,
+  })
   return answered(status(502))
 }
 
@@ -116,6 +267,9 @@ function rest(
   first: ArrayBuffer,
   from: number,
   end: number,
+  totalSize: number,
+  baseline: FileVersion,
+  report: (update: MediaTransferReport) => void,
 ): { body: ReadableStream<Uint8Array>; done: Promise<void> } {
   let next = from
   let reading: AbortController | null = null
@@ -124,31 +278,83 @@ function rest(
   const body = new ReadableStream<Uint8Array>({
     start: (controller) => {
       controller.enqueue(new Uint8Array(first))
+      const bytesDone = Math.min(totalSize, next)
       if (next > end) {
         controller.close()
         finish()
+        report({
+          state: next >= totalSize ? 'done' : 'running',
+          bytesDone,
+          bytesTotal: totalSize,
+        })
+      } else {
+        report({ state: 'running', bytesDone, bytesTotal: totalSize })
       }
     },
     pull: async (controller) => {
-      reading = new AbortController()
-      const part = await ask(next, Math.min(PART_BYTES, end - next + 1), reading.signal)
-      reading = null
-      if (part.kind === 'cancelled') return
-      if (part.kind !== 'granted' || part.length === 0) {
+      const active = new AbortController()
+      reading = active
+      const part = await ask(next, Math.min(PART_BYTES, end - next + 1), active.signal)
+      if (reading === active) reading = null
+      if (part.kind === 'cancelled') {
+        if (active.signal.aborted) return
         finish()
-        controller.error(new Error('The file changed on its host'))
+        report({
+          state: 'cancelled',
+          bytesDone: Math.min(totalSize, next),
+          bytesTotal: totalSize,
+        })
+        controller.error(new Error('Transfer cancelled'))
+        return
+      }
+      const changed =
+        part.kind === 'granted' &&
+        (part.length === 0 ||
+          part.offset !== next ||
+          part.bytes.byteLength !== part.length ||
+          hasFileChanged(baseline, fileVersionOf(part)) ||
+          next + part.length > end + 1)
+      if (part.kind !== 'granted' || changed) {
+        const message =
+          part.kind === 'granted'
+            ? FILE_CHANGED_ERROR
+            : (part.error ??
+              (part.kind === 'not_found'
+                ? 'File not found on host'
+                : 'The file is no longer available on its host'))
+        finish()
+        report({
+          state: 'error',
+          bytesDone: Math.min(totalSize, next),
+          bytesTotal: totalSize,
+          error: message,
+        })
+        controller.error(new Error(message))
         return
       }
       controller.enqueue(new Uint8Array(part.bytes))
       next += part.length
+      const bytesDone = Math.min(totalSize, next)
       if (next > end) {
         controller.close()
         finish()
+        report({
+          state: next >= totalSize ? 'done' : 'running',
+          bytesDone,
+          bytesTotal: totalSize,
+        })
+      } else {
+        report({ state: 'running', bytesDone, bytesTotal: totalSize })
       }
     },
     cancel: () => {
       reading?.abort()
       finish()
+      report({
+        state: 'cancelled',
+        bytesDone: Math.min(totalSize, next),
+        bytesTotal: totalSize,
+      })
     },
   })
   return { body, done }

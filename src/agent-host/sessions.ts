@@ -46,6 +46,7 @@ import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import { createHash, randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -210,11 +211,14 @@ import { isExternalStarter } from '@shared/external-mcp'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import type { PortDevice } from '@shared/remote/device'
 import {
+  BOT_MAX_AUTHORIZED_ROOTS,
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_GATED_HARNESSES,
   botSessionTitle,
   buildBotMentionGuidance,
+  checkBotExtraFolderSafety,
   extractBotMentionHandles,
+  isBotPathEqualOrInside,
   isWorkingSessionStatus,
   normalizeBotProjectPath,
   resolveArchivedBotWorkRetentionDays,
@@ -749,7 +753,7 @@ import {
 } from './plugin-runtime/hooks'
 import {
   askingModeForScope,
-  prepareScopeCheck,
+  isOutsideStepAllowedPaths as checkOutsideStepAllowedPaths,
   resolvedScopeAnswer,
   withinResolvedScope,
 } from './routines/scope'
@@ -1362,6 +1366,8 @@ export interface SessionManagerDeps {
   appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */
   hostId?: string
+  /** Kettu application data directory, blocked from Bot extra-folder and subdirectory sessions. */
+  userDataPath?: string
   agents: AgentManager
   projects: Projects
   scratch: ScratchFolders
@@ -2448,6 +2454,23 @@ const RETRY_CONTINUE_PROMPT =
 /** Origins eligible for host-restart interrupted-session capture, reconciliation, and explicit resume. */
 function isRecoverableInterruptedOrigin(origin: SessionRecord['origin']): boolean {
   return origin === 'user' || origin === 'bot_main' || origin === 'bot_work'
+}
+
+/**
+ * Whether a session should disable Codex's `features.default_mode_request_user_input` in Default
+ * mode. Applies only to delegated or automated sessions (started by another session, remote host,
+ * plugin, native subagent, or routine) so interactive user sessions (including manually created
+ * sub-sessions with `parentId !== null` and no delegation starter) keep structured question cards.
+ */
+export function shouldDisableDefaultModeRequestUserInput(
+  record: Pick<SessionRecord, 'origin' | 'startedBy' | 'remoteStartedBy'>,
+): boolean {
+  return (
+    record.startedBy !== undefined ||
+    record.remoteStartedBy !== undefined ||
+    record.origin === 'subagent' ||
+    record.origin === 'routine'
+  )
 }
 
 /** Marks Kettu's interrupted-resume prompt so the thread renders it as a Kettu divider. */
@@ -15913,12 +15936,7 @@ export class SessionManager {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
-    const disableDefaultModeRequestUserInput =
-      record.parentId !== null ||
-      record.startedBy !== undefined ||
-      record.remoteStartedBy !== undefined ||
-      record.origin === 'subagent' ||
-      record.origin === 'routine'
+    const disableDefaultModeRequestUserInput = shouldDisableDefaultModeRequestUserInput(record)
     const liveForPerms = this.live.get(sessionId)
     const enforcePermissions =
       record.origin === 'routine' ||
@@ -15938,6 +15956,12 @@ export class SessionManager {
       enforcedPermissionMode !== undefined &&
       record.origin === 'user' &&
       (liveForPerms?.routineScope ?? null) === null
+    const stepAllowedPaths =
+      liveForPerms?.stepAllowedPaths && liveForPerms.stepAllowedPaths.length > 0
+        ? [...liveForPerms.stepAllowedPaths]
+        : record.stepAllowedPaths && record.stepAllowedPaths.length > 0
+          ? [...record.stepAllowedPaths]
+          : undefined
     return {
       mcpServers: [...own, ...library],
       ...skills,
@@ -15971,6 +15995,7 @@ export class SessionManager {
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
       ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),
+      ...(stepAllowedPaths ? { stepAllowedPaths } : {}),
     }
   }
 
@@ -18745,6 +18770,9 @@ export class SessionManager {
         description: effect.description ?? null,
         branch: null,
         ...(parent.record.configDir ? { configDir: parent.record.configDir } : {}),
+        ...(this.effectiveStepAllowedPaths(parent)?.length
+          ? { stepAllowedPaths: [...this.effectiveStepAllowedPaths(parent)!] }
+          : {}),
       }
     }
     // 正在异步水合历史子代理时，所有新到达的变更按序入队，避免乱序或覆盖磁盘历史。
@@ -19570,6 +19598,11 @@ export class SessionManager {
       botContext?: string
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /**
+       * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
+       * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
+       */
+      authorizedRoots?: string[]
       /** Cross-host starter reference marking this session as a leaf node (max hop depth = 1). */
       remoteStartedBy?: RemoteStarterRef
       /**
@@ -19668,16 +19701,74 @@ export class SessionManager {
       })
       if (adopted) return adopted
     }
-    let projectPath =
-      params.projectPath === null
-        ? await scratch.create()
-        : await projects.resolveDirectory(params.projectPath)
+    if (params.authorizedRoots !== undefined) {
+      if (params.projectPath === null) {
+        throw invalidParams('authorizedRoots requires a projectPath')
+      }
+      if (
+        !Array.isArray(params.authorizedRoots) ||
+        params.authorizedRoots.length === 0 ||
+        params.authorizedRoots.length > BOT_MAX_AUTHORIZED_ROOTS
+      ) {
+        throw invalidParams(
+          `authorizedRoots must be a list of 1 to ${BOT_MAX_AUTHORIZED_ROOTS} absolute directory paths`,
+        )
+      }
+      if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(params.projectPath)) {
+        throw new HostError(
+          'forbidden',
+          `Path "${params.projectPath}" must not contain ".." traversal segments inside an authorized root.`,
+        )
+      }
+      for (const root of params.authorizedRoots) {
+        if (typeof root !== 'string' || !root.trim() || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(root)) {
+          throw new HostError(
+            'forbidden',
+            'authorizedRoots entries must be valid absolute directory paths without ".." traversal segments.',
+          )
+        }
+      }
+    }
+    let projectPath: string
+    if (params.projectPath === null) {
+      projectPath = await scratch.create()
+    } else if (params.authorizedRoots !== undefined) {
+      try {
+        projectPath = await projects.resolveDirectory(params.projectPath)
+      } catch (error) {
+        throw new HostError(
+          'forbidden',
+          `Path "${params.projectPath}" cannot be verified within the authorized root: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      await this.assertAuthorizedRootContainment(
+        params.projectPath,
+        projectPath,
+        params.authorizedRoots,
+      )
+    } else {
+      projectPath = await projects.resolveDirectory(params.projectPath)
+    }
+    if (
+      params.authorizedRoots === undefined &&
+      params.bot !== undefined &&
+      params.registerProject === false
+    ) {
+      const safety = checkBotExtraFolderSafety(projectPath, this.deps.platform, {
+        homeDir: this.deps.fileAccess?.homeDir ?? homedir(),
+        ...(this.deps.userDataPath ? { userDataPath: this.deps.userDataPath } : {}),
+      })
+      if (!safety.ok) {
+        throw new HostError('forbidden', safety.reason)
+      }
+    }
     let existingWorktree = params.existingWorktree
     if (
       existingWorktree === undefined &&
       params.parentId === undefined &&
       params.startedBy === undefined &&
       params.bot === undefined &&
+      params.authorizedRoots === undefined &&
       params.projectPath !== null &&
       (params.remoteStartedBy !== undefined || params.from !== undefined)
     ) {
@@ -21856,6 +21947,52 @@ export class SessionManager {
   }
 
   /**
+   * Verifies that `canonicalTarget` stays within at least one canonical authorized grant root
+   * after symlink resolution and passes extra-folder safety checks. Fail-closed on traversal
+   * segments, unresolvable/broken roots, secret directories, or symlink escapes.
+   */
+  private async assertAuthorizedRootContainment(
+    rawProjectPath: string,
+    canonicalTarget: string,
+    authorizedRoots: readonly string[],
+  ): Promise<void> {
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawProjectPath)) {
+      throw new HostError(
+        'forbidden',
+        `Path "${rawProjectPath}" must not contain ".." traversal segments inside an authorized root.`,
+      )
+    }
+    let contained = false
+    for (const rawRoot of authorizedRoots) {
+      const trimmedRoot = rawRoot.trim()
+      if (!trimmedRoot || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(trimmedRoot)) continue
+      let canonicalRoot: string
+      try {
+        canonicalRoot = await this.deps.projects.resolveDirectory(trimmedRoot)
+      } catch {
+        continue
+      }
+      if (isBotPathEqualOrInside(canonicalTarget, canonicalRoot, this.deps.platform)) {
+        contained = true
+        break
+      }
+    }
+    if (!contained) {
+      throw new HostError(
+        'forbidden',
+        `Path "${rawProjectPath}" resolves outside the authorized root.`,
+      )
+    }
+    const safety = checkBotExtraFolderSafety(canonicalTarget, this.deps.platform, {
+      homeDir: this.deps.fileAccess?.homeDir ?? homedir(),
+      ...(this.deps.userDataPath ? { userDataPath: this.deps.userDataPath } : {}),
+    })
+    if (!safety.ok) {
+      throw new HostError('forbidden', safety.reason)
+    }
+  }
+
+  /**
    * Resolves the prepared session to adopt for `sessions.create`: the explicit `preparedId` when
    * supplied, or the window's matching in-flight/ready prepared session for the same agent, folder
    * and parent when the first send races ahead of `sessions.prepare`'s response.
@@ -21875,6 +22012,7 @@ export class SessionManager {
       scope?: PermissionScope
       bot?: BotSessionRef
       allowedPaths?: string[]
+      authorizedRoots?: string[]
     },
     portId?: string,
   ):
@@ -21884,7 +22022,8 @@ export class SessionManager {
     if (
       params.worktree !== undefined ||
       params.existingWorktree !== undefined ||
-      (params.allowedPaths && params.allowedPaths.length > 0)
+      (params.allowedPaths && params.allowedPaths.length > 0) ||
+      params.authorizedRoots !== undefined
     ) {
       return null
     }
@@ -23112,11 +23251,14 @@ export class SessionManager {
 
   /**
    * Resolves the effective inheritance scope and ceiling rank for a verified caller session:
-   * - Top-level user sessions inherit up to their current effective rank (or Full access when unranked and not planning).
+   * - Top-level user sessions, regular user sessions during a direct human user turn (including
+   *   adopted child/derived user sessions), and personal Bot main chats inherit up to their
+   *   current effective rank (or Full access when unranked and not planning).
    * - Workflow step sessions (`task`), routines with `allowSubsessions` + explicit `permissionMode`,
    *   and owner-initiated `bot_work` sessions with an explicit `permissionPolicy` inherit up to
    *   their policy ceiling (never exceeding their live effective mode).
-   * - Everything else (plugins, external Bot threads, scope-gated routines) stays `cross-scope`.
+   * - Everything else (plugins, external Bot threads, scope-gated routines, and derived user
+   *   sessions outside a direct human user turn) stays `cross-scope`.
    */
   private resolveStarterGrant(starterRecord: SessionRecord | undefined): {
     scope: StartedScope
@@ -23130,9 +23272,11 @@ export class SessionManager {
       starterRecord.origin === 'user' &&
       starterRecord.startedBy === undefined &&
       starterRecord.remoteStartedBy === undefined
+    const isDirectUserTurn =
+      starterRecord.origin === 'user' && this.isDirectUserSessionTurn(starterRecord.id)
     const isPersonalBotMain =
       starterRecord.origin === 'bot_main' && starterRecord.bot?.sourceKind !== 'channel'
-    if (isTopUser || isPersonalBotMain) {
+    if (isTopUser || isDirectUserTurn || isPersonalBotMain) {
       return {
         scope: 'same-scope',
         starter: this.starterRank(starterRecord.id),
@@ -42456,32 +42600,41 @@ export class SessionManager {
     ])
   }
 
+  /** Effective workflow `allowed_paths` on `live`, inheriting from parent for native subagents. */
+  private effectiveStepAllowedPaths(live: Live): readonly string[] | undefined {
+    if (live.stepAllowedPaths && live.stepAllowedPaths.length > 0) return live.stepAllowedPaths
+    if (live.record.origin !== 'subagent') return undefined
+    let current: SessionRecord | undefined = live.record
+    const seen = new Set<string>()
+    while (current && current.origin === 'subagent' && current.parentId !== null) {
+      if (seen.has(current.id)) return undefined
+      seen.add(current.id)
+      const parentLive = this.live.get(current.parentId)
+      if (parentLive?.stepAllowedPaths && parentLive.stepAllowedPaths.length > 0) {
+        return parentLive.stepAllowedPaths
+      }
+      const parentRecord: SessionRecord | undefined =
+        parentLive?.record ?? this.records.get(current.parentId)
+      if (parentRecord?.stepAllowedPaths && parentRecord.stepAllowedPaths.length > 0) {
+        return parentRecord.stepAllowedPaths
+      }
+      current = parentRecord
+    }
+    return undefined
+  }
+
   /** Whether a workflow step's `allowed_paths` constraint blocks auto-approving this tool write. */
   private isOutsideStepAllowedPaths(live: Live, entry: ThreadEntry | undefined): boolean {
-    const allowed = live.stepAllowedPaths
+    const allowed = this.effectiveStepAllowedPaths(live)
     if (!allowed || allowed.length === 0) return false
-    if (entry?.kind !== 'tool') return false
-    if (entry.toolKind !== 'edit' && entry.toolKind !== 'delete' && entry.toolKind !== 'move') {
-      return false
-    }
-    if (entry.locations.length === 0) return false
-    const root = workDir(live.record)
-    const prepared = prepareScopeCheck(
-      root,
-      entry.locations.map((loc) => loc.path),
-      this.deps.platform,
-    )
-    if (prepared === null) return true
-    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const fold = this.deps.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
-    return prepared.locations.some((resolved) => {
-      const rel = p.relative(prepared.projectPath, resolved)
-      if (!rel || rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel)) return true
-      const target = fold(rel.replace(/\\/g, '/'))
-      return !allowed.some((pattern) => {
-        const clean = fold(pattern.replace(/\/+$/, ''))
-        return target === clean || target.startsWith(`${clean}/`)
-      })
+    // Fail closed when the tool entry is missing or unclassifiable under an active allowlist.
+    if (entry?.kind !== 'tool') return true
+    return checkOutsideStepAllowedPaths({
+      allowedPaths: allowed,
+      projectPath: workDir(live.record),
+      toolKind: entry.toolKind,
+      locations: entry.locations,
+      platform: this.deps.platform,
     })
   }
 
@@ -42831,21 +42984,23 @@ export class SessionManager {
       !elicitation &&
       !request.nonBlocking &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
-    const sessionAllowAction = resolveSessionAlwaysAllowAction({
-      agentId: live.record.agentId,
-      origin: live.record.origin,
-      config: live.thread.session.config,
-      hasRoutineScope: live.routineScope !== null,
-      routineTurnEnded: live.routineTurnEnded,
-      isAutoFix: this.autoFixSessions.has(live.id),
-      isPlainToolRequest,
-      toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
-      risk: computedRisk,
-      heuristicRisky,
-      options: request.options,
-      allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
-      ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
-    })
+    const sessionAllowAction = blockedByStepPaths
+      ? null
+      : resolveSessionAlwaysAllowAction({
+          agentId: live.record.agentId,
+          origin: live.record.origin,
+          config: live.thread.session.config,
+          hasRoutineScope: live.routineScope !== null,
+          routineTurnEnded: live.routineTurnEnded,
+          isAutoFix: this.autoFixSessions.has(live.id),
+          isPlainToolRequest,
+          toolKind: asked?.kind === 'tool' ? asked.toolKind : undefined,
+          risk: computedRisk,
+          heuristicRisky,
+          options: request.options,
+          allowFullAccess: this.allowsAgentFullAccess(live.record.agentId),
+          ...(isEnforcedPiUserSubsession ? { hasEnforcedGate: true } : {}),
+        })
     const allowOnceForSession = sessionAllowAction
       ? (request.options.find((option) => option.kind === 'allow_once') ?? null)
       : null
@@ -44484,6 +44639,7 @@ export class SessionManager {
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
     if (entry?.kind === 'tool' && entry.permission?.risk === 'destructive') return null
+    if (this.isOutsideStepAllowedPaths(target, entry)) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
 
@@ -45291,8 +45447,10 @@ export class SessionManager {
 
   /**
    * Server-authoritative inheritance scope between `callerId` and a target project/host.
-   * Only a verified user-started session on this host targeting the same host and project returns
-   * `'same-scope'`; anything else fails closed to `'cross-scope'`.
+   * Returns `'same-scope'` only when `resolveStarterGrant` authorizes same-scope inheritance
+   * (top-level user sessions, direct human turns in regular user sessions, personal Bot main
+   * chats, or policy-backed task/routine/bot_work sessions); anything else fails closed to
+   * `'cross-scope'`.
    */
   inheritanceScope(
     callerId: string,
@@ -45363,6 +45521,14 @@ export class SessionManager {
     if (policy?.level && (record.origin === 'routine' || record.origin === 'bot_work')) {
       const policyRank = workflowPermissionRank(policy.level)
       return liveRank !== null ? (Math.min(policyRank, liveRank) as ModeRank) : policyRank
+    }
+    if (
+      liveRank === null &&
+      policy?.level &&
+      record.origin === 'user' &&
+      (record.startedBy !== undefined || record.remoteStartedBy !== undefined)
+    ) {
+      return workflowPermissionRank(policy.level)
     }
     return liveRank
   }

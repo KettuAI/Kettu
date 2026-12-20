@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8577,6 +8577,253 @@ describe('the connection', () => {
       await settle()
       expect(s.sdk.queries).toHaveLength(3)
       expect(s.sdk.queries[2]!.inputs).toEqual([])
+    } finally {
+      s.connection.close()
+    }
+  })
+
+  it('enforces workflow stepAllowedPaths in bypassPermissions and acceptEdits via PreToolUse and canUseTool (#8162)', async () => {
+    if (process.getuid?.() === 0) return
+    const s = await setup()
+    try {
+      const repo = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-step-paths-'))
+      dirs.push(repo)
+      await mkdir(path.join(repo, 'docs'), { recursive: true })
+      await mkdir(path.join(repo, 'src'), { recursive: true })
+      await writeFile(path.join(repo, 'docs', 'readme.md'), '# docs\n')
+      await writeFile(path.join(repo, 'src', 'outside.ts'), 'export const x = 1\n')
+      let hasSymlink = false
+      try {
+        await symlink(path.join(repo, 'src', 'outside.ts'), path.join(repo, 'docs', 'escape.ts'))
+        hasSymlink = true
+      } catch {
+        // Symlinks may be unavailable in restricted environments.
+      }
+
+      // 1. Session with stepAllowedPaths in fullAccess (bypassPermissions) registers a PreToolUse
+      //    matcher for file-mutating tools and never bypasses out-of-scope edits.
+      const { sessionId } = await s.connection.newSession(repo, {
+        fullAccess: true,
+        stepAllowedPaths: ['docs/'],
+      })
+      const target = new Target()
+      s.connection.register(sessionId, target)
+      const query = s.sdk.last
+      expect(query.options.permissionMode).toBe('bypassPermissions')
+      const stepHookEntry = query.options.hooks?.PreToolUse?.find(
+        (entry) => entry.matcher === '^(?:Write|Edit|MultiEdit|NotebookEdit)$',
+      )
+      expect(stepHookEntry).toBeDefined()
+      const preToolUse = stepHookEntry!.hooks[0]!
+
+      const runPreToolUse = (
+        toolName: string,
+        toolInput: Record<string, unknown>,
+        toolUseId: string,
+        agentId?: string,
+      ) =>
+        preToolUse(
+          {
+            hook_event_name: 'PreToolUse',
+            session_id: sessionId,
+            tool_name: toolName,
+            tool_input: toolInput,
+            tool_use_id: toolUseId,
+            ...(agentId ? { agent_id: agentId } : {}),
+          },
+          toolUseId,
+          { signal: new AbortController().signal },
+        )
+
+      // In-scope edit defers ({}) to Claude Code's native bypassPermissions mode with zero prompts.
+      expect(
+        await runPreToolUse('Edit', { file_path: path.join(repo, 'docs', 'readme.md') }, 'tu_in_1'),
+      ).toEqual({})
+      expect(target.asked).toHaveLength(0)
+
+      // Out-of-scope edit intercepts in PreToolUse, prompts without allow-with-updates, and denies on reject.
+      const outRejectPending = runPreToolUse(
+        'Edit',
+        { file_path: path.join(repo, 'src', 'outside.ts') },
+        'tu_out_reject',
+      )
+      await settle()
+      expect(target.asked).toHaveLength(1)
+      expect(target.asked[0]!.request.options.some((o) => o.kind === 'allow_always')).toBe(false)
+      target.asked[0]!.answer({ optionId: 'reject' })
+      expect(await outRejectPending).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason: REJECTED,
+        },
+      })
+
+      // Out-of-scope edit approved once allows in PreToolUse and does not double-prompt on fallback canUseTool.
+      const outAllowPending = runPreToolUse(
+        'Write',
+        { file_path: path.join(repo, 'src', 'outside.ts'), content: 'next' },
+        'tu_out_allow',
+      )
+      await settle()
+      expect(target.asked).toHaveLength(2)
+      target.asked[1]!.answer({ optionId: 'allow-once' })
+      expect(await outAllowPending).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'allow',
+        },
+      })
+      expect(
+        await query.options.canUseTool!(
+          'Write',
+          { file_path: path.join(repo, 'src', 'outside.ts'), content: 'next' },
+          { signal: new AbortController().signal, toolUseID: 'tu_out_allow' },
+        ),
+      ).toEqual({
+        behavior: 'allow',
+        updatedInput: { file_path: path.join(repo, 'src', 'outside.ts'), content: 'next' },
+        toolUseID: 'tu_out_allow',
+      })
+      expect(target.asked).toHaveLength(2)
+
+      // Missing/unverifiable location and symlink escape fail closed and prompt.
+      const emptyPending = runPreToolUse('Edit', {}, 'tu_empty')
+      await settle()
+      expect(target.asked).toHaveLength(3)
+      target.asked[2]!.answer({ optionId: 'reject' })
+      expect(await emptyPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      const notebookPending = runPreToolUse(
+        'NotebookEdit',
+        { notebook_path: path.join(repo, 'src', 'analysis.ipynb') },
+        'tu_nb',
+      )
+      await settle()
+      expect(target.asked).toHaveLength(4)
+      target.asked[3]!.answer({ optionId: 'reject' })
+      expect(await notebookPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      if (hasSymlink) {
+        const symlinkPending = runPreToolUse(
+          'Edit',
+          { file_path: path.join(repo, 'docs', 'escape.ts') },
+          'tu_symlink',
+        )
+        await settle()
+        expect(target.asked).toHaveLength(5)
+        target.asked[4]!.answer({ optionId: 'reject' })
+        expect(await symlinkPending).toMatchObject({
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+        })
+      }
+      const askedBeforeDirect = target.asked.length
+
+      // Direct canUseTool callback under bypassPermissions: in-scope Edit and Bash auto-allow,
+      // while out-of-scope Edit routes through target.requestPermission instead of early-allowing.
+      expect(
+        await query.options.canUseTool!(
+          'Edit',
+          { file_path: path.join(repo, 'docs', 'readme.md') },
+          { signal: new AbortController().signal, toolUseID: 'tu_direct_in' },
+        ),
+      ).toMatchObject({ behavior: 'allow', toolUseID: 'tu_direct_in' })
+      expect(
+        await query.options.canUseTool!(
+          'Bash',
+          { command: 'echo ok' },
+          { signal: new AbortController().signal, toolUseID: 'tu_direct_bash' },
+        ),
+      ).toMatchObject({ behavior: 'allow', toolUseID: 'tu_direct_bash' })
+      expect(target.asked).toHaveLength(askedBeforeDirect)
+
+      const directOutPending = query.options.canUseTool!(
+        'Edit',
+        { file_path: path.join(repo, 'src', 'outside.ts') },
+        {
+          signal: new AbortController().signal,
+          toolUseID: 'tu_direct_out',
+          suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+        },
+      )
+      await settle()
+      expect(target.asked).toHaveLength(askedBeforeDirect + 1)
+      expect(target.asked.at(-1)!.request.options.some((o) => o.kind === 'allow_always')).toBe(
+        false,
+      )
+      target.asked.at(-1)!.answer({ optionId: 'reject' })
+      expect(await directOutPending).toMatchObject({ behavior: 'deny', toolUseID: 'tu_direct_out' })
+
+      // Native subagent editing outside allowed_paths also prompts on the subagent target.
+      const subTarget = new Target()
+      const childId = 'agent-sub-step'
+      s.connection.register(childId, subTarget)
+      ;(s.connection as unknown as { children: Map<string, string> }).children.set(
+        childId,
+        sessionId,
+      )
+      const subPending = runPreToolUse(
+        'MultiEdit',
+        { file_path: path.join(repo, 'src', 'outside.ts'), edits: [] },
+        'tu_sub_out',
+        childId,
+      )
+      await settle()
+      expect(subTarget.asked).toHaveLength(1)
+      subTarget.asked[0]!.answer({ optionId: 'reject' })
+      expect(await subPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      // 2. Switching to acceptEdits still enforces stepAllowedPaths via PreToolUse.
+      await s.connection.setConfigOption(sessionId, 'mode', 'acceptEdits')
+      expect(
+        await runPreToolUse(
+          'Edit',
+          { file_path: path.join(repo, 'docs', 'readme.md') },
+          'tu_ae_in',
+        ),
+      ).toEqual({})
+      const aeOutPending = runPreToolUse(
+        'Edit',
+        { file_path: path.join(repo, 'src', 'outside.ts') },
+        'tu_ae_out',
+      )
+      await settle()
+      expect(target.asked).toHaveLength(askedBeforeDirect + 2)
+      target.asked.at(-1)!.answer({ optionId: 'reject' })
+      expect(await aeOutPending).toMatchObject({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
+      })
+
+      // 3. In plan mode, PreToolUse defers ({}) so native plan mode keeps workspace edits blocked.
+      await s.connection.setConfigOption(sessionId, 'mode', 'plan')
+      expect(
+        await runPreToolUse(
+          'Edit',
+          { file_path: path.join(repo, 'src', 'outside.ts') },
+          'tu_plan_out',
+        ),
+      ).toEqual({})
+      expect(target.asked).toHaveLength(askedBeforeDirect + 2)
+
+      // 4. Without stepAllowedPaths, zero-prompt bypassPermissions behavior is 100% preserved.
+      const unscoped = await s.connection.newSession(repo, { fullAccess: true })
+      const unscopedTarget = new Target()
+      s.connection.register(unscoped.sessionId, unscopedTarget)
+      expect(s.sdk.last.options.hooks?.PreToolUse).toBeUndefined()
+      expect(
+        await s.sdk.last.options.canUseTool!(
+          'Edit',
+          { file_path: path.join(repo, 'src', 'outside.ts') },
+          { signal: new AbortController().signal, toolUseID: 'tu_unscoped' },
+        ),
+      ).toMatchObject({ behavior: 'allow', toolUseID: 'tu_unscoped' })
+      expect(unscopedTarget.asked).toHaveLength(0)
     } finally {
       s.connection.close()
     }

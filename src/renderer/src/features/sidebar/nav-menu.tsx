@@ -69,6 +69,7 @@ export function HiddenPagesMenu({
   activePage,
   marketplaceSignal,
   onOpenMarketplace,
+  onOpenChange,
 }: {
   row: ReactElement
   pages: readonly SidebarPage[]
@@ -76,10 +77,11 @@ export function HiddenPagesMenu({
   activePage: SidebarPage | null
   marketplaceSignal?: SidebarMarketplaceSignal
   onOpenMarketplace?: () => void
+  onOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger render={row} />
       <DropdownMenuContent side="right" align="start" sideOffset={6} className="min-w-44">
         {pages.map((page) => (

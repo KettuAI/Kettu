@@ -1,6 +1,7 @@
 // A project's files as the Files pane lists, reads and searches them through the agent host.
 
 import type { MediaFile, MediaGrant } from './media'
+import type { Platform } from './platform'
 
 /** Paths are relative to the project's root, with `/` between segments on every platform. */
 export interface FileList {
@@ -76,7 +77,10 @@ export interface FileMatch {
 
 export interface FileSearch {
   matches: FileMatch[]
-  /** More lines match than FILE_SEARCH_LIMIT. */
+  /**
+   * More lines match than FILE_SEARCH_LIMIT, or the search could not inspect every file (for
+   * example, `git grep` hit its buffer limit or the non-git fallback hit its file/byte limits).
+   */
   truncated: boolean
 }
 
@@ -105,7 +109,7 @@ export type FileSearchView<Root> =
   | { kind: 'hint' }
   | { kind: 'searching' }
   | { kind: 'failed'; error: string }
-  | { kind: 'empty'; partialError: boolean }
+  | { kind: 'empty'; truncated: boolean; partialError: boolean }
   | {
       kind: 'results'
       matches: RootFileSearchMatch<Root>[]
@@ -168,8 +172,9 @@ export function resolveSettledFileSearch<Root>(
 }
 
 /**
- * Resolves the presentation state for content search results so partial root failures remain
- * visible alongside zero-match empty states as well as non-empty match lists.
+ * Resolves the presentation state for content search results so partial root failures and
+ * truncated/incomplete scans remain visible alongside zero-match empty states as well as
+ * non-empty match lists.
  */
 export function resolveFileSearchView<Root>(
   query: string,
@@ -182,7 +187,11 @@ export function resolveFileSearchView<Root>(
   if (state.status === 'failed') return { kind: 'failed', error: state.error }
   if (state.status !== 'done') return { kind: 'searching' }
   if (state.result.matches.length === 0) {
-    return { kind: 'empty', partialError: state.partialError }
+    return {
+      kind: 'empty',
+      truncated: state.result.truncated,
+      partialError: state.partialError,
+    }
   }
   return {
     kind: 'results',
@@ -200,6 +209,24 @@ export const HTML_PREVIEW_LIMIT = 10_000_000
 export const HTML_PREVIEW_WARN_BYTES = 2_000_000
 export const FILE_SEARCH_LIMIT = 500
 export const FILE_MATCH_CHARS = 300
+
+export type FileSearchTruncationNotice = 'limit' | 'incomplete' | null
+
+/**
+ * Classifies which truncation footer a settled content search view should display:
+ * - `'limit'` when results reached `matchLimit` (`FILE_SEARCH_LIMIT`);
+ * - `'incomplete'` when the search ended truncated before reaching `matchLimit` (including 0 hits),
+ *   such as skipped oversized files, non-git scan caps, or `git grep` buffer truncation;
+ * - `null` when the search finished without truncation.
+ */
+export function resolveFileSearchTruncationNotice<Root>(
+  view: FileSearchView<Root>,
+  matchLimit = FILE_SEARCH_LIMIT,
+): FileSearchTruncationNotice {
+  if (view.kind === 'empty') return view.truncated ? 'incomplete' : null
+  if (view.kind !== 'results' || !view.truncated) return null
+  return view.matches.length >= matchLimit ? 'limit' : 'incomplete'
+}
 
 const FILE_MATCH_ELLIPSIS = '…'
 // Keep a short lead before the first match so the keyword stays visible inside narrow one-line rows.
@@ -963,11 +990,12 @@ export function shouldReloadHostBrowserDir(
   )
 }
 
+function splitRelativeTreeSegments(value: string): string[] {
+  return value.split('/').filter((segment) => segment !== '' && segment !== '.')
+}
+
 function normalizeRelativeTreePath(value: string): string {
-  return value
-    .split('/')
-    .filter((segment) => segment !== '' && segment !== '.')
-    .join('/')
+  return splitRelativeTreeSegments(value).join('/')
 }
 
 /**
@@ -988,13 +1016,163 @@ export function findSelfContainedBatchTarget(
   return null
 }
 
+function batchMoveTargetKey(value: string, platform?: Platform): string {
+  if (platform === 'darwin') return value.normalize('NFC').toLowerCase()
+  if (platform === 'win32') return value.toLowerCase()
+  return value
+}
+
+/**
+ * Whether relative tree path `path` equals `folder` or lies inside it, honoring host platform
+ * case-folding (`win32`, `darwin`) and Unicode NFC normalization (`darwin`) segment by segment.
+ */
+export function isRelativePathWithin(path: string, folder: string, platform?: Platform): boolean {
+  const pathSegments = splitRelativeTreeSegments(path)
+  const folderSegments = splitRelativeTreeSegments(folder)
+  if (folderSegments.length === 0 || pathSegments.length < folderSegments.length) return false
+  for (let i = 0; i < folderSegments.length; i++) {
+    if (
+      batchMoveTargetKey(pathSegments[i]!, platform) !==
+      batchMoveTargetKey(folderSegments[i]!, platform)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Remaps `path` through `moves` when it equals or lies inside a moved path, preserving exact
+ * original casing and Unicode form for any untouched descendant segments.
+ */
+export function remapMovedRelativePath(
+  path: string,
+  moves: readonly { from: string; to: string }[],
+  platform?: Platform,
+): string {
+  if (moves.length === 0) return path
+  const pathSegments = splitRelativeTreeSegments(path)
+  if (pathSegments.length === 0) return path
+  for (const move of moves) {
+    const fromSegments = splitRelativeTreeSegments(move.from)
+    if (fromSegments.length === 0 || pathSegments.length < fromSegments.length) continue
+    let matched = true
+    for (let i = 0; i < fromSegments.length; i++) {
+      if (
+        batchMoveTargetKey(pathSegments[i]!, platform) !==
+        batchMoveTargetKey(fromSegments[i]!, platform)
+      ) {
+        matched = false
+        break
+      }
+    }
+    if (!matched) continue
+    const toSegments = splitRelativeTreeSegments(move.to)
+    return [...toSegments, ...pathSegments.slice(fromSegments.length)].join('/')
+  }
+  return path
+}
+
+function outermostRelativePaths(paths: readonly string[], platform?: Platform): string[] {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const path of paths) {
+    const normalized = normalizeRelativeTreePath(path)
+    if (normalized === '') continue
+    const key = splitRelativeTreeSegments(normalized)
+      .map((segment) => batchMoveTargetKey(segment, platform))
+      .join('/')
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(normalized)
+  }
+  return unique.filter(
+    (path) =>
+      !unique.some((other) => other !== path && isRelativePathWithin(path, other, platform)),
+  )
+}
+
+/**
+ * Updates file clipboard entries to follow renamed or moved files and ancestor directories,
+ * deduplicating any entries that become nested under another entry in the clipboard.
+ */
+export function syncClipboardPathsForMoves(
+  paths: readonly string[],
+  moves: readonly { from: string; to: string }[],
+  platform?: Platform,
+): string[] {
+  if (paths.length === 0 || moves.length === 0) return [...paths]
+  let changed = false
+  const remapped = paths.map((path) => {
+    const next = remapMovedRelativePath(path, moves, platform)
+    if (next !== path) changed = true
+    return next
+  })
+  return changed ? outermostRelativePaths(remapped, platform) : [...paths]
+}
+
+/**
+ * Drops file clipboard entries deleted directly or nested inside any deleted ancestor directory
+ * so a later paste never moves or copies a new file created at the old path.
+ */
+export function pruneClipboardPathsForRemoval(
+  paths: readonly string[],
+  removed: readonly string[],
+  platform?: Platform,
+): string[] {
+  if (paths.length === 0 || removed.length === 0) return [...paths]
+  return paths.filter(
+    (path) => !removed.some((deleted) => isRelativePathWithin(path, deleted, platform)),
+  )
+}
+
+export type TreeEditTarget =
+  { kind: 'path'; path: string } | { kind: 'unchanged' } | { kind: 'empty' } | { kind: 'invalid' }
+
+/**
+ * Resolves a user-typed name in the project file tree for creating a new entry or renaming an
+ * existing entry. Checks whether the raw rename input matches the original filename before
+ * trimming so names starting or ending with spaces are never stripped on an unedited blur/Enter.
+ */
+export function resolveTreeEditTarget(
+  typed: string,
+  edit: { kind: 'new'; folder: string } | { kind: 'rename'; path: string },
+): TreeEditTarget {
+  if (edit.kind === 'rename') {
+    const slash = edit.path.lastIndexOf('/')
+    const originalName = edit.path.slice(slash + 1)
+    if (typed === originalName) return { kind: 'unchanged' }
+  }
+  const folder =
+    edit.kind === 'new'
+      ? edit.folder
+      : edit.path.lastIndexOf('/') < 0
+        ? ''
+        : edit.path.slice(0, edit.path.lastIndexOf('/'))
+  const segments = typed
+    .trim()
+    .split(/[\\/]/)
+    .filter((segment) => segment !== '')
+  if (segments.length === 0) return { kind: 'empty' }
+  if (segments.some((segment) => segment === '.' || segment === '..' || segment === '.git')) {
+    return { kind: 'invalid' }
+  }
+  const joined = segments.join('/')
+  const path = folder === '' ? joined : `${folder}/${joined}`
+  if (edit.kind === 'rename' && path === edit.path) return { kind: 'unchanged' }
+  return { kind: 'path', path }
+}
+
 /**
  * Finds the first destination path claimed by two distinct source entries in a batch move into
- * `folder`, returning null when every source maps to a unique destination path.
+ * `folder`, returning null when every source maps to a unique destination path. Applies host
+ * case-folding on `'darwin'` (with NFC normalization) and `'win32'`, and exact matching on
+ * case-sensitive platforms or when `platform` is omitted.
  */
 export function findDuplicateBatchMoveTarget(
   paths: readonly string[],
   folder: string,
+  platform?: Platform,
 ): string | null {
   const targetFolder = normalizeRelativeTreePath(folder)
   const seenSources = new Set<string>()
@@ -1005,8 +1183,9 @@ export function findDuplicateBatchMoveTarget(
     seenSources.add(normalized)
     const name = normalized.slice(normalized.lastIndexOf('/') + 1)
     const target = targetFolder === '' ? name : `${targetFolder}/${name}`
-    if (seenTargets.has(target)) return target
-    seenTargets.add(target)
+    const targetKey = batchMoveTargetKey(name, platform)
+    if (seenTargets.has(targetKey)) return target
+    seenTargets.add(targetKey)
   }
   return null
 }
@@ -1043,4 +1222,106 @@ export function shouldRestoreCutClipboard(outcome: {
   failed: boolean
 }): boolean {
   return outcome.failed && outcome.moved.length === 0
+}
+
+export interface HostBrowserDeleteTarget {
+  hostId: string | null
+  hostName: string
+  dir: string
+  entry: HostFsEntry
+}
+
+export type HostBrowserDeleteOutcome =
+  | { kind: 'trashed' }
+  | { kind: 'deleted-permanently' }
+  | { kind: 'needs-permanent-confirm' }
+  | { kind: 'error'; error: unknown }
+
+/**
+ * Executes a single host-browser `fs.delete` call: Trash by default (`permanently = false`),
+ * surfacing `'needs-permanent-confirm'` only when Trash is unavailable (`'unavailable'`).
+ */
+export async function executeHostBrowserDelete(options: {
+  path: string
+  permanently: boolean
+  deletePath: (path: string, permanently: boolean) => Promise<void>
+  errorCodeOf: (error: unknown) => string | null | undefined
+}): Promise<HostBrowserDeleteOutcome> {
+  const { path, permanently, deletePath, errorCodeOf } = options
+  try {
+    await deletePath(path, permanently)
+    return { kind: permanently ? 'deleted-permanently' : 'trashed' }
+  } catch (error) {
+    if (!permanently && errorCodeOf(error) === 'unavailable') {
+      return { kind: 'needs-permanent-confirm' }
+    }
+    return { kind: 'error', error }
+  }
+}
+
+export interface HostBrowserDeleteRunnerOptions {
+  deletePath: (hostId: string | null, path: string, permanently: boolean) => Promise<void>
+  errorCodeOf: (error: unknown) => string | null | undefined
+  getContext: () => { open: boolean; hostId: string | null; currentPath: string }
+  onDeleted: (target: HostBrowserDeleteTarget, permanently: boolean) => Promise<void> | void
+  onNeedPermanentConfirm: (target: HostBrowserDeleteTarget) => void
+  onError: (error: unknown) => void
+}
+
+export interface HostBrowserDeleteRunner {
+  /** Attempts Trash delete immediately; falls back to permanent confirmation when Trash is unavailable. */
+  trash(target: HostBrowserDeleteTarget): Promise<HostBrowserDeleteOutcome | 'skipped'>
+  /** Executes permanent deletion after the user confirms the destructive fallback dialog. */
+  deletePermanently(target: HostBrowserDeleteTarget): Promise<HostBrowserDeleteOutcome | 'skipped'>
+}
+
+function hostBrowserDeleteKey(hostId: string | null, path: string): string {
+  return `${hostId ?? ''}\0${path}`
+}
+
+/**
+ * Coordinates host-browser file deletion with per-path in-flight deduplication, Trash-first
+ * immediate deletion, permanent-delete fallback gating, and stale-host suppression.
+ */
+export function createHostBrowserDeleteRunner(
+  options: HostBrowserDeleteRunnerOptions,
+): HostBrowserDeleteRunner {
+  const inFlight = new Set<string>()
+
+  const run = async (
+    target: HostBrowserDeleteTarget,
+    permanently: boolean,
+  ): Promise<HostBrowserDeleteOutcome | 'skipped'> => {
+    const key = hostBrowserDeleteKey(target.hostId, target.entry.path)
+    if (inFlight.has(key)) return 'skipped'
+    inFlight.add(key)
+    try {
+      const outcome = await executeHostBrowserDelete({
+        path: target.entry.path,
+        permanently,
+        deletePath: (path, permanent) => options.deletePath(target.hostId, path, permanent),
+        errorCodeOf: options.errorCodeOf,
+      })
+      if (outcome.kind === 'trashed' || outcome.kind === 'deleted-permanently') {
+        await options.onDeleted(target, permanently)
+        return outcome
+      }
+      if (outcome.kind === 'needs-permanent-confirm') {
+        const ctx = options.getContext()
+        if (ctx.open && ctx.hostId === target.hostId) {
+          options.onNeedPermanentConfirm(target)
+        }
+        return outcome
+      }
+      options.onError(outcome.error)
+      return outcome
+    } finally {
+      inFlight.delete(key)
+    }
+  }
+
+  return {
+    trash: (target) => run(target, false),
+    deletePermanently: (target) => run(target, true),
+  }
 }

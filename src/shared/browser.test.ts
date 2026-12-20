@@ -8,6 +8,7 @@ import zhSettings from './locales/zh-CN/settings.json'
 import enShell from './locales/en/shell.json'
 import zhShell from './locales/zh-CN/shell.json'
 import {
+  BROWSER_DIALOG_TYPES,
   BROWSER_EXTENSION_DOCS_URL,
   BROWSER_EXTENSION_DOCS_URL_ZH,
   BROWSER_EXTENSION_DOWNLOAD_URL,
@@ -28,6 +29,7 @@ import {
   fitPageViewport,
   fitViewport,
   hasOpenBrowserSurfaceTab,
+  isBrowserDialogType,
   inferExternalBrowserIdFromName,
   isAgentOwnedBrowserTab,
   isDraftBrowserSession,
@@ -1045,5 +1047,41 @@ describe('browser side-panel tab availability across external engine switches (#
         readOnly: true,
       }),
     ).toBe(true)
+  })
+
+  it('recognizes valid browser JS dialog types and defines matching en/zh-CN dialog locales (#7241)', () => {
+    for (const type of BROWSER_DIALOG_TYPES) {
+      expect(isBrowserDialogType(type)).toBe(true)
+    }
+    for (const bad of ['', 'modal', 'PROMPT', null, undefined, 1]) {
+      expect(isBrowserDialogType(bad)).toBe(false)
+    }
+    const enKeys = Object.keys(enBrowser.dialog).sort()
+    const zhKeys = Object.keys(zhBrowser.dialog).sort()
+    expect(enKeys).toEqual(zhKeys)
+    for (const key of enKeys) {
+      expect((enBrowser.dialog as Record<string, string>)[key]!.trim().length).toBeGreaterThan(0)
+      expect((zhBrowser.dialog as Record<string, string>)[key]!.trim().length).toBeGreaterThan(0)
+    }
+  })
+
+  it('defines aligned en and zh-CN copy for certificate exceptions and HTTP fallback (#3536)', () => {
+    const placeholdersOf = (text: string) =>
+      [...new Set([...text.matchAll(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g)].map((m) => m[1]!))].sort()
+
+    expect(Object.keys(zhBrowser.notice).sort()).toEqual(Object.keys(enBrowser.notice).sort())
+    expect(enBrowser.notice.openWithHttp.trim().length).toBeGreaterThan(0)
+    expect(zhBrowser.notice.openWithHttp.trim().length).toBeGreaterThan(0)
+
+    const enCertKeys = Object.keys(enBrowser.cert).sort()
+    const zhCertKeys = Object.keys(zhBrowser.cert).sort()
+    expect(zhCertKeys).toEqual(enCertKeys)
+    for (const key of enCertKeys) {
+      const enVal = (enBrowser.cert as Record<string, string>)[key]!
+      const zhVal = (zhBrowser.cert as Record<string, string>)[key]!
+      expect(enVal.trim().length).toBeGreaterThan(0)
+      expect(zhVal.trim().length).toBeGreaterThan(0)
+      expect(placeholdersOf(zhVal), key).toEqual(placeholdersOf(enVal))
+    }
   })
 })

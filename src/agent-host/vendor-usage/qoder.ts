@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
-import type { AgentAccount, PlanLimit } from '@shared/agent-host'
+import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
-import { t } from '../i18n'
+import { currentLocale, t } from '../i18n'
 import {
   amountLimit,
   balance,
@@ -710,6 +710,246 @@ function mergeQoderAccountAndUsage(
   }
 }
 
+function firstTime(...values: unknown[]): number | null {
+  for (const value of values) {
+    const parsed = time(value)
+    if (parsed !== null && parsed > 0) return parsed
+  }
+  return null
+}
+
+interface ParsedResourcePack {
+  limit: PlanLimit | null
+  fallbackBalance: ProviderBalance | null
+  remaining: number | null
+}
+
+function parseResourcePack(
+  raw: unknown,
+  config: {
+    window: string
+    label: string
+    balanceLabel: string
+    fallbackUnit: string
+    now: number
+  },
+): ParsedResourcePack {
+  const pack = object(raw)
+  if (!pack || booleanFlag(pack.available) === false) {
+    return { limit: null, fallbackBalance: null, remaining: null }
+  }
+
+  const rawTotal = number(
+    pack.total ??
+      pack.cap ??
+      pack.limit ??
+      pack.credits_total ??
+      pack.total_credits ??
+      pack.totalCredits ??
+      pack.creditsTotal,
+  )
+  const rawUsed = number(
+    pack.used ?? pack.credits_used ?? pack.used_credits ?? pack.usedCredits ?? pack.consumed,
+  )
+  const rawRemaining = number(
+    pack.remaining ?? pack.credits_remaining ?? pack.remaining_credits ?? pack.remainingCredits,
+  )
+  const packUnit = nonEmptyString(pack.unit) ?? config.fallbackUnit
+  const packResetsAt = firstTime(
+    pack.reset_at,
+    pack.resetAt,
+    pack.resets_at,
+    pack.resetsAt,
+    pack.expires_at,
+    pack.expiresAt,
+  )
+
+  const total =
+    rawTotal !== null && rawTotal > 0
+      ? rawTotal
+      : rawUsed !== null &&
+          rawRemaining !== null &&
+          rawUsed >= 0 &&
+          rawRemaining >= 0 &&
+          rawUsed + rawRemaining > 0
+        ? rawUsed + rawRemaining
+        : null
+
+  if (total !== null) {
+    let used: number | null =
+      rawUsed !== null
+        ? Math.max(0, rawUsed)
+        : rawRemaining !== null
+          ? Math.max(0, total - Math.max(0, rawRemaining))
+          : null
+    if (used === null) {
+      const percent = number(
+        pack.percentage ??
+          pack.usagePercentage ??
+          pack.usage_percentage ??
+          pack.usedPercent ??
+          pack.used_percent,
+      )
+      if (percent !== null) {
+        used = Math.round((Math.max(0, Math.min(100, percent)) / 100) * total)
+      }
+    }
+    if (used !== null) {
+      const remaining =
+        rawRemaining !== null ? Math.max(0, rawRemaining) : Math.max(0, total - used)
+      return {
+        limit: amountLimit(
+          config.window,
+          config.label,
+          used,
+          total,
+          packUnit,
+          config.now,
+          packResetsAt,
+        ),
+        fallbackBalance: null,
+        remaining,
+      }
+    }
+  }
+
+  if (rawRemaining !== null && rawRemaining > 0) {
+    return {
+      limit: null,
+      fallbackBalance: balance(config.balanceLabel, rawRemaining, packUnit, packResetsAt),
+      remaining: rawRemaining,
+    }
+  }
+
+  return {
+    limit: null,
+    fallbackBalance: null,
+    remaining: rawRemaining !== null ? Math.max(0, rawRemaining) : null,
+  }
+}
+
+function pickLocalizedI18nText(map: Record<string, unknown>, locale: string): string | null {
+  const lower = locale.toLowerCase()
+  const entries = Object.entries(map)
+  const findByKeys = (candidates: readonly string[]): string | null => {
+    for (const candidate of candidates) {
+      const target = candidate.toLowerCase()
+      const hit = entries.find(([key]) => key.toLowerCase() === target)
+      if (hit) {
+        const text = nonEmptyString(hit[1])
+        if (text) return text
+      }
+    }
+    return null
+  }
+  const findByPrefix = (prefix: string): string | null => {
+    for (const [key, val] of entries) {
+      if (!key.toLowerCase().startsWith(prefix)) continue
+      const text = nonEmptyString(val)
+      if (text) return text
+    }
+    return null
+  }
+
+  if (lower.startsWith('zh')) {
+    const zh = findByKeys(['zh-CN', 'zh-Hans', 'zh']) ?? findByPrefix('zh')
+    if (zh) return zh
+  } else {
+    const en = findByKeys(['en-US', 'en']) ?? findByPrefix('en')
+    if (en) return en
+  }
+
+  const enFallback = findByKeys(['en-US', 'en']) ?? findByPrefix('en')
+  if (enFallback) return enFallback
+  for (const [, val] of entries) {
+    const text = nonEmptyString(val)
+    if (text) return text
+  }
+  return null
+}
+
+function dedicatedPackageLabel(pkg: Record<string, unknown>): string {
+  const labels = pkg.displayLabels ?? pkg.display_labels
+  if (Array.isArray(labels)) {
+    for (const item of labels) {
+      const entry = object(item)
+      if (!entry) continue
+      if (nonEmptyString(entry.dimension)?.toLowerCase() !== 'title') continue
+      const i18nMap = object(entry.valueI18n ?? entry.value_i18n)
+      if (i18nMap) {
+        const localized = pickLocalizedI18nText(i18nMap, currentLocale())
+        if (localized) return localized
+      }
+      const rawValue = nonEmptyString(entry.value)
+      if (rawValue) return rawValue
+    }
+  }
+  return nonEmptyString(pkg.title) ?? nonEmptyString(pkg.name) ?? 'Dedicated credits'
+}
+
+function parseDedicatedResourcePackages(raw: unknown, fallbackUnit: string): ProviderBalance[] {
+  if (!Array.isArray(raw)) return []
+  const balances: ProviderBalance[] = []
+  const seenIds = new Set<string>()
+  const seenKeys = new Set<string>()
+
+  for (const item of raw) {
+    const pkg = object(item)
+    if (!pkg || booleanFlag(pkg.available) !== true) continue
+    const pkgId = nonEmptyString(pkg.id)
+    if (pkgId) {
+      if (seenIds.has(pkgId)) continue
+      seenIds.add(pkgId)
+    }
+
+    const rawTotal = number(
+      pkg.total ??
+        pkg.cap ??
+        pkg.limit ??
+        pkg.credits_total ??
+        pkg.total_credits ??
+        pkg.totalCredits ??
+        pkg.creditsTotal,
+    )
+    const rawUsed = number(
+      pkg.used ?? pkg.credits_used ?? pkg.used_credits ?? pkg.usedCredits ?? pkg.consumed,
+    )
+    const rawRemaining = number(
+      pkg.remaining ?? pkg.credits_remaining ?? pkg.remaining_credits ?? pkg.remainingCredits,
+    )
+    const total =
+      rawTotal !== null && rawTotal > 0
+        ? rawTotal
+        : rawUsed !== null &&
+            rawRemaining !== null &&
+            rawUsed >= 0 &&
+            rawRemaining >= 0 &&
+            rawUsed + rawRemaining > 0
+          ? rawUsed + rawRemaining
+          : null
+    if (total === null || total <= 0) continue
+
+    const remaining =
+      rawRemaining !== null
+        ? Math.max(0, rawRemaining)
+        : rawUsed !== null
+          ? Math.max(0, total - Math.max(0, rawUsed))
+          : total
+    const pkgUnit = nonEmptyString(pkg.unit) ?? fallbackUnit
+    const expiresAt = firstTime(pkg.expires_at, pkg.expiresAt, pkg.reset_at, pkg.resetAt)
+
+    let label = dedicatedPackageLabel(pkg)
+    const pkgName = nonEmptyString(pkg.name)
+    if (seenKeys.has(`${label}/${pkgUnit}`) && pkgName && pkgName !== label) {
+      label = `${label} · ${pkgName}`
+    }
+    seenKeys.add(`${label}/${pkgUnit}`)
+    balances.push(balance(label, remaining, pkgUnit, expiresAt))
+  }
+
+  return balances
+}
+
 export function parseQoderUsage(value: unknown, now: number): VendorUsage | null {
   const body = object(value)
   const usage =
@@ -732,7 +972,7 @@ export function parseQoderUsage(value: unknown, now: number): VendorUsage | null
     usage
   if (!quota) return null
 
-  const total = number(
+  const rawTotal = number(
     quota.total ??
       quota.credits_total ??
       quota.total_credits ??
@@ -743,26 +983,43 @@ export function parseQoderUsage(value: unknown, now: number): VendorUsage | null
   const remainingQuota = number(
     quota.remaining ?? quota.credits_remaining ?? quota.remaining_credits ?? quota.remainingCredits,
   )
+  const rawUsed = number(
+    quota.used ?? quota.credits_used ?? quota.used_credits ?? quota.usedCredits ?? quota.consumed,
+  )
+  const total =
+    rawTotal !== null && rawTotal > 0
+      ? rawTotal
+      : rawTotal === null &&
+          rawUsed !== null &&
+          remainingQuota !== null &&
+          rawUsed >= 0 &&
+          remainingQuota >= 0 &&
+          rawUsed + remainingQuota > 0
+        ? rawUsed + remainingQuota
+        : rawTotal
   const used =
-    number(
-      quota.used ?? quota.credits_used ?? quota.used_credits ?? quota.usedCredits ?? quota.consumed,
-    ) ?? (total !== null && remainingQuota !== null ? Math.max(0, total - remainingQuota) : null)
+    rawUsed ??
+    (total !== null && remainingQuota !== null ? Math.max(0, total - remainingQuota) : null)
 
   const unit = nonEmptyString(quota.unit) ?? 'credits'
-  const resetsAt = time(
-    quota.reset_at ??
-      quota.resetAt ??
-      quota.resets_at ??
-      quota.resetsAt ??
-      usage.reset_at ??
-      usage.resetAt ??
-      usage.next_reset ??
-      usage.nextReset,
+  const resetsAt = firstTime(
+    quota.reset_at,
+    quota.resetAt,
+    quota.resets_at,
+    quota.resetsAt,
+    usage.reset_at,
+    usage.resetAt,
+    usage.next_reset,
+    usage.nextReset,
+    quota.expires_at,
+    quota.expiresAt,
+    usage.expires_at,
+    usage.expiresAt,
   )
 
-  const limits: PlanLimit[] = []
+  let monthlyLimit: PlanLimit | null = null
   if (used !== null && total !== null && total > 0) {
-    limits.push(amountLimit('monthly', 'Monthly', used, total, unit, now, resetsAt))
+    monthlyLimit = amountLimit('monthly', 'Monthly', used, total, unit, now, resetsAt)
   } else if (total === null) {
     const percent = number(
       usage.totalUsagePercentage ??
@@ -773,18 +1030,51 @@ export function parseQoderUsage(value: unknown, now: number): VendorUsage | null
         quota.used_percent,
     )
     if (percent !== null) {
-      limits.push(percentLimit('monthly', 'Monthly', percent, now, resetsAt))
+      monthlyLimit = percentLimit('monthly', 'Monthly', percent, now, resetsAt)
     }
   }
 
-  const addOn = object(usage.addOnQuota ?? usage.add_on_quota)
-  const remaining = number(
-    addOn?.remaining ??
-      addOn?.credits_remaining ??
-      addOn?.remaining_credits ??
-      addOn?.remainingCredits,
+  const addOn = parseResourcePack(usage.addOnQuota ?? usage.add_on_quota, {
+    window: 'resource_pack',
+    label: 'Resource pack',
+    balanceLabel: 'Add-on credits',
+    fallbackUnit: unit,
+    now,
+  })
+  const orgPack = parseResourcePack(usage.orgResourcePackage ?? usage.org_resource_package, {
+    window: 'org_resource_pack',
+    label: 'Org resource pack',
+    balanceLabel: 'Org resource pack',
+    fallbackUnit: unit,
+    now,
+  })
+
+  // Dedicated product/model packages are excluded from general fallback availability.
+  const isQuotaExceeded = booleanFlag(usage.isQuotaExceeded ?? usage.is_quota_exceeded) === true
+  const hasGeneralFallback =
+    (addOn.remaining !== null && addOn.remaining > 0) ||
+    (orgPack.remaining !== null && orgPack.remaining > 0)
+
+  const limits: PlanLimit[] = []
+  if (monthlyLimit) {
+    if (monthlyLimit.state === 'reached' && !isQuotaExceeded && hasGeneralFallback) {
+      monthlyLimit = { ...monthlyLimit, extraUsage: true }
+    }
+    limits.push(monthlyLimit)
+  }
+  if (addOn.limit) limits.push(addOn.limit)
+  if (orgPack.limit) limits.push(orgPack.limit)
+
+  const balances: ProviderBalance[] = []
+  if (addOn.fallbackBalance) balances.push(addOn.fallbackBalance)
+  if (orgPack.fallbackBalance) balances.push(orgPack.fallbackBalance)
+  balances.push(
+    ...parseDedicatedResourcePackages(
+      usage.dedicatedResourcePackages ?? usage.dedicated_resource_packages,
+      unit,
+    ),
   )
-  const balances = remaining === null ? [] : [balance('Add-on credits', remaining, 'credits')]
+
   const tier = formatQoderPlan(
     usage.plan ??
       usage.plan_name ??

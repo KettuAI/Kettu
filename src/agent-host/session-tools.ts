@@ -3742,9 +3742,15 @@ export class SessionTools {
       return this.deps.inheritanceScope(caller.sessionId, target ?? { projectPath: caller.project })
     }
     const info = this.deps.info(caller.sessionId)
-    if (!info || info.startedBy !== null) return 'cross-scope'
-    // The user's top-level session passes its mode on across projects and hosts, Full access too.
-    return info.origin === undefined || info.origin === 'user' ? 'same-scope' : 'cross-scope'
+    if (!info) return 'cross-scope'
+    const isUserOrigin = info.origin === undefined || info.origin === 'user'
+    if (!isUserOrigin) return 'cross-scope'
+    // Top-level user sessions, and derived user sessions during a direct human user turn,
+    // pass their live mode ceiling on across projects and hosts, Full access too.
+    if (info.startedBy === null || this.deps.isDirectUserTurn?.(caller.sessionId) === true) {
+      return 'same-scope'
+    }
+    return 'cross-scope'
   }
 
   private allowsFullAccess(agentId: AgentId): boolean {

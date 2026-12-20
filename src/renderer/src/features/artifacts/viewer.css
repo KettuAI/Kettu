@@ -699,6 +699,23 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.k-share__code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.k-share__code-row {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.k-share__code-input.k-av-input {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  letter-spacing: 0.06em;
+}
 .k-share__code {
   display: flex;
   align-items: center;
@@ -709,16 +726,21 @@
   background: var(--chip);
 }
 .k-share__code-label {
+  flex: none;
   font-size: var(--text-small);
   color: var(--muted);
 }
 .k-share__code-value {
+  min-width: 0;
   margin-left: 4px;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 14px;
   font-weight: var(--weight-semibold);
   letter-spacing: 0.08em;
   color: var(--strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .k-share__code .ui-as-icon-btn {
   margin-left: auto;

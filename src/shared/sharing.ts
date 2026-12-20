@@ -17,8 +17,46 @@ export const SHARE_ACCESS: readonly ShareAccess[] = ['private', 'code', 'public'
 /** What a new page published to Kettu is, unless the user picks another level. */
 export const DEFAULT_SHARE_ACCESS: ShareAccess = 'private'
 
-/** A page's access code as the service draws it: four characters without 0, o, 1, l or i. */
-export const ACCESS_CODE = /^[2-9a-hjkmnp-z]{4}$/
+/** Minimum and maximum length of a Kettu page access code. */
+export const ACCESS_CODE_MIN = 4
+export const ACCESS_CODE_MAX = 16
+
+/**
+ * A valid Kettu page access code: 4 to 16 lowercase ASCII letters or digits.
+ * System-generated random codes draw 4 characters without 0, o, 1, l or i.
+ */
+export const ACCESS_CODE = /^[a-z0-9]{4,16}$/
+
+const RANDOM_CODE_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
+
+/** Normalizes a typed access code by trimming outer whitespace and lowercasing. */
+export function normalizeAccessCode(raw: string): string {
+  return raw.trim().toLowerCase()
+}
+
+/** Validates and normalizes an access code; returns null when not 4–16 ASCII alphanumerics. */
+export function parseAccessCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const normalized = normalizeAccessCode(raw)
+  return ACCESS_CODE.test(normalized) ? normalized : null
+}
+
+/** Generates a 4-character random access code without ambiguous characters (0/o/1/l/i). */
+export function generateRandomAccessCode(): string {
+  const alphabet = RANDOM_CODE_ALPHABET
+  const ceiling = 256 - (256 % alphabet.length)
+  let out = ''
+  const buf = new Uint8Array(ACCESS_CODE_MIN * 2)
+  while (out.length < ACCESS_CODE_MIN) {
+    crypto.getRandomValues(buf)
+    for (const byte of buf) {
+      if (byte < ceiling && out.length < ACCESS_CODE_MIN) {
+        out += alphabet[byte % alphabet.length]
+      }
+    }
+  }
+  return out
+}
 
 /** Cloudflare's account IDs: 32 hex characters. */
 export const CLOUDFLARE_ACCOUNT_ID = /^[0-9a-f]{32}$/
@@ -118,19 +156,21 @@ export interface SharingStatus {
 
 /**
  * Why a sharing call failed. `invalid_token`: Cloudflare refused the token, or it reaches no account
- * it can publish to. `no_subdomain`: the account has no `workers.dev` subdomain. `worker_limit`: the
- * account has as many Workers as its plan allows. `network`: the target could not be reached.
- * `no_account`: no Cloudflare account is connected. `signed_out`: the host is not signed in to a
- * Kettu account, or the service no longer takes its sign-in. `other_account`: the page was
- * published with another account. `storage_full`: the Kettu account's cloud storage has no room
- * for the page. `page_too_large`: the page is larger than Kettu publishes. `taken_down`: Kettu took
- * the page down. `rate_limited`: too many publishes in a short time. `encryption`: the system
- * cannot encrypt the token. `not_found`: the host does not have the artifact or version, or the
- * target no longer has the page. `unavailable`: the host did not answer. `failed`: anything else,
- * with the target's own words.
+ * it can publish to. `invalid_code`: the custom access code is not 4 to 16 ASCII letters or
+ * numbers, or cannot be set for the requested access level. `no_subdomain`: the account has no
+ * `workers.dev` subdomain. `worker_limit`: the account has as many Workers as its plan allows.
+ * `network`: the target could not be reached. `no_account`: no Cloudflare account is connected.
+ * `signed_out`: the host is not signed in to a Kettu account, or the service no longer takes its
+ * sign-in. `other_account`: the page was published with another account. `storage_full`: the Kettu
+ * account's cloud storage has no room for the page. `page_too_large`: the page is larger than Kettu
+ * publishes. `taken_down`: Kettu took the page down. `rate_limited`: too many publishes in a short
+ * time. `encryption`: the system cannot encrypt the token. `not_found`: the host does not have the
+ * artifact or version, or the target no longer has the page. `unavailable`: the host did not
+ * answer. `failed`: anything else, with the target's own words.
  */
 export type SharingFailure =
   | 'invalid_token'
+  | 'invalid_code'
   | 'no_subdomain'
   | 'worker_limit'
   | 'network'

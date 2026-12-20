@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown01Icon, Clock01Icon, Globe02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactChanges } from '@shared/artifact-changes'
+import { selectHistoryVersion } from '@shared/artifact-compare'
 import type { VersionSummary } from '@shared/artifacts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -312,7 +313,7 @@ export function HistoryCard({
       shown={shown}
       published={published}
       changes={changes}
-      onPick={(version) => setViewerState(id, { version: version === head ? null : version })}
+      onPick={(version) => setViewerState(id, selectHistoryVersion(version, head))}
     />
   )
 }

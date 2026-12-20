@@ -490,7 +490,7 @@ describe('diffs', () => {
       }),
     ])
     expect(entries[0]).toMatchObject({
-      locations: [{ path: '/p/b' }, { path: '/p/c' }],
+      locations: [{ path: '/p/a' }, { path: '/p/b' }, { path: '/p/c' }],
       content: [
         { type: 'diff', path: '/p/b', oldStart: 1, newStart: 1, oldText: '1', newText: '2' },
         { type: 'diff', path: '/p/c', oldText: 'gone\n', newText: '' },

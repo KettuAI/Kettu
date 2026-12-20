@@ -3,6 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ArtifactBrief } from '@shared/host-control'
+import {
+  ACCESS_CODE,
+  generateRandomAccessCode,
+  normalizeAccessCode,
+  parseAccessCode,
+} from '@shared/sharing'
 import { Sharing } from './index'
 import { samePublishedPage, SharingStore, type PublishedPage } from './store'
 
@@ -2386,5 +2392,199 @@ describe('Stale published-page response guards (#7480)', () => {
     putRelease.resolve()
     expect(await stalePut).toMatchObject({ failed: 'not_found' })
     expect(fx.store.page(ARTIFACT)).toEqual(newCfPage)
+  })
+})
+
+describe('custom access codes', () => {
+  it('validates, normalizes, and randomly generates access codes across 4–16 chars', () => {
+    expect(normalizeAccessCode('  Demo2026  ')).toBe('demo2026')
+    expect(parseAccessCode('i0l1')).toBe('i0l1')
+    expect(parseAccessCode('  Demo2026  ')).toBe('demo2026')
+    expect(parseAccessCode('ProjectAlpha2026')).toBe('projectalpha2026')
+    expect(ACCESS_CODE.test('k7m2')).toBe(true)
+    expect(ACCESS_CODE.test('projectalpha2026')).toBe(true)
+
+    for (const invalid of [
+      '',
+      '   ',
+      'abc',
+      'a'.repeat(17),
+      'demo-2026',
+      'ab cd',
+      'demo!',
+      '测试测试',
+      null,
+      undefined,
+      1234,
+    ]) {
+      expect(parseAccessCode(invalid), JSON.stringify(invalid)).toBeNull()
+    }
+
+    for (let i = 0; i < 20; i++) {
+      const code = generateRandomAccessCode()
+      expect(code).toMatch(/^[2-9a-hjkmnp-z]{4}$/)
+      expect(parseAccessCode(code)).toBe(code)
+    }
+  })
+
+  it('publishes, updates, persists, and regenerates custom access codes', async () => {
+    const contentDir = join(dir, 'custom-code-content')
+    await mkdir(contentDir, { recursive: true })
+    const file = join(contentDir, 'index.html')
+    await writeFile(file, '<h1>Custom</h1>')
+
+    const seen: { method: string; url: string; headers: Record<string, string>; body?: string }[] =
+      []
+    let activeAccess: 'private' | 'code' | 'public' = 'code'
+    let activeCode: string | null = 'demo2026'
+    let activeLocked = false
+
+    const cipher = { encrypt: async (text: string) => text, decrypt: async (text: string) => text }
+    const sharing = await Sharing.load({
+      userDataPath: dir,
+      contentDir,
+      host: {
+        content: async (_id, version) => ({
+          kind: 'found',
+          version: version ?? 1,
+          title: 'Custom',
+          key: 'k',
+          strict: false,
+          files: [{ path: 'index.html', file, size: 15 }],
+          ownerAccountId: ACCOUNT.id,
+        }),
+        artifacts: async () => [created()],
+      },
+      kettu: {
+        base: 'https://account.example',
+        account: () => ACCOUNT,
+        withToken: (call) => call('token'),
+      },
+      cipher,
+      encryptionAvailable: async () => true,
+      plainText: () => false,
+      fetch: async (url, init) => {
+        const headers = (init.headers ?? {}) as Record<string, string>
+        const body = typeof init.body === 'string' ? init.body : undefined
+        seen.push({ method: init.method ?? 'GET', url, headers, body })
+
+        if (init.method === 'POST' && url.includes('/api/v1/shares?access=')) {
+          activeCode = headers['x-share-code'] ?? 'k7m2'
+          activeAccess = 'code'
+          return new Response(
+            JSON.stringify({ id: PAGE, url: PAGE_URL, access: activeAccess, code: activeCode }),
+            { status: 201 },
+          )
+        }
+        if (init.method === 'PATCH' && url.endsWith(`/api/v1/shares/${PAGE}`)) {
+          const patch = JSON.parse(body ?? '{}') as {
+            access?: 'private' | 'code' | 'public'
+            code?: string
+            newCode?: boolean
+          }
+          if (patch.access) activeAccess = patch.access
+          if (patch.code) {
+            activeCode = patch.code
+            activeLocked = false
+          } else if (patch.newCode) {
+            activeCode = 'm4n7'
+            activeLocked = false
+          }
+          return new Response(
+            JSON.stringify({
+              id: PAGE,
+              url: PAGE_URL,
+              access: activeAccess,
+              code: activeAccess === 'code' ? activeCode : null,
+              codeLocked: activeLocked,
+            }),
+            { status: 200 },
+          )
+        }
+        if ((init.method ?? 'GET') === 'GET' && url.endsWith('/api/v1/shares')) {
+          return new Response(
+            JSON.stringify({
+              pages: [
+                {
+                  id: PAGE,
+                  url: PAGE_URL,
+                  bytes: 15,
+                  access: activeAccess,
+                  code: activeAccess === 'code' ? activeCode : null,
+                  codeLocked: activeLocked,
+                },
+              ],
+              usage: { bytes: 15, limit: 100 },
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(null, { status: 500 })
+      },
+      now: () => clock,
+    })
+
+    // 1. Invalid custom codes fail locally before any network call.
+    for (const bad of ['', '   ', 'abc', 'a'.repeat(17), 'demo-2026', 'ab cd']) {
+      expect(await sharing.publish(ARTIFACT, 1, 'kettu', 'code', bad)).toMatchObject({
+        failed: 'invalid_code',
+      })
+    }
+    expect(await sharing.publish(ARTIFACT, 1, 'kettu', 'public', 'demo2026')).toMatchObject({
+      failed: 'invalid_code',
+    })
+    expect(await sharing.publish(ARTIFACT, 1, 'cloudflare', 'public', 'demo2026')).toMatchObject({
+      failed: 'invalid_code',
+    })
+    expect(seen).toHaveLength(0)
+
+    // 2. Publish with a custom mixed-case code with outer whitespace.
+    const pub = await sharing.publish(ARTIFACT, 1, 'kettu', 'code', '  Demo2026  ')
+    expect('status' in pub).toBe(true)
+    if ('status' in pub) {
+      expect(pub.status.published[0]).toMatchObject({ access: 'code', code: 'demo2026' })
+    }
+    expect(seen[0]?.headers['x-share-code']).toBe('demo2026')
+
+    // 3. Reloading from disk preserves custom 4–16 char codes.
+    await sharing.flush()
+    const reloaded = await SharingStore.load(dir, cipher)
+    expect(reloaded.page(ARTIFACT)).toMatchObject({ access: 'code', code: 'demo2026' })
+
+    // 4. setCode updates an existing code-protected page to a 16-char custom code.
+    expect(await sharing.setCode(ARTIFACT, 'bad!')).toMatchObject({ failed: 'invalid_code' })
+    const updated = await sharing.setCode(ARTIFACT, ' ProjectAlpha2026 ')
+    expect('status' in updated).toBe(true)
+    if ('status' in updated) {
+      expect(updated.status.published[0]).toMatchObject({
+        access: 'code',
+        code: 'projectalpha2026',
+      })
+    }
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toEqual({ code: 'projectalpha2026' })
+
+    // 5. setAccess rejects custom code for non-code levels, and accepts transitioning with custom code.
+    expect(await sharing.setAccess(ARTIFACT, 'private', 'demo2026')).toMatchObject({
+      failed: 'invalid_code',
+    })
+    const priv = await sharing.setAccess(ARTIFACT, 'private')
+    expect('status' in priv).toBe(true)
+    // setCode is refused while the page is private.
+    expect(await sharing.setCode(ARTIFACT, 'team2026')).toMatchObject({ failed: 'invalid_code' })
+
+    const backToCode = await sharing.setAccess(ARTIFACT, 'code', 'Launch01')
+    expect('status' in backToCode).toBe(true)
+    if ('status' in backToCode) {
+      expect(backToCode.status.published[0]).toMatchObject({ access: 'code', code: 'launch01' })
+    }
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toEqual({ access: 'code', code: 'launch01' })
+
+    // 6. newCode draws a random 4-char code again.
+    const regen = await sharing.newCode(ARTIFACT)
+    expect('status' in regen).toBe(true)
+    if ('status' in regen) {
+      expect(regen.status.published[0]).toMatchObject({ access: 'code', code: 'm4n7' })
+    }
+    expect(JSON.parse(seen.at(-1)?.body ?? '{}')).toEqual({ newCode: true })
   })
 })

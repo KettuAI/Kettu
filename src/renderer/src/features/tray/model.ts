@@ -167,23 +167,22 @@ function shownAgents(agents: readonly AgentStatus[]): AgentStatus[] {
   )
 }
 
-/** The ring a cell names: primary summary pool for Antigravity, else used-up last reset or fullest. */
+/** The ring a cell names: unified summary primary window, switching to active resource packs when covered. */
 function headlineOf(
   rings: readonly CardRing[],
   harnessId: HarnessId,
   now: number,
 ): CardRing | null {
-  if (harnessId === 'antigravity' && rings.length > 0) {
-    const summary = summarizeAgentPlanLimits(
-      rings.map((ring) => ring.limit),
-      { harnessId, now, keepExpired: true },
-    )
-    if (summary.primary) {
-      const matched = rings.find((ring) => ring.limit.window === summary.primary!.window)
-      if (matched) return matched
-    }
+  if (rings.length === 0) return null
+  const summary = summarizeAgentPlanLimits(
+    rings.map((ring) => ring.limit),
+    { harnessId, now, keepExpired: true },
+  )
+  if (summary.primary) {
+    const matched = rings.find((ring) => ring.limit.window === summary.primary!.window)
+    if (matched) return matched
   }
-  const reached = rings.filter((ring) => ring.reached)
+  const reached = rings.filter((ring) => ring.reached && !ring.limit.extraUsage)
   if (reached.length > 0) {
     return reached.reduce((a, b) => ((b.limit.resetsAt ?? 0) > (a.limit.resetsAt ?? 0) ? b : a))
   }
@@ -192,7 +191,11 @@ function headlineOf(
 
 /** Used-up accounts first, then by their fullest window; accounts with a balance alone last. */
 const rank = (cell: LimitCell): number =>
-  cell.headline ? (cell.headline.reached ? 1000 : cell.headline.percent) : -1
+  cell.headline
+    ? cell.headline.reached && !cell.headline.limit.extraUsage
+      ? 1000
+      : cell.headline.percent
+    : -1
 
 /**
  * This computer's accounts with the newest reading of each across every connected computer, in

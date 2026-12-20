@@ -37,11 +37,13 @@ import { filterProjectPaths, projectTurnPaths } from '@shared/file-location'
 import {
   initialFilesNarrowDrawerOpen,
   nextFilesDrawerOpenOnWidthChange,
+  resolveFileSearchTruncationNotice,
   resolveFileSearchView,
   resolveSettledFileSearch,
   type RootFileSearchState,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
+import { resolveMultiRootOpenFile } from '@shared/multi-root-tree'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
@@ -77,7 +79,7 @@ import {
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { layoutStorage } from '@renderer/lib/storage'
-import { useFileReviews } from '@renderer/stores/file-reviews'
+import { fileReviewTabId, useFileReviews } from '@renderer/stores/file-reviews'
 import {
   openDiff,
   openFile,
@@ -114,6 +116,7 @@ import {
   mergeFileSearchResults,
   rankMultiRootPaths,
   resolveWorkspaceRoots,
+  rootFileTabId,
   type MultiRootPathMatch,
   type WorkspaceRoot,
 } from './multi-root'
@@ -235,7 +238,10 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   const reviewCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const item of reviews) counts.set(item.path, (counts.get(item.path) ?? 0) + 1)
+    for (const item of reviews) {
+      const key = fileReviewTabId(item)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
     return counts
   }, [reviews])
 
@@ -1070,6 +1076,10 @@ function MultiRootFilteredList({
   const byProject = useFilesStore((s) => s.byProject)
   const typed = useDeferredValue(query)
   const hover = useAnchoredFileHover()
+  const openTarget = useMemo(
+    () => resolveMultiRootOpenFile(projectPath, openPath, roots),
+    [projectPath, openPath, roots],
+  )
   const { matches, total } = useMemo(
     () =>
       rankMultiRootPaths(
@@ -1129,15 +1139,19 @@ function MultiRootFilteredList({
         <VirtualRows count={matches.length} className="flex-1" roving onScrollTop={hover.clear}>
           {(i, tabIndex) => {
             const match = matches[i]!
-            const isCurrentRoot = match.root.path === projectPath
-            const tabId = isCurrentRoot ? match.path : `${match.root.path}\0${match.path}`
+            const isCurrentRoot = sameRepoPath(match.root.path, projectPath)
+            const tabId = rootFileTabId(projectPath, match.root.path, match.path)
+            const isSelected =
+              openTarget !== null
+                ? openTarget.rootPath === match.root.path && openTarget.relativePath === match.path
+                : tabId === openPath
             return (
               <FileRow
                 key={`${match.root.path}\0${match.path}`}
                 projectPath={projectPath}
                 root={match.root}
                 match={match}
-                selected={tabId === openPath}
+                selected={isSelected}
                 change={isCurrentRoot ? changes.get(match.path) : undefined}
                 reviewCount={reviewCounts.get(tabId) ?? 0}
                 tabIndex={tabIndex}
@@ -1301,7 +1315,8 @@ function FileRow({
 }) {
   const { path, positions } = match
   const targetRoot = root?.path
-  const displayPath = root && root.path !== projectPath ? `${root.label}/${path}` : undefined
+  const displayPath =
+    root && !sameRepoPath(root.path, projectPath) ? `${root.label}/${path}` : undefined
   const { ref: dragRef } = useDraggable({
     id: `filtered:${targetRoot ?? ''}\0${path}`,
     data: { path, rootPath: targetRoot, displayPath },
@@ -1412,6 +1427,7 @@ function SearchResults({
     () => resolveFileSearchView(query, state, scopeKey),
     [query, state, scopeKey],
   )
+  const truncationNotice = useMemo(() => resolveFileSearchTruncationNotice(view), [view])
 
   const rows = useMemo(() => {
     if (view.kind !== 'results') return []
@@ -1440,11 +1456,16 @@ function SearchResults({
     )
   }
   if (view.kind === 'empty') {
-    if (!view.partialError) return <Message>{t('browser.noLine', { query })}</Message>
+    if (truncationNotice === null && !view.partialError) {
+      return <Message>{t('browser.noLine', { query })}</Message>
+    }
     return (
       <div className="kp-tree">
         <Message>{t('browser.noLine', { query })}</Message>
-        <p className="kp-tree__more">{t('browser.partialSearchError')}</p>
+        {truncationNotice !== null && (
+          <p className="kp-tree__more">{t('browser.searchIncomplete')}</p>
+        )}
+        {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
       </div>
     )
   }
@@ -1488,8 +1509,11 @@ function SearchResults({
           )
         }}
       </VirtualRows>
-      {view.truncated && (
+      {truncationNotice === 'limit' && (
         <p className="kp-tree__more">{t('browser.truncated', { count: view.matches.length })}</p>
+      )}
+      {truncationNotice === 'incomplete' && (
+        <p className="kp-tree__more">{t('browser.searchIncomplete')}</p>
       )}
       {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
     </div>

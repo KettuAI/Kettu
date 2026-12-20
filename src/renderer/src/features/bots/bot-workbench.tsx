@@ -51,6 +51,7 @@ import {
   type BotChat,
   type BotView,
 } from '@shared/bots'
+import { saveBotChatRename } from '@shared/bot-chat-rename'
 import { activeBrowserControl } from '@shared/browser'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { pluginText } from '@shared/plugins'
@@ -1541,13 +1542,14 @@ function ChatStripRow({
     setRenameTarget(target)
   }
 
-  const submitRename = async (target: BotChat, nextTitle: string) => {
-    try {
-      await renameChat(bot.id, target.id, nextTitle)
-    } catch (error) {
-      fail(error)
-    }
-  }
+  const submitRename = (target: BotChat, nextTitle: string): Promise<boolean> =>
+    saveBotChatRename({
+      botId: bot.id,
+      chatId: target.id,
+      nextTitle,
+      renameChat,
+      onError: fail,
+    })
 
   const confirmDelete = async (target: BotChat) => {
     const wasDefault = !target.archived && isBotDefaultChat(bot, target)

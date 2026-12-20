@@ -58,7 +58,7 @@ import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
-import { daemonPart, logsOnlyReport, reportsFolder, submitBundle } from './problem-report'
+import { daemonPart, logsOnlyReport, reportsFolder, submitCliBundle } from './problem-report'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
@@ -815,10 +815,14 @@ async function report(
       submit = /^y(es)?$/i.test(answer?.trim() ?? '')
     }
     if (!submit) return 0
-    const submitted = await submitBundle(built.file, request.description, version, signIn)
-    // Submitting from the CLI may have rotated or cleared the stored refresh token; notify a
-    // running daemon so it reloads the newest token instead of reusing the superseded one.
-    await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
+    const submitted = await submitCliBundle({
+      file: built.file,
+      description: request.description,
+      version,
+      signIn,
+      notifyDaemon: () => callControl(socket, 'account.reload', undefined, 5000),
+      warn: (message) => void process.stderr.write(`kettu: ${message}\n`),
+    })
     if (!submitted.ok) throw new Failure(NOT_SUBMITTED[submitted.reason])
     out(
       `Submitted as ${submitted.id}. To tell us what happened, open an issue with it:\n` +

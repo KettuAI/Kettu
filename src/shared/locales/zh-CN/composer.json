@@ -183,7 +183,9 @@
       "tool_calls": "工具调用",
       "tokens": "Token",
       "usage": "用量",
-      "unlimited": "无限制"
+      "unlimited": "无限制",
+      "resource_pack": "资源包",
+      "org_resource_pack": "组织包"
     },
     "context": {
       "title": "上下文",

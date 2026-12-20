@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useRef } from 'react'
 import { ArrowLeft02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +13,7 @@ import { AccountMovedAlert } from '@renderer/features/agents/moved-accounts'
 import { HarnessPageButton } from '@renderer/features/agents/fix-button'
 import { harnessAtFault } from '@renderer/features/agents/problem-fix'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
+import { FloatingBoardStage } from '@renderer/features/board/floating-board-stage'
 import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -58,6 +59,7 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
   const retry = useCallback(() => retryPendingSession(pending.id), [pending.id])
   const cancel = useCallback(() => cancelPendingSession(pending.id), [pending.id])
   const gutter = useScrollbarGutter()
+  const composerGutterRef = useRef<HTMLDivElement>(null)
   const error = pending.error
   const missing = useMissingCopy(pending.agentId, hostId)
   const panel =
@@ -164,14 +166,25 @@ export function PendingSessionView({ pending }: { pending: PendingSession }) {
         <span className="flex-1" />
         <HeaderTools projectPath={pending.projectPath} panel={panel} />
       </TopBar>
-      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
-      {/* Leaves the width the column's scrollbar takes, as the session's composer row does. */}
-      <StartingComposer
-        agentId={pending.agentId}
-        hostId={hostId}
-        error={Boolean(error)}
+      <FloatingBoardStage
+        panel={panel}
+        projectPath={pending.projectPath}
+        enabled={pending.projectPath !== null}
         gutter={gutter}
-      />
+        composerGutterRef={composerGutterRef}
+      >
+        <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col">{body}</div>
+          {/* Leaves the width the column's scrollbar takes, as the session's composer row does. */}
+          <StartingComposer
+            ref={composerGutterRef}
+            agentId={pending.agentId}
+            hostId={hostId}
+            error={Boolean(error)}
+            gutter={gutter}
+          />
+        </div>
+      </FloatingBoardStage>
     </div>
   )
 }

@@ -1202,6 +1202,60 @@ describe('session-level updates', () => {
     ])
   })
 
+  it('tags plugin and metadata-declared skills without misclassifying built-in commands (#7234)', () => {
+    const skills = new Set(['plugin-bare-skill', 'kit:plugin-qualified-skill'])
+    const mapped = mapSessionUpdate(
+      {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [
+          { name: 'compact', description: 'Compact context' },
+          { name: 'clear', description: 'Clear history' },
+          { name: 'plugin-bare-skill', description: 'From agy plugin' },
+          { name: 'kit:plugin-qualified-skill', description: 'Qualified plugin skill' },
+          { name: 'meta-kind', description: 'Kind meta', _meta: { kind: 'skill' } },
+          { name: 'meta-source', description: 'Source meta', _meta: { source: 'skill' } },
+          { name: 'meta-type', description: 'Type meta', _meta: { type: 'skill' } },
+          { name: 'meta-category', description: 'Category meta', _meta: { category: 'skill' } },
+          { name: 'meta-flag', description: 'Flag meta', _meta: { isSkill: true } },
+          { name: 'dup-upgraded', description: 'First copy without meta' },
+          {
+            name: 'dup-upgraded',
+            description: 'Duplicate carrying skill meta',
+            _meta: { kind: 'skill' },
+          },
+        ],
+      },
+      {
+        thread: threadFromSnapshot({
+          session: { ...baseSession, agentId: 'antigravity', status: 'ready' },
+          entries: [],
+          seq: 0,
+        }),
+        hasEntry: () => false,
+        replaying: false,
+        cancelling: false,
+        scope: newTurnScope(),
+        now: 1,
+        nextId: () => 'e:1',
+        sessionIdFor: () => null,
+      },
+      skills,
+    )
+    const patch = mapped.patches.find((p) => p.op === 'session.update')
+    expect(patch && patch.op === 'session.update' ? patch.changes.commands : []).toEqual([
+      { name: 'compact', description: 'Compact context' },
+      { name: 'clear', description: 'Clear history' },
+      { name: 'plugin-bare-skill', description: 'From agy plugin', kind: 'skill' },
+      { name: 'kit:plugin-qualified-skill', description: 'Qualified plugin skill', kind: 'skill' },
+      { name: 'meta-kind', description: 'Kind meta', kind: 'skill' },
+      { name: 'meta-source', description: 'Source meta', kind: 'skill' },
+      { name: 'meta-type', description: 'Type meta', kind: 'skill' },
+      { name: 'meta-category', description: 'Category meta', kind: 'skill' },
+      { name: 'meta-flag', description: 'Flag meta', kind: 'skill' },
+      { name: 'dup-upgraded', description: 'First copy without meta', kind: 'skill' },
+    ])
+  })
+
   it('updates a real mode option and reports a mode update without one', () => {
     const withMode = run([{ sessionUpdate: 'current_mode_update', currentModeId: 'code' }], {
       session: {
@@ -2460,6 +2514,41 @@ describe('entry ID collision isolation across turns and trimmed windows (#5221)'
         { path: '/c%3A/Users/Administrator/My%20Docs/notes.md', line: 12 },
         { path: '/C:/Users/Administrator/.gemini/rules/AGENTS.md' },
       ],
+    })
+  })
+
+  it('derives locations from diff content or patch rawInput when an edit call omits locations (#8118)', () => {
+    const fromDiff = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'edit-diff',
+        title: 'Edit file',
+        kind: 'edit',
+        status: 'pending',
+        locations: [],
+        content: [{ type: 'diff', path: '/repo/docs/guide.md', oldText: 'a', newText: 'b' }],
+      },
+    ])
+    expect(fromDiff.thread.byId['t:edit-diff']).toMatchObject({
+      toolKind: 'edit',
+      locations: [{ path: '/repo/docs/guide.md' }],
+    })
+
+    const fromPatch = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'edit-patch',
+        title: 'apply_patch',
+        kind: 'edit',
+        status: 'pending',
+        rawInput: {
+          patchText: '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-a\n+b\n*** End Patch',
+        },
+      },
+    ])
+    expect(fromPatch.thread.byId['t:edit-patch']).toMatchObject({
+      toolKind: 'edit',
+      locations: [{ path: 'src/app.ts' }],
     })
   })
 })

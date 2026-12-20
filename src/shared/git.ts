@@ -354,6 +354,9 @@ export const GIT_GRAPH_DEFAULT_LIMIT = 80
 export const GIT_GRAPH_MAX_LIMIT = 200
 export const GIT_GRAPH_MAX_SKIP = 100_000
 
+/** Why a large file diff could not provide a bounded unified patch preview. */
+export type FileDiffTooLargeReason = 'file-too-large' | 'diff-too-large' | 'long-lines'
+
 /** The two sides of one file's change; a side is null where the file does not exist. */
 export interface FileDiff {
   path: string
@@ -361,6 +364,13 @@ export interface FileDiff {
   newText: string | null
   binary: boolean
   tooLarge: boolean
+  /**
+   * Bounded git unified patch (`-U3`) for tracked text modifications whose whole-file size
+   * exceeded the single-side limit, kept alongside `tooLarge: true` for older client compatibility.
+   */
+  patch?: string
+  /** Specific reason why no bounded patch preview could be built when `tooLarge` is true. */
+  tooLargeReason?: FileDiffTooLargeReason
 }
 
 /** A local branch, as the branch switcher lists it. */

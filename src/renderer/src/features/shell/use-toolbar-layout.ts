@@ -54,6 +54,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const toolbarLeft = useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const toolbarHidden = useSettingsStore((s) => s.settings.appearance.toolbarHidden)
@@ -71,7 +72,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
 
   // Fold only while the sidebar head is shown beside the left group.
   const active = narrow ? drawer : !collapsed || peek
-  const chromeConfigKey = `${zoom}|${debug ? 1 : 0}|${fullScreen ? 1 : 0}|${narrow ? 1 : 0}|${phone ? 1 : 0}|${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
+  const chromeConfigKey = `${zoom}|${sidebarStyle}|${debug ? 1 : 0}|${fullScreen ? 1 : 0}|${narrow ? 1 : 0}|${phone ? 1 : 0}|${leftKey}|${rightKey}|${showHistory ? 1 : 0}`
 
   const widthCacheRef = useRef(new Map<string, number>())
   const chromeRef = useRef<ToolbarChromeMetrics | null>(null)
@@ -114,6 +115,7 @@ export function useToolbarLayout(frame: RefObject<HTMLDivElement | null>): void 
     if (lastChromeConfigKeyRef.current !== chromeConfigKey) {
       lastChromeConfigKeyRef.current = chromeConfigKey
       chromeRef.current = null
+      lastSideInlineSizeRef.current = 0
       unfoldedToolsWidthRef.current = 0
     }
   }, [zoom, narrow, leftKey, rightKey, showHistory, chromeConfigKey])

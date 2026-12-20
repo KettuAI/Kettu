@@ -1,13 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -50,8 +41,6 @@ import {
   collectSidebarCollapsibleScope,
   hasAnyCollapsedSidebarGroup,
   hasAnyOpenSidebarGroup,
-  setSidebarGroupsCollapsed,
-  toggleSidebarGroupCollapse,
 } from '@shared/sidebar-collapsed'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
@@ -100,13 +89,7 @@ import { useFleetSidebarSummary } from '@renderer/stores/fleet-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { loadProjectRepositories } from '@renderer/stores/git'
 import { isMultiRepoProject, isProjectRepository } from '@renderer/stores/project-repos'
-import {
-  isAway,
-  reorderHostOrder,
-  shownHosts,
-  useOtherHost,
-  useOtherHosts,
-} from '@renderer/stores/hosts'
+import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
   activeProjects,
@@ -130,7 +113,6 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import {
-  hasNoProjectSessions,
   hostGroup,
   hostOfSession,
   hostOrderedSidebarEntries,
@@ -171,11 +153,7 @@ import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
-import {
-  newSessionDraftId,
-  useDraftedSelector,
-  useHasSessionDraft,
-} from '@renderer/features/session/composer/drafts'
+import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { ActivityView } from './activity-view'
 import { AddProjectButton } from './add-project'
@@ -213,6 +191,14 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { CreateProjectGroupDialog } from './project-group-dialog'
 import { ActivityGroupedProjectList, GroupedProjectList } from './project-group-list'
 import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
+import {
+  moveHost,
+  moveRowFocus,
+  setAllGroupsCollapsed,
+  toggleGroup,
+  useHasNoProjectDraft,
+  useHasNoProjectRow,
+} from './sidebar-group-actions'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -225,7 +211,11 @@ import {
 import { MIN_HIDDEN_ROWS, resolveGroupRows, ROWS_SHOWN } from './row-limit'
 import { CollapsedFolderIndicator, RowEnd } from './session-indicator'
 import { SessionRow } from './session-row'
-import { useSidebarGlide } from './sidebar-glide'
+import {
+  readRememberedSidebarScrollTop,
+  rememberSidebarScrollTop,
+  useSidebarGlide,
+} from './sidebar-glide'
 import { setSidebarTabStopKey, tabStopKey, useIsGroupTabStop } from './tab-stop-store'
 import { useOpenProject } from './use-open-project'
 import { SortableGroup, SortableList } from './sortable-list'
@@ -233,7 +223,7 @@ import { TaskRow } from './task-row'
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 
-const AutoFollowActiveSession = memo(function AutoFollowActiveSession() {
+export const AutoFollowActiveSession = memo(function AutoFollowActiveSession() {
   useAutoFollowActiveSession()
   return null
 })
@@ -242,7 +232,7 @@ const AutoFollowActiveSession = memo(function AutoFollowActiveSession() {
  * Computes the sidebar's single roving Tab stop and writes its string key into the dedicated
  * tab-stop store so switching sessions never re-renders SidebarList or unaffected groups/rows.
  */
-const SidebarTabStopSync = memo(function SidebarTabStopSync({
+export const SidebarTabStopSync = memo(function SidebarTabStopSync({
   projects,
   hosts,
   away,
@@ -316,6 +306,18 @@ export function SidebarList() {
     const scroller = listRef.current?.closest<HTMLElement>('.ui-as-side__nav') ?? null
     resetSidebarScrollForHostFilter(previous, hostFilter, scroller)
   }, [hostFilter])
+  useLayoutEffect(() => {
+    const scroller = listRef.current?.closest<HTMLElement>('.ui-as-side__nav') ?? null
+    if (!scroller) return
+    const saved = readRememberedSidebarScrollTop()
+    if (saved > 0 && scroller.scrollTop === 0) scroller.scrollTop = saved
+    const onScroll = () => rememberSidebarScrollTop(scroller.scrollTop)
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      rememberSidebarScrollTop(scroller.scrollTop)
+      scroller.removeEventListener('scroll', onScroll)
+    }
+  }, [])
   const hostOrder = useViewStore((s) => s.hostOrder)
   // With other hosts, the list groups by host; with none, it is as it always was.
   const hosts = useMemo(
@@ -565,29 +567,6 @@ export function SidebarList() {
   )
 }
 
-/** Whether `hostId` has a session started with No project that the list shows. */
-function useHasNoProjectSessions(hostId: string | null): boolean {
-  return useSessionsStore((s) => hasNoProjectSessions(s.byId, hostId))
-}
-
-/** Whether `hostId` has an unsent New session draft targeting No project. */
-function useHasNoProjectDraft(hostId: string | null): boolean {
-  return useHasSessionDraft(newSessionDraftId({ noProject: true, hostId }))
-}
-
-/** Whether `hostId` should display the No project group (has sessions or an unsent scratch draft). */
-function useHasNoProjectRow(hostId: string | null): boolean {
-  const hasSessions = useHasNoProjectSessions(hostId)
-  const hasDraft = useHasNoProjectDraft(hostId)
-  return hasSessions || hasDraft
-}
-
-/** `hosts` with the one at `from` moved to `to`, kept as this window's order. */
-function moveHost(hosts: readonly (string | null)[], from: number, to: number): void {
-  const order = reorderHostOrder(useViewStore.getState().hostOrder, hosts, from, to)
-  useViewStore.setState({ hostOrder: order })
-}
-
 /** Hover-revealed toggle in the Projects header that collapses or expands all visible groups. */
 function ToggleAllGroupsButton({ anyOpen, onToggle }: { anyOpen: boolean; onToggle: () => void }) {
   const { t } = useTranslation('sidebar')
@@ -702,7 +681,7 @@ function useHostCollapsibleScope({
 }
 
 /** Sort button for a Projects or host header; hover-revealed in manual mode, highlighted in activity mode. */
-function ProjectSortButton({
+export function ProjectSortButton({
   value,
   onChange,
   onOpenChange,
@@ -888,7 +867,7 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
  * above draggable projects and groups; activity mode orders No project, groups, and projects
  * together by live running/attention state and recency without mutating saved manual order.
  */
-const ProjectList = memo(function ProjectList({
+export const ProjectList = memo(function ProjectList({
   projects,
   noProjectPinned,
   projectSort,
@@ -1464,7 +1443,7 @@ const HostSection = memo(function HostSection({
 })
 
 /** Locate the session in front, from a host's menu; off while the list cannot show it. */
-function LocateSessionMenuItem() {
+export function LocateSessionMenuItem() {
   const { t } = useTranslation('sidebar')
   const { availability } = useActiveSessionLocateState()
   return (
@@ -1476,7 +1455,7 @@ function LocateSessionMenuItem() {
 }
 
 /** How pinned sessions sort, from a host's menu: one choice for every host's pins. */
-function HostPinnedSortMenuItems() {
+export function HostPinnedSortMenuItems() {
   const { t } = useTranslation('sidebar')
   const value = useProjectsStore(
     (s) => s.noProjects[noProjectKey(null)]?.pinnedSessionSort ?? 'pin',
@@ -1496,7 +1475,7 @@ function HostPinnedSortMenuItems() {
 }
 
 /** Where multi-computer pinned items appear, from the Pinned or host menu. */
-function SidebarPinsMenu() {
+export function SidebarPinsMenu() {
   const value = useSettingsStore((s) => s.settings.appearance.sidebarPins)
   return (
     <SidebarPinsMenuItems
@@ -1554,7 +1533,7 @@ const EMPTY_FOLDED_HOST_TUPLE: FoldedHostStatusTuple = [
 ]
 
 /** A folded host's most urgent status across its sessions and tasks, as a folded project shows. */
-const FoldedHostStatus = memo(function FoldedHostStatus({
+export const FoldedHostStatus = memo(function FoldedHostStatus({
   hostId,
   projects,
   away,
@@ -2410,20 +2389,12 @@ function useKeptNodes(next: SessionNode[]): SessionNode[] {
   return nodes
 }
 
-function toggleGroup(key: string): void {
-  useViewStore.setState((s) => toggleSidebarGroupCollapse(s, key))
-}
-
-function setAllGroupsCollapsed(keys: readonly string[], collapsed: boolean): void {
-  useViewStore.setState((s) => setSidebarGroupsCollapsed(s, keys, collapsed) ?? s)
-}
-
 /**
  * The pinned projects and No project groups, then the pinned sessions and tasks, of the hosts
  * shown. Its title folds them. With `hostId`, that host's pins under its heading: no title, and
  * folded only with the host.
  */
-const PinnedGroup = memo(function PinnedGroup({
+export const PinnedGroup = memo(function PinnedGroup({
   projects,
   allProjects,
   nameHints,
@@ -2431,6 +2402,7 @@ const PinnedGroup = memo(function PinnedGroup({
   hosts: shownHosts,
   hostId,
   away,
+  headless = false,
   onEdit,
   onImport,
   onArchive,
@@ -2444,6 +2416,8 @@ const PinnedGroup = memo(function PinnedGroup({
   hosts?: readonly (string | null)[]
   hostId?: string | null
   away?: readonly string[]
+  /** When true, renders only the body rows inside an Activity bar explorer view. */
+  headless?: boolean
   onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
@@ -2454,7 +2428,7 @@ const PinnedGroup = memo(function PinnedGroup({
   const underHost = hostId !== undefined
   const groupKey = underHost ? `${PINNED_GROUP}:${hostId ?? THIS_COMPUTER}` : PINNED_GROUP
   const hosts = useMemo(() => (hostId !== undefined ? [hostId] : shownHosts), [hostId, shownHosts])
-  const open = useViewStore((s) => underHost || !s.collapsedProjects[PINNED_GROUP])
+  const open = useViewStore((s) => underHost || headless || !s.collapsedProjects[PINNED_GROUP])
   const pinnedGroupStop = useIsGroupTabStop(PINNED_GROUP, !underHost)
   const [sortOpen, setSortOpen] = useState(false)
   const [sortMounted, setSortMounted] = useState(false)
@@ -2691,6 +2665,7 @@ const PinnedGroup = memo(function PinnedGroup({
     </>
   )
   if (underHost) return <div className="kettu-host-pins">{content}</div>
+  if (headless) return <div className="ui-as-side__group ui-as-chat-pinned">{content}</div>
   return (
     <div
       className="ui-as-side__group ui-as-chat-pinned"
@@ -2742,30 +2717,6 @@ const PinnedGroup = memo(function PinnedGroup({
     </div>
   )
 })
-
-/** The list is one Tab stop; the arrow keys move between rows. */
-function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
-  // A row being renamed is a text field, which keeps its own Home and End; a row being dragged
-  // from the keyboard takes the arrows.
-  if (event.target instanceof HTMLInputElement || event.defaultPrevented) return
-  if (
-    event.key !== 'ArrowDown' &&
-    event.key !== 'ArrowUp' &&
-    event.key !== 'Home' &&
-    event.key !== 'End'
-  )
-    return
-  const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-sidebar-row]'))
-  if (!rows.length) return
-  const at = rows.indexOf(document.activeElement as HTMLElement)
-  let next = at
-  if (event.key === 'ArrowDown') next = at < 0 ? 0 : Math.min(rows.length - 1, at + 1)
-  if (event.key === 'ArrowUp') next = at < 0 ? rows.length - 1 : Math.max(0, at - 1)
-  if (event.key === 'Home') next = 0
-  if (event.key === 'End') next = rows.length - 1
-  event.preventDefault()
-  rows[next]?.focus()
-}
 
 /**
  * The cards over the account row: the web client's insecure page, agents that need sign-in, the

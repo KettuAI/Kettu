@@ -2,8 +2,15 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { parsePatchFiles } from '@pierre/diffs'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DIFF_SIDE_LIMIT, readCommitDetails, readFileDiff } from './details'
+import {
+  DIFF_PATCH_MAX_BYTES,
+  DIFF_PATCH_MAX_LINE_CHARS,
+  DIFF_SIDE_LIMIT,
+  readCommitDetails,
+  readFileDiff,
+} from './details'
 import { CommandError, createExec, type Exec } from './exec'
 import { createGitService } from './service'
 
@@ -482,5 +489,330 @@ describe('readFileDiff non-blob object handling (#7532)', () => {
       ['cat-file', '-t', `${secondCommit}:big`],
       ['cat-file', '-s', `${secondCommit}:big`],
     ])
+  })
+})
+
+function makeLargeLines(lineCount: number, prefix = 'line'): string[] {
+  const pad = 'x'.repeat(56)
+  return Array.from({ length: lineCount }, (_, index) => `${prefix}_${index + 1}_${pad}`)
+}
+
+describe('readFileDiff bounded patch fallback for >1 MB files (#4067)', () => {
+  const cleanups: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()!()
+    }
+  })
+
+  it('returns tooLarge with a valid bounded patch for a 1-line edit in a >1 MB tracked file (working tree and commit)', async () => {
+    const lines = makeLargeLines(18_000)
+    const original = `${lines.join('\n')}\n`
+    expect(Buffer.byteLength(original, 'utf8')).toBeGreaterThan(DIFF_SIDE_LIMIT)
+
+    const fixture = await createRepoFixture({
+      'big/data [1].txt': original,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    const updatedLines = [...lines]
+    updatedLines[14_999] = 'line_15000_UPDATED_SINGLE_LINE'
+    const updated = `${updatedLines.join('\n')}\n`
+    await writeRepoFiles(fixture.repo, { 'big/data [1].txt': updated })
+
+    // Unstaged working-tree edit.
+    const unstaged = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'big/data [1].txt',
+      null,
+      null,
+      false,
+    )
+    expect(unstaged.tooLarge).toBe(true)
+    expect(unstaged.binary).toBe(false)
+    expect(unstaged.oldText).toBeNull()
+    expect(unstaged.newText).toBeNull()
+    expect(unstaged.tooLargeReason).toBeUndefined()
+    expect(unstaged.patch).toBeDefined()
+    expect(unstaged.patch).toContain('@@ -14997,7 +14997,7 @@')
+    expect(unstaged.patch).toContain('-line_15000_')
+    expect(unstaged.patch).toContain('+line_15000_UPDATED_SINGLE_LINE')
+
+    const parsed = parsePatchFiles(unstaged.patch!, { throwOnError: true })
+    expect(parsed[0]?.files[0]?.hunks).toHaveLength(1)
+    expect(parsed[0]?.files[0]?.hunks[0]?.additionStart).toBe(14_997)
+    expect(parsed[0]?.files[0]?.hunks[0]?.deletionStart).toBe(14_997)
+
+    // Staged working-tree edit.
+    gitSync(fixture.repo, '--literal-pathspecs', 'add', '--', 'big/data [1].txt')
+    const staged = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'big/data [1].txt',
+      null,
+      null,
+      false,
+    )
+    expect(staged.tooLarge).toBe(true)
+    expect(staged.patch).toBe(unstaged.patch)
+
+    // Commit diff.
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Edit 1 line in large file')
+    const commitOid = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    const commitDiff = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'big/data [1].txt',
+      null,
+      commitOid,
+      false,
+    )
+    expect(commitDiff.tooLarge).toBe(true)
+    expect(commitDiff.binary).toBe(false)
+    expect(commitDiff.patch).toContain('+line_15000_UPDATED_SINGLE_LINE')
+    expect(
+      parsePatchFiles(commitDiff.patch!, { throwOnError: true })[0]?.files[0]?.hunks,
+    ).toHaveLength(1)
+  })
+
+  it('returns a bounded patch for a renamed >1 MB tracked file with a small edit', async () => {
+    const lines = makeLargeLines(18_000)
+    const original = `${lines.join('\n')}\n`
+    const fixture = await createRepoFixture({
+      'old name.txt': original,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    gitSync(fixture.repo, 'mv', 'old name.txt', 'new name.txt')
+    const updatedLines = [...lines]
+    updatedLines[9_999] = 'line_10000_RENAMED_AND_EDITED'
+    await writeRepoFiles(fixture.repo, { 'new name.txt': `${updatedLines.join('\n')}\n` })
+
+    const diff = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'new name.txt',
+      'old name.txt',
+      null,
+      false,
+    )
+    expect(diff.tooLarge).toBe(true)
+    expect(diff.binary).toBe(false)
+    expect(diff.patch).toBeDefined()
+    expect(diff.patch).toContain('+line_10000_RENAMED_AND_EDITED')
+    const parsed = parsePatchFiles(diff.patch!, { throwOnError: true })
+    expect(parsed[0]?.files[0]?.hunks[0]?.additionStart).toBe(9_997)
+  })
+
+  it('omits patch and marks diff-too-large when a >1 MB file diff exceeds 256 KB', async () => {
+    const lines = makeLargeLines(18_000)
+    const original = `${lines.join('\n')}\n`
+    const fixture = await createRepoFixture({
+      'massive-change.txt': original,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    const updatedLines = lines.map((line, index) =>
+      index < 5_000 ? `changed_${index + 1}_${'y'.repeat(56)}` : line,
+    )
+    const updated = `${updatedLines.join('\n')}\n`
+    expect(Buffer.byteLength(updated, 'utf8')).toBeGreaterThan(DIFF_SIDE_LIMIT)
+    expect(5_000 * 64).toBeGreaterThan(DIFF_PATCH_MAX_BYTES)
+    await writeRepoFiles(fixture.repo, { 'massive-change.txt': updated })
+
+    const diff = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'massive-change.txt',
+      null,
+      null,
+      false,
+    )
+    expect(diff).toEqual({
+      path: 'massive-change.txt',
+      oldText: null,
+      newText: null,
+      binary: false,
+      tooLarge: true,
+      tooLargeReason: 'diff-too-large',
+    })
+  })
+
+  it('omits patch and marks long-lines for minified >1 MB files and >4000-char hunk lines', async () => {
+    const singleLine = `${'a'.repeat(DIFF_SIDE_LIMIT + 10_000)}\n`
+    const multiLines = makeLargeLines(18_000)
+    multiLines[500] = 'm'.repeat(DIFF_PATCH_MAX_LINE_CHARS + 500)
+
+    const fixture = await createRepoFixture({
+      'bundle.min.js': singleLine,
+      'mixed.js': `${multiLines.join('\n')}\n`,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    // Single-line >1 MB minified edit hits maxBuffer while buffering the giant line.
+    await writeRepoFiles(fixture.repo, {
+      'bundle.min.js': `b${singleLine.slice(1)}`,
+    })
+    const minifiedDiff = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'bundle.min.js',
+      null,
+      null,
+      false,
+    )
+    expect(minifiedDiff).toEqual({
+      path: 'bundle.min.js',
+      oldText: null,
+      newText: null,
+      binary: false,
+      tooLarge: true,
+      tooLargeReason: 'long-lines',
+    })
+
+    // Small-byte patch containing a >4000-char hunk line is also rejected as long-lines.
+    const editedMulti = [...multiLines]
+    editedMulti[500] = `z${multiLines[500]!.slice(1)}`
+    await writeRepoFiles(fixture.repo, { 'mixed.js': `${editedMulti.join('\n')}\n` })
+    const longLineDiff = await readFileDiff(
+      fixture.exec,
+      fixture.repo,
+      'mixed.js',
+      null,
+      null,
+      false,
+    )
+    expect(longLineDiff).toEqual({
+      path: 'mixed.js',
+      oldText: null,
+      newText: null,
+      binary: false,
+      tooLarge: true,
+      tooLargeReason: 'long-lines',
+    })
+  })
+
+  it('keeps >1 MB binary files classified as binary across working tree, commit, and late-NUL blobs', async () => {
+    const headerBinary = Buffer.alloc(DIFF_SIDE_LIMIT + 4096, 0x41)
+    headerBinary[16] = 0x00
+
+    // NUL byte placed past the 8 KB sniff window so git diff binary detection is exercised.
+    const lateNulBinary = Buffer.alloc(DIFF_SIDE_LIMIT + 4096, 0x42)
+    lateNulBinary[32_768] = 0x00
+
+    const fixture = await createRepoFixture({
+      'asset.bin': headerBinary,
+      'late-nul.bin': lateNulBinary,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    const headerBinaryV2 = Buffer.from(headerBinary)
+    headerBinaryV2[32] = 0x43
+    const lateNulBinaryV2 = Buffer.from(lateNulBinary)
+    lateNulBinaryV2[32_769] = 0x44
+
+    // Working-tree modifications + untracked >1 MB binary file.
+    await writeRepoFiles(fixture.repo, {
+      'asset.bin': headerBinaryV2,
+      'late-nul.bin': lateNulBinaryV2,
+      'untracked.bin': headerBinary,
+    })
+
+    expect(await readFileDiff(fixture.exec, fixture.repo, 'asset.bin', null, null, false)).toEqual({
+      path: 'asset.bin',
+      oldText: null,
+      newText: null,
+      binary: true,
+      tooLarge: false,
+    })
+    expect(
+      await readFileDiff(fixture.exec, fixture.repo, 'late-nul.bin', null, null, false),
+    ).toEqual({
+      path: 'late-nul.bin',
+      oldText: null,
+      newText: null,
+      binary: true,
+      tooLarge: false,
+    })
+    expect(
+      await readFileDiff(fixture.exec, fixture.repo, 'untracked.bin', null, null, false),
+    ).toEqual({
+      path: 'untracked.bin',
+      oldText: null,
+      newText: null,
+      binary: true,
+      tooLarge: false,
+    })
+
+    // Commit diff on >1 MB binary file.
+    gitSync(fixture.repo, 'add', 'asset.bin')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Update large binary')
+    const commitOid = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    expect(
+      await readFileDiff(fixture.exec, fixture.repo, 'asset.bin', null, commitOid, false),
+    ).toEqual({
+      path: 'asset.bin',
+      oldText: null,
+      newText: null,
+      binary: true,
+      tooLarge: false,
+    })
+  })
+
+  it('omits patch cleanly for >1 MB untracked and deleted text files', async () => {
+    const largeText = `${makeLargeLines(18_000).join('\n')}\n`
+    const fixture = await createRepoFixture({
+      'deleted-big.txt': largeText,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    await writeRepoFiles(fixture.repo, { 'untracked-big.txt': largeText })
+    await rm(path.join(fixture.repo, 'deleted-big.txt'), { force: true })
+
+    expect(
+      await readFileDiff(fixture.exec, fixture.repo, 'untracked-big.txt', null, null, false),
+    ).toEqual({
+      path: 'untracked-big.txt',
+      oldText: null,
+      newText: null,
+      binary: false,
+      tooLarge: true,
+    })
+    expect(
+      await readFileDiff(fixture.exec, fixture.repo, 'deleted-big.txt', null, null, false),
+    ).toEqual({
+      path: 'deleted-big.txt',
+      oldText: null,
+      newText: null,
+      binary: false,
+      tooLarge: true,
+    })
+  })
+
+  it('returns a bounded patch without leaking whole-file text when only one side crosses 1 MB', async () => {
+    const lines = makeLargeLines(15_000)
+    const underLimit = `${lines.join('\n')}\n`
+    expect(Buffer.byteLength(underLimit, 'utf8')).toBeLessThan(DIFF_SIDE_LIMIT)
+
+    const fixture = await createRepoFixture({
+      'growing.txt': underLimit,
+    })
+    cleanups.push(() => fixture.cleanup())
+
+    const appended = [...lines, ...makeLargeLines(900, 'added')]
+    const overLimit = `${appended.join('\n')}\n`
+    expect(Buffer.byteLength(overLimit, 'utf8')).toBeGreaterThan(DIFF_SIDE_LIMIT)
+    await writeRepoFiles(fixture.repo, { 'growing.txt': overLimit })
+
+    const diff = await readFileDiff(fixture.exec, fixture.repo, 'growing.txt', null, null, false)
+    expect(diff.tooLarge).toBe(true)
+    expect(diff.binary).toBe(false)
+    expect(diff.oldText).toBeNull()
+    expect(diff.newText).toBeNull()
+    expect(diff.patch).toBeDefined()
+    expect(diff.patch).toContain('+added_1_')
+    expect(parsePatchFiles(diff.patch!, { throwOnError: true })[0]?.files[0]?.hunks).toHaveLength(1)
   })
 })
