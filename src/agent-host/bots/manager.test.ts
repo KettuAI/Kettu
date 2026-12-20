@@ -2,13 +2,14 @@
 // anti-loop / anti-spam guardrails, brief seeding, work routing isolation, and
 // SessionManager.isUserBotMainTurn gating.
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import {
+  BOT_MAX_IGNORED_REMOTE_SESSIONS,
   botChatOfSession,
   botChats,
   botRequestChatSession,
@@ -1473,6 +1474,96 @@ describe('Bot persistence coalescing and terminal compaction (#6503)', () => {
     expect(loaded.get('req-failed-retryable')?.source.asked).toBe(bigAsked)
     expect(loaded.get('req-failed-retryable')?.summary?.length).toBe(STORED_TERMINAL_SUMMARY_CHARS)
     expect(loaded.get('req-failed-retryable')?.error?.length).toBe(STORED_TERMINAL_ERROR_CHARS)
+  })
+
+  it('sanitizes, deduplicates, bounds, and backward-compatibly loads ignoredRemoteSessionIds (#8157)', async () => {
+    const storage = new BotStorage(tmpDir, () => {})
+    const stateDir = path.join(tmpDir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    const makeRaw = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      botId: 'bot-persist1',
+      title: id,
+      prompt: 'Run task',
+      source: { kind: 'main' },
+      targetHostId: 'win11-31',
+      targetHostName: 'win11-31',
+      targetPlatform: 'win32',
+      projectPath: 'C:\\work\\app',
+      projectName: 'app',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: true,
+      branch: null,
+      sessionId: null,
+      status: 'waiting_host',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      startedAt: null,
+      endedAt: null,
+      archivedAt: null,
+      ...extra,
+    })
+
+    const oversizedList = Array.from(
+      { length: BOT_MAX_IGNORED_REMOTE_SESSIONS + 16 },
+      (_, idx) => `sess-${idx + 1}`,
+    )
+
+    await writeFile(
+      path.join(stateDir, 'bots-requests.json'),
+      JSON.stringify({
+        version: 1,
+        requests: [
+          makeRaw('req-legacy'),
+          makeRaw('req-empty', {
+            ignoredRemoteSessionIds: ['', '   ', 42, null, 'x'.repeat(300)],
+          }),
+          makeRaw('req-dedup', {
+            ignoredRemoteSessionIds: ['sess-a', ' sess-b ', '', 'sess-a', 'sess-c'],
+          }),
+          makeRaw('req-capped', {
+            ignoredRemoteSessionIds: oversizedList,
+          }),
+          makeRaw('req-failed-retry', {
+            status: 'failed',
+            ignoredRemoteSessionIds: ['sess-prev-1', 'sess-prev-2'],
+          }),
+        ],
+      }),
+    )
+
+    const loaded = new Map((await storage.loadRequests()).map((r) => [r.id, r]))
+
+    // Legacy entries without the field and entries with only invalid items omit it cleanly.
+    expect(loaded.get('req-legacy')).toBeDefined()
+    expect('ignoredRemoteSessionIds' in loaded.get('req-legacy')!).toBe(false)
+    expect('ignoredRemoteSessionIds' in loaded.get('req-empty')!).toBe(false)
+
+    // Duplicates keep latest-occurrence order and trim whitespace.
+    expect(loaded.get('req-dedup')?.ignoredRemoteSessionIds).toEqual(['sess-b', 'sess-a', 'sess-c'])
+
+    // Oversized lists retain only the newest BOT_MAX_IGNORED_REMOTE_SESSIONS entries.
+    expect(loaded.get('req-capped')?.ignoredRemoteSessionIds).toEqual(
+      oversizedList.slice(-BOT_MAX_IGNORED_REMOTE_SESSIONS),
+    )
+
+    // Persisting loaded requests back preserves ignoredRemoteSessionIds on retryable records and
+    // omits the property on records without excluded sessions.
+    await storage.saveRequests([...loaded.values()])
+    const rawSaved = JSON.parse(
+      await readFile(path.join(stateDir, 'bots-requests.json'), 'utf8'),
+    ) as { requests: Array<Record<string, unknown>> }
+    const savedById = new Map(rawSaved.requests.map((r) => [String(r.id), r]))
+    expect('ignoredRemoteSessionIds' in savedById.get('req-legacy')!).toBe(false)
+    expect(savedById.get('req-failed-retry')?.ignoredRemoteSessionIds).toEqual([
+      'sess-prev-1',
+      'sess-prev-2',
+    ])
   })
 })
 

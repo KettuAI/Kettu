@@ -2256,4 +2256,570 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     })
     expect(dispatchCount).toBe(0)
   })
+
+  it('persists excluded remote session IDs across BotManager restarts so startup reconciliation and late events never re-adopt replaced attempts (#8157)', async () => {
+    let remoteOnline = true
+    let dispatchMode: 'succeed' | 'timeout' = 'succeed'
+    let dispatchCount = 0
+    let ignoreExcludeOnNextProbe = false
+    const remoteSessions = new Map<string, BotRemoteRequestSessionMatch[]>()
+    const remoteReplies = new Map<string, string>()
+    const seenFindCalls: Array<{ requestId: string; excludeSessionIds?: string[] }> = []
+
+    const makeRemote = (): NonNullable<BotManagerDeps['remote']> => async (call) => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'win11-31',
+              name: 'win11-31',
+              platform: 'win32',
+              online: remoteOnline,
+              self: false,
+              projects: [{ path: 'C:\\work\\app', name: 'app' }],
+              agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              load: remoteOnline ? { cpuPct: null, memPct: null, workingSessions: 0 } : null,
+            },
+          ],
+        }
+      }
+      if (call.kind === 'dispatch_session') {
+        dispatchCount += 1
+        if (dispatchMode === 'timeout') {
+          return {
+            ok: false,
+            code: 'timeout',
+            message: 'Remote Bot bridge timed out after 120000 ms (dispatch_session).',
+          }
+        }
+        const sessionId = `remote-attempt-${dispatchCount}`
+        const match: BotRemoteRequestSessionMatch = {
+          sessionId,
+          branch: `kettu/attempt-${dispatchCount}`,
+          worktree: true,
+          baseBranch: 'dev',
+          createdAt: clock,
+          state: {
+            status: 'running',
+            permissionCount: 0,
+            error: null,
+            lastTurnEndedAt: null,
+            workPending: false,
+          },
+        }
+        const reqId = call.bot.requestId!
+        const existing = remoteSessions.get(reqId) ?? []
+        existing.push(match)
+        remoteSessions.set(reqId, existing)
+        return {
+          ok: true,
+          data: {
+            sessionId,
+            branch: match.branch,
+            worktree: true,
+            baseBranch: 'dev',
+          },
+        }
+      }
+      if (call.kind === 'find_request_session') {
+        seenFindCalls.push({
+          requestId: call.requestId,
+          ...(call.excludeSessionIds ? { excludeSessionIds: [...call.excludeSessionIds] } : {}),
+        })
+        const list = remoteSessions.get(call.requestId) ?? []
+        const excluded = ignoreExcludeOnNextProbe ? null : new Set(call.excludeSessionIds ?? [])
+        ignoreExcludeOnNextProbe = false
+        // Return the newest matching session, just like findRemoteBotRequestSession().
+        const match = [...list].reverse().find((item) => !excluded || !excluded.has(item.sessionId))
+        return { ok: true, data: match ?? null }
+      }
+      if (call.kind === 'session_state') {
+        for (const list of remoteSessions.values()) {
+          const found = list.find((item) => item.sessionId === call.sessionId)
+          if (found) return { ok: true, data: found.state }
+        }
+        return { ok: false, code: 'not_found', message: 'Session not found.' }
+      }
+      if (call.kind === 'read_session_reply') {
+        return { ok: true, data: remoteReplies.get(call.sessionId) ?? null }
+      }
+      return { ok: true, data: null }
+    }
+
+    const createManager = (waitingHostReconcileMs = 0) => {
+      const m = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'Mac Studio',
+        settings: () => makeHostSettings(),
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        sessions: fake.bridge,
+        remote: makeRemote(),
+        emit: () => {},
+        log: () => {},
+        now: () => clock,
+        reportDebounceMs: 10,
+        waitingHostReconcileMs,
+      })
+      managers.push(m)
+      return m
+    }
+
+    const ledgerPath = path.join(tmpDir, 'state', 'bots-requests.json')
+
+    // 1. Initial dispatch creates remote-attempt-1, which then fails remotely.
+    const manager1 = createManager()
+    await manager1.load()
+    const bot = await manager1.create({
+      name: 'Restart Retry Bot',
+      handle: 'restartretry',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 6 },
+    })
+
+    const req = await manager1.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\app',
+      title: 'Remote retry across restarts',
+      prompt: 'Run build',
+    })
+    expect(req.status).toBe('running')
+    expect(req.sessionId).toBe('remote-attempt-1')
+    expect(req.ignoredRemoteSessionIds).toBeUndefined()
+
+    const attempt1 = remoteSessions.get(req.id)![0]!
+    attempt1.state = {
+      status: 'failed',
+      permissionCount: 0,
+      error: 'First attempt crashed',
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'failed',
+      workPending: false,
+    }
+    await manager1.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-attempt-1',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'First attempt crashed',
+    })
+    expect((await manager1.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('failed')
+
+    // 2. Retry times out before creating a replacement session -> waiting_host with persisted exclusion.
+    clock += 100
+    dispatchMode = 'timeout'
+    const retried1 = await manager1.retryPending(req.id)
+    expect(retried1.status).toBe('waiting_host')
+    expect(retried1.sessionId).toBeNull()
+    expect(retried1.ignoredRemoteSessionIds).toEqual(['remote-attempt-1'])
+
+    const savedAfterRetry1 = JSON.parse(await readFile(ledgerPath, 'utf8')) as {
+      requests: BotRequest[]
+    }
+    expect(savedAfterRetry1.requests.find((r) => r.id === req.id)?.ignoredRemoteSessionIds).toEqual(
+      ['remote-attempt-1'],
+    )
+
+    // 3. Restart Kettu (dispose and recreate BotManager from persisted storage).
+    await manager1.dispose()
+    seenFindCalls.length = 0
+    remoteOnline = false
+
+    const manager2 = createManager()
+    await manager2.load()
+
+    // While waiting_host after restart, neither a stale session_update nor a late dispatch result
+    // for remote-attempt-1 may re-adopt the replaced session.
+    await manager2.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-attempt-1',
+      botId: bot.id,
+      botRequestId: req.id,
+      status: 'failed',
+      permissionCount: 0,
+      error: 'First attempt crashed',
+    })
+    await manager2.onLateRemoteDispatchResult({
+      hostId: 'win11-31',
+      botId: bot.id,
+      requestId: req.id,
+      data: { sessionId: 'remote-attempt-1', branch: 'kettu/attempt-1', worktree: true },
+    })
+    expect((await manager2.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'waiting_host',
+      sessionId: null,
+      ignoredRemoteSessionIds: ['remote-attempt-1'],
+    })
+
+    // Host comes online: reconciliation probes with excludeSessionIds: ['remote-attempt-1'],
+    // does NOT re-adopt remote-attempt-1, and dispatches replacement remote-attempt-3.
+    clock += 100
+    remoteOnline = true
+    dispatchMode = 'succeed'
+    await manager2.onRemoteEvent({
+      kind: 'host_online',
+      hostId: 'win11-31',
+      hostName: 'win11-31',
+    })
+
+    await vi.waitFor(async () => {
+      const current = (await manager2.workOf(bot.id)).find((r) => r.id === req.id)
+      expect(current?.status).toBe('running')
+      expect(current?.sessionId).toBe('remote-attempt-3')
+    })
+    expect(seenFindCalls).toContainEqual({
+      requestId: req.id,
+      excludeSessionIds: ['remote-attempt-1'],
+    })
+
+    // 4. Second live attempt also fails, retry #2 times out, and Kettu restarts a second time.
+    clock += 100
+    const attempt2 = remoteSessions.get(req.id)!.find((s) => s.sessionId === 'remote-attempt-3')!
+    attempt2.state = {
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Second attempt crashed',
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'failed',
+      workPending: false,
+    }
+    await manager2.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-attempt-3',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Second attempt crashed',
+    })
+    expect((await manager2.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('failed')
+
+    dispatchMode = 'timeout'
+    const retried2 = await manager2.retryPending(req.id)
+    expect(retried2.status).toBe('waiting_host')
+    expect(retried2.sessionId).toBeNull()
+    expect(retried2.ignoredRemoteSessionIds).toEqual(['remote-attempt-1', 'remote-attempt-3'])
+    await manager2.dispose()
+
+    // 5. Third manager boots directly with remote online; startup reconciliation excludes BOTH
+    //    prior replaced session IDs (and defends locally even if the remote probe ignores exclusions)
+    //    and dispatches replacement remote-attempt-5 cleanly.
+    clock += 100
+    seenFindCalls.length = 0
+    dispatchMode = 'succeed'
+    ignoreExcludeOnNextProbe = true
+    const manager3 = createManager(25)
+    await manager3.load()
+
+    await vi.waitFor(async () => {
+      const current = (await manager3.workOf(bot.id)).find((r) => r.id === req.id)
+      expect(current?.status).toBe('running')
+      expect(current?.sessionId).toBe('remote-attempt-5')
+    })
+    expect(seenFindCalls.some((call) => call.requestId === req.id)).toBe(true)
+    for (const call of seenFindCalls.filter((c) => c.requestId === req.id)) {
+      expect(call.excludeSessionIds).toEqual(['remote-attempt-1', 'remote-attempt-3'])
+    }
+    expect((await manager3.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'running',
+      sessionId: 'remote-attempt-5',
+      ignoredRemoteSessionIds: ['remote-attempt-1', 'remote-attempt-3'],
+    })
+
+    // Confirm replacement attempt can finish cleanly as delivered.
+    remoteReplies.set('remote-attempt-5', 'Third attempt succeeded.')
+    await manager3.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-attempt-5',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock + 50,
+      lastTurnReason: 'end_turn',
+    })
+    expect((await manager3.workOf(bot.id)).find((r) => r.id === req.id)).toMatchObject({
+      status: 'delivered',
+      sessionId: 'remote-attempt-5',
+      summary: 'Third attempt succeeded.',
+    })
+  })
+
+  it('preserves ignoredRemoteSessionIds across queued retries, stale received startup reconciliation, and legacy ledger entries without the field (#8157)', async () => {
+    let dispatchMode: 'succeed' | 'timeout' = 'succeed'
+    let dispatchCount = 0
+    const seenFindCalls: Array<{ requestId: string; excludeSessionIds?: string[] }> = []
+    const remoteSessions = new Map<string, BotRemoteRequestSessionMatch[]>()
+
+    const makeRemote = (): NonNullable<BotManagerDeps['remote']> => async (call) => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'win11-31',
+              name: 'win11-31',
+              platform: 'win32',
+              online: true,
+              self: false,
+              projects: [{ path: 'C:\\work\\app', name: 'app' }],
+              agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+              load: { cpuPct: null, memPct: null, workingSessions: 0 },
+            },
+          ],
+        }
+      }
+      if (call.kind === 'dispatch_session') {
+        dispatchCount += 1
+        if (dispatchMode === 'timeout') {
+          return {
+            ok: false,
+            code: 'timeout',
+            message: 'Remote Bot bridge timed out after 120000 ms (dispatch_session).',
+          }
+        }
+        const sessionId = `remote-q-${dispatchCount}`
+        const reqId = call.bot.requestId!
+        const list = remoteSessions.get(reqId) ?? []
+        list.push({
+          sessionId,
+          branch: `kettu/q-${dispatchCount}`,
+          worktree: true,
+          baseBranch: 'dev',
+          createdAt: clock,
+          state: {
+            status: 'running',
+            permissionCount: 0,
+            error: null,
+            lastTurnEndedAt: null,
+            workPending: false,
+          },
+        })
+        remoteSessions.set(reqId, list)
+        return { ok: true, data: { sessionId, branch: `kettu/q-${dispatchCount}`, worktree: true } }
+      }
+      if (call.kind === 'find_request_session') {
+        seenFindCalls.push({
+          requestId: call.requestId,
+          ...(call.excludeSessionIds ? { excludeSessionIds: [...call.excludeSessionIds] } : {}),
+        })
+        const excluded = new Set(call.excludeSessionIds ?? [])
+        const match = [...(remoteSessions.get(call.requestId) ?? [])]
+          .reverse()
+          .find((item) => !excluded.has(item.sessionId))
+        return { ok: true, data: match ?? null }
+      }
+      if (call.kind === 'session_state') {
+        for (const list of remoteSessions.values()) {
+          const found = list.find((item) => item.sessionId === call.sessionId)
+          if (found) return { ok: true, data: found.state }
+        }
+        return { ok: false, code: 'not_found', message: 'Session not found.' }
+      }
+      return { ok: true, data: null }
+    }
+
+    const createManager = () => {
+      const m = new BotManager({
+        userDataPath: tmpDir,
+        platform: 'darwin',
+        hostName: () => 'Mac Studio',
+        settings: () => makeHostSettings(),
+        projects: () => [],
+        agents: () => [fakeAgent('claude-code', 'Claude Code')],
+        sessions: fake.bridge,
+        remote: makeRemote(),
+        emit: () => {},
+        log: () => {},
+        now: () => clock,
+        reportDebounceMs: 10,
+        waitingHostReconcileMs: 0,
+      })
+      managers.push(m)
+      return m
+    }
+
+    // 1. Concurrency cap of 1 forces retry into `queued`; old remote sessionId must persist.
+    const manager1 = createManager()
+    await manager1.load()
+    const bot = await manager1.create({
+      name: 'Queued Retry Bot',
+      handle: 'queuedretry',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: 'win11-31', path: 'C:\\work\\app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 1 },
+    })
+
+    const req1 = await manager1.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\app',
+      title: 'Queued retry job',
+      prompt: 'Build first',
+    })
+    expect(req1.sessionId).toBe('remote-q-1')
+
+    await manager1.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: 'remote-q-1',
+      status: 'failed',
+      permissionCount: 0,
+      error: 'Crashed',
+    })
+    remoteSessions.get(req1.id)![0]!.state.status = 'failed'
+
+    // Occupy the single concurrency slot with another remote request, then retry req1 -> queued.
+    const blocker = await manager1.dispatch({
+      botId: bot.id,
+      targetHostId: 'win11-31',
+      projectPath: 'C:\\work\\app',
+      title: 'Blocker job',
+      prompt: 'Hold slot',
+    })
+    expect(blocker.status).toBe('running')
+
+    const queuedRetry = await manager1.retryPending(req1.id)
+    expect(queuedRetry.status).toBe('queued')
+    expect(queuedRetry.sessionId).toBeNull()
+    expect(queuedRetry.ignoredRemoteSessionIds).toEqual(['remote-q-1'])
+    await manager1.dispose()
+
+    // Also inject: (a) a persisted `received` retry with ignoredRemoteSessionIds, and
+    // (b) a legacy `waiting_host` record without the `ignoredRemoteSessionIds` key.
+    const ledgerPath = path.join(tmpDir, 'state', 'bots-requests.json')
+    const saved = JSON.parse(await readFile(ledgerPath, 'utf8')) as {
+      version: number
+      requests: BotRequest[]
+    }
+    const staleReceivedId = 'req-stale-received-8157'
+    const legacyWaitingId = 'req-legacy-waiting-8157'
+    remoteSessions.set(staleReceivedId, [
+      {
+        sessionId: 'remote-stale-old',
+        branch: 'kettu/stale-old',
+        worktree: true,
+        baseBranch: 'dev',
+        createdAt: clock,
+        state: {
+          status: 'failed',
+          permissionCount: 0,
+          error: 'Stale failed attempt',
+          lastTurnEndedAt: clock,
+          lastTurnReason: 'failed',
+          workPending: false,
+        },
+      },
+    ])
+    saved.requests.push(
+      {
+        id: staleReceivedId,
+        botId: bot.id,
+        title: 'Stale received retry',
+        prompt: 'Retry after crash',
+        source: { kind: 'main' },
+        targetHostId: 'win11-31',
+        targetHostName: 'win11-31',
+        targetPlatform: 'win32',
+        projectPath: 'C:\\work\\app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: true,
+        branch: null,
+        sessionId: null,
+        ignoredRemoteSessionIds: ['remote-stale-old'],
+        status: 'received',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock,
+        updatedAt: clock,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+      },
+      {
+        id: legacyWaitingId,
+        botId: bot.id,
+        title: 'Legacy waiting record',
+        prompt: 'Old schema without ignoredRemoteSessionIds',
+        source: { kind: 'main' },
+        targetHostId: 'win11-31',
+        targetHostName: 'win11-31',
+        targetPlatform: 'win32',
+        projectPath: 'C:\\work\\app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'commands', web: true },
+        worktree: true,
+        branch: null,
+        sessionId: null,
+        status: 'waiting_host',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: clock,
+        updatedAt: clock,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+      },
+    )
+    await writeFile(ledgerPath, JSON.stringify(saved))
+
+    // 2. Restart manager: reconcileStaleUnstartedWork excludes `remote-stale-old` (fails instead of
+    //    re-adopting the old failed session), legacy record loads cleanly without excludeSessionIds,
+    //    and once blocker finishes, queued req1 drains and still excludes `remote-q-1` on timeout.
+    dispatchMode = 'timeout'
+    seenFindCalls.length = 0
+    const manager2 = createManager()
+    await manager2.load()
+
+    await vi.waitFor(async () => {
+      const work = await manager2.workOf(bot.id)
+      const stale = work.find((r) => r.id === staleReceivedId)
+      expect(stale?.status).toBe('failed')
+      expect(stale?.sessionId).toBeNull()
+    })
+    expect(seenFindCalls).toContainEqual({
+      requestId: staleReceivedId,
+      excludeSessionIds: ['remote-stale-old'],
+    })
+
+    // Legacy waiting_host record loaded cleanly with ignoredRemoteSessionIds omitted.
+    await vi.waitFor(() => {
+      expect(seenFindCalls.some((call) => call.requestId === legacyWaitingId)).toBe(true)
+    })
+    const legacyCall = seenFindCalls.find((call) => call.requestId === legacyWaitingId)
+    expect(legacyCall?.excludeSessionIds).toBeUndefined()
+    const legacyAfter = (await manager2.workOf(bot.id)).find((r) => r.id === legacyWaitingId)
+    expect(legacyAfter?.ignoredRemoteSessionIds).toBeUndefined()
+
+    // Finish blocker so queued req1 drains; its timed-out dispatch must still exclude `remote-q-1`.
+    await manager2.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'win11-31',
+      sessionId: blocker.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock + 50,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(async () => {
+      const current = (await manager2.workOf(bot.id)).find((r) => r.id === req1.id)
+      expect(current?.status).toBe('waiting_host')
+      expect(current?.sessionId).toBeNull()
+    })
+    expect(seenFindCalls).toContainEqual({
+      requestId: req1.id,
+      excludeSessionIds: ['remote-q-1'],
+    })
+  })
 })
