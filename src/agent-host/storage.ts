@@ -61,6 +61,7 @@ import {
   parseFromChannel,
   parseFromSession,
   type AgentId,
+  type InterSessionKind,
   type PromptCache,
   type QueuedPrompt,
   type SessionInterrupted,
@@ -1379,14 +1380,19 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, ...kept } = item as QueuedPrompt & {
+  const { from, comments, channel, interSessionKind, ...kept } = item as QueuedPrompt & {
     from?: unknown
     comments?: unknown
     channel?: unknown
+    interSessionKind?: unknown
   }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedChannel = parseFromChannel(channel)
-  const rest = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
+  const withChannel = parsedChannel ? { ...withComments, channel: parsedChannel } : withComments
+  const rest: QueuedPrompt =
+    interSessionKind === 'notification' || interSessionKind === 'directive'
+      ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
+      : withChannel
   const parsedFrom = parseFromSession(from)
   // A Bot's message that lost its level would run without it; it is dropped instead.
   if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []

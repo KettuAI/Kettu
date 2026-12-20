@@ -16,6 +16,7 @@ import type {
   ConfigOption,
   DeclaredHook,
   FormValues,
+  InterSessionKind,
   PendingElicitation,
   PendingPermission,
   PendingQuestion,
@@ -630,10 +631,20 @@ export interface LatestTurnReply {
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
-   * True for inter-session messages and child completion reports so harnesses that treat ordinary
-   * user prompts as turn boundaries can keep them inside the active user turn.
+   * True for inter-session messages and child completion reports so harnesses skip local slash
+   * command interception and apply inter-session wire handling.
    */
   interSession?: boolean
+  /**
+   * Delivery semantics when `interSession` is true:
+   * - `'notification'` (default when omitted): passive child completion reports and non-directive
+   *   notifications; Codex wraps text inputs in `<subagent_notification>` so they stay contextual
+   *   fragments inside the active user turn.
+   * - `'directive'`: active follow-up task instructions (e.g. `send_message`), sent unwrapped on
+   *   Codex as authoritative user-turn boundaries so context compaction preserves them instead of
+   *   subordinating them to round 1.
+   */
+  interSessionKind?: InterSessionKind
   /**
    * Original structured user content (carrying sent attachment/blob references) for steered
    * messages so a driver that returns unconsumed items from its own queue can restore them

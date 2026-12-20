@@ -313,6 +313,7 @@ import {
   lastVisibleEntry,
   retryableTurn,
   samePendingInterSessionTasks,
+  sessionReportFrom,
   toPendingInterSessionTasks,
   trailingRetryableNotice,
   trailingSameErrorNotice,
@@ -330,6 +331,7 @@ import {
   type FromChannel,
   type FromDevice,
   type FromSession,
+  type InterSessionKind,
   type MemoryWriteEntry,
   type OlderPage,
   type PageWindow,
@@ -1636,7 +1638,12 @@ type Failure = (
   | { action: 'create' }
   | { action: 'load' }
   | { action: 'resume' }
-  | { action: 'prompt'; content: UserContent[]; entryId: string | null; interSession?: boolean }
+  | {
+      action: 'prompt'
+      content: UserContent[]
+      entryId: string | null
+      interSession?: InterSessionKind
+    }
 ) & { codexProvider?: boolean }
 
 /** The port that sent a turn and the paired device it served then, null for a window's. */
@@ -1727,8 +1734,12 @@ interface Turn {
   byAgent: boolean
   /** 本回合启动前上一轮留下的限额窗口信息（`openTurn` 清除 `lastTurn` 前捕获，用于判定同窗口重复失败）。 */
   priorLimit: LastTurnLimit | null
-  /** True when this turn carries an inter-session message or child completion report. */
-  interSession: boolean
+  /**
+   * Non-false when this turn carries an inter-session message or passive notification/report:
+   * `'notification'` for passive child completion reports and non-directive notifications,
+   * `'directive'` for active follow-up task instructions (e.g. `send_message`).
+   */
+  interSession: false | InterSessionKind
   /** True when a user explicitly retried a failed `bot_work` turn and may recreate a removed clean worktree. */
   recoverGoneWorktree?: boolean
   /** Trailing `turn_failed` notice id from a manual retry so an output-free re-failure updates in place. */
@@ -1752,7 +1763,7 @@ interface Turn {
       written: UserContent[]
       entryId: string | null
       portId: string | null
-      interSession: boolean
+      interSession: false | InterSessionKind
       userTurn: boolean
       channelTurn?: boolean
     }
@@ -25594,10 +25605,10 @@ export class SessionManager {
         : prevFailure?.action === 'prompt'
           ? agentAddedNothing(live.thread, prevFailure.entryId)
           : false
-      const prevIsInterSession = failed
-        ? this.isInterSessionEntry(live.thread, failed.prompt)
+      const prevIsInterSession: false | InterSessionKind = failed
+        ? this.interSessionKindOfEntry(live.thread, failed.prompt)
         : prevFailure?.action === 'prompt'
-          ? prevFailure.interSession === true
+          ? (prevFailure.interSession ?? false)
           : false
       const preSwitched = await this.tryPreSendAutoSwitch(live)
       if (preSwitched) {
@@ -25738,7 +25749,7 @@ export class SessionManager {
         this.now(),
         failed.prompt.id,
         portId,
-        this.isInterSessionEntry(live.thread, failed.prompt),
+        this.interSessionKindOfEntry(live.thread, failed.prompt),
         options?.recoverGoneWorktree,
         failed.notice.cause === 'turn_failed' ? failed.notice.id : null,
       )
@@ -25806,7 +25817,7 @@ export class SessionManager {
           this.now(),
           failure.entryId,
           portId,
-          failure.interSession === true,
+          failure.interSession ?? false,
           options?.recoverGoneWorktree,
         )
         return true
@@ -25881,10 +25892,10 @@ export class SessionManager {
       : prevFailure?.action === 'prompt'
         ? agentAddedNothing(live.thread, prevFailure.entryId)
         : false
-    const isInterSession = failed
-      ? this.isInterSessionEntry(live.thread, failed.prompt)
+    const isInterSession: false | InterSessionKind = failed
+      ? this.interSessionKindOfEntry(live.thread, failed.prompt)
       : prevFailure?.action === 'prompt'
-        ? prevFailure.interSession === true
+        ? (prevFailure.interSession ?? false)
         : false
 
     const roleTransition = await this.resolveRoleTransition(live.record, switchAgent.role)
@@ -29653,7 +29664,7 @@ export class SessionManager {
     device?: FromDevice,
     approval?: true,
     kettu?: true,
-    interSession?: true,
+    interSession?: InterSessionKind,
     language?: string,
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
@@ -29669,7 +29680,7 @@ export class SessionManager {
     }
     live.used = true
     live.userTurn =
-      kettu !== true && from === undefined && approval !== true && interSession !== true
+      kettu !== true && from === undefined && approval !== true && interSession === undefined
     live.channelTurn = channel !== undefined
     if (live.userTurn) {
       this.deps.onUserPrompt?.(live.id)
@@ -29689,7 +29700,7 @@ export class SessionManager {
       { deferTouch: true },
     )
     if (live.userTurn) this.settleWaitingDecisionsForPrompt(live, true, { notify: false })
-    this.startTurn(live, content, now, entryId, portId, interSession === true, recoverGoneWorktree)
+    this.startTurn(live, content, now, entryId, portId, interSession ?? false, recoverGoneWorktree)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
   }
@@ -31730,7 +31741,7 @@ export class SessionManager {
           device,
           undefined,
           kettu,
-          undefined,
+          isAutoReport ? 'notification' : undefined,
           language,
           channel,
         )
@@ -31748,6 +31759,7 @@ export class SessionManager {
         ...(comments ? { comments } : {}),
         ...(kettu ? { kettu } : {}),
         ...(channel ? { channel } : {}),
+        ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
       }
       // Route automatic completion reports (e.g. Bot subtask reports) into the independent
       // inter-session channel so they coalesce cleanly and never trap user prompts in FIFO order.
@@ -32591,7 +32603,7 @@ export class SessionManager {
     now: number,
     entryId: string | null = null,
     portId: string | null = null,
-    interSession = false,
+    interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): void {
@@ -32635,7 +32647,7 @@ export class SessionManager {
     entryId: string | null,
     portId: string | null,
     byAgent: boolean,
-    interSession = false,
+    interSession: false | InterSessionKind = false,
     recoverGoneWorktree?: boolean,
     retryNoticeId: string | null = null,
   ): Turn {
@@ -34953,7 +34965,10 @@ export class SessionManager {
         }
         const sending = (
           turn.interSession
-            ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
+            ? connection.prompt(live.record.acpSessionId, wire, sent, {
+                interSession: true,
+                interSessionKind: turn.interSession,
+              })
             : connection.prompt(live.record.acpSessionId, wire, sent)
         )
           .then(
@@ -37101,7 +37116,7 @@ export class SessionManager {
                 action: 'prompt',
                 content: ctx.turn.content,
                 entryId: ctx.turn.entryId,
-                ...(ctx.turn.interSession ? { interSession: true } : {}),
+                ...(ctx.turn.interSession ? { interSession: ctx.turn.interSession } : {}),
               }
           this.update(live, {
             status: 'auth_required',
@@ -37208,10 +37223,10 @@ export class SessionManager {
         : prevFailure?.action === 'prompt'
           ? agentAddedNothing(live.thread, prevFailure.entryId)
           : false
-      const isInterSession = failed
-        ? this.isInterSessionEntry(live.thread, failed.prompt)
+      const isInterSession: false | InterSessionKind = failed
+        ? this.interSessionKindOfEntry(live.thread, failed.prompt)
         : prevFailure?.action === 'prompt'
-          ? prevFailure.interSession === true
+          ? (prevFailure.interSession ?? false)
           : false
 
       handoffLive = live
@@ -38751,7 +38766,7 @@ export class SessionManager {
             action: 'prompt',
             content: turn.content,
             entryId: turn.entryId,
-            ...(turn.interSession ? { interSession: true } : {}),
+            ...(turn.interSession ? { interSession: turn.interSession } : {}),
           }
       this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       this.update(live, {
@@ -39000,7 +39015,7 @@ export class SessionManager {
       action: 'prompt',
       content: turn.content,
       entryId: turn.entryId,
-      ...(turn.interSession ? { interSession: true } : {}),
+      ...(turn.interSession ? { interSession: turn.interSession } : {}),
     })
     live.record.lastTurn = nextConnectLastTurn
     if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
@@ -46696,16 +46711,45 @@ export class SessionManager {
   }
 
   /**
-   * Whether a stored user entry belongs to an inter-session follow-up or completion report rather
-   * than a human prompt or a child session's initial task prompt.
+   * Classifies a stored user entry for retry replay:
+   * - `'notification'` for passive completion reports, handoff reports, and session-attributed events
+   * - `'directive'` for inter-session follow-up instructions (e.g. `send_message`) after round 1
+   * - `false` for human prompts, Kettu event markers without a sender session, and a child's initial prompt
    */
-  private isInterSessionEntry(thread: ThreadState, entry: ThreadEntry): boolean {
+  private interSessionKindOfEntry(
+    thread: ThreadState,
+    entry: ThreadEntry,
+  ): false | InterSessionKind {
     if (entry.kind !== 'user' || !entry.from) return false
-    if (entry.from.ended !== undefined) return true
-    // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
-    if (entry.from.sessionId === '' && entry.from.event !== undefined) return false
+    if (entry.from.ended !== undefined || entry.from.handoff !== undefined) return 'notification'
+    if (entry.from.event !== undefined) {
+      // Kettu-authored event markers (resumes, retries, decisions) carry no sender session.
+      return entry.from.sessionId === '' ? false : 'notification'
+    }
+    if (sessionReportFrom(entry) !== null) return 'notification'
     const firstUserId = thread.order.find((id) => thread.byId[id]?.kind === 'user')
-    return entry.id !== firstUserId
+    return entry.id === firstUserId ? false : 'directive'
+  }
+
+  /** Resolves explicit or inferred inter-session delivery semantics for a queued item. */
+  private interSessionKindOfItem(item: QueuedPrompt): InterSessionKind {
+    if (item.interSessionKind) return item.interSessionKind
+    if (
+      item.from?.ended !== undefined ||
+      item.from?.handoff !== undefined ||
+      item.from?.event !== undefined ||
+      sessionReportFrom(item) !== null
+    ) {
+      return 'notification'
+    }
+    return 'directive'
+  }
+
+  /** Resolves inter-session delivery semantics for a coalesced batch. */
+  private interSessionKindOfBatch(batch: readonly QueuedPrompt[]): InterSessionKind {
+    return batch.some((item) => this.interSessionKindOfItem(item) === 'notification')
+      ? 'notification'
+      : 'directive'
   }
 
   /** Whether the running turn currently has an active context compaction entry. */
@@ -46922,8 +46966,9 @@ export class SessionManager {
       )
     }
     const wireContent = this.interSessionWireContent(batch)
+    const interSessionKind = this.interSessionKindOfBatch(batch)
     this.persist(live)
-    this.startTurn(live, wireContent, now, lastEntryId, null, true)
+    this.startTurn(live, wireContent, now, lastEntryId, null, interSessionKind)
     return true
   }
 
@@ -46938,6 +46983,7 @@ export class SessionManager {
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     const fromWaiting = live.thread.session.waitingBackground === true
     const wireContent = this.interSessionWireContent(batch)
+    const interSessionKind = this.interSessionKindOfBatch(batch)
     const resolved = await this.resolveAttachments(live, wireContent)
     const botContext =
       live.record.origin === 'bot_main' &&
@@ -46955,6 +47001,7 @@ export class SessionManager {
     const requeueContent = steerRequeueContent(resolved.shown)
     const outcome = await live.connection.steer(live.record.acpSessionId, steerWire, {
       interSession: true,
+      interSessionKind,
       ...(requeueContent ? { requeueContent } : {}),
     })
     if (outcome === 'promptRequired') return 'promptRequired'
@@ -47155,7 +47202,7 @@ export class SessionManager {
         undefined,
         undefined,
         undefined,
-        true,
+        'directive',
       )
       return { delivered: 'sent' }
     }
@@ -47164,6 +47211,7 @@ export class SessionManager {
       content,
       at: this.now(),
       ...(effectiveFrom ? { from: effectiveFrom } : {}),
+      interSessionKind: 'directive',
     }
     if (canSend(status) && !this.waitsForWorktree(live)) {
       this.enqueueInterSession(live, item, now)
@@ -47322,6 +47370,7 @@ export class SessionManager {
       content: [{ type: 'text', text }],
       at: this.now(),
       from,
+      interSessionKind: 'directive',
     }
     if (now && working) {
       // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
@@ -47466,7 +47515,7 @@ export class SessionManager {
       { deferTouch: true },
     )
     this.persist(live)
-    this.startTurn(live, item.content, now, entryId, null, true)
+    this.startTurn(live, item.content, now, entryId, null, this.interSessionKindOfItem(item))
   }
 
   /** Ends a Bot's turn: its scope goes at once, and the user's mode comes back. */
@@ -47724,7 +47773,7 @@ export class SessionManager {
             undefined,
             undefined,
             undefined,
-            true,
+            'directive',
           )
           delivery = { delivered: 'sent' }
         }
@@ -48681,7 +48730,13 @@ export class SessionManager {
       return false
     }
     const content: UserContent[] = [{ type: 'text', text }]
-    const item: QueuedPrompt = { id: randomUUID(), content, at: this.now(), from }
+    const item: QueuedPrompt = {
+      id: randomUUID(),
+      content,
+      at: this.now(),
+      from,
+      interSessionKind: 'notification',
+    }
     this.enqueueInterSession(live, item)
     this.scheduleInterSessionDelivery(live)
     return true

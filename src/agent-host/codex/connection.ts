@@ -194,7 +194,11 @@ import type {
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
-import { unwrapSubagentNotification, wrapSubagentNotification } from './subagent-notification'
+import {
+  shouldWrapSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
@@ -382,7 +386,7 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
       }
     }
   })
-  if (!options?.interSession) return inputs
+  if (!shouldWrapSubagentNotification(options)) return inputs
   return inputs.map((input) =>
     input.type === 'text' && input.text !== ''
       ? { ...input, text: wrapSubagentNotification(input.text) }
