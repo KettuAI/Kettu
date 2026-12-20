@@ -1543,3 +1543,92 @@ export function createHostBrowserDeleteRunner(
     deletePermanently: (target) => run(target, true),
   }
 }
+
+export interface CodeEditorLineLookupView {
+  readonly documentTop: number
+  readonly state: {
+    readonly doc: {
+      readonly lines: number
+      lineAt(pos: number): { readonly number: number }
+    }
+  }
+  lineBlockAtHeight(height: number): { readonly from: number }
+}
+
+/**
+ * Resolves the 1-based document line number at viewport coordinate `clientY`.
+ * CodeMirror's `documentTop` already shifts in viewport coordinates as the editor scrolls, so
+ * the document-relative height is `clientY - documentTop` without adding `scrollTop` again.
+ */
+export function resolveCodeEditorLineAtClientY(
+  editor: CodeEditorLineLookupView,
+  clientY: number,
+): number | null {
+  if (editor.state.doc.lines === 0) return null
+  if (!Number.isFinite(clientY) || !Number.isFinite(editor.documentTop)) return null
+  const height = Math.max(0, clientY - editor.documentTop)
+  const block = editor.lineBlockAtHeight(height)
+  return editor.state.doc.lineAt(block.from).number
+}
+
+export interface HostInlineInputKeyEventLike {
+  readonly key: string
+  readonly isComposing?: boolean
+  readonly keyCode?: number
+  preventDefault(): void
+  stopPropagation(): void
+}
+
+export type HostInlineInputKeyAction = 'ignored' | 'submit' | 'cancel'
+
+/**
+ * Handles Enter/Escape keydowns on inline edit inputs (rename, new folder) inside the host file
+ * browser dialog. Ignores IME composition, submits on Enter, and consumes Escape propagation so
+ * the enclosing dialog stays open on the first Escape press.
+ */
+export function resolveHostInlineInputKeyDown(
+  event: HostInlineInputKeyEventLike,
+): HostInlineInputKeyAction {
+  if (event.isComposing || event.keyCode === 229) return 'ignored'
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    return 'submit'
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    return 'cancel'
+  }
+  return 'ignored'
+}
+
+export interface HostBrowserCloseAttempt {
+  readonly reason?: string
+  readonly isEscapeComposing?: boolean
+  readonly escapeAlreadyHandled?: boolean
+  readonly hasNestedDialog: boolean
+  readonly renaming: boolean
+  readonly creatingFolder: boolean
+  readonly dirty: boolean
+}
+
+export type HostBrowserCloseAction =
+  'block' | 'cancel-rename' | 'cancel-new-folder' | 'guard-unsaved' | 'close'
+
+/**
+ * Resolves what the host file browser dialog should do when Base UI requests a close.
+ * Nested confirmation dialogs always block outer dismissal; an Escape key press first cancels an
+ * active inline rename or new-folder edit (or blocks if the inline input already consumed that
+ * native Escape event) before allowing a subsequent Escape to close or trigger the unsaved guard.
+ */
+export function resolveHostBrowserCloseAttempt(
+  attempt: HostBrowserCloseAttempt,
+): HostBrowserCloseAction {
+  if (attempt.hasNestedDialog) return 'block'
+  if (attempt.reason === 'escape-key') {
+    if (attempt.isEscapeComposing || attempt.escapeAlreadyHandled) return 'block'
+    if (attempt.renaming) return 'cancel-rename'
+    if (attempt.creatingFolder) return 'cancel-new-folder'
+  }
+  return attempt.dirty ? 'guard-unsaved' : 'close'
+}
