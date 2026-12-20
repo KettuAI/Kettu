@@ -1,6 +1,7 @@
 import { Download04Icon, Upload04Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { GitStatus } from '@shared/git'
+import { resolveCommitListSummary } from '@shared/git-counts'
 import { CommitRow, PushLine, TreeLine } from '../branch-tree'
 import { useCommitCards } from '../commit-cards'
 import { Count, PartHead } from '../rows'
@@ -25,8 +26,15 @@ export function CommitsPage({
   const checkingPush = useGitStore((s) => !!s.checkingPush?.[projectPath])
   const cards = useCommitCards()
   const behind = upstream?.behind ?? 0
-  const local = commits.filter((commit) => !commit.pushed)
-  const pushed = commits.filter((commit) => commit.pushed)
+  const {
+    local,
+    pushed,
+    unpushedCount,
+    pushCount,
+    hiddenLocalCount,
+    hiddenPushedCount,
+    recentLimitReached,
+  } = resolveCommitListSummary(status)
   const plan = planSync(status, gh)
   const remote = pushTargetOf(status)?.remote ?? status.remote?.name ?? ''
   const onDefault = head.branch !== null && head.branch === defaultBranch
@@ -42,7 +50,7 @@ export function CommitsPage({
   const pushing = (running !== null && PUSHING.has(running.kind)) || checkingPush
   const nothing = () => {}
 
-  if (commits.length === 0 && behind === 0) {
+  if (commits.length === 0 && behind === 0 && unpushedCount === 0) {
     return (
       <div className="grid flex-1 place-items-center content-center gap-1.5 px-6 py-10 text-center">
         <b className="text-row font-semibold">{t('pane.commits.emptyTitle')}</b>
@@ -85,10 +93,10 @@ export function CommitsPage({
           aria-hidden
           className="absolute top-3.5 bottom-3.5 left-[8.25px] w-[1.5px] bg-border-strong"
         />
-        {local.length > 0 && (
+        {unpushedCount > 0 && (
           <PartHead>
             <span>{t('pane.commits.notPushed')}</span>
-            <Count>{local.length}</Count>
+            <Count>{unpushedCount}</Count>
             <span className="flex-1" />
             {action && (
               <ActionBtn
@@ -96,7 +104,9 @@ export function CommitsPage({
                 icon={Upload04Icon}
                 label={
                   action === 'push'
-                    ? t('next.action.push', { count: local.length })
+                    ? pushCount !== null
+                      ? t('next.action.push', { count: pushCount })
+                      : t(PUSH_LABEL.push)
                     : t(PUSH_LABEL[action])
                 }
                 busy={pushing}
@@ -117,24 +127,38 @@ export function CommitsPage({
             panelProjectPath={panelProjectPath}
           />
         ))}
+        {hiddenLocalCount > 0 && (
+          <TreeLine
+            kind="gap"
+            end={
+              recentLimitReached
+                ? t('pane.commits.recentLimit', { count: commits.length })
+                : undefined
+            }
+          >
+            <span className="text-tertiary">
+              {t('tree.moreLocal', { count: hiddenLocalCount })}
+            </span>
+          </TreeLine>
+        )}
         {!status.operation && (
           <PushLine
             status={status}
             remote={remote}
-            localCount={local.length}
+            localCount={unpushedCount}
             behind={behind}
             published={upstream !== null}
-            attention={(local.length > 0 || upstream === null) && behind === 0}
+            attention={(unpushedCount > 0 || upstream === null) && behind === 0}
             action={null}
             busy={false}
             label=""
             onPush={nothing}
           />
         )}
-        {pushed.length > 0 && (
+        {(pushed.length > 0 || hiddenPushedCount > 0) && (
           <PartHead>
             <span>{t('pane.commits.pushed')}</span>
-            <Count>{pushed.length}</Count>
+            <Count>{pushed.length + hiddenPushedCount}</Count>
           </PartHead>
         )}
         {pushed.map((commit) => (
@@ -148,6 +172,20 @@ export function CommitsPage({
             panelProjectPath={panelProjectPath}
           />
         ))}
+        {hiddenPushedCount > 0 && (
+          <TreeLine
+            kind="gap"
+            end={
+              recentLimitReached
+                ? t('pane.commits.recentLimit', { count: commits.length })
+                : undefined
+            }
+          >
+            <span className="text-tertiary">
+              {t('tree.morePushed', { count: hiddenPushedCount })}
+            </span>
+          </TreeLine>
+        )}
         {defaultBranch && !onDefault && (
           <TreeLine kind="base">
             <span className="text-tertiary">

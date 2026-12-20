@@ -236,7 +236,8 @@
       "emptyText": "Commits on this branch show up here.",
       "toPull": "To pull",
       "notPushed": "Not pushed",
-      "pushed": "Pushed"
+      "pushed": "Pushed",
+      "recentLimit": "Latest {{count}} shown"
     },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",

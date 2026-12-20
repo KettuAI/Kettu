@@ -154,7 +154,8 @@ export function changeCount(status: GitStatus): number {
 
 /** The commits only this computer has: those past the upstream, or all of an unpublished branch. */
 function unpushedCount(status: GitStatus): number {
-  return status.upstream ? status.upstream.ahead : status.commits.length
+  if (status.upstream) return status.upstream.ahead
+  return status.base ? Math.max(status.base.ahead, status.commits.length) : status.commits.length
 }
 
 function failingRun(pr: PullRequest): string | null {
@@ -475,13 +476,14 @@ export function nextStepOf(status: GitStatus, pr: PullRequest | null, gh: Gh): N
   }
 
   if (plan.push.kind === 'publishBranch') {
-    if (status.commits.length === 0) return afterSync(status, pr, gh)
+    const count = unpushedCount(status)
+    if (count === 0) return afterSync(status, pr, gh)
     return next(
       'publishBranch',
       'primary',
       button('publishBranch', { enabled: plan.push.enabled, reason: plan.push.reason }),
       null,
-      { values: { count: status.commits.length, remote: pushTargetOf(status)?.remote ?? '' } },
+      { values: { count, remote: pushTargetOf(status)?.remote ?? '' } },
     )
   }
 

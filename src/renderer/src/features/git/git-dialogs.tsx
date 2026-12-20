@@ -27,6 +27,7 @@ import {
   type PushTag,
   type RepositoryVisibility,
 } from '@shared/git'
+import { resolveStashUntracked } from '@shared/git-counts'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import {
   AlertDialog,
@@ -400,10 +401,11 @@ function DirtyConflictForm({
   const { t } = useTranslation(['git', 'common'])
   const { projectPath, changes } = status
   const messageId = useId()
+  const untracked = resolveStashUntracked(changes)
   const mentionsUntracked = /untracked/i.test(log)
   const [message, setMessage] = useState('')
   const [includeUntracked, setIncludeUntracked] = useState(
-    () => mentionsUntracked || (changes.staged + changes.unstaged === 0 && changes.untracked > 0),
+    () => mentionsUntracked || (changes.staged + changes.unstaged === 0 && untracked.hasUntracked),
   )
   const [busy, setBusy] = useState<'stashing' | 'continuing' | null>(null)
   const [stashedOnce, setStashedOnce] = useState(false)
@@ -412,10 +414,10 @@ function DirtyConflictForm({
   const conflictFiles = useMemo(() => parseConflictFiles(log), [log])
   const shownFiles = conflictFiles.slice(0, CONFLICT_FILES_SHOWN)
   const extraFiles = conflictFiles.length - shownFiles.length
-  const showUntrackedOption = changes.untracked > 0 || mentionsUntracked || includeUntracked
+  const showUntrackedOption = untracked.hasUntracked || mentionsUntracked || includeUntracked
 
   const hasRemainingChanges =
-    changes.staged + changes.unstaged > 0 || (includeUntracked && changes.untracked > 0)
+    changes.staged + changes.unstaged > 0 || (includeUntracked && untracked.hasUntracked)
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -519,8 +521,8 @@ function DirtyConflictForm({
           disabled={busy !== null}
           onCheckedChange={setIncludeUntracked}
           label={
-            changes.untracked > 0
-              ? t('pane.stash.includeUntrackedCount', { count: changes.untracked })
+            untracked.exactCount !== null && untracked.exactCount > 0
+              ? t('pane.stash.includeUntrackedCount', { count: untracked.exactCount })
               : t('pane.stash.includeUntracked')
           }
         />

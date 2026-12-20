@@ -177,6 +177,16 @@ export function diffLinesMyers(
     for (let i = 0; i < prefix; i++) out.push({ type: 'equal', line: oldLines[i]! })
     return out
   }
+  if (n === 0 || m === 0) {
+    const out: DiffLineOp[] = []
+    for (let i = 0; i < prefix; i++) out.push({ type: 'equal', line: oldLines[i]! })
+    for (let i = 0; i < n; i++) out.push({ type: 'delete', line: midOld[i]! })
+    for (let i = 0; i < m; i++) out.push({ type: 'insert', line: midNew[i]! })
+    for (let i = oldLines.length - suffix; i < oldLines.length; i++) {
+      out.push({ type: 'equal', line: oldLines[i]! })
+    }
+    return out
+  }
 
   const maxD = Math.min(n + m, maxDBudget)
   const offset = maxD
