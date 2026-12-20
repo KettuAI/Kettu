@@ -15,6 +15,7 @@ import {
   detailedProjectRows,
   figures,
   fromCache,
+  matchesAgentFilter,
   metricValue,
   oneDay,
   tokenParts,
@@ -270,7 +271,7 @@ export function formatUsageJson(input: UsageExportInput): string {
     estimatedCostUsd: null as number | null,
   }))
   for (const row of page.summary.clock) {
-    if (filters.agent !== 'all' && row.agentId !== filters.agent) continue
+    if (!matchesAgentFilter(row.agentId, filters.agent)) continue
     const bucket = clockBuckets[row.hour]
     if (!bucket) continue
     bucket.tokens += partsTotal(row)
