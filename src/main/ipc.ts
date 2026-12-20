@@ -59,6 +59,7 @@ import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
+  BROWSER_DIALOG_LIMITS,
   BROWSER_FIND_TEXT_MAX_CHARS,
   DRAFT_BROWSER_SESSION_MAX_CHARS,
   isBrowserDevToolsMode,
@@ -729,6 +730,25 @@ function originRequestId(value: unknown): number {
 function originDecision(value: unknown): BrowserOriginDecision {
   if (value !== 'session' && value !== 'project' && value !== 'deny') {
     throw new Error('A browser origin answer must be session, project or deny')
+  }
+  return value
+}
+
+/** Positive integer dialog id issued by main for a pending JavaScript dialog. */
+export function browserDialogId(value: unknown): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error('A browser dialog id must be a positive integer')
+  }
+  return value as number
+}
+
+/** Optional prompt text submitted by the user for a `window.prompt()` dialog. */
+export function browserDialogPromptText(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > BROWSER_DIALOG_LIMITS.promptText) {
+    throw new Error(
+      `A browser dialog prompt must be a string of at most ${BROWSER_DIALOG_LIMITS.promptText} characters`,
+    )
   }
   return value
 }
@@ -2154,6 +2174,16 @@ export function registerIpcHandlers({
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return
     browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
+  })
+  handle('browser:answer-dialog', 4, (_, id, dialogId, accept, promptText) => {
+    const page = sessionId(id)
+    if (typeof accept !== 'boolean') {
+      throw new Error('"browser:answer-dialog" takes whether the dialog was accepted')
+    }
+    const idNum = browserDialogId(dialogId)
+    const text = browserDialogPromptText(promptText)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerDialog(page, idNum, accept, text)
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('shortcuts:global-status', 0, () => globalShortcut.status())

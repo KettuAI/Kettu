@@ -209,6 +209,17 @@
     },
     "asks": "{{agent}} wants to open"
   },
+  "dialog": {
+    "page": "This page",
+    "says": "{{site}} says",
+    "beforeUnloadTitle": "Leave {{site}}?",
+    "beforeUnloadBody": "Changes you made may not be saved.",
+    "promptPlaceholder": "Enter response",
+    "ok": "OK",
+    "cancel": "Cancel",
+    "leave": "Leave",
+    "stay": "Stay"
+  },
   "tabs": {
     "label": "Tabs",
     "all": "All tabs",

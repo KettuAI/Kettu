@@ -43,6 +43,7 @@ function makeBrowserState(sessionId: string, overrides: Partial<BrowserState> = 
     viewport: null,
     control: { kind: 'idle' },
     originRequest: null,
+    dialog: null,
     notice: null,
     annotating: false,
     devtoolsMode: 'closed',

@@ -8,6 +8,7 @@ import zhSettings from './locales/zh-CN/settings.json'
 import enShell from './locales/en/shell.json'
 import zhShell from './locales/zh-CN/shell.json'
 import {
+  BROWSER_DIALOG_TYPES,
   BROWSER_EXTENSION_DOCS_URL,
   BROWSER_EXTENSION_DOCS_URL_ZH,
   BROWSER_EXTENSION_DOWNLOAD_URL,
@@ -28,6 +29,7 @@ import {
   fitPageViewport,
   fitViewport,
   hasOpenBrowserSurfaceTab,
+  isBrowserDialogType,
   inferExternalBrowserIdFromName,
   isAgentOwnedBrowserTab,
   isDraftBrowserSession,
@@ -1045,5 +1047,21 @@ describe('browser side-panel tab availability across external engine switches (#
         readOnly: true,
       }),
     ).toBe(true)
+  })
+
+  it('recognizes valid browser JS dialog types and defines matching en/zh-CN dialog locales (#7241)', () => {
+    for (const type of BROWSER_DIALOG_TYPES) {
+      expect(isBrowserDialogType(type)).toBe(true)
+    }
+    for (const bad of ['', 'modal', 'PROMPT', null, undefined, 1]) {
+      expect(isBrowserDialogType(bad)).toBe(false)
+    }
+    const enKeys = Object.keys(enBrowser.dialog).sort()
+    const zhKeys = Object.keys(zhBrowser.dialog).sort()
+    expect(enKeys).toEqual(zhKeys)
+    for (const key of enKeys) {
+      expect((enBrowser.dialog as Record<string, string>)[key]!.trim().length).toBeGreaterThan(0)
+      expect((zhBrowser.dialog as Record<string, string>)[key]!.trim().length).toBeGreaterThan(0)
+    }
   })
 })

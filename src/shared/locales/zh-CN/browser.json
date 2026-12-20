@@ -209,6 +209,17 @@
     },
     "asks": "{{agent}} 想要打开"
   },
+  "dialog": {
+    "page": "此页面",
+    "says": "{{site}} 提示",
+    "beforeUnloadTitle": "要离开 {{site}} 吗？",
+    "beforeUnloadBody": "你所做的更改可能未保存。",
+    "promptPlaceholder": "输入内容",
+    "ok": "确定",
+    "cancel": "取消",
+    "leave": "离开",
+    "stay": "留在此页"
+  },
   "tabs": {
     "label": "标签页",
     "all": "所有标签页",
