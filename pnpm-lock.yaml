@@ -8,9 +8,9 @@ patchedDependencies:
   '@electron/notarize@2.5.0':
     hash: 75baf70d9bbc3a44306a85fc3feaa0d20f298ff073e41cc066494b4079e752ce
     path: patches/@electron__notarize@2.5.0.patch
-  '@expo/serve-sim@0.13.3':
-    hash: 0e07708cdb85dbf247bd110e2b31af35606956eb4b10e7d6666b35ebc2d7a7a5
-    path: patches/@expo__serve-sim@0.13.3.patch
+  '@expo/serve-sim@0.15.2':
+    hash: d90a228e5be2e3557e0678be807b0a4b5fe9169f8374f9ef440853c23612f343
+    path: patches/@expo__serve-sim@0.15.2.patch
   '@pierre/theming@1.0.1':
     hash: b311480dbd527bb4ad20f67fd46c12f4d36bd08b85a763d6a3367362d3f226b0
     path: patches/@pierre__theming@1.0.1.patch
@@ -20,9 +20,9 @@ patchedDependencies:
   '@xterm/addon-webgl@0.19.0':
     hash: 6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2
     path: patches/@xterm__addon-webgl@0.19.0.patch
-  agent-device@0.21.36:
-    hash: 90244b2046e805d815ead97f787be58374595e2f7cf0d68ea62d8aac8295d16c
-    path: patches/agent-device@0.21.36.patch
+  agent-device@0.22.7:
+    hash: 015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c
+    path: patches/agent-device@0.22.7.patch
   app-builder-lib@26.18.0:
     hash: 44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d
     path: patches/app-builder-lib@26.18.0.patch
@@ -44,8 +44,8 @@ importers:
         specifier: ^4.0.0
         version: 4.0.0(electron@45.8.2)
       agent-device:
-        specifier: 0.21.36
-        version: 0.21.36(patch_hash=90244b2046e805d815ead97f787be58374595e2f7cf0d68ea62d8aac8295d16c)
+        specifier: 0.22.7
+        version: 0.22.7(patch_hash=015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c)
       decompress:
         specifier: 4.2.1
         version: 4.2.1
@@ -406,8 +406,8 @@ importers:
         version: 5.0.15(@types/react@19.3.0)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
     optionalDependencies:
       '@expo/serve-sim':
-        specifier: 0.13.3
-        version: 0.13.3(patch_hash=0e07708cdb85dbf247bd110e2b31af35606956eb4b10e7d6666b35ebc2d7a7a5)(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
+        specifier: 0.15.2
+        version: 0.15.2(patch_hash=d90a228e5be2e3557e0678be807b0a4b5fe9169f8374f9ef440853c23612f343)(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)
 
   src/shared:
     dependencies:
@@ -845,8 +845,8 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@expo/serve-sim@0.13.3':
-    resolution: {integrity: sha512-9h1FR2nvLbFisxpH7lkxXx4nD7fU4sOcpC27Cp2qu6OuYL+ngUG/Kv3udgppRsxVcLVTp3hVK40zz9ZMF2a0MA==}
+  '@expo/serve-sim@0.15.2':
+    resolution: {integrity: sha512-TFOf8UDOYRA/24pMiCD0dnflPEuAvQNP1/SBlpIPfc6d6vNKpZxgTMkoP+iMh6EWDbSu1AmlcVBhWdPs4PTVQg==}
     engines: {node: '>=20'}
     cpu: [arm64]
     hasBin: true
@@ -2595,8 +2595,8 @@ packages:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
     engines: {node: '>= 14'}
 
-  agent-device@0.21.36:
-    resolution: {integrity: sha512-aG88WlEHjFc/OEBQC7AJg+2LfNoVT/ogxnnzIUYUEgafdiTvBaA+X6uQ2wNmpp2ZrHLy8QIXoEOyc3NEZgJCpQ==}
+  agent-device@0.22.7:
+    resolution: {integrity: sha512-bA5bgCKuXwygy09DgMZlPrf2J5henUDnj00sjFuBC9cveXxxf7Z3vWNYdiwPCtEYbZP1wlXw04pWIbQcQcAUzQ==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -7325,7 +7325,7 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@expo/serve-sim@0.13.3(patch_hash=0e07708cdb85dbf247bd110e2b31af35606956eb4b10e7d6666b35ebc2d7a7a5)(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)':
+  '@expo/serve-sim@0.15.2(patch_hash=d90a228e5be2e3557e0678be807b0a4b5fe9169f8374f9ef440853c23612f343)(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@6.0.3)':
     dependencies:
       inspect-webkit: 0.0.5(typescript@6.0.3)
       multitars: 1.0.2
@@ -9285,7 +9285,7 @@ snapshots:
 
   agent-base@7.1.4: {}
 
-  agent-device@0.21.36(patch_hash=90244b2046e805d815ead97f787be58374595e2f7cf0d68ea62d8aac8295d16c): {}
+  agent-device@0.22.7(patch_hash=015a46ab1d6310a7e8901a94db28de394038a9728dd69f380b89dfc30298d95c): {}
 
   ajv-formats@2.1.1(ajv@8.20.0):
     optionalDependencies:
