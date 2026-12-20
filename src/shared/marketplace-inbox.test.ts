@@ -5,6 +5,7 @@ import {
   clearToastSuppressions,
   computeSnoozeEntry,
   countByCategory,
+  countOccurrencesByCategory,
   detectResolvedThings,
   findNewlyAppearedThings,
   groupInboxByComputer,
@@ -254,6 +255,176 @@ describe('marketplace-inbox merging, deduplication, and counting', () => {
 
     const onlyLocal = groupInboxByComputer(merged, computers, { onlyHostId: null })
     expect(onlyLocal.map((g) => g.hostName)).toEqual(['Mac mini'])
+  })
+
+  it('filters By computer using each occurrence category instead of the merged thing category', () => {
+    const computers = [
+      makeComputer({ id: null, name: 'Mac mini', thisComputer: true }),
+      makeComputer({ id: 'build-01', name: 'build-01', thisComputer: false }),
+      makeComputer({ id: 'gpu-box', name: 'gpu-box', thisComputer: false }),
+      makeComputer({ id: 'studio-pc', name: 'Studio PC', thisComputer: false }),
+    ]
+    const merged = mergeInboxThings([
+      // Same MCP server has four different states across four computers; merged category is sign-in.
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: null,
+        hostName: 'Mac mini',
+        why: 'sign-in',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'failed',
+        notInstalled: true,
+        reason: 'Node 20 not found',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'mcp:linear',
+        name: 'Linear',
+        hostId: 'studio-pc',
+        hostName: 'Studio PC',
+        why: 'setup',
+      }),
+      // Same plugin has review on build-01 and setup on gpu-box; merged category is review.
+      makeOccurrence({
+        thingKey: 'plugins:lark',
+        kind: 'plugins',
+        name: 'Lark Bot',
+        hostId: 'build-01',
+        hostName: 'build-01',
+        why: 'review',
+      }),
+      makeOccurrence({
+        thingKey: 'plugins:lark',
+        kind: 'plugins',
+        name: 'Lark Bot',
+        hostId: 'gpu-box',
+        hostName: 'gpu-box',
+        why: 'setup',
+      }),
+    ])
+
+    // By thing counts keep merged lead categories unaffected.
+    expect(merged.map((t) => `${t.name}:${t.category}`)).toEqual([
+      'Linear:sign-in',
+      'Lark Bot:review',
+    ])
+    expect(countByCategory(merged)).toEqual({
+      all: 2,
+      'sign-in': 1,
+      'not-installed': 0,
+      review: 1,
+      setup: 0,
+    })
+
+    // By computer category counts reflect each computer occurrence's own category.
+    expect(countOccurrencesByCategory(merged)).toEqual({
+      all: 6,
+      'sign-in': 1,
+      'not-installed': 1,
+      review: 2,
+      setup: 2,
+    })
+
+    // 'all' includes every computer occurrence, blocking before waiting within each computer.
+    const allGroups = groupInboxByComputer(merged, computers, { category: 'all' })
+    expect(
+      allGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([
+      { host: 'build-01', items: ['Linear:not-installed', 'Lark Bot:review'] },
+      { host: 'gpu-box', items: ['Linear:review', 'Lark Bot:setup'] },
+      { host: 'Mac mini', items: ['Linear:sign-in'] },
+      { host: 'Studio PC', items: ['Linear:setup'] },
+    ])
+
+    // 'sign-in' shows ONLY Mac mini — build-01/gpu-box/Studio PC must NOT leak under sign-in.
+    const signInGroups = groupInboxByComputer(merged, computers, { category: 'sign-in' })
+    expect(
+      signInGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([{ host: 'Mac mini', items: ['Linear:sign-in'] }])
+
+    // 'not-installed' surfaces build-01's failed occurrence even though Linear merged as sign-in.
+    const notInstalledGroups = groupInboxByComputer(merged, computers, {
+      category: 'not-installed',
+    })
+    expect(
+      notInstalledGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}:${o.notInstalled}`),
+      })),
+    ).toEqual([{ host: 'build-01', items: ['Linear:not-installed:true'] }])
+
+    // 'review' includes both gpu-box's Linear review and build-01's Lark Bot review.
+    const reviewGroups = groupInboxByComputer(merged, computers, { category: 'review' })
+    expect(
+      reviewGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([
+      { host: 'build-01', items: ['Lark Bot:review'] },
+      { host: 'gpu-box', items: ['Linear:review'] },
+    ])
+
+    // 'setup' includes both gpu-box's Lark Bot setup and Studio PC's Linear setup.
+    const setupGroups = groupInboxByComputer(merged, computers, { category: 'setup' })
+    expect(
+      setupGroups.map((g) => ({
+        host: g.hostName,
+        items: g.occurrences.map((o) => `${o.name}:${o.category}`),
+      })),
+    ).toEqual([
+      { host: 'gpu-box', items: ['Lark Bot:setup'] },
+      { host: 'Studio PC', items: ['Linear:setup'] },
+    ])
+
+    // Combining onlyHostId + category also filters by that host's actual occurrence category.
+    expect(
+      groupInboxByComputer(merged, computers, {
+        category: 'not-installed',
+        onlyHostId: 'build-01',
+      }).map((g) => `${g.hostName}:${g.occurrences.map((o) => o.name).join(',')}`),
+    ).toEqual(['build-01:Linear'])
+    expect(
+      groupInboxByComputer(merged, computers, { category: 'sign-in', onlyHostId: 'build-01' }),
+    ).toEqual([])
+
+    // Snoozing a mixed-category item removes all of its occurrences from By computer counts/groups.
+    const t0 = 1_700_000_000_000
+    const { active } = partitionSnoozed(
+      merged,
+      { [inboxIssueId('mcp:linear', 'sign-in')]: computeSnoozeEntry('1h', t0, 0) },
+      t0 + 1_000,
+      0,
+    )
+    expect(countOccurrencesByCategory(active)).toEqual({
+      all: 2,
+      'sign-in': 0,
+      'not-installed': 0,
+      review: 1,
+      setup: 1,
+    })
+    expect(groupInboxByComputer(active, computers, { category: 'not-installed' })).toEqual([])
+    expect(
+      groupInboxByComputer(active, computers, { category: 'setup' }).map((g) => g.hostName),
+    ).toEqual(['gpu-box'])
   })
 
   it('maps severities cleanly for all four categories', () => {

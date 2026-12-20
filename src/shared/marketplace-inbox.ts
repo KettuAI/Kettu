@@ -209,6 +209,24 @@ export function countByCategory(things: readonly InboxThing[]): InboxCategoryCou
   return counts
 }
 
+/** Counts per-computer occurrences per type chip (`all` plus each of the four categories). */
+export function countOccurrencesByCategory(things: readonly InboxThing[]): InboxCategoryCounts {
+  const counts: InboxCategoryCounts = {
+    all: 0,
+    'sign-in': 0,
+    'not-installed': 0,
+    review: 0,
+    setup: 0,
+  }
+  for (const thing of things) {
+    for (const occ of thing.occurrences) {
+      counts.all += 1
+      counts[occ.category] += 1
+    }
+  }
+  return counts
+}
+
 /**
  * Groups active occurrences by computer, sorted by item count descending, then this computer
  * first, then alphabetical by computer name. Within each computer, blocking issues come first.
@@ -224,8 +242,8 @@ export function groupInboxByComputer(
   const computerMap = new Map(computers.map((c) => [c.id, c]))
 
   for (const thing of things) {
-    if (filterCategory !== 'all' && thing.category !== filterCategory) continue
     for (const occ of thing.occurrences) {
+      if (filterCategory !== 'all' && occ.category !== filterCategory) continue
       if (onlyHostId !== undefined && occ.hostId !== onlyHostId) continue
       const list = byHost.get(occ.hostId)
       if (list) list.push(occ)
