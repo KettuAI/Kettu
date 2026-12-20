@@ -648,7 +648,12 @@ export class TerminalManager {
         case 'read': {
           const terminal = this.owned(call.sessionId, call.terminalId)
           if (this.controls.state(terminal.info.id).kind === 'you') {
-            return { result: { kind: 'held' } }
+            return {
+              result: {
+                kind: 'held',
+                ...(terminal.info.waiting === 'password' ? { waiting: 'password' as const } : {}),
+              },
+            }
           }
           terminal.lastUsedAt = this.now()
           const output = this.agentOutput(terminal, call.lines)
@@ -1222,7 +1227,14 @@ export class TerminalManager {
         sawBusy ||= info.busy
         if (this.controls.state(terminal.info.id).kind === 'you') {
           wasHeld = true
-          if (now >= deadline) return { result: { kind: 'held' } }
+          if (now >= deadline) {
+            return {
+              result: {
+                kind: 'held',
+                ...(info.waiting === 'password' ? { waiting: 'password' as const } : {}),
+              },
+            }
+          }
           await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
           continue
         }
@@ -1318,7 +1330,16 @@ export class TerminalManager {
       end = await this.controls.begin(id, { deadline })
     } catch (error) {
       if (!(error instanceof ControlWait)) throw error
-      if (error.reason === 'held' || error.reason === 'asking') return { result: { kind: 'held' } }
+      if (error.reason === 'held' || error.reason === 'asking') {
+        return {
+          result: {
+            kind: 'held',
+            ...(this.terminals.get(id)?.info.waiting === 'password'
+              ? { waiting: 'password' as const }
+              : {}),
+          },
+        }
+      }
       return failure('stopped', 'The turn ended before the user handed the terminal back')
     }
     try {
@@ -1817,7 +1838,11 @@ export class TerminalManager {
       if (terminal.lastPasswordCheckKey === key) return
       terminal.lastPasswordCheckKey = key
       const modes = await this.options.ttyModes(pty)
-      waits = modes !== null && readsPassword(modes)
+      // Local prompts disable echo with canonical input on; remote TTY forwarders (`ssh -t`,
+      // `docker exec -it`, Python PTY wrappers) put the local PTY into raw mode (`!echo && !icanon`),
+      // so fall back to matching the settled prompt line when echo is off.
+      waits =
+        modes !== null && (readsPassword(modes) || (!modes.echo && looksLikePasswordPrompt(line)))
     }
     if (terminal.quietSeq !== seq || terminal.pty !== pty) return
     if (rechecking) {

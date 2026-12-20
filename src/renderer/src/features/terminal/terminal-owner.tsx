@@ -138,7 +138,7 @@ export function TerminalControl({
   const bubble = useHeldBubble()
   const { held, clear: clearBubble } = bubble
   const holds = control?.kind === 'agent'
-  const blocksInput = holds || readOnly
+  const blocksInput = (holds && terminal.waiting !== 'password') || readOnly
 
   useEffect(() => {
     if (!blocksInput) clearBubble()

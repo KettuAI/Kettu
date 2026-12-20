@@ -200,7 +200,9 @@ import {
   createTerminal,
   finishTerminalLoad,
   loadTerminals,
+  terminalPanel,
   trackTerminalOpen,
+  useTerminalsStore,
 } from '@renderer/stores/terminals'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
@@ -285,14 +287,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const hasChatSummary = useSessionsStore((s) =>
     chatSessionId ? Boolean(s.byId[chatSessionId]) : false,
   )
-  const hasPlaceSummary = useSessionsStore((s) =>
-    Boolean((chatSessionId && s.byId[chatSessionId]) || (mainSessionId && s.byId[mainSessionId])),
-  )
   const placeProjectPath = useSessionsStore((s) => {
     const summary =
       (chatSessionId ? s.byId[chatSessionId] : undefined) ??
       (mainSessionId ? s.byId[mainSessionId] : undefined)
-    return summary?.projectPath ?? null
+    return summary?.projectPath || null
   })
   const chatIdle = useSessionsStore((s) => {
     const status = chatSessionId ? s.byId[chatSessionId]?.status : undefined
@@ -562,7 +561,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     setBotPagePanel(botId, panel)
   }, [botId, panel])
 
-  const needsFolder = !!bot && !hasPlaceSummary && !offline
+  const terminalProjectPath = useTerminalsStore((s) => {
+    for (const terminal of Object.values(s.byId)) {
+      if (terminalPanel(terminal) === panel && terminal.projectPath) {
+        return terminal.projectPath
+      }
+    }
+    return null
+  })
+
+  const needsFolder = !!bot && !placeProjectPath && !offline
   useEffect(() => {
     if (!needsFolder) return
     let stale = false
@@ -577,7 +585,8 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       stale = true
     }
   }, [botId, homeHostId, needsFolder, listWorkspace])
-  const projectPath = placeProjectPath ?? (folder?.botId === botId ? folder.path : null) ?? null
+  const projectPath =
+    placeProjectPath ?? (folder?.botId === botId ? folder.path : null) ?? terminalProjectPath
 
   // Bottom-docked terminal support inside the Bot chat column.
   const terminalAllowed = useTerminalAllowed(projectPath ?? '')

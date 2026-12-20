@@ -6065,6 +6065,277 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('Bot workbench terminal auto-reveal, takeover reveal, and password input (#7956)', () => {
+    it('auto-reveals terminals on arrival and password prompts only for the active Bot chat, reveals on takeOver, and unlocks typing during password prompts', async () => {
+      const [termsMod, viewMod, botsMod] = await Promise.all([
+        import('./terminals'),
+        import('./view'),
+        import('./bots'),
+      ])
+
+      const botId = 'bot-7956'
+      const otherBotId = 'bot-other-7956'
+      const mainChatSessionId = 's-bot-main-7956'
+      const siblingChatSessionId = 's-bot-sibling-7956'
+      const otherBotSessionId = 's-other-bot-7956'
+      const workspacePath = '/Users/dev/.kettu/bots/bot-7956/workspace'
+
+      const makeBot = (overrides: Partial<BotView> & { id: string }): BotView => ({
+        name: 'Ops Bot',
+        handle: 'ops',
+        description: '',
+        roleMarkdown: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        authorizedHosts: [],
+        unassignedTargetPolicy: 'ask',
+        targetMode: 'selected',
+        targets: [],
+        scope: { level: 'read', web: true },
+        limits: {
+          maxConcurrent: 2,
+          maxDaily: 20,
+          timeLimitMinutes: 60,
+          maxUnattendedRounds: null,
+        },
+        paused: false,
+        unread: false,
+        status: 'idle',
+        mainSessionId: mainChatSessionId,
+        chats: [
+          {
+            id: 'main',
+            kind: 'main',
+            title: '',
+            sessionId: mainChatSessionId,
+            archived: false,
+            createdAt: 1_000,
+            updatedAt: 1_000,
+          },
+          {
+            id: 'chat-sibling',
+            kind: 'user',
+            title: 'Deploy',
+            sessionId: siblingChatSessionId,
+            archived: false,
+            createdAt: 2_000,
+            updatedAt: 2_000,
+          },
+          {
+            id: 'chat-empty',
+            kind: 'user',
+            title: 'Draft',
+            sessionId: null,
+            archived: false,
+            createdAt: 3_000,
+            updatedAt: 3_000,
+          },
+        ],
+        activeCount: 0,
+        needsYouCount: 0,
+        pendingHostCount: 0,
+        todayCount: 0,
+        memoryCount: 0,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        lastActivityAt: null,
+        ...overrides,
+      })
+
+      const makeTerminalInfo = (
+        id: string,
+        sessionId: string,
+        overrides: Partial<import('@shared/terminal-host').TerminalInfo> = {},
+      ): import('@shared/terminal-host').TerminalInfo => ({
+        id,
+        projectPath: workspacePath,
+        sessionId,
+        shell: 'zsh',
+        title: 'ssh',
+        name: null,
+        namedBy: null,
+        createdAt: 1,
+        busy: true,
+        exitCode: null,
+        owner: { agentId: 'claude-code', sessionId },
+        agentAllowed: false,
+        control: { kind: 'agent', acting: false },
+        waiting: null,
+        waitingSource: null,
+        localUrl: null,
+        ...overrides,
+      })
+
+      const resetTerminalsAndDock = () => {
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          focusedSide: {},
+          focusing: null,
+          errors: {},
+          controls: {},
+        })
+        viewMod.useViewStore.setState((s) => ({
+          ...s,
+          terminalPlacement: 'side',
+          sidePane: {},
+          bottomTerminalOpen: {},
+          botManage: null,
+          botPagePanel: { botId, panel: mainChatSessionId },
+          settings: { ...s.settings, open: false },
+        }))
+      }
+
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        byId: {
+          ...s.byId,
+          [botId]: makeBot({ id: botId }),
+          [otherBotId]: makeBot({
+            id: otherBotId,
+            mainSessionId: otherBotSessionId,
+            chats: [
+              {
+                id: 'main',
+                kind: 'main',
+                title: '',
+                sessionId: otherBotSessionId,
+                archived: false,
+                createdAt: 1_000,
+                updatedAt: 1_000,
+              },
+            ],
+          }),
+        },
+        chatShown: { ...s.chatShown, [botId]: 'main' },
+      }))
+
+      // View Bot workbench (main.kind === 'bot') with default side terminalPlacement.
+      resetTerminalsAndDock()
+      viewMod.useViewStore.setState({ main: { kind: 'bot', botId } })
+
+      // 1. Agent terminal arriving in the visible Bot main chat auto-opens bottom dock without stealing focus.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main', mainChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBe(true)
+      expect(viewMod.useViewStore.getState().sidePane[mainChatSessionId]).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().active[mainChatSessionId]).toBe('t-bot-main')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+      expect(termsMod.holdsTerminalInput('t-bot-main')).toBe(true)
+
+      // 2. Hidden sibling chat and other Bot chat must NOT auto-open or steal focus.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-sibling', siblingChatSessionId),
+      })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-other-bot', otherBotSessionId),
+      })
+      expect(
+        viewMod.useViewStore.getState().bottomTerminalOpen[siblingChatSessionId],
+      ).toBeUndefined()
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[otherBotSessionId]).toBeUndefined()
+
+      // Hidden sibling chat asking for a password must also NOT open or focus.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-sibling', siblingChatSessionId, {
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(
+        viewMod.useViewStore.getState().bottomTerminalOpen[siblingChatSessionId],
+      ).toBeUndefined()
+      expect(termsMod.useTerminalsStore.getState().focusing).toBeNull()
+
+      // 3. User hides the bottom dock; when the active Bot chat terminal enters password wait, it re-opens,
+      //    focuses the terminal, and unlocks keyboard input while control remains 'agent'.
+      viewMod.closeBottomTerminal(mainChatSessionId)
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main', mainChatSessionId, {
+          waiting: 'password',
+          waitingSource: 'agent',
+        }),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBe(true)
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('t-bot-main')
+      expect(termsMod.holdsTerminalInput('t-bot-main')).toBe(false)
+
+      // Once password waiting clears, agent input hold resumes.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main', mainChatSessionId, {
+          waiting: null,
+          waitingSource: null,
+        }),
+      })
+      expect(termsMod.holdsTerminalInput('t-bot-main')).toBe(true)
+
+      // 4. takeOverTerminal reveals and focuses a hidden Bot terminal dock before sending terminals.takeOver.
+      terminalsMock.mockResolvedValueOnce(true)
+      viewMod.closeBottomTerminal(mainChatSessionId)
+      termsMod.useTerminalsStore.setState({ focusing: null })
+      termsMod.takeOverTerminal('t-bot-main')
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBe(true)
+      expect(termsMod.useTerminalsStore.getState().active[mainChatSessionId]).toBe('t-bot-main')
+      expect(termsMod.useTerminalsStore.getState().focusing).toBe('t-bot-main')
+      expect(terminalsMock).toHaveBeenCalledWith('terminals.takeOver', { id: 't-bot-main' })
+
+      // 5. Removing the last Bot terminal folds bottomTerminalOpen even when terminalPlacement is 'side'.
+      termsMod.takeTerminalEvent({ type: 'terminal.removed', id: 't-bot-main' })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+
+      // 6. Switching to the sibling chat reveals terminals for that sibling chat, and hides when on empty chat or Bot settings.
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        chatShown: { ...s.chatShown, [botId]: 'chat-sibling' },
+      }))
+      viewMod.setBotPagePanel(botId, siblingChatSessionId)
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-sibling-2', siblingChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[siblingChatSessionId]).toBe(true)
+
+      // Empty chat tab: background main chat terminal must NOT reveal.
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        chatShown: { ...s.chatShown, [botId]: 'chat-empty' },
+      }))
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main-hidden', mainChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+
+      // Bot settings sub-page open: active chat terminal must NOT reveal.
+      botsMod.useBotsStore.setState((s) => ({
+        ...s,
+        chatShown: { ...s.chatShown, [botId]: 'main' },
+      }))
+      viewMod.useViewStore.setState({ botManage: { botId, page: 'brain' } })
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeTerminalInfo('t-bot-main-settings', mainChatSessionId),
+      })
+      expect(viewMod.useViewStore.getState().bottomTerminalOpen[mainChatSessionId]).toBeUndefined()
+
+      // Clean up test state.
+      viewMod.useViewStore.setState({ botManage: null })
+    })
+  })
+
   describe('overview manual refresh store load outcomes (#6894)', () => {
     const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
 

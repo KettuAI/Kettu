@@ -1105,7 +1105,11 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         : {}),
       onDeviceTakeOver: (id) => controlDevice('devices.takeOver', id, sessionId),
       onDeviceHandBack: (id) => controlDevice('devices.handBack', id, sessionId),
-      onTerminalTakeOver: (id) => takeOverTerminal(id),
+      onTerminalTakeOver: (id) => {
+        close()
+        revealTerminal(id)
+        takeOverTerminal(id)
+      },
       onTerminalHandBack: (id) => handBackTerminal(id),
       onTerminalPassword: (id) => {
         close()
