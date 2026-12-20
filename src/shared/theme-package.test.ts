@@ -7,11 +7,14 @@ import {
 } from './theme-package'
 import type { ThemeTokenSpec } from './theme-tokens'
 import {
+  parseStandaloneThemeFile,
   parseThemeFile,
   THEME_ASSET_MAX_BYTES,
   THEME_FORMAT,
   THEME_PACKAGE_MAX_BYTES,
   THEME_PACKAGE_MAX_FILES,
+  themeHasAssetRefs,
+  themeNeedsPackageExport,
   themePinnedMode,
   themeVariant,
 } from './themes'
@@ -698,5 +701,161 @@ describe('whole-package validation security boundaries', () => {
       ok: false,
       error: { code: 'unsafe-svg', file: 'assets/lens.svg', line: 1 },
     })
+  })
+})
+
+describe('standalone single-file validation and package export routing (#8069)', () => {
+  it('accepts plain themes with built-in code schemes and bundled fonts', () => {
+    const manifest = JSON.stringify(
+      {
+        kettuTheme: THEME_FORMAT,
+        name: 'Plain Daylight',
+        author: 'Tester',
+        version: '1.0.0',
+        fonts: { ui: 'inter', prose: 'source-serif-4', code: 'jetbrains-mono' },
+        light: {
+          code: 'github-light',
+          colors: { 'bg-app': '#ffffff', 'text-primary': '#111111' },
+        },
+        dark: {
+          code: 'github-dark',
+          colors: { 'bg-app': '#111111', 'text-primary': '#f4f4f4' },
+        },
+      },
+      null,
+      2,
+    )
+    const parsed = parseStandaloneThemeFile(manifest, { file: 'plain.json' })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.assetRefs).toEqual([])
+    expect(themeHasAssetRefs(parsed.theme)).toBe(false)
+    expect(themeNeedsPackageExport({ theme: parsed.theme })).toBe(false)
+  })
+
+  it.each([
+    [
+      'variant code theme file',
+      {
+        kettuTheme: 2,
+        name: 'Paper Code',
+        light: { code: 'assets/code-paper-light.json', colors: { 'bg-app': '#faf4e8' } },
+      },
+      'assets/code-paper-light.json',
+    ],
+    [
+      'dot-slash variant code theme file',
+      {
+        kettuTheme: 2,
+        name: 'Paper Code Dot',
+        dark: { code: './assets/code-paper-dark.json', colors: { 'bg-app': '#1c1612' } },
+      },
+      'assets/code-paper-dark.json',
+    ],
+    [
+      'custom font face',
+      {
+        kettuTheme: 2,
+        name: 'Custom Font',
+        fonts: { ui: 'Pack Font', faces: [{ family: 'Pack Font', src: 'assets/font.woff2' }] },
+        dark: { colors: { 'bg-app': '#111111' } },
+      },
+      'assets/font.woff2',
+    ],
+    [
+      'background asset',
+      {
+        kettuTheme: 2,
+        name: 'Paper Grain',
+        light: {
+          backgrounds: { thread: { src: 'assets/paper-grain-light.svg', fit: 'tile' } },
+          colors: { 'bg-app': '#faf4e8' },
+        },
+      },
+      'assets/paper-grain-light.svg',
+    ],
+    [
+      'icon asset',
+      {
+        kettuTheme: 2,
+        name: 'Icon Pack',
+        icons: { app: 'assets/app-icon.png' },
+        dark: { colors: { 'bg-app': '#111111' } },
+      },
+      'assets/app-icon.png',
+    ],
+    [
+      'sound asset',
+      {
+        kettuTheme: 2,
+        name: 'Sound Pack',
+        sounds: { turnEnded: 'assets/beep.wav' },
+        dark: { colors: { 'bg-app': '#111111' } },
+      },
+      'assets/beep.wav',
+    ],
+    [
+      'preview asset',
+      {
+        kettuTheme: 2,
+        name: 'Preview Pack',
+        preview: 'assets/preview.png',
+        dark: { colors: { 'bg-app': '#111111' } },
+      },
+      'assets/preview.png',
+    ],
+    [
+      'option patch code asset',
+      {
+        kettuTheme: 2,
+        name: 'Option Code Pack',
+        options: [
+          {
+            id: 'syntax',
+            type: 'toggle',
+            label: 'Custom syntax',
+            default: false,
+            whenTrue: { light: { code: 'assets/alt-code.json' } },
+          },
+        ],
+        light: { code: 'github-light', colors: { 'bg-app': '#ffffff' } },
+      },
+      'assets/alt-code.json',
+    ],
+  ])('rejects standalone JSON with external %s as missing-asset', (_, raw, expectedAsset) => {
+    const text = `${JSON.stringify(raw, null, 2)}\n`
+    const fullParsed = parseThemeFile(text, { file: 'exported.json' })
+    expect(fullParsed.ok).toBe(true)
+    if (!fullParsed.ok) return
+
+    const standalone = parseStandaloneThemeFile(text, { file: 'exported.json' })
+    expect(standalone.ok).toBe(false)
+    if (standalone.ok) return
+    expect(standalone.error.code).toBe('missing-asset')
+    if (standalone.error.code === 'missing-asset') {
+      expect(standalone.error.asset).toBe(expectedAsset)
+      expect(standalone.error.file).toBe('exported.json')
+      expect(standalone.error.line).toBeGreaterThan(1)
+    }
+
+    expect(themeHasAssetRefs(fullParsed.theme)).toBe(true)
+    expect(themeNeedsPackageExport({ theme: fullParsed.theme })).toBe(true)
+  })
+
+  it('requires package export when an installed theme has theme.css or package assets', () => {
+    const parsed = parseStandaloneThemeFile(
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'CSS Only',
+        light: { code: 'github-light', colors: { 'bg-app': '#ffffff' } },
+      }),
+    )
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(themeNeedsPackageExport({ theme: parsed.theme })).toBe(false)
+    expect(themeNeedsPackageExport({ theme: parsed.theme, hasCss: true })).toBe(true)
+    expect(
+      themeNeedsPackageExport({ theme: parsed.theme, assets: ['assets/paper-grain-light.svg'] }),
+    ).toBe(true)
   })
 })

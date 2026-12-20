@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
@@ -7,9 +7,15 @@ import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
 import type { MarketCall, MarketListing } from '@shared/market-publish'
-import { BUILTIN_THEME_ID, THEME_MAX_BYTES, THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import {
+  BUILTIN_THEME_ID,
+  serializeThemeManifest,
+  THEME_MAX_BYTES,
+  THEME_PACKAGE_MAX_BYTES,
+} from '@shared/themes'
 import { answerThemeCall } from './theme-call'
 import {
+  checkThemeText,
   checkThemeZipBytes,
   readCapped,
   readCappedHandle,
@@ -20,6 +26,7 @@ import {
   readThemeSources,
   readThemeTweaksFolder,
   ThemeStore,
+  zipThemePackageFiles,
   type CappedReadHandle,
   type ThemeMarketClient,
   type ThemeRefreshStats,
@@ -1378,5 +1385,239 @@ describe('ThemeStore refresh caching, single-flight coalescing, and invalidation
       pluginThemesRead: 1,
       pluginThemesCached: 0,
     })
+  })
+})
+
+describe('ThemeStore export validation and round-trip import (#8069)', () => {
+  const roots: string[] = []
+
+  afterEach(async () => {
+    while (roots.length > 0) {
+      await rm(roots.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  async function createStoreEnv() {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-theme-export-'))
+    roots.push(root)
+    const dir = path.join(root, 'themes')
+    const tweaksDir = path.join(root, 'theme-tweaks')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const pluginFile = path.join(root, 'plugin-themes.json')
+    await mkdir(dir, { recursive: true })
+    const [folder, sources, plugin] = await Promise.all([
+      readThemeFolder(dir),
+      readThemeSources(sourcesFile),
+      readPluginThemes(pluginFile),
+    ])
+    const store = new ThemeStore(folder, sources, plugin, BUILTIN_THEME_ID, {
+      dir,
+      tweaksDir,
+      sourcesFile,
+      pluginFile,
+      select: (id) => store.choose(id),
+      changed: () => {},
+    })
+    return { root, dir, store }
+  }
+
+  it('round-trips a plain single-file JSON theme with built-in code schemes', async () => {
+    const env = await createStoreEnv()
+    const exportedJson = `${JSON.stringify(
+      {
+        kettuTheme: 2,
+        name: 'Plain Editorial',
+        author: 'Kettu',
+        version: '1.0.0',
+        fonts: { ui: 'inter', prose: 'source-serif-4', code: 'jetbrains-mono' },
+        light: {
+          code: 'github-light',
+          colors: { 'bg-app': '#ffffff', 'text-primary': '#111111' },
+        },
+        dark: {
+          code: 'github-dark',
+          colors: { 'bg-app': '#111111', 'text-primary': '#f4f4f4' },
+        },
+      },
+      null,
+      2,
+    )}\n`
+
+    expect(env.store.exportName(exportedJson)).toBe('Plain Editorial')
+
+    const filePath = path.join(env.root, 'Plain Editorial.json')
+    await writeFile(filePath, exportedJson, 'utf8')
+    const reread = await readThemeFile(filePath)
+    expect(reread.ok).toBe(true)
+    if (!reread.ok) return
+    expect(reread.theme.light?.code).toBe('github-light')
+    expect(reread.theme.dark?.code).toBe('github-dark')
+
+    const installed = await env.store.add('Plain Editorial.json', reread)
+    expect(installed.status).toBe('installed')
+    expect(env.store.state().installed.map((entry) => entry.id)).toContain('plain-editorial')
+  })
+
+  it('rejects single-file export when a manifest references external package assets', async () => {
+    const env = await createStoreEnv()
+    const paperSerifPath = path.join(process.cwd(), 'src/shared/theme-fixtures/paper-serif')
+    const paperSerifJson = await readFile(path.join(paperSerifPath, 'theme.json'), 'utf8')
+
+    // Reproduces the #8069 standalone JSON payload emitted for paper-serif (keeping assets/code-*.json).
+    const paperSerifParsed = await readThemePackageFolder(paperSerifPath)
+    expect(paperSerifParsed.ok).toBe(true)
+    if (!paperSerifParsed.ok) return
+    const standalonePaperJson = `${JSON.stringify(
+      {
+        kettuTheme: 2,
+        name: paperSerifParsed.theme.name,
+        author: paperSerifParsed.theme.author,
+        version: paperSerifParsed.theme.version,
+        fonts: paperSerifParsed.theme.fonts,
+        light: {
+          code: paperSerifParsed.theme.light?.code,
+          colors: paperSerifParsed.theme.light?.colors ?? {},
+        },
+        dark: {
+          code: paperSerifParsed.theme.dark?.code,
+          colors: paperSerifParsed.theme.dark?.colors ?? {},
+        },
+      },
+      null,
+      2,
+    )}\n`
+
+    const cases = [
+      paperSerifJson,
+      standalonePaperJson,
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'Code Asset Only',
+        light: { code: 'assets/code-custom.json', colors: { 'bg-app': '#faf4e8' } },
+      }),
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'Font Face Asset',
+        fonts: { ui: 'Pack Font', faces: [{ family: 'Pack Font', src: 'assets/font.woff2' }] },
+        dark: { colors: { 'bg-app': '#101218' } },
+      }),
+      JSON.stringify({
+        kettuTheme: 2,
+        name: 'Background Asset',
+        backgrounds: { window: { src: 'assets/bg.png', fit: 'cover' } },
+        dark: { colors: { 'bg-app': '#101218' } },
+      }),
+    ]
+
+    for (const text of cases) {
+      expect(() => env.store.exportName(text)).toThrow('Not a theme file: missing-asset')
+      const checked = checkThemeText(text)
+      expect(checked.ok).toBe(false)
+      if (!checked.ok) expect(checked.error.code).toBe('missing-asset')
+    }
+  })
+
+  it('round-trips paper-serif and code-asset themes cleanly via package export (.zip and folder)', async () => {
+    const env = await createStoreEnv()
+    const fixtureRoot = path.join(process.cwd(), 'src/shared/theme-fixtures/paper-serif')
+    const installedPaperDir = path.join(env.root, 'paper-serif-src')
+    await cp(fixtureRoot, installedPaperDir, { recursive: true })
+
+    // 1. Install paper-serif fixture, export as package, and round-trip via .zip and folder.
+    const paperAdd = await env.store.add('paper-serif', await readThemeFile(installedPaperDir))
+    expect(paperAdd.status).toBe('installed')
+    if (paperAdd.status !== 'installed') return
+
+    const paperBuilt = await env.store.buildMergedPackage(paperAdd.id, {
+      name: 'Paper Serif Exported',
+      author: 'Kettu',
+      version: '1.0.0',
+    })
+    expect(paperBuilt.ok).toBe(true)
+    if (!paperBuilt.ok) return
+    expect(paperBuilt.pkg.files.map((f) => f.path).sort()).toEqual([
+      'assets/code-paper-dark.json',
+      'assets/code-paper-light.json',
+      'assets/paper-grain-dark.svg',
+      'assets/paper-grain-light.svg',
+      'theme.css',
+      'theme.json',
+    ])
+
+    const zipBytes = await zipThemePackageFiles(paperBuilt.pkg.files)
+    const zipPath = path.join(env.root, 'paper-serif-exported.zip')
+    await writeFile(zipPath, zipBytes)
+    const rereadZip = await readThemeFile(zipPath)
+    expect(rereadZip.ok).toBe(true)
+    if (!rereadZip.ok) return
+    expect(rereadZip.hasCss).toBe(true)
+    expect(rereadZip.assets).toEqual([
+      'assets/code-paper-dark.json',
+      'assets/code-paper-light.json',
+      'assets/paper-grain-dark.svg',
+      'assets/paper-grain-light.svg',
+    ])
+    expect(rereadZip.theme.light?.code).toBe('assets/code-paper-light.json')
+    expect(rereadZip.theme.dark?.code).toBe('assets/code-paper-dark.json')
+    const reinstallZip = await env.store.add('paper-serif-exported.zip', rereadZip)
+    expect(reinstallZip.status).toBe('installed')
+
+    const exportFolder = path.join(env.root, 'paper-serif-exported-folder')
+    for (const f of paperBuilt.pkg.files) {
+      const dest = path.join(exportFolder, ...f.path.split('/'))
+      await mkdir(path.dirname(dest), { recursive: true })
+      await writeFile(dest, f.data)
+    }
+    const rereadFolder = await readThemeFile(exportFolder)
+    expect(rereadFolder.ok).toBe(true)
+    if (!rereadFolder.ok) return
+    expect(rereadFolder.theme.light?.code).toBe('assets/code-paper-light.json')
+    expect(rereadFolder.assets).toEqual(rereadZip.assets)
+
+    // 2. Synthetic package with ONLY an external code theme asset (no theme.css, no backgrounds).
+    const codeOnlySrc = path.join(env.root, 'code-only-src')
+    await mkdir(path.join(codeOnlySrc, 'assets'), { recursive: true })
+    const codeSchemeJson = await readFile(
+      path.join(fixtureRoot, 'assets/code-paper-light.json'),
+      'utf8',
+    )
+    await writeFile(
+      path.join(codeOnlySrc, 'theme.json'),
+      serializeThemeManifest({
+        format: 2,
+        name: 'Code Scheme Only',
+        light: {
+          code: 'assets/code-custom.json',
+          colors: { 'bg-app': '#faf4e8', 'text-primary': '#261c14' },
+        },
+      }),
+      'utf8',
+    )
+    await writeFile(path.join(codeOnlySrc, 'assets/code-custom.json'), codeSchemeJson, 'utf8')
+
+    const codeOnlyAdd = await env.store.add('code-only', await readThemeFile(codeOnlySrc))
+    expect(codeOnlyAdd.status).toBe('installed')
+    if (codeOnlyAdd.status !== 'installed') return
+
+    const codeOnlyBuilt = await env.store.buildMergedPackage(codeOnlyAdd.id, {
+      name: 'Code Scheme Only Export',
+      version: '1.0.0',
+    })
+    expect(codeOnlyBuilt.ok).toBe(true)
+    if (!codeOnlyBuilt.ok) return
+    expect(codeOnlyBuilt.pkg.files.map((f) => f.path).sort()).toEqual([
+      'assets/code-custom.json',
+      'theme.json',
+    ])
+
+    const codeOnlyZipPath = path.join(env.root, 'code-only-export.zip')
+    await writeFile(codeOnlyZipPath, await zipThemePackageFiles(codeOnlyBuilt.pkg.files))
+    const codeOnlyReread = await readThemeFile(codeOnlyZipPath)
+    expect(codeOnlyReread.ok).toBe(true)
+    if (!codeOnlyReread.ok) return
+    expect(codeOnlyReread.theme.light?.code).toBe('assets/code-custom.json')
+    expect(codeOnlyReread.assets).toEqual(['assets/code-custom.json'])
+    const codeOnlyReinstall = await env.store.add('code-only-export.zip', codeOnlyReread)
+    expect(codeOnlyReinstall.status).toBe('installed')
   })
 })

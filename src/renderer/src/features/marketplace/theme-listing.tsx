@@ -28,7 +28,14 @@ import {
 } from '@shared/market-community'
 import type { MarketListing, MarketThemePart } from '@shared/market-publish'
 import { cleanItemCopy } from '@shared/marketplace-item'
-import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@shared/themes'
+import {
+  parseStandaloneThemeFile,
+  THEME_MODES,
+  themeNeedsPackageExport,
+  themeVariant,
+  type ThemeColors,
+  type ThemeMode,
+} from '@shared/themes'
 import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -62,6 +69,7 @@ import {
 } from './item-page-parts'
 import { publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
+import { SaveThemeDialog } from './save-theme-dialog'
 import {
   summaryContrastTotal,
   themePartsOf,
@@ -91,6 +99,7 @@ export function ThemeListingPage({
   const appDark = useDark()
   const installsLabel = useInstallsLabel()
   const [reporting, setReporting] = useState(false)
+  const [savePackageOpen, setSavePackageOpen] = useState(false)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
 
   const localizedName = communityName(listing, locale)
@@ -246,10 +255,26 @@ export function ThemeListingPage({
       : []),
   ]
 
+  const localInstalled = scope.hostId === null ? installed : undefined
+  const needsPackageExport = useMemo(
+    () => (localInstalled ? themeNeedsPackageExport(localInstalled) : false),
+    [localInstalled],
+  )
+
   const exportInstalled = async () => {
-    if (!installed) return
+    if (!localInstalled) return
+    if (needsPackageExport) {
+      setSavePackageOpen(true)
+      return
+    }
+    const text = themeFile(localInstalled.theme)
+    const checked = parseStandaloneThemeFile(text)
+    if (!checked.ok && checked.error.code === 'missing-asset') {
+      setSavePackageOpen(true)
+      return
+    }
     try {
-      const saved = await window.kettu.themes.export(themeFile(installed.theme))
+      const saved = await window.kettu.themes.export(text)
       if (saved) {
         toast(
           t('settings:appearance.theme.exported', {
@@ -264,9 +289,9 @@ export function ThemeListingPage({
   }
 
   const revealInstalled = async () => {
-    if (!installed) return
+    if (!localInstalled) return
     try {
-      await window.kettu.themes.reveal(installed.id)
+      await window.kettu.themes.reveal(localInstalled.id)
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -288,8 +313,6 @@ export function ThemeListingPage({
     }
   }
 
-  const localInstalled = scope.hostId === null ? installed : undefined
-
   const overflowItems: MenuItem[] = [
     ...(localInstalled
       ? [
@@ -302,7 +325,9 @@ export function ThemeListingPage({
             onSelect: () => void handleCheckUpdates(),
           },
           {
-            label: t('settings:appearance.theme.export'),
+            label: needsPackageExport
+              ? t('marketplace:themes.home.export.savePackage')
+              : t('settings:appearance.theme.export'),
             icon: FileExportIcon,
             onSelect: () => void exportInstalled(),
           },
@@ -326,6 +351,7 @@ export function ThemeListingPage({
                 listingId: listing.id,
                 formatReason,
                 onRemoved: () => {
+                  setSavePackageOpen(false)
                   if (tab === 'installed') back()
                 },
               })
@@ -639,6 +665,16 @@ export function ThemeListingPage({
       </div>
 
       {action.conflictDialog}
+
+      {localInstalled && (
+        <SaveThemeDialog
+          key={localInstalled.id}
+          open={savePackageOpen}
+          onOpenChange={setSavePackageOpen}
+          themeId={localInstalled.id}
+          baseTheme={localInstalled.theme}
+        />
+      )}
 
       <ReportDialog listing={listing} open={reporting} onOpenChange={setReporting} />
     </>
