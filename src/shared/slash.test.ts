@@ -8,6 +8,7 @@ import {
 } from './thread'
 import {
   applySlashChoice,
+  botDraftSlashCommands,
   keepsCompletedSlash,
   mergeCommands,
   nextSlashPopoverState,
@@ -300,5 +301,42 @@ describe('mergeCommands and command invocation disambiguation (#7487)', () => {
       merged,
     )
     expect(switchedToBeta.text).toBe('/kit:review#p222222222222 check ')
+  })
+
+  it('merges agent skills and Kettu commands for blank Bot draft chats while omitting /btw (#7486)', () => {
+    const merged = botDraftSlashCommands({
+      kettu: [
+        { name: 'btw', description: 'User btw', origin: { kind: 'user' } },
+        { name: 'deploy', description: 'Deploy flow', origin: alphaOrigin },
+      ],
+      agent: [
+        { name: 'btw', description: 'Side question' },
+        { name: 'compact', description: 'Compact context' },
+        { name: 'my-skill', description: 'Agent skill', kind: 'skill' },
+        {
+          name: 'kettu-skill',
+          description: 'Kettu tool skill',
+          kind: 'skill',
+          source: { kind: 'kettu' },
+        },
+      ],
+    })
+    expect(merged.map((c) => c.name)).toEqual(['deploy', 'compact', 'my-skill', 'kettu-skill'])
+    expect(merged.filter((c) => c.kind === 'skill').map((c) => c.name)).toEqual([
+      'my-skill',
+      'kettu-skill',
+    ])
+
+    // Even when a host has no Kettu user/plugin commands, blank Bot chats still expose skills.
+    const skillsOnly = botDraftSlashCommands({
+      kettu: [],
+      agent: [
+        { name: '$codex-skill', description: 'Codex skill', kind: 'skill' },
+        { name: 'btw', description: 'Side question' },
+      ],
+    })
+    expect(skillsOnly).toEqual([
+      { name: '$codex-skill', description: 'Codex skill', kind: 'skill' },
+    ])
   })
 })

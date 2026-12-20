@@ -2583,6 +2583,11 @@ export interface HostContract {
   'bots.resetMain': { params: { botId: string }; result: BotView }
   /** Opens a new chat beside the main one, or the empty one already open. */
   'bots.newChat': { params: { botId: string }; result: { chatId: string; bot: BotView } }
+  /** Lists agent slash commands and skills available to a blank Bot chat before its first turn. */
+  'bots.listCommands': {
+    params: { botId: string; agentId?: AgentId; model?: string | null }
+    result: { commands: SlashCommand[] }
+  }
   /** Sends the user's message into one of a Bot's chats; the first one can pick its agent. */
   'bots.sendChat': {
     params: {
@@ -4886,6 +4891,7 @@ export const HOST_METHODS = [
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
+  'bots.listCommands',
   'bots.sendChat',
   'bots.archiveChat',
   'bots.deleteChat',

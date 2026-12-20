@@ -2320,4 +2320,63 @@ describe('BotManager chats', () => {
     expect(botChats(afterDetach).some((c) => c.id === secondId)).toBe(false)
     expect(afterDetach.mainSessionId).toBeNull()
   })
+
+  it('lists agent commands and skills in the Bot workspace before the first message and honors draft agent overrides (#7486)', async () => {
+    const h = makeHarness(tmpDir)
+    const listCommands = vi.fn(async () => [
+      { name: 'compact', description: 'Compact context' },
+      { name: 'repo-skill', description: 'Workspace skill', kind: 'skill' as const },
+    ])
+    h.bridge.listCommands = listCommands
+    const manager = h.makeManager()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      agentId: 'claude-code',
+      model: 'claude-opus-4-6',
+    })
+
+    // Default call uses the Bot's configured agent, model, and isolated workspace directory.
+    const defaultResult = await manager.listCommands(bot.id)
+    expect(defaultResult.commands).toEqual([
+      { name: 'compact', description: 'Compact context' },
+      { name: 'repo-skill', description: 'Workspace skill', kind: 'skill' },
+    ])
+    expect(listCommands).toHaveBeenCalledTimes(1)
+    expect(listCommands).toHaveBeenLastCalledWith({
+      agentId: 'claude-code',
+      projectPath: path.join(tmpDir, 'bots', bot.id, 'workspace'),
+      model: 'claude-opus-4-6',
+      bot: {
+        botId: bot.id,
+        role: 'main',
+        homeHostId: null,
+        botName: bot.name,
+        botHandle: bot.handle,
+      },
+    })
+
+    // Switching to another agent in the blank chat drops the Bot's previous agent model unless overridden.
+    await manager.listCommands(bot.id, { agentId: 'codex' })
+    expect(listCommands).toHaveBeenLastCalledWith({
+      agentId: 'codex',
+      projectPath: path.join(tmpDir, 'bots', bot.id, 'workspace'),
+      model: null,
+      bot: {
+        botId: bot.id,
+        role: 'main',
+        homeHostId: null,
+        botName: bot.name,
+        botHandle: bot.handle,
+      },
+    })
+
+    // Explicit draft model override is forwarded for the selected agent.
+    await manager.listCommands(bot.id, { agentId: 'codex', model: 'gpt-5.4' })
+    expect(listCommands).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentId: 'codex', model: 'gpt-5.4' }),
+    )
+
+    // Unknown Bot IDs fail with not_found.
+    await expect(manager.listCommands('bot-missing')).rejects.toMatchObject({ code: 'not_found' })
+  })
 })

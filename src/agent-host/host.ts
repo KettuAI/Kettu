@@ -4071,6 +4071,7 @@ export class AgentHost {
         true,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
+        listCommands: (params) => this.sessions.listCommandsForFolder(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
         botMainSessions: (botId) => this.sessions.botMainSessions(botId),
@@ -11037,6 +11038,11 @@ export class AgentHost {
         this.bots.sendMain(params, { portId, device: fromDevice(device) }),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
       'bots.newChat': ({ botId }) => this.bots.newChat(botId),
+      'bots.listCommands': ({ botId, agentId, model }) =>
+        this.bots.listCommands(botId, {
+          ...(agentId !== undefined ? { agentId } : {}),
+          ...(model !== undefined ? { model } : {}),
+        }),
       'bots.sendChat': (params, { portId, device }) =>
         this.bots.sendChat(params, { portId, device: fromDevice(device) }),
       'bots.archiveChat': ({ botId, chatId }) => this.bots.archiveChat(botId, chatId),

@@ -5299,6 +5299,16 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.listCommands': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(o.model === undefined
+          ? {}
+          : { model: o.model === null ? null : string(o, 'model', 200) }),
+      }
+    },
     'bots.sendChat': (params) => {
       const o = fields(params)
       const text = boundedText(o, 'text', TEXT_CHARS)

@@ -165,6 +165,7 @@ function manager(
     botChatAutoTitleEligible?: SessionManagerDeps['botChatAutoTitleEligible']
     onBotChatTitleChanged?: SessionManagerDeps['onBotChatTitleChanged']
     mcp?: SessionManagerDeps['mcp']
+    skills?: SessionManagerDeps['skills']
     toolSkills?: SessionManagerDeps['toolSkills']
     routine?: SessionManagerDeps['routine']
     task?: SessionManagerDeps['task']
@@ -263,6 +264,7 @@ function manager(
       : {}),
     ...(extra.onBotChatTitleChanged ? { onBotChatTitleChanged: extra.onBotChatTitleChanged } : {}),
     ...(extra.mcp ? { mcp: extra.mcp } : {}),
+    ...(extra.skills ? { skills: extra.skills } : {}),
     ...(extra.toolSkills ? { toolSkills: extra.toolSkills } : {}),
     ...(extra.routine ? { routine: extra.routine } : {}),
     ...(extra.task ? { task: extra.task } : {}),
@@ -32894,6 +32896,391 @@ describe('toolSkills and dsh slash commands', () => {
     expect(
       reloaded.commandsOf('antigravity', pathKey(repoB, process.platform))?.map((c) => c.name),
     ).toEqual(['compact', 'repo-b-skill'])
+  })
+
+  it('probes Bot workspace commands and skills before first turn, caches and deduplicates probes, invalidates on libraryChanged, and reuses live sessions (#7486)', async () => {
+    const botWorkspace = path.join(dir, 'bot-workspace-7486')
+    await mkdir(botWorkspace, { recursive: true })
+
+    let probeCounter = 0
+    let probeSkillVersion = 1
+    const newSessionCalls: { cwd: string; options?: SessionOptions }[] = []
+    const removedHidden: string[] = []
+    const preparedAdds: { agentId: AgentId; acpSessionId: string; cwd: string }[] = []
+    const preparedRemoves: { agentId: AgentId; acpSessionId: string }[] = []
+    const liveTargets = new Map<string, SessionTarget>()
+
+    const probeConnection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      unpromptedSessions: true,
+      newSession: async (cwd: string, options?: SessionOptions) => {
+        newSessionCalls.push({ cwd, options })
+        return { sessionId: `probe-s-${++probeCounter}`, config: [] }
+      },
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: `probe-f-${++probeCounter}`, config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async (sessionId: string) => {
+        removedHidden.push(sessionId)
+      },
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (sessionId: string, target: SessionTarget) => {
+        liveTargets.set(sessionId, target)
+        const version = probeSkillVersion
+        // Simulate async command/skill delivery (as Codex skills/list or Pi get_commands does).
+        queueMicrotask(() => {
+          if (liveTargets.get(sessionId) !== target) return
+          target.apply({
+            patches: [
+              {
+                op: 'session.update',
+                changes: {
+                  commands: [
+                    { name: 'compact', description: 'Compact context' },
+                    {
+                      name: `workspace-skill-v${version}`,
+                      description: `Skill v${version}`,
+                      kind: 'skill',
+                    },
+                  ],
+                },
+              },
+            ],
+            effects: [],
+          })
+        })
+      },
+      unregister: (sessionId: string, target?: SessionTarget) => {
+        if (!target || liveTargets.get(sessionId) === target) liveTargets.delete(sessionId)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'antigravity' as const,
+      connection: probeConnection,
+      init: {
+        name: 'Antigravity',
+        version: '1.5.30',
+        capabilities: {
+          loadSession: true,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    let kettuSkills = [
+      {
+        name: 'kettu-market-skill',
+        description: 'Marketplace tool skill',
+        dir: path.join(dir, 'skills', 'kettu-market-skill'),
+      },
+    ]
+    let agentDisabled = false
+    let agentSignIn: 'ok' | 'required' = 'ok'
+    const skillRoot = path.join(dir, 'skill-roots', 'kettu')
+
+    const { sessions } = manager(
+      {},
+      {
+        options: optionsStore,
+        timings: { commandProbeWaitMs: 100, commandProbeTtlMs: 60_000 },
+        prepared: {
+          add: (entry: { agentId: AgentId; acpSessionId: string; cwd: string }) =>
+            preparedAdds.push(entry),
+          remove: (agentId: AgentId, acpSessionId: string) =>
+            preparedRemoves.push({ agentId, acpSessionId }),
+          flush: async () => {},
+        } as unknown as NonNullable<SessionManagerDeps['prepared']>,
+        skills: async () => ({ skillRoots: [skillRoot] }),
+        toolSkills: () => kettuSkills,
+        agents: {
+          has: (id: AgentId) => id === 'antigravity',
+          ids: () => ['antigravity' as const],
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          status: () => ({
+            disabled: agentDisabled,
+            state: 'ready',
+            signIn: agentSignIn,
+            capabilities: runtime.init.capabilities,
+          }),
+        },
+      },
+    )
+    await sessions.load()
+
+    const botRef = {
+      botId: 'bot-1',
+      role: 'main' as const,
+      homeHostId: null,
+      botName: 'Ops Bot',
+      botHandle: 'ops',
+    }
+
+    // 1. Concurrent cold calls deduplicate into a single probe, pass skillRoots, clean up hidden
+    //    session & prepared tracking, and merge both agent skills and Kettu read_skill skills.
+    const [first, second] = await Promise.all([
+      sessions.listCommandsForFolder({
+        agentId: 'antigravity',
+        projectPath: botWorkspace,
+        bot: botRef,
+      }),
+      sessions.listCommandsForFolder({
+        agentId: 'antigravity',
+        projectPath: botWorkspace,
+        bot: botRef,
+      }),
+    ])
+    expect(newSessionCalls).toHaveLength(1)
+    expect(newSessionCalls[0]!.cwd).toBe(botWorkspace)
+    expect(newSessionCalls[0]!.options?.skillRoots).toEqual([skillRoot])
+    expect(removedHidden).toEqual(['probe-s-1'])
+    expect(preparedAdds).toEqual([
+      { agentId: 'antigravity', acpSessionId: 'probe-s-1', cwd: botWorkspace },
+    ])
+    expect(preparedRemoves).toEqual([{ agentId: 'antigravity', acpSessionId: 'probe-s-1' }])
+    expect(first).toEqual([
+      { name: 'compact', description: 'Compact context' },
+      { name: 'workspace-skill-v1', description: 'Skill v1', kind: 'skill' },
+      {
+        name: 'kettu-market-skill',
+        description: 'Marketplace tool skill',
+        kind: 'skill',
+        source: { kind: 'kettu' },
+      },
+    ])
+    expect(second).toEqual(first)
+
+    // 2. Subsequent call hits the in-memory probe cache without spawning another probe session,
+    //    while still reflecting dynamic Kettu toolSkills changes immediately.
+    kettuSkills = [
+      ...kettuSkills,
+      {
+        name: 'kettu-extra-skill',
+        description: 'Second tool skill',
+        dir: path.join(dir, 'skills', 'kettu-extra-skill'),
+      },
+    ]
+    const cachedHit = await sessions.listCommandsForFolder({
+      agentId: 'antigravity',
+      projectPath: botWorkspace,
+      bot: botRef,
+    })
+    expect(newSessionCalls).toHaveLength(1)
+    expect(cachedHit.map((c) => c.name)).toEqual([
+      'compact',
+      'workspace-skill-v1',
+      'kettu-market-skill',
+      'kettu-extra-skill',
+    ])
+
+    // 3. libraryChanged invalidates the probe cache even with zero live sessions, picking up v2.
+    probeSkillVersion = 2
+    sessions.libraryChanged((id) => id === 'antigravity')
+    const afterLibraryChange = await sessions.listCommandsForFolder({
+      agentId: 'antigravity',
+      projectPath: botWorkspace,
+      bot: botRef,
+    })
+    expect(newSessionCalls).toHaveLength(2)
+    expect(afterLibraryChange.map((c) => c.name)).toEqual([
+      'compact',
+      'workspace-skill-v2',
+      'kettu-market-skill',
+      'kettu-extra-skill',
+    ])
+
+    // 4. When sign-in is required after invalidation, falls back to persisted cached commands + toolSkills
+    //    without spawning a new probe.
+    sessions.libraryChanged((id) => id === 'antigravity')
+    agentSignIn = 'required'
+    const signInFallback = await sessions.listCommandsForFolder({
+      agentId: 'antigravity',
+      projectPath: botWorkspace,
+      bot: botRef,
+    })
+    expect(newSessionCalls).toHaveLength(2)
+    expect(signInFallback.map((c) => c.name)).toEqual([
+      'compact',
+      'workspace-skill-v2',
+      'kettu-market-skill',
+      'kettu-extra-skill',
+    ])
+
+    // 5. Disabled agent returns empty, unknown agent rejects with invalid_params.
+    agentDisabled = true
+    expect(
+      await sessions.listCommandsForFolder({
+        agentId: 'antigravity',
+        projectPath: botWorkspace,
+        bot: botRef,
+      }),
+    ).toEqual([])
+    await expect(
+      sessions.listCommandsForFolder({
+        agentId: 'codex',
+        projectPath: botWorkspace,
+        bot: botRef,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
+  it('reuses observed commands from an active live Bot session without spawning a probe (#7486)', async () => {
+    const botWorkspace = path.join(dir, 'bot-workspace-live-7486')
+    await mkdir(botWorkspace, { recursive: true })
+
+    let newSessionCount = 0
+    const liveTargets = new Map<string, SessionTarget>()
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      unpromptedSessions: true,
+      newSession: async () => ({ sessionId: `live-s-${++newSessionCount}`, config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: `live-f-${++newSessionCount}`, config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async () => {},
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (sessionId: string, target: SessionTarget) => {
+        liveTargets.set(sessionId, target)
+        target.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                commands: [
+                  { name: 'compact', description: 'Compact context' },
+                  { name: 'live-skill', description: 'Live Bot skill', kind: 'skill' },
+                ],
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+      unregister: (sessionId: string, target?: SessionTarget) => {
+        if (!target || liveTargets.get(sessionId) === target) liveTargets.delete(sessionId)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'claude-code' as const,
+      connection,
+      init: {
+        name: 'Claude Code',
+        version: '2.0.0',
+        capabilities: {
+          loadSession: true,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: (id: AgentId) => id === 'claude-code',
+          ids: () => ['claude-code' as const],
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Claude Code',
+          signedIn: () => {},
+          status: () => ({
+            disabled: false,
+            state: 'ready',
+            signIn: 'ok',
+            capabilities: runtime.init.capabilities,
+          }),
+        },
+      },
+    )
+    await sessions.load()
+
+    await sessions.create({ agentId: 'claude-code', projectPath: botWorkspace })
+    expect(newSessionCount).toBe(1)
+
+    // Opening a sibling blank Bot chat in the same workspace reuses the live session's commands.
+    const listed = await sessions.listCommandsForFolder({
+      agentId: 'claude-code',
+      projectPath: botWorkspace,
+    })
+    expect(newSessionCount).toBe(1)
+    expect(listed).toEqual([
+      { name: 'compact', description: 'Compact context' },
+      { name: 'live-skill', description: 'Live Bot skill', kind: 'skill' },
+    ])
   })
 })
 

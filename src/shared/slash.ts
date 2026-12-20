@@ -365,6 +365,23 @@ export function insertSkill(
 }
 
 /**
+ * Builds the slash list for an uncreated Bot draft composer (main or sibling chat before the first
+ * turn), merging host Kettu commands with the Bot agent's commands/skills while omitting `/btw`.
+ */
+export function botDraftSlashCommands({
+  kettu,
+  agent,
+}: {
+  kettu: readonly KettuCommand[]
+  agent: readonly SlashCommand[]
+}): SlashCommand[] {
+  const filteredAgent = agent.filter((command) => command.name !== 'btw')
+  return mergeCommands({ builtin: [], kettu, agent: filteredAgent }).filter(
+    (command) => command.name !== 'btw',
+  )
+}
+
+/**
  * Applies a chosen slash entry: stackable skills insert inline at `slash`, while exclusive
  * commands move to position 0 and replace only another leading exclusive command.
  */
