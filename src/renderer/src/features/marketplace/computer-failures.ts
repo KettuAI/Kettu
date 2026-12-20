@@ -3,7 +3,21 @@
 // and offer another try. Nothing is stored on disk: a failure that outlives the window is moot.
 
 import { create } from 'zustand'
-import type { MatrixKind } from '@shared/marketplace-computers'
+import {
+  createPluginRetryRegistry,
+  type MatrixKind,
+  type PluginInstallRetryParams,
+  type PluginRetryHandler,
+} from '@shared/marketplace-computers'
+
+export type { PluginInstallRetryParams }
+
+/**
+ * How a failed install is retried: serializable parameters for interactive plugin installs
+ * (dispatched to the currently mounted Marketplace dialog host), or a stateless callback for
+ * non-interactive batch installs.
+ */
+export type InstallFailureRetry = PluginInstallRetryParams | (() => void)
 
 export interface InstallFailure {
   hostId: string | null
@@ -16,7 +30,7 @@ export interface InstallFailure {
   reason: string | null
   at: number
   /** Tries the install again on that computer. */
-  retry: () => void
+  retry: InstallFailureRetry
 }
 
 interface FailureStore {
@@ -26,6 +40,22 @@ interface FailureStore {
 }
 
 export const failureId = (hostId: string | null, key: string): string => `${hostId ?? ''}|${key}`
+
+const pluginRetryRegistry = createPluginRetryRegistry()
+
+/** Registers a mounted plugin-install host so cross-page failure retries open a live consent card. */
+export function registerPluginRetryHost(handler: PluginRetryHandler): () => void {
+  return pluginRetryRegistry.register(handler)
+}
+
+/** Retries a recorded install failure via the mounted plugin host or its stateless callback. */
+export function retryInstallFailure(failure: Pick<InstallFailure, 'retry'>): Promise<boolean> {
+  if (typeof failure.retry === 'function') {
+    failure.retry()
+    return Promise.resolve(true)
+  }
+  return pluginRetryRegistry.dispatch(failure.retry)
+}
 
 export const useInstallFailures = create<FailureStore>()((set) => ({
   failures: {},

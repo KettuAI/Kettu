@@ -3,6 +3,7 @@
 // Installed lines computers up side by side, and what "Set up like" copies.
 
 import type { Platform } from './platform'
+import type { PluginSource } from './plugins'
 
 /** What the picker knows about one computer. */
 export interface ComputerFacts {
@@ -551,4 +552,204 @@ export function shouldStayAfterPluginAsk<T>(
 export function shouldLandAfterPluginInstall(stay?: PluginInstallStay): boolean {
   const keepCurrentPage = typeof stay === 'function' ? stay() : Boolean(stay)
   return !keepCurrentPage
+}
+
+/** Serializable metadata attached to a plugin install consent sheet. */
+export interface PluginInstallMeta {
+  /** The listing's publisher, for a plugin from the Kettu Marketplace. */
+  publisher?: string
+  official?: boolean
+}
+
+/**
+ * Serializable parameters for retrying a failed plugin install on one computer without retaining
+ * a closure over an originating component's local hook state.
+ */
+export interface PluginInstallRetryParams {
+  kind: 'plugin'
+  source: PluginSource
+  targetHostId: string | null
+  /** Optional additional computers to include in the same consent card for a grouped retry. */
+  otherHostIds?: readonly (string | null)[]
+  meta: PluginInstallMeta
+  /** Serializable boolean snapshot of whether to keep the current page open after installing. */
+  stay?: boolean
+}
+
+/** Combines one or more serializable retries for the same plugin into a single consent request. */
+export function combinePluginInstallRetries(
+  retries: readonly PluginInstallRetryParams[],
+): PluginInstallRetryParams | null {
+  const [first, ...rest] = retries
+  if (!first) return null
+  const seen = new Set<string | null>([first.targetHostId])
+  const otherHostIds: (string | null)[] = []
+  for (const hostId of first.otherHostIds ?? []) {
+    if (!seen.has(hostId)) {
+      seen.add(hostId)
+      otherHostIds.push(hostId)
+    }
+  }
+  for (const next of rest) {
+    for (const hostId of [next.targetHostId, ...(next.otherHostIds ?? [])]) {
+      if (!seen.has(hostId)) {
+        seen.add(hostId)
+        otherHostIds.push(hostId)
+      }
+    }
+  }
+  return {
+    kind: 'plugin',
+    source: first.source,
+    targetHostId: first.targetHostId,
+    ...(otherHostIds.length > 0 ? { otherHostIds } : {}),
+    meta: { ...first.meta },
+    ...(first.stay !== undefined ? { stay: first.stay } : {}),
+  }
+}
+
+/** Builds a plain serializable retry payload for a failed plugin install. */
+export function buildPluginInstallRetry(input: {
+  source: PluginSource
+  targetHostId: string | null
+  meta?: PluginInstallMeta
+  stay?: PluginInstallStay
+}): PluginInstallRetryParams {
+  const stay = typeof input.stay === 'function' ? Boolean(input.stay()) : input.stay
+  return {
+    kind: 'plugin',
+    source: input.source,
+    targetHostId: input.targetHostId,
+    meta: {
+      ...(input.meta?.publisher !== undefined ? { publisher: input.meta.publisher } : {}),
+      ...(input.meta?.official !== undefined ? { official: input.meta.official } : {}),
+    },
+    ...(stay !== undefined ? { stay } : {}),
+  }
+}
+
+export type PluginRetryHandler = (retry: PluginInstallRetryParams) => Promise<boolean> | boolean
+
+export interface PluginRetryRegistry {
+  /** Registers a mounted plugin-install dialog host; returns an unregister callback for unmount. */
+  register: (handler: PluginRetryHandler) => () => void
+  /** Whether any mounted host can currently present a plugin consent dialog. */
+  hasHost: () => boolean
+  /**
+   * Routes a serializable plugin install retry to the most recently mounted host. Returns false
+   * immediately without inspecting if no host is currently mounted.
+   */
+  dispatch: (retry: PluginInstallRetryParams) => Promise<boolean>
+}
+
+/** Coordinates cross-page plugin install retries against whichever dialog host is mounted. */
+export function createPluginRetryRegistry(): PluginRetryRegistry {
+  const hosts: { id: number; handler: PluginRetryHandler }[] = []
+  let nextId = 0
+
+  return {
+    register(handler) {
+      const id = ++nextId
+      hosts.push({ id, handler })
+      return () => {
+        const index = hosts.findIndex((entry) => entry.id === id)
+        if (index !== -1) hosts.splice(index, 1)
+      }
+    },
+    hasHost() {
+      return hosts.length > 0
+    },
+    async dispatch(retry) {
+      const active = hosts[hosts.length - 1]
+      if (!active) return false
+      return Boolean(await active.handler(retry))
+    },
+  }
+}
+
+export interface PluginInspectController<Plan extends { token: string }> {
+  /** Whether the owning UI host is currently mounted and can present a consent dialog. */
+  isMounted: () => boolean
+  /** Marks a read key as in flight; returns false when the same host/source read is already running. */
+  beginRead: (readKey: string) => boolean
+  /** Releases the in-flight read key and busy state after inspect finishes or fails. */
+  endRead: (readKey: string) => void
+  /** Runs `plugins.inspect` for the target host and source. */
+  inspect: () => Promise<Plan>
+  /**
+   * Hands the inspected plan to the mounted UI host. Returns false if no UI can adopt ownership
+   * of `plan.token`, causing the token to be discarded immediately.
+   */
+  adopt: (plan: Plan) => boolean
+  /** Discards an inspected `plan.token` that could not be adopted by any mounted UI. */
+  discard: (token: string) => void
+  /** Reports an inspection error (for example via a toast). */
+  onError: (error: unknown) => void
+}
+
+/**
+ * Inspects a plugin package only while a mounted UI host can adopt the staged `plan.token`.
+ * If the host unmounts before or during inspection, or declines adoption, the staged token is
+ * discarded immediately so it never leaks on the target host.
+ */
+export async function executePluginInspect<Plan extends { token: string }>(
+  readKey: string,
+  controller: PluginInspectController<Plan>,
+): Promise<boolean> {
+  if (!controller.isMounted()) return false
+  if (!controller.beginRead(readKey)) return false
+  try {
+    const plan = await controller.inspect()
+    if (!controller.isMounted() || !controller.adopt(plan)) {
+      controller.discard(plan.token)
+      return false
+    }
+    return true
+  } catch (error) {
+    controller.onError(error)
+    return false
+  } finally {
+    controller.endRead(readKey)
+  }
+}
+
+export interface MultiHostPluginBatchResult {
+  hostId: string | null
+  ok: boolean
+}
+
+export interface MultiHostPluginBatchOutcome {
+  /** True when every picked target failed so the consent modal stays open with the error. */
+  allFailed: boolean
+  /**
+   * True when the initial inspected host's staged `plan.token` should be discarded now.
+   * Stays false when all targets failed (keeping the token valid if the user re-checks the
+   * initial host and retries) or when the initial host itself installed successfully.
+   */
+  shouldDiscardInitialPlan: boolean
+  /** True when at least one target succeeded and the consent modal should close. */
+  shouldClose: boolean
+}
+
+/**
+ * Decides whether a multi-host plugin install batch keeps the consent modal open and whether the
+ * initial inspected host's staged `plan.token` should be discarded.
+ */
+export function resolveMultiHostPluginBatchOutcome(
+  initialHostId: string | null,
+  results: readonly MultiHostPluginBatchResult[],
+): MultiHostPluginBatchOutcome {
+  if (results.every((result) => !result.ok)) {
+    return {
+      allFailed: true,
+      shouldDiscardInitialPlan: false,
+      shouldClose: false,
+    }
+  }
+  const initialSucceeded = results.some((result) => result.hostId === initialHostId && result.ok)
+  return {
+    allFailed: false,
+    shouldDiscardInitialPlan: !initialSucceeded,
+    shouldClose: true,
+  }
 }

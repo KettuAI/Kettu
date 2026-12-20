@@ -2,25 +2,31 @@ import { describe, expect, it } from 'vitest'
 import {
   beginThingAskBatch,
   buildMatrix,
+  buildPluginInstallRetry,
   canRunOn,
   collectNeedsYou,
+  combinePluginInstallRetries,
   countMatrix,
   countUpdates,
+  createPluginRetryRegistry,
   createThingAskQueue,
   defaultPickedIds,
   defaultSetUpPicks,
   endThingAskBatch,
   enqueueThingAsk,
+  executePluginInspect,
   finishThingAsk,
   missingOn,
   pickSetUpGap,
   resolveComputerChoices,
+  resolveMultiHostPluginBatchOutcome,
   shapeRailRow,
   shouldLandAfterPluginInstall,
   shouldStayAfterPluginAsk,
   summarizePresence,
   type ComputerFacts,
   type ComputerThing,
+  type PluginInstallRetryParams,
   type RailInput,
 } from './marketplace-computers'
 
@@ -564,5 +570,376 @@ describe('Set up like ask queue and plugin landing', () => {
     const cleared = finishThingAsk(queue, item.entry.id)
     expect(cleared.entries).toEqual([])
     expect(finishThingAsk(cleared, item.entry.id)).toBe(cleared)
+  })
+})
+
+describe('Multi-host plugin failure retry and plan token lifecycle', () => {
+  it('builds pure JSON-serializable plugin retry params without closures', () => {
+    const stayFn = () => true
+    const retry = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+      stay: stayFn,
+    })
+
+    expect(retry).toEqual({
+      kind: 'plugin',
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+      stay: true,
+    })
+    expect(JSON.parse(JSON.stringify(retry))).toEqual(retry)
+
+    const minimal = buildPluginInstallRetry({
+      source: { kind: 'github', url: 'https://github.com/acme/helper' },
+      targetHostId: null,
+    })
+    expect(minimal).toEqual({
+      kind: 'plugin',
+      source: { kind: 'github', url: 'https://github.com/acme/helper' },
+      targetHostId: null,
+      meta: {},
+    })
+    expect('stay' in minimal).toBe(false)
+  })
+
+  it('routes cross-page retries to the currently mounted host and skips inspect when unmounted', async () => {
+    const registry = createPluginRetryRegistry()
+    const retry = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'box',
+      meta: { publisher: 'acme', official: false },
+    })
+
+    // No host mounted yet: dispatch fails cleanly without inspecting any remote host.
+    expect(registry.hasHost()).toBe(false)
+    expect(await registry.dispatch(retry)).toBe(false)
+
+    // Originating view mounts, records a failure, then unmounts when navigating to Installed.
+    const callsFromPage1: PluginInstallRetryParams[] = []
+    const unmountPage1 = registry.register((params) => {
+      callsFromPage1.push(params)
+      return true
+    })
+    unmountPage1()
+    expect(registry.hasHost()).toBe(false)
+    expect(await registry.dispatch(retry)).toBe(false)
+    expect(callsFromPage1).toEqual([])
+
+    // Live Marketplace host mounts (e.g. Installed view or re-entered detail page) and adopts retry.
+    const callsFromLiveHost: PluginInstallRetryParams[] = []
+    const unmountLive = registry.register((params) => {
+      callsFromLiveHost.push(params)
+      return true
+    })
+    expect(registry.hasHost()).toBe(true)
+    expect(await registry.dispatch(retry)).toBe(true)
+    expect(callsFromPage1).toEqual([])
+    expect(callsFromLiveHost).toEqual([retry])
+
+    // Overlapping mount (StrictMode/re-mount) keeps the newest host active when older unregisters.
+    const callsFromNextHost: PluginInstallRetryParams[] = []
+    const unmountNext = registry.register((params) => {
+      callsFromNextHost.push(params)
+      return true
+    })
+    unmountLive()
+    expect(registry.hasHost()).toBe(true)
+    expect(await registry.dispatch(retry)).toBe(true)
+    expect(callsFromNextHost).toEqual([retry])
+
+    unmountNext()
+    expect(registry.hasHost()).toBe(false)
+  })
+
+  it('never leaks plan.token when unmounted before inspect, mid-inspect, or when adoption fails', async () => {
+    const staged = new Set<string>()
+    const inFlight = new Set<string>()
+    const errors: unknown[] = []
+
+    // 1. Already unmounted before inspect starts: no remote plugins.inspect call at all.
+    let inspectCalls = 0
+    const beforeMountOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => false,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => {
+        inspectCalls += 1
+        staged.add('tok-never')
+        return { token: 'tok-never' }
+      },
+      adopt: () => true,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(beforeMountOk).toBe(false)
+    expect(inspectCalls).toBe(0)
+    expect(staged.size).toBe(0)
+    expect(inFlight.size).toBe(0)
+
+    // 2. Host unmounts while plugins.inspect is in flight: staged token is immediately discarded.
+    let mounted = true
+    let resolveInspect!: (plan: { token: string }) => void
+    const adopted: string[] = []
+    const midInspectPromise = executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => mounted,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: () =>
+        new Promise<{ token: string }>((resolve) => {
+          resolveInspect = resolve
+        }),
+      adopt: (plan) => {
+        adopted.push(plan.token)
+        return true
+      },
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+
+    // Duplicate concurrent read for the same key is deduplicated while the first is in flight.
+    const dupOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => mounted,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => ({ token: 'tok-dup' }),
+      adopt: () => true,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(dupOk).toBe(false)
+
+    // Navigate away (unmount) before inspect resolves.
+    mounted = false
+    staged.add('tok-mid-unmount')
+    resolveInspect({ token: 'tok-mid-unmount' })
+    expect(await midInspectPromise).toBe(false)
+    expect(adopted).toEqual([])
+    expect(staged.has('tok-mid-unmount')).toBe(false)
+    expect(inFlight.size).toBe(0)
+
+    // 3. UI refuses adoption even while mounted: staged token is immediately discarded.
+    staged.add('tok-unadopted')
+    const unadoptedOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => true,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => ({ token: 'tok-unadopted' }),
+      adopt: () => false,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(unadoptedOk).toBe(false)
+    expect(staged.has('tok-unadopted')).toBe(false)
+    expect(inFlight.size).toBe(0)
+
+    // 4. Inspect failure reports error and clears in-flight read lock.
+    const boom = new Error('network down')
+    const failedOk = await executePluginInspect('box|kettu:acme/helper', {
+      isMounted: () => true,
+      beginRead: (key) => {
+        if (inFlight.has(key)) return false
+        inFlight.add(key)
+        return true
+      },
+      endRead: (key) => inFlight.delete(key),
+      inspect: async () => {
+        throw boom
+      },
+      adopt: () => true,
+      discard: (token) => staged.delete(token),
+      onError: (err) => errors.push(err),
+    })
+    expect(failedOk).toBe(false)
+    expect(errors).toEqual([boom])
+    expect(inFlight.size).toBe(0)
+  })
+
+  it('keeps initial host plan.token intact on all-failed multi-host install so re-selecting it succeeds', () => {
+    const stagedByHost = new Map<string | null, Set<string>>([[null, new Set(['tok-local'])]])
+    const discard = (hostId: string | null, token: string) =>
+      stagedByHost.get(hostId)?.delete(token)
+    const install = (hostId: string | null, token: string) => {
+      const tokens = stagedByHost.get(hostId)
+      if (!tokens?.has(token)) throw new Error('plan token not found')
+      tokens.delete(token)
+    }
+
+    // Problem B repro: initial inspected host (null) is unchecked, host 'mini' is picked and fails.
+    const allFailedUnchecked = resolveMultiHostPluginBatchOutcome(null, [
+      { hostId: 'mini', ok: false },
+    ])
+    expect(allFailedUnchecked).toEqual({
+      allFailed: true,
+      shouldDiscardInitialPlan: false,
+      shouldClose: false,
+    })
+    if (allFailedUnchecked.shouldDiscardInitialPlan) discard(null, 'tok-local')
+
+    // Initial host's token must still be staged so re-checking local host and installing succeeds.
+    expect(stagedByHost.get(null)?.has('tok-local')).toBe(true)
+    expect(() => install(null, 'tok-local')).not.toThrow()
+    expect(stagedByHost.get(null)?.size).toBe(0)
+
+    // All-failed when initial host was also picked still keeps its token alive while modal stays open.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: false },
+        { hostId: 'mini', ok: false },
+      ]),
+    ).toEqual({
+      allFailed: true,
+      shouldDiscardInitialPlan: false,
+      shouldClose: false,
+    })
+
+    // Unchecked initial host + another host succeeds: modal closes and unused initial token is discarded.
+    expect(resolveMultiHostPluginBatchOutcome(null, [{ hostId: 'mini', ok: true }])).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: true,
+      shouldClose: true,
+    })
+
+    // Partial success where initial host succeeded and B failed: token already consumed by install.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: true },
+        { hostId: 'mini', ok: false },
+      ]),
+    ).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: false,
+      shouldClose: true,
+    })
+
+    // Partial success where initial host failed and B succeeded: discard unconsumed initial token.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: false },
+        { hostId: 'mini', ok: true },
+      ]),
+    ).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: true,
+      shouldClose: true,
+    })
+
+    // All targets succeed including initial host: modal closes, no redundant discard.
+    expect(
+      resolveMultiHostPluginBatchOutcome(null, [
+        { hostId: null, ok: true },
+        { hostId: 'mini', ok: true },
+      ]),
+    ).toEqual({
+      allFailed: false,
+      shouldDiscardInitialPlan: false,
+      shouldClose: true,
+    })
+  })
+
+  it('retries failed multi-host plugin install after navigating away without leaking plan.token', async () => {
+    const registry = createPluginRetryRegistry()
+    const stagedByHost = new Map<string | null, Set<string>>([['mini', new Set()]])
+    const openedDialogs: { hostId: string | null; token: string; publisher?: string }[] = []
+    let tokenSeq = 0
+
+    // Simulate a failed multi-host install on Discover recording serializable retry params.
+    const recordedRetry = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+    })
+
+    // User switches to Marketplace > Installed: live Marketplace host is mounted.
+    let liveMounted = true
+    const inFlight = new Set<string>()
+    const unregisterLive = registry.register((retry) =>
+      executePluginInspect(
+        `${retry.targetHostId ?? ''}|kettu:${retry.source.kind === 'kettu' ? retry.source.id : ''}`,
+        {
+          isMounted: () => liveMounted,
+          beginRead: (key) => {
+            if (inFlight.has(key)) return false
+            inFlight.add(key)
+            return true
+          },
+          endRead: (key) => inFlight.delete(key),
+          inspect: async () => {
+            const token = `tok-${++tokenSeq}`
+            stagedByHost.get(retry.targetHostId)?.add(token)
+            return { token }
+          },
+          adopt: (plan) => {
+            if (!liveMounted) return false
+            openedDialogs.push({
+              hostId: retry.targetHostId,
+              token: plan.token,
+              publisher: retry.meta.publisher,
+            })
+            return true
+          },
+          discard: (token) => stagedByHost.get(retry.targetHostId)?.delete(token),
+          onError: () => {},
+        },
+      ),
+    )
+
+    // Clicking Retry on Installed opens the consent dialog on the live host with the staged token.
+    expect(await registry.dispatch(recordedRetry)).toBe(true)
+    expect(openedDialogs).toEqual([{ hostId: 'mini', token: 'tok-1', publisher: 'acme' }])
+    expect(stagedByHost.get('mini')?.has('tok-1')).toBe(true)
+
+    // Leaving Marketplace unmounts the live host: further retries neither inspect nor leak tokens.
+    liveMounted = false
+    unregisterLive()
+    expect(await registry.dispatch(recordedRetry)).toBe(false)
+    expect(tokenSeq).toBe(1)
+  })
+
+  it('combines multi-host plugin retries for grouped inbox retry with deduplicated hosts', () => {
+    expect(combinePluginInstallRetries([])).toBeNull()
+
+    const retryMini = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      meta: { publisher: 'acme', official: true },
+    })
+    const retryBox = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'box',
+      meta: { publisher: 'acme', official: true },
+    })
+    const retryLocal = buildPluginInstallRetry({
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: null,
+      meta: { publisher: 'acme', official: true },
+    })
+
+    expect(combinePluginInstallRetries([retryMini])).toEqual(retryMini)
+    expect(combinePluginInstallRetries([retryMini, retryBox, retryMini, retryLocal])).toEqual({
+      kind: 'plugin',
+      source: { kind: 'kettu', id: 'acme/helper' },
+      targetHostId: 'mini',
+      otherHostIds: ['box', null],
+      meta: { publisher: 'acme', official: true },
+    })
   })
 })

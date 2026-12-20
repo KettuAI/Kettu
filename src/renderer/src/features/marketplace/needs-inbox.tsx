@@ -20,7 +20,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import type { ComputerFacts } from '@shared/marketplace-computers'
+import {
+  combinePluginInstallRetries,
+  type ComputerFacts,
+  type PluginInstallRetryParams,
+} from '@shared/marketplace-computers'
 import type {
   InboxCategory,
   InboxOccurrence,
@@ -46,7 +50,7 @@ import { prefersReducedMotion } from '@renderer/stores/settings'
 import { setMarketplaceSubtab } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { describeAttention } from './computer-attention'
-import { failureId } from './computer-failures'
+import { failureId, retryInstallFailure } from './computer-failures'
 import { useRouteText } from './computer-text'
 import type { ThingRead } from './computer-things'
 import { HostTile } from './computers'
@@ -528,7 +532,7 @@ function NeedsInboxDrawerPanel() {
       const failure = data.lookups.failures[failureId(occ.hostId, occ.thingKey)]
       if (failure) {
         setBusy(busyKeyId, true)
-        failure.retry()
+        void retryInstallFailure(failure)
         window.setTimeout(() => setBusy(busyKeyId, false), 800)
       }
       return
@@ -666,22 +670,35 @@ function NeedsInboxDrawerPanel() {
       if (allRetryable) {
         setBusy(thing.id, true)
         try {
-          await Promise.allSettled(
-            thing.occurrences.map(async (occ) => {
-              if (occ.notInstalled) {
-                data.lookups.failures[failureId(occ.hostId, occ.thingKey)]?.retry()
-                return
+          const pluginRetries: PluginInstallRetryParams[] = []
+          const tasks: Promise<unknown>[] = []
+          for (const occ of thing.occurrences) {
+            if (occ.notInstalled) {
+              const failure = data.lookups.failures[failureId(occ.hostId, occ.thingKey)]
+              if (!failure) continue
+              if (typeof failure.retry !== 'function') {
+                pluginRetries.push(failure.retry)
+              } else {
+                tasks.push(retryInstallFailure(failure))
               }
-              const read = readOfOccurrence(occ)
-              if (read?.source.kind === 'mcp') {
-                await scopeOfHost(occ.hostId).request('market.checkMcp', {
+              continue
+            }
+            const read = readOfOccurrence(occ)
+            if (read?.source.kind === 'mcp') {
+              tasks.push(
+                scopeOfHost(occ.hostId).request('market.checkMcp', {
                   serverId: read.source.server.id,
-                })
-              } else if (read?.source.kind === 'native') {
-                await window.kettu.nativePlugins.restart(read.source.id)
-              }
-            }),
-          )
+                }),
+              )
+            } else if (read?.source.kind === 'native') {
+              tasks.push(window.kettu.nativePlugins.restart(read.source.id))
+            }
+          }
+          const combinedPluginRetry = combinePluginInstallRetries(pluginRetries)
+          if (combinedPluginRetry) {
+            tasks.push(retryInstallFailure({ retry: combinedPluginRetry }))
+          }
+          await Promise.allSettled(tasks)
         } finally {
           setBusy(thing.id, false)
         }

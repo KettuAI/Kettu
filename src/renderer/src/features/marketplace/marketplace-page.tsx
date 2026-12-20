@@ -59,7 +59,7 @@ import { useNativePlugins } from './native-plugin-hooks'
 import { NeedsInboxDrawer } from './needs-inbox'
 import { useMarketInboxData } from './needs-inbox-data'
 import { closeMarketInbox, openMarketInbox } from './needs-inbox-store'
-import { useInstalledPlugins } from './plugin-hooks'
+import { useInstalledPlugins, usePluginRetryHost } from './plugin-hooks'
 import { openPublishSheet } from './publish-flow'
 import { PublishSheetHost } from './publish-sheet-host'
 import { usePublishedStore } from './published-hooks'
@@ -109,6 +109,10 @@ function rememberScroll(key: string, top: number): void {
   pageScroll.delete(key)
   pageScroll.set(key, top)
   if (pageScroll.size > REMEMBERED) pageScroll.delete(pageScroll.keys().next().value!)
+}
+
+function PluginInstallHost() {
+  return <>{usePluginRetryHost()}</>
 }
 
 export default function MarketplacePage({
@@ -587,6 +591,7 @@ function MarketplaceShell({
           <QuickAgentsHost />
           <PublishSheetHost />
           <NeedsInboxDrawer />
+          <PluginInstallHost />
           {addController.dialogs}
         </div>
       </div>
