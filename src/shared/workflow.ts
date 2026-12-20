@@ -2,6 +2,7 @@
 // requirement through it, each agent step in a session of its own. Shared by the agent host and
 // its clients.
 
+import type { ContinuePausedInfo } from './agent-host'
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
 import {
@@ -600,7 +601,16 @@ export interface PoolCandidateDiagnostic {
 
 /** Why a step that should start cannot. */
 export type BlockedReason =
-  | { kind: 'limit'; agentId: AgentId; resetsAt: number | null } // starts at the reset
+  | {
+      kind: 'limit'
+      agentId: AgentId
+      /** Auto-continue timestamp when scheduled, or null when the step will not continue on its own. */
+      resetsAt: number | null
+      /** Structured reason when Kettu paused auto-continue (such as guaranteed cold prompt cache). */
+      continuePaused?: ContinuePausedInfo
+      /** Holding plan-limit reset timestamp when `resetsAt` is null due to `continuePaused`. */
+      limitResetsAt?: number | null
+    } // starts at the reset
   | {
       kind: 'unusable'
       agentId: AgentId

@@ -3,6 +3,7 @@
 import { isActivelyRunning, isWaitingBackground, type SessionSummary } from '@shared/agent-host'
 import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
+import type { TokenUnit } from '@shared/settings'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -27,6 +28,7 @@ import {
   resolveProviderChoiceLabel,
 } from '@renderer/features/session/new-session/start-options'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
+import { resetTime, tokens } from '@renderer/lib/format'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -288,19 +290,43 @@ export function blockedText(
   hostId: string | null,
   now: number,
   held = false,
+  tokenUnit?: TokenUnit,
 ): string {
   switch (reason.kind) {
-    case 'limit':
+    case 'limit': {
+      const agent = agentName(reason.agentId, hostId)
+      if (reason.continuePaused?.reason === 'cold_cache') {
+        const contextTokens = reason.continuePaused.contextTokens
+        const tokenText =
+          typeof contextTokens === 'number' && contextTokens > 0
+            ? tokens(contextTokens, tokenUnit)
+            : null
+        if (typeof reason.limitResetsAt === 'number' && reason.limitResetsAt > now) {
+          const time = resetTime(reason.limitResetsAt, now)
+          return tokenText
+            ? t('blocked.limitColdCacheAtWithTokens', { agent, time, tokens: tokenText })
+            : t('blocked.limitColdCacheAt', { agent, time })
+        }
+        if (typeof reason.limitResetsAt === 'number') {
+          return tokenText
+            ? t('blocked.limitColdCacheResetWithTokens', { agent, tokens: tokenText })
+            : t('blocked.limitColdCacheReset', { agent })
+        }
+        return tokenText
+          ? t('blocked.limitColdCacheWithTokens', { agent, tokens: tokenText })
+          : t('blocked.limitColdCache', { agent })
+      }
       return reason.resetsAt
         ? t(held ? 'blocked.limitAtHeld' : 'blocked.limitAt', {
-            agent: agentName(reason.agentId, hostId),
+            agent,
             time: new Date(reason.resetsAt).toLocaleTimeString(i18n.language, {
               hour: 'numeric',
               minute: '2-digit',
               ...(reason.resetsAt - now > 20 * 60 * 60 * 1000 ? { weekday: 'short' } : {}),
             }),
           })
-        : t('blocked.limit', { agent: agentName(reason.agentId, hostId) })
+        : t('blocked.limit', { agent })
+    }
     case 'unusable':
       return t(`blocked.${reason.why}`, { agent: agentName(reason.agentId, hostId) })
     case 'tools':

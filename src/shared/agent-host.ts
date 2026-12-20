@@ -1645,6 +1645,56 @@ export function isActivelyRunning(summary: Pick<SessionSummary, 'status' | 'phas
   )
 }
 
+/** Allowlisted reasons why automatic continuation after a plan limit reset was paused. */
+export const CONTINUE_PAUSED_REASONS = ['cold_cache'] as const
+
+export type ContinuePausedReason = (typeof CONTINUE_PAUSED_REASONS)[number]
+
+/** Structured metadata explaining why Kettu paused automatic continuation on a limit-stopped turn. */
+export interface ContinuePausedInfo {
+  reason: ContinuePausedReason
+  /** Context size in tokens that triggered the pause, when known. */
+  contextTokens?: number
+}
+
+const CONTINUE_PAUSED_REASON_SET: ReadonlySet<unknown> = new Set(CONTINUE_PAUSED_REASONS)
+
+export function isContinuePausedReason(value: unknown): value is ContinuePausedReason {
+  return CONTINUE_PAUSED_REASON_SET.has(value)
+}
+
+/** Strict validator for persisted or wire `ContinuePausedInfo` objects. */
+export function isContinuePausedInfo(value: unknown): value is ContinuePausedInfo {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (!isContinuePausedReason(record.reason)) return false
+  if (record.contextTokens !== undefined) {
+    if (
+      typeof record.contextTokens !== 'number' ||
+      !Number.isInteger(record.contextTokens) ||
+      record.contextTokens <= 0
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** Sanitizes persisted `ContinuePausedInfo`, dropping invalid token counts or unknown reasons. */
+export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (!isContinuePausedReason(record.reason)) return undefined
+  const rawTokens = record.contextTokens
+  const contextTokens =
+    typeof rawTokens === 'number' && Number.isInteger(rawTokens) && rawTokens > 0
+      ? rawTokens
+      : undefined
+  return contextTokens !== undefined
+    ? { reason: record.reason, contextTokens }
+    : { reason: record.reason }
+}
+
 /**
  * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
  * latter refused by a used-up plan limit window; the others are the agent's own stop reasons.
@@ -1671,9 +1721,15 @@ export interface LastTurn {
   limit?: LastTurnLimit
   /**
    * When Kettu sends the session a message to carry on once the window has reset, in ms since the
-   * epoch; null once the user chose not to, absent when none is planned.
+   * epoch; null once the user chose not to or Kettu paused auto-continue, absent when none is
+   * planned.
    */
   continuesAt?: number | null
+  /**
+   * Structured reason why Kettu paused automatic continue instead of scheduling it (for example,
+   * when prompt cache expiry on a heavy context is guaranteed by reset time).
+   */
+  continuePaused?: ContinuePausedInfo
 }
 
 export interface LastTurnLimit {
