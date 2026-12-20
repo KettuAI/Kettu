@@ -1229,6 +1229,21 @@ export function botChatOfSession(
   return botChats(bot).find((chat) => chat.sessionId === sessionId) ?? null
 }
 
+/** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */
+export function resolveShownBotChatSession(
+  bot: Pick<Bot, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
+  chatShown: Readonly<Record<string, string>> | undefined,
+): string | null {
+  if (!bot) return null
+  const openChats = botChats(bot).filter((item) => !item.archived)
+  const shownId = chatShown?.[bot.id]
+  if (shownId) {
+    const matched = openChats.find((item) => item.id === shownId)
+    if (matched) return matched.sessionId
+  }
+  return (openChats[0] ? openChats[0].sessionId : bot.mainSessionId) ?? null
+}
+
 /**
  * The chat session a request reports back to, asks in and delivers to: the open chat that handed
  * it out, or else the main chat (work from elsewhere, and work of a chat since archived).

@@ -21,6 +21,7 @@ import {
   isBotWorkReadOnly,
   normalizeBotAvatar,
   normalizeBotLimits,
+  resolveShownBotChatSession,
   type BotAvatar,
   type BotAvatarMimeType,
   type BotChannelBindingPatch,
@@ -735,25 +736,7 @@ function resolveLegacyGrants(raw: BotView): BotGrant[] {
   return grantsFromAuthorizedHosts(hosts, fallbackLevel)
 }
 
-/**
- * Normalizes an incoming `BotView` payload from local or older paired remote hosts so missing
- * fields (such as `grants` from pre-grant daemons, legacy avatar presets, or partial `limits`)
- * never crash the renderer. Returns `raw` unchanged when already well-formed.
- */
-/** Resolves the session ID of the chat shown on `bot`'s page, matching `BotWorkbench`. */
-export function resolveShownBotChatSession(
-  bot: Pick<BotView, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
-  chatShown: Readonly<Record<string, string>> | undefined,
-): string | null {
-  if (!bot) return null
-  const openChats = botChats(bot).filter((item) => !item.archived)
-  const shownId = chatShown?.[bot.id]
-  if (shownId) {
-    const matched = openChats.find((item) => item.id === shownId)
-    if (matched) return matched.sessionId
-  }
-  return (openChats[0] ? openChats[0].sessionId : bot.mainSessionId) ?? null
-}
+export { resolveShownBotChatSession }
 
 /** The session of the chat a Bot's page shows: the picked one while open, else the first open chat. */
 export function shownBotChatSession(botId: string): string | null {
