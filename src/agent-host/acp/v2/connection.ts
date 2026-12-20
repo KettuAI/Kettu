@@ -112,7 +112,7 @@ import {
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
-import { scanAgySkillsOnDisk } from '../agy-context'
+import { agySkillCommandNames, scanAgySkillsOnDisk } from '../agy-context'
 import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
@@ -567,9 +567,12 @@ export class AcpV2Connection implements AgentConnection {
   /** Working directory of each agy session for disk-based skill tagging. */
   private readonly agySkillCwds = new Map<string, string>()
   /** Skill names discovered on disk per agy working directory, to tag skills as stackable. */
-  private readonly agySkillNames = new Map<string, ReadonlySet<string>>()
+  private readonly agySkillNames = new Map<
+    string,
+    { names: ReadonlySet<string>; scannedAt: number }
+  >()
   /** In-flight disk skill scans per agy working directory, to avoid duplicate concurrent scans. */
-  private readonly agySkillScans = new Map<string, Promise<void>>()
+  private readonly agySkillScans = new Map<string, Promise<ReadonlySet<string> | undefined>>()
   /** Latest raw commands received per agy session, re-mapped once disk skill scan finishes. */
   private readonly agyRawCommands = new Map<
     string,
@@ -1062,12 +1065,14 @@ export class AcpV2Connection implements AgentConnection {
         run.agyTurnNotice = null
       }
     }
-    const skills = this.agySkillsFor(sessionId)
+    const cwd = this.agy ? this.agySkillCwdOf(sessionId) : undefined
+    const skills = cwd ? this.agySkillsForCwd(cwd) : undefined
     if (this.agy && SessionUpdate.isAvailableCommandsUpdate(effectiveUpdate)) {
       this.agyRawCommands.set(sessionId, {
         commands: effectiveUpdate.availableCommands,
         skills,
       })
+      if (cwd) this.refreshAgySkillsIfStale(cwd)
     }
     const mapped = mapV2SessionUpdate(effectiveUpdate, context, {
       sessionId,
@@ -2390,50 +2395,86 @@ export class AcpV2Connection implements AgentConnection {
     return undefined
   }
 
+  private agySkillsForCwd(cwd: string): ReadonlySet<string> | undefined {
+    return this.agySkillNames.get(cwd)?.names
+  }
+
   private agySkillsFor(sessionId: string): ReadonlySet<string> | undefined {
     if (!this.agy) return undefined
     const cwd = this.agySkillCwdOf(sessionId)
-    return cwd ? this.agySkillNames.get(cwd) : undefined
+    return cwd ? this.agySkillsForCwd(cwd) : undefined
+  }
+
+  private refreshAgySkillsIfStale(cwd: string): void {
+    if (!this.agy || this.isClosed) return
+    const cached = this.agySkillNames.get(cwd)
+    if (cached && Date.now() - cached.scannedAt < AGY_V2_SKILL_SCAN_TTL_MS) return
+    void this.ensureAgySkills(cwd)
   }
 
   private retagAgyCommands(cwd: string, names: ReadonlySet<string>): void {
-    if (names.size === 0 || this.isClosed) return
+    if (this.isClosed) return
     for (const [id, entry] of this.agyRawCommands) {
-      if (entry.commands.length === 0 || entry.skills === names) continue
+      if (entry.commands.length === 0) continue
+      if (entry.skills === undefined && names.size === 0) continue
+      if (sameSkillNameSet(entry.skills, names)) continue
       if (this.agySkillCwdOf(id) !== cwd) continue
       entry.skills = names
       this.applySetupCommands(id, mapV2Commands(entry.commands, names))
     }
   }
 
-  /** Discovers disk skills for agy working directories and re-tags buffered commands. */
-  private trackAgySkills(sessionId: string, cwd: string): void {
-    if (!this.agy) return
-    this.agySkillCwds.set(sessionId, cwd)
+  private ensureAgySkills(cwd: string): Promise<ReadonlySet<string> | undefined> {
+    if (!this.agy || this.isClosed) return Promise.resolve(undefined)
     const cached = this.agySkillNames.get(cwd)
-    if (cached) {
+    if (cached && Date.now() - cached.scannedAt < AGY_V2_SKILL_SCAN_TTL_MS) {
       this.agySkillNames.delete(cwd)
       this.agySkillNames.set(cwd, cached)
-      return
+      return Promise.resolve(cached.names)
     }
-    if (this.agySkillScans.has(cwd)) return
+    const existing = this.agySkillScans.get(cwd)
+    if (existing) return existing
     const home = this.agyHomeDir() ?? os.homedir()
     const scan = scanAgySkillsOnDisk(cwd, home, this.hooks.agyGeminiDir)
       .then((entries) => {
-        if (this.isClosed) return
-        const names = new Set(entries.map((entry) => entry.name))
+        if (this.isClosed) return undefined
+        const names = agySkillCommandNames(entries)
         this.agySkillNames.delete(cwd)
-        this.agySkillNames.set(cwd, names)
+        this.agySkillNames.set(cwd, { names, scannedAt: Date.now() })
         while (this.agySkillNames.size > 64) {
           this.agySkillNames.delete(this.agySkillNames.keys().next().value!)
         }
         this.retagAgyCommands(cwd, names)
+        return names
       })
-      .catch(() => {})
+      .catch(() => this.agySkillNames.get(cwd)?.names)
       .finally(() => {
         if (this.agySkillScans.get(cwd) === scan) this.agySkillScans.delete(cwd)
       })
     this.agySkillScans.set(cwd, scan)
+    return scan
+  }
+
+  /** Discovers disk skills for agy working directories and awaits completion before setup tagging. */
+  private async trackAgySkills(
+    sessionId: string,
+    cwd: string,
+    skillScan: Promise<ReadonlySet<string> | undefined> | null = null,
+  ): Promise<void> {
+    if (!this.agy || this.isClosed) return
+    this.agySkillCwds.set(sessionId, cwd)
+    const pending = skillScan ?? this.ensureAgySkills(cwd)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const names = await Promise.race([
+      pending,
+      new Promise<ReadonlySet<string> | undefined>((resolve) => {
+        timer = setTimeout(() => resolve(this.agySkillsForCwd(cwd)), AGY_V2_SKILL_AWAIT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+    if (names) this.retagAgyCommands(cwd, names)
   }
 
   private recordAndApplySetupCommands(
@@ -2509,6 +2550,7 @@ export class AcpV2Connection implements AgentConnection {
         ? { ...baseMeta, [SESSION_FLAG_META]: true }
         : baseMeta
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
       this.withCrowMcpDiagnostic(() =>
         this.call(() =>
@@ -2536,7 +2578,7 @@ export class AcpV2Connection implements AgentConnection {
       if (this.agy) this.agyHidden.add(response.sessionId)
     }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
-    this.trackAgySkills(response.sessionId, cwd)
+    await this.trackAgySkills(response.sessionId, cwd, skillScan)
     this.recordAndApplySetupCommands(response.sessionId, response.availableCommands)
     const ensuredConfig = await this.ensureAgyModelForSession(
       response.sessionId,
@@ -2578,6 +2620,9 @@ export class AcpV2Connection implements AgentConnection {
     this.clearChildrenOf(sessionId)
     const run = this.runOf(sessionId)
     run.replay = { expected: true, sawComplete: false }
+    const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
     try {
       response = await this.withCursorWorkspaceTrust(cwd, options, () =>
@@ -2594,6 +2639,9 @@ export class AcpV2Connection implements AgentConnection {
           ),
         ),
       )
+    } catch (error) {
+      if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+      throw error
     } finally {
       this.finishAgySystem(sessionId, this.targets.get(sessionId), 'replay')
       const replay = run.replay
@@ -2603,7 +2651,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.recordSessionProcess(sessionId, response._meta)
-    this.trackAgySkills(sessionId, cwd)
+    await this.trackAgySkills(sessionId, cwd, skillScan)
     this.recordAndApplySetupCommands(sessionId, response.availableCommands)
     const ensuredConfig = await this.ensureAgyModelForSession(
       sessionId,
@@ -2630,21 +2678,30 @@ export class AcpV2Connection implements AgentConnection {
     const hasMeta = Object.keys(meta).length > 0
     const servers = v2McpServers(options.mcpServers, this.mcpSupport)
     this.clearChildrenOf(sessionId)
-    const response = await this.withCursorWorkspaceTrust(cwd, options, () =>
-      this.withCrowMcpDiagnostic(() =>
-        this.call(() =>
-          this.connection.agent.request(methods.agent.session.resume, {
-            sessionId,
-            cwd,
-            ...this.extraDirectories(options),
-            ...(servers.length > 0 ? { mcpServers: servers } : {}),
-            ...(hasMeta ? { _meta: meta } : {}),
-          }),
+    const hadSkillCwd = this.agySkillCwds.has(sessionId)
+    if (this.agy) this.agySkillCwds.set(sessionId, cwd)
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
+    let response
+    try {
+      response = await this.withCursorWorkspaceTrust(cwd, options, () =>
+        this.withCrowMcpDiagnostic(() =>
+          this.call(() =>
+            this.connection.agent.request(methods.agent.session.resume, {
+              sessionId,
+              cwd,
+              ...this.extraDirectories(options),
+              ...(servers.length > 0 ? { mcpServers: servers } : {}),
+              ...(hasMeta ? { _meta: meta } : {}),
+            }),
+          ),
         ),
-      ),
-    )
+      )
+    } catch (error) {
+      if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
+      throw error
+    }
     this.recordSessionProcess(sessionId, response._meta)
-    this.trackAgySkills(sessionId, cwd)
+    await this.trackAgySkills(sessionId, cwd, skillScan)
     this.recordAndApplySetupCommands(sessionId, response.availableCommands)
     const previousModel = this.agy
       ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
@@ -2719,6 +2776,7 @@ export class AcpV2Connection implements AgentConnection {
       )
     }
     const full = this.agy && this.fullAccess && options.fullAccess === true && !options.hidden
+    const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response: Awaited<ReturnType<typeof open>>
     try {
       response = await open(full)
@@ -2767,7 +2825,7 @@ export class AcpV2Connection implements AgentConnection {
         this.agyAppDataDirs.set(response.sessionId, agyStoreDir)
       }
     }
-    this.trackAgySkills(response.sessionId, cwd)
+    await this.trackAgySkills(response.sessionId, cwd, skillScan)
     this.recordAndApplySetupCommands(response.sessionId, response.availableCommands)
     const sourceModel = this.agy
       ? agyModelOptionOf(this.knownAgyConfig(sessionId))?.value
@@ -3611,6 +3669,19 @@ export class AcpV2Connection implements AgentConnection {
       setTimeout(() => void this.deleteSession(sessionId).catch(failed), delay).unref()
     }
   }
+}
+
+/** Cache lifetime for disk-scanned agy skill names before re-scanning for newly installed plugins. */
+const AGY_V2_SKILL_SCAN_TTL_MS = 30_000
+/** Upper bound for awaiting a local agy disk skill scan before falling back to async re-tagging. */
+const AGY_V2_SKILL_AWAIT_MS = 2_000
+
+function sameSkillNameSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string>): boolean {
+  if (!a || a.size !== b.size) return false
+  for (const item of b) {
+    if (!a.has(item)) return false
+  }
+  return true
 }
 
 export type V2AgentId = AgentId

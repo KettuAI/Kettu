@@ -9464,8 +9464,8 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
           })
         })
 
-        // 2. Resuming a pre-registered session hits the warm cache and re-tags mid-resume commands
-        //    without emitting redundant updates once tagged.
+        // 2. Resuming a pre-registered session hits the warm cache and tags mid-resume commands
+        //    immediately on the first update without an untagged flash or redundant updates.
         const resumedId = 'agy-resumed-1'
         const resumedBase = threadTarget()
         const resumedSnapshots: unknown[] = []
@@ -9482,7 +9482,7 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
         }
         connection.register(resumedId, wrappedResumed)
         await connection.resumeSession(resumedId, cwd)
-        expect(resumedSnapshots).toHaveLength(2)
+        expect(resumedSnapshots).toHaveLength(1)
         expect(
           Object.fromEntries(
             resumedBase.target.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
@@ -9544,6 +9544,119 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
         })
       } finally {
         winConnection.close()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('tags plugin-provided agy skills on the very first available_commands_update without scan race (#7234)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-v1-agy-plugin-skills-'))
+    try {
+      const cwd = path.join(root, 'bot-workspace')
+      const home = path.join(root, 'home')
+      await mkdir(cwd, { recursive: true })
+
+      // Installed user plugin under ~/.gemini/config/plugins/<dir>/skills/<skill>/SKILL.md
+      const globalPlug = path.join(home, '.gemini', 'config', 'plugins', 'lark-kit')
+      await mkdir(path.join(globalPlug, 'skills', 'send-lark'), { recursive: true })
+      await writeFile(path.join(globalPlug, 'plugin.json'), JSON.stringify({ name: 'lark' }))
+      await writeFile(
+        path.join(globalPlug, 'skills', 'send-lark', 'SKILL.md'),
+        '---\nname: send-lark\ndescription: Send Lark message\n---\nBody',
+      )
+
+      // Workspace plugin under .agents/plugins/<dir>/skills/<skill>/SKILL.md
+      const wsPlug = path.join(cwd, '.agents', 'plugins', 'ops-plug')
+      await mkdir(path.join(wsPlug, 'skills', 'deploy-check'), { recursive: true })
+      await writeFile(path.join(wsPlug, 'plugin.json'), JSON.stringify({ name: 'ops' }))
+      await writeFile(
+        path.join(wsPlug, 'skills', 'deploy-check', 'SKILL.md'),
+        '---\nname: deploy-check\ndescription: Run deploy checks\n---\nBody',
+      )
+
+      // Disabled plugin must not be tagged.
+      const disabledPlug = path.join(home, '.gemini', 'config', 'plugins', 'off-plug')
+      await mkdir(path.join(disabledPlug, 'skills', 'off-s'), { recursive: true })
+      await writeFile(
+        path.join(disabledPlug, 'plugin.json'),
+        JSON.stringify({ name: 'off-plug', disabled: true }),
+      )
+      await writeFile(
+        path.join(disabledPlug, 'skills', 'off-s', 'SKILL.md'),
+        '---\nname: disabled-skill\ndescription: Disabled\n---\nBody',
+      )
+
+      const rawCommands = [
+        { name: 'compact', description: 'Compact context' },
+        { name: 'clear', description: 'Clear history' },
+        { name: 'send-lark', description: 'Send Lark message' },
+        { name: 'ops:deploy-check', description: 'Qualified workspace plugin skill' },
+        { name: 'disabled-skill', description: 'Not active' },
+      ]
+
+      const fakeAgy = agent({ name: 'agy' })
+        .onRequest(methods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+          agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, resume: {} } },
+        }))
+        .onRequest(methods.agent.session.new, async (ctx) => {
+          const sessionId = 'agy-plugin-s1'
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: rawCommands,
+            },
+          })
+          return { sessionId }
+        })
+        .onRequest(methods.agent.session.close, () => ({}))
+
+      const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        env: { HOME: home },
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+        agyTailReader: null,
+        agyCleaner: async () => {},
+      })
+      try {
+        await connection.initialize('1.0.0')
+        const opened = await connection.newSession(cwd)
+        const base = threadTarget()
+        const snapshots: unknown[] = []
+        const wrapped: SessionTarget = {
+          ...base.target,
+          apply: (output) => {
+            for (const patch of output.patches) {
+              if (patch.op === 'session.update' && patch.changes.commands) {
+                snapshots.push(patch.changes.commands)
+              }
+            }
+            base.target.apply(output)
+          },
+        }
+        // Cold newSession already awaited the disk scan, so register() delivers tagged skills immediately.
+        connection.register(opened.sessionId, wrapped)
+        expect(snapshots).toHaveLength(1)
+        expect(
+          Object.fromEntries(
+            base.target.context().thread.session.commands.map((cmd) => [cmd.name, cmd.kind]),
+          ),
+        ).toEqual({
+          compact: undefined,
+          clear: undefined,
+          'send-lark': 'skill',
+          'ops:deploy-check': 'skill',
+          'disabled-skill': undefined,
+        })
+      } finally {
+        connection.close()
       }
     } finally {
       await rm(root, { recursive: true, force: true })

@@ -770,12 +770,23 @@ export function mapConfig(
   return mapped
 }
 
-function isAcpSkill(command: acp.AvailableCommand, skills?: ReadonlySet<string>): boolean {
+/** Whether an ACP command carries skill metadata or matches a discovered skill name. */
+export function isAcpCommandSkill(
+  command: { readonly name: string; readonly _meta?: unknown },
+  skills?: ReadonlySet<string>,
+): boolean {
   if (skills?.has(command.name)) return true
-  const meta = (command as { _meta?: unknown })._meta
+  const meta = command._meta
   if (typeof meta !== 'object' || meta === null) return false
   const record = meta as Record<string, unknown>
-  return record.kind === 'skill' || record.source === 'skill'
+  return (
+    record.kind === 'skill' ||
+    record.source === 'skill' ||
+    record.type === 'skill' ||
+    record.category === 'skill' ||
+    record.isSkill === true ||
+    record.skill === true
+  )
 }
 
 /** Each name once, the first sent: agy sends a skill once for each folder it found it in. */
@@ -785,12 +796,19 @@ export function mapCommands(
 ): SlashCommand[] {
   const listed = new Map<string, SlashCommand>()
   for (const command of commands) {
-    if (listed.has(command.name)) continue
+    const isSkill = isAcpCommandSkill(command, skills)
+    const existing = listed.get(command.name)
+    if (existing) {
+      if (isSkill && existing.kind !== 'skill') {
+        listed.set(command.name, { ...existing, kind: 'skill' })
+      }
+      continue
+    }
     listed.set(command.name, {
       name: command.name,
       description: command.description,
       ...(command.input?.hint ? { inputHint: command.input.hint } : {}),
-      ...(isAcpSkill(command, skills) ? { kind: 'skill' as const } : {}),
+      ...(isSkill ? { kind: 'skill' as const } : {}),
     })
   }
   return [...listed.values()]

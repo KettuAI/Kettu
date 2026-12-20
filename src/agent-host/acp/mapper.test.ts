@@ -1202,6 +1202,60 @@ describe('session-level updates', () => {
     ])
   })
 
+  it('tags plugin and metadata-declared skills without misclassifying built-in commands (#7234)', () => {
+    const skills = new Set(['plugin-bare-skill', 'kit:plugin-qualified-skill'])
+    const mapped = mapSessionUpdate(
+      {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [
+          { name: 'compact', description: 'Compact context' },
+          { name: 'clear', description: 'Clear history' },
+          { name: 'plugin-bare-skill', description: 'From agy plugin' },
+          { name: 'kit:plugin-qualified-skill', description: 'Qualified plugin skill' },
+          { name: 'meta-kind', description: 'Kind meta', _meta: { kind: 'skill' } },
+          { name: 'meta-source', description: 'Source meta', _meta: { source: 'skill' } },
+          { name: 'meta-type', description: 'Type meta', _meta: { type: 'skill' } },
+          { name: 'meta-category', description: 'Category meta', _meta: { category: 'skill' } },
+          { name: 'meta-flag', description: 'Flag meta', _meta: { isSkill: true } },
+          { name: 'dup-upgraded', description: 'First copy without meta' },
+          {
+            name: 'dup-upgraded',
+            description: 'Duplicate carrying skill meta',
+            _meta: { kind: 'skill' },
+          },
+        ],
+      },
+      {
+        thread: threadFromSnapshot({
+          session: { ...baseSession, agentId: 'antigravity', status: 'ready' },
+          entries: [],
+          seq: 0,
+        }),
+        hasEntry: () => false,
+        replaying: false,
+        cancelling: false,
+        scope: newTurnScope(),
+        now: 1,
+        nextId: () => 'e:1',
+        sessionIdFor: () => null,
+      },
+      skills,
+    )
+    const patch = mapped.patches.find((p) => p.op === 'session.update')
+    expect(patch && patch.op === 'session.update' ? patch.changes.commands : []).toEqual([
+      { name: 'compact', description: 'Compact context' },
+      { name: 'clear', description: 'Clear history' },
+      { name: 'plugin-bare-skill', description: 'From agy plugin', kind: 'skill' },
+      { name: 'kit:plugin-qualified-skill', description: 'Qualified plugin skill', kind: 'skill' },
+      { name: 'meta-kind', description: 'Kind meta', kind: 'skill' },
+      { name: 'meta-source', description: 'Source meta', kind: 'skill' },
+      { name: 'meta-type', description: 'Type meta', kind: 'skill' },
+      { name: 'meta-category', description: 'Category meta', kind: 'skill' },
+      { name: 'meta-flag', description: 'Flag meta', kind: 'skill' },
+      { name: 'dup-upgraded', description: 'First copy without meta', kind: 'skill' },
+    ])
+  })
+
   it('updates a real mode option and reports a mode update without one', () => {
     const withMode = run([{ sessionUpdate: 'current_mode_update', currentModeId: 'code' }], {
       session: {
