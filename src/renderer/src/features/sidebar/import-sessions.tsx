@@ -1,4 +1,3 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   Cancel01Icon,
@@ -9,7 +8,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
 import type { ImportableSession, Project } from '@shared/agent-host'
 import type { AgentId, PromptCache } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -40,40 +38,25 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
-import { readiness } from '@renderer/features/agents/readiness'
 import { useCacheLeft } from '@renderer/features/prompt-cache/cache-phase'
-import { projectNameHints } from '@renderer/features/session/project-names'
-import { basename } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
-import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
-import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, useViewStore } from '@renderer/stores/view'
 import {
   allSelected,
-  appendSessions,
-  emptyScopedLists,
-  filterImportSessions,
   formatImportCwd,
-  importableKeys,
-  importInOrder,
+  hasMoreSessions,
   importKey,
-  listed,
-  markImported,
+  isSelectableForImport,
   sameFolder,
   selectedCountForAgent,
-  selectedSessions,
   sessionAgo,
-  shownAgent,
+  sessionListState,
   sourceCount,
-  withKeys,
   type AgentList,
   type ImportScope,
-  type ScopedAgentLists,
   type SourceCount,
 } from './import-sessions-model'
+import { useImportSessions } from './use-import-sessions'
 
 /**
  * Sessions the agents already have for this folder or other paths (moved repos, worktrees), with
@@ -90,292 +73,41 @@ export function ImportSessionsDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
-  const hostId = hostOfPath(project.path)
-  const agents = useAgentsStore(
-    useShallow((s) => {
-      const { order, byId } = agentsOn(s, hostId)
-      return usableAgents(order, byId).filter(
-        (a) => !a.disabled && a.capabilities.listSessions && readiness(a).kind !== 'missing',
-      )
-    }),
-  )
-  const storedProjects = useProjectsStore(
-    useShallow((s) =>
-      activeProjects(s.projects).filter((p) => hostOfPath(p.path) === hostId && !p.missing),
-    ),
-  )
-  const hostProjects = useMemo(
-    () =>
-      storedProjects.some((p) => p.path === project.path)
-        ? storedProjects
-        : [project, ...storedProjects],
-    [storedProjects, project],
-  )
-  const projectHints = useMemo(() => projectNameHints(hostProjects), [hostProjects])
-  const projectNames = useMemo(
-    () => new Map(hostProjects.map((p) => [p.path, p.name])),
-    [hostProjects],
-  )
-
-  const agentIds = agents.map((a) => a.id)
-  const [targetPath, setTargetPath] = useState(project.path)
-  const [scopedLists, setScopedLists] = useState<ScopedAgentLists>(emptyScopedLists)
-  const [scopes, setScopes] = useState<Partial<Record<AgentId, ImportScope>>>({})
-  const [query, setQuery] = useState('')
-  const [chosen, setChosen] = useState<AgentId | null>(null)
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
-  // The session being imported, and why the ones that failed did.
-  const [busy, setBusy] = useState<string | null>(null)
-  const [failed, setFailed] = useState<Record<string, string>>({})
-  const [running, setRunning] = useState(false)
-  // Each opening and closing starts a new run, so an import still going stops at its next session.
-  const run = useRef(0)
-  // Each target project switch bumps projectRun so stale project-scoped pages are dropped.
-  const projectRun = useRef(0)
-  // Agents already requested for the current opening and target project, so agents that finish
-  // initializing while the dialog is open load right away instead of staying on skeletons.
-  const requestedProject = useRef<Set<AgentId>>(new Set())
-
-  const targetProject = hostProjects.find((p) => p.path === targetPath) ?? project
-
-  // Requests only: the loading marker is set by whoever starts a load, never inside an effect.
-  const request = (
-    agentId: AgentId,
-    scope: ImportScope,
-    forProjectPath: string,
-    cursor?: string,
-  ) => {
-    const at = run.current
-    const atProject = projectRun.current
-    host('agents.listSessions', {
-      agentId,
-      projectPath: forProjectPath,
-      ...(cursor ? { cursor } : {}),
-      ...(scope === 'all' ? { allFolders: true } : {}),
-    })
-      .then((page) => {
-        if (run.current !== at) return
-        if (scope === 'project' && projectRun.current !== atProject) return
-        setScopedLists((s) => {
-          const prev = s[scope][agentId]
-          return {
-            ...s,
-            [scope]: {
-              ...s[scope],
-              [agentId]: {
-                sessions: cursor
-                  ? appendSessions(prev?.sessions ?? [], page.sessions)
-                  : page.sessions,
-                nextCursor: page.nextCursor,
-                loading: false,
-                error: null,
-              },
-            },
-          }
-        })
-      })
-      .catch((error: unknown) => {
-        if (run.current !== at) return
-        if (scope === 'project' && projectRun.current !== atProject) return
-        setScopedLists((s) => ({
-          ...s,
-          [scope]: {
-            ...s[scope],
-            [agentId]: {
-              sessions: s[scope][agentId]?.sessions ?? [],
-              nextCursor: null,
-              loading: false,
-              error: errorMessage(error),
-            },
-          },
-        }))
-      })
-  }
-
-  const reload = (agentId: AgentId, scope: ImportScope) => {
-    setScopedLists((s) => ({
-      ...s,
-      [scope]: {
-        ...s[scope],
-        [agentId]: { sessions: [], nextCursor: null, loading: true, error: null },
-      },
-    }))
-    request(agentId, scope, targetProject.path)
-  }
-
-  const loadMore = (agentId: AgentId, scope: ImportScope, cursor: string) => {
-    setScopedLists((s) => ({
-      ...s,
-      [scope]: {
-        ...s[scope],
-        [agentId]: {
-          sessions: s[scope][agentId]?.sessions ?? [],
-          nextCursor: null,
-          loading: true,
-          error: null,
-        },
-      },
-    }))
-    request(agentId, scope, targetProject.path, cursor)
-  }
-
-  // Each opening (or switching to another project) starts over with that host's ready agents.
-  const openKey = open ? project.path : null
-  const [shownKey, setShownKey] = useState<string | null>(null)
-  if (openKey !== shownKey) {
-    setShownKey(openKey)
-    if (open) {
-      setTargetPath(project.path)
-      setScopedLists(emptyScopedLists())
-      setScopes({})
-      setQuery('')
-      setChosen(null)
-      setSelected(new Set())
-      setBusy(null)
-      setFailed({})
-      setRunning(false)
-    }
-  }
-
-  const agentIdsKey = agentIds.join('\n')
-
-  useEffect(() => {
-    run.current += 1
-    projectRun.current += 1
-    requestedProject.current = new Set()
-    if (!open) return
-    for (const agent of agents) {
-      requestedProject.current.add(agent.id)
-      request(agent.id, 'project', project.path)
-    }
-    // Reset only when the dialog opens, closes, or switches projects; late-ready agents are picked up below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openKey])
-
-  useEffect(() => {
-    if (!open) return
-    for (const agent of agents) {
-      if (requestedProject.current.has(agent.id)) continue
-      requestedProject.current.add(agent.id)
-      request(agent.id, 'project', targetProject.path)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, agentIdsKey, targetProject.path])
-
-  const changeTarget = (nextPath: string | null) => {
-    if (!nextPath || nextPath === targetProject.path || running) return
-    projectRun.current += 1
-    requestedProject.current = new Set()
-    setTargetPath(nextPath)
-    // Keep all-folders lists and any selections from them; refresh project-scoped lists for the new target.
-    setScopedLists((s) => ({ ...s, project: {} }))
-    setSelected((prev) => {
-      const keep = new Set<string>()
-      for (const agent of agents) {
-        for (const item of scopedLists.all[agent.id]?.sessions ?? []) {
-          const key = importKey(agent.id, item.acpSessionId)
-          if (prev.has(key)) keep.add(key)
-        }
-      }
-      return keep
-    })
-    for (const agent of agents) {
-      requestedProject.current.add(agent.id)
-      request(agent.id, 'project', nextPath)
-    }
-  }
-
-  const changeScope = (agentId: AgentId, next: ImportScope) => {
-    setChosen(agentId)
-    setScopes((s) => ({ ...s, [agentId]: next }))
-    if (next === 'all' && !scopedLists.all[agentId]) {
-      reload(agentId, 'all')
-    }
-  }
-
-  const shown = shownAgent(agentIds, scopedLists.project, chosen)
-  const shownStatus = shown ? agents.find((a) => a.id === shown) : undefined
-  const canListAll = shownStatus?.capabilities.listAllSessions === true
-  const shownScope: ImportScope = shown && canListAll ? (scopes[shown] ?? 'project') : 'project'
-  const shownList = shown ? scopedLists[shownScope][shown] : undefined
-  const visibleSessions = useMemo(
-    () => (shownList ? filterImportSessions(shownList.sessions, canListAll ? query : '') : []),
-    [shownList, query, canListAll],
-  )
-  const keys = shown ? importableKeys(shown, visibleSessions) : []
-  const toImport = selectedSessions(agentIds, scopedLists, selected)
-
-  const importSelected = async () => {
-    const token = run.current
-    const destination = targetProject.path
-    setRunning(true)
-    setFailed({})
-    const failures = await importInOrder(
-      toImport,
-      async ({ agentId, acpSessionId }) => {
-        const key = importKey(agentId, acpSessionId)
-        setBusy(key)
-        try {
-          const summary = await host('sessions.import', {
-            agentId,
-            projectPath: destination,
-            acpSessionId,
-          })
-          useSessionsStore.getState().upsert(summary)
-          setScopedLists((s) => markImported(s, agentId, acpSessionId, destination))
-          setSelected((s) => withKeys(s, [key], false))
-          return true
-        } catch (error) {
-          setFailed((f) => ({ ...f, [key]: errorMessage(error) }))
-          return false
-        }
-      },
-      () => run.current === token,
-    )
-    if (run.current !== token) return
-    // Expand the target project in the sidebar so newly imported sessions are immediately visible.
-    if (failures.length < toImport.length) {
-      useViewStore.setState((s) => {
-        if (!s.collapsedProjects[destination]) return s
-        const collapsedProjects = { ...s.collapsedProjects }
-        delete collapsedProjects[destination]
-        return { collapsedProjects }
-      })
-    }
-    setBusy(null)
-    setRunning(false)
-    // The failed ones stay selected beside their reasons, to try again.
-    if (failures.length === 0) onOpenChange(false)
-  }
-
-  // A session a terminal still has open is not attached; a copy of it is imported and opened.
-  const forkSession = async (agentId: AgentId, acpSessionId: string) => {
-    const key = importKey(agentId, acpSessionId)
-    setBusy(key)
-    setRunning(true)
-    try {
-      const summary = await host('sessions.import', {
-        agentId,
-        projectPath: targetProject.path,
-        acpSessionId,
-        fork: true,
-      })
-      useSessionsStore.getState().upsert(summary)
-      onOpenChange(false)
-      openSession(summary.id, summary.projectPath)
-    } catch (error) {
-      setFailed((f) => ({ ...f, [key]: errorMessage(error) }))
-    } finally {
-      setBusy(null)
-      setRunning(false)
-    }
-  }
-
-  const projectLabel = (folderPath: string): string =>
-    projectNames.get(folderPath) ?? basename(hostPath(folderPath))
+  const {
+    agents,
+    hostProjects,
+    projectHints,
+    targetProject,
+    scopedLists,
+    scopes,
+    query,
+    setQuery,
+    setChosen,
+    selected,
+    busy,
+    failed,
+    running,
+    shown,
+    shownStatus,
+    canListAll,
+    shownScope,
+    shownList,
+    visibleSessions,
+    keys,
+    toImport,
+    handleOpenChange,
+    changeTarget,
+    changeScope,
+    selectKeys,
+    reload,
+    loadMore,
+    importSelected,
+    forkSession,
+    projectLabel,
+  } = useImportSessions({ project, open, onOpenChange })
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         size="wide"
         showCloseButton={false}
@@ -480,7 +212,7 @@ export function ImportSessionsDialog({
                 projectLabel={projectLabel}
                 onScopeChange={(next) => changeScope(shown, next)}
                 onQueryChange={setQuery}
-                onSelect={(picked, on) => setSelected((s) => withKeys(s, picked, on))}
+                onSelect={selectKeys}
                 onMore={(cursor) => loadMore(shown, shownScope, cursor)}
                 onFork={(acpSessionId) => void forkSession(shown, acpSessionId)}
                 onRetry={() => reload(shown, shownScope)}
@@ -489,7 +221,7 @@ export function ImportSessionsDialog({
           </Tabs>
         )}
         <DialogFooter>
-          <Button variant="outline" size="md" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" size="md" onClick={() => handleOpenChange(false)}>
             {t('common:actions.cancel')}
           </Button>
           <Button
@@ -533,7 +265,9 @@ function SourceRow({
       ? t('import.sourcePicked', { selected: count.selected, count: count.importable })
       : count.importable > 0
         ? t(count.more ? 'import.sourceCanMore' : 'import.sourceCan', { count: count.importable })
-        : t(count.empty ? 'import.sourceEmpty' : 'import.sourceNone')
+        : count.more
+          ? t('import.sourceMore')
+          : t(count.empty ? 'import.sourceEmpty' : 'import.sourceNone')
   return (
     <TabsTrigger
       value={agentId}
@@ -558,6 +292,10 @@ function SourceRow({
         <span aria-hidden className="shrink-0 text-xs text-tertiary tabular">
           {count.importable}
           {count.more && '+'}
+        </span>
+      ) : count.more ? (
+        <span aria-hidden className="shrink-0 text-xs text-tertiary tabular">
+          0+
         </span>
       ) : count.empty ? null : (
         <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.9} className="size-3.5 text-tertiary" />
@@ -659,12 +397,13 @@ function SessionList({
     </div>
   ) : null
 
-  if (list?.error) {
+  const listState = sessionListState(list, sessions.length)
+  if (listState === 'error') {
     return (
       <>
         {filterBar}
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-          <p className="text-ui text-balance text-danger">{list.error}</p>
+          <p className="text-ui text-balance text-danger">{list?.error}</p>
           <Button variant="outline" size="sm" onClick={onRetry}>
             {t('common:actions.retry')}
           </Button>
@@ -672,7 +411,7 @@ function SessionList({
       </>
     )
   }
-  if (!listed(list)) {
+  if (listState === 'loading') {
     return (
       <>
         {filterBar}
@@ -687,7 +426,44 @@ function SessionList({
       </>
     )
   }
-  if (list.sessions.length === 0) {
+  if (listState === 'empty_more') {
+    return (
+      <>
+        {filterBar}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="text-ui text-secondary">
+            {t(scope === 'all' ? 'import.noSessionsAllYet' : 'import.noSessionsYet', {
+              agent: agentName,
+            })}
+          </p>
+          <div className="flex items-center gap-2">
+            {list?.nextCursor && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={locked || list.loading}
+                onClick={() => list.nextCursor && onMore(list.nextCursor)}
+              >
+                {list.loading && <Spinner className="size-3" />}
+                {t('import.showMore')}
+              </Button>
+            )}
+            {canListAll && scope === 'project' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={locked}
+                onClick={() => onScopeChange('all')}
+              >
+                {t('import.browseAllFolders')}
+              </Button>
+            )}
+          </div>
+        </div>
+      </>
+    )
+  }
+  if (listState === 'empty') {
     return (
       <>
         {filterBar}
@@ -709,7 +485,7 @@ function SessionList({
 
   const picked = keys.filter((key) => selected.has(key)).length
   const inKettu = sessions.filter((s) => s.imported).length
-  const more = list.nextCursor !== null || list.loading
+  const more = hasMoreSessions(list) || Boolean(list?.loading)
   const selectLabel = trimmedQuery
     ? t('import.selectMatching', { count: keys.length })
     : t(more ? 'import.selectShown' : 'import.selectAll', { count: keys.length })
@@ -717,18 +493,18 @@ function SessionList({
   return (
     <>
       {filterBar}
-      {sessions.length === 0 ? (
+      {listState === 'no_match' ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <p className="text-ui text-secondary">{t('import.noMatch', { query: trimmedQuery })}</p>
           <div className="flex items-center gap-2">
-            {more && list.nextCursor && (
+            {more && (
               <Button
                 variant="outline"
                 size="sm"
-                disabled={list.loading}
-                onClick={() => list.nextCursor && onMore(list.nextCursor)}
+                disabled={locked || Boolean(list?.loading) || !list?.nextCursor}
+                onClick={() => list?.nextCursor && onMore(list.nextCursor)}
               >
-                {list.loading && <Spinner className="size-3" />}
+                {list?.loading && <Spinner className="size-3" />}
                 {t('import.showMore')}
               </Button>
             )}
@@ -789,10 +565,10 @@ function SessionList({
                   variant="ghost"
                   size="xs"
                   className="text-secondary"
-                  disabled={list.loading}
-                  onClick={() => list.nextCursor && onMore(list.nextCursor)}
+                  disabled={locked || Boolean(list?.loading)}
+                  onClick={() => list?.nextCursor && onMore(list.nextCursor)}
                 >
-                  {list.loading && <Spinner className="size-3" />}
+                  {list?.loading && <Spinner className="size-3" />}
                   {t('import.showMore')}
                 </Button>
               </li>
@@ -832,8 +608,8 @@ function SessionRow({
   onFork: () => void
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
-  const held = !session.imported && (session.held ?? false)
-  const pickable = !session.imported && !held
+  const pickable = isSelectableForImport(session)
+  const held = !session.imported && Boolean(session.held)
   const ago = session.updatedAt ? sessionAgo(Date.parse(session.updatedAt)) : null
   const state = session.imported
     ? session.importedProjectPath && !sameFolder(session.importedProjectPath, targetProjectPath)

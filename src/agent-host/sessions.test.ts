@@ -24704,6 +24704,78 @@ describe('listImportable cwd filtering (#4047) and Pi outside JSONL replay (#409
     }
   })
 
+  it('keeps nextCursor after 20 non-matching pages so caller can continue to page 21 and nullifies cycle cursors (#7183)', async () => {
+    const repo = path.join(dir, 'repo-agy-page21')
+    const other = path.join(dir, 'repo-agy-other-21')
+    await mkdir(repo, { recursive: true })
+    await mkdir(other, { recursive: true })
+
+    const makePagedAgents = (matchOnPage: number, cycleAtPage20 = false) => ({
+      name: () => 'Antigravity',
+      ensureReady: async () => ({
+        init: { capabilities: { listSessions: true, listAllSessions: false } },
+        connection: {
+          listSessions: async (_cwd: string | null, cursor: string | null) => {
+            const pageNum = cursor === null ? 1 : Number(cursor.replace('page-', ''))
+            const isMatch = pageNum === matchOnPage
+            const nextCursor =
+              cycleAtPage20 && pageNum === 20
+                ? 'page-20'
+                : pageNum < matchOnPage
+                  ? `page-${pageNum + 1}`
+                  : null
+            return {
+              sessions: [
+                {
+                  sessionId: isMatch ? `match-${pageNum}` : `other-${pageNum}`,
+                  title: isMatch ? `Match ${pageNum}` : `Other ${pageNum}`,
+                  updatedAt: null,
+                  cwd: isMatch ? repo : other,
+                },
+              ],
+              nextCursor,
+            }
+          },
+        },
+      }),
+    })
+
+    // First match on page 20 returns immediately within a single 20-page scan.
+    const { sessions: at20 } = manager({}, { agents: makePagedAgents(20) })
+    try {
+      const first = await at20.listImportable('antigravity', repo, null, false)
+      expect(first.sessions.map((s) => s.acpSessionId)).toEqual(['match-20'])
+      expect(first.nextCursor).toBeNull()
+    } finally {
+      at20.shutdown()
+    }
+
+    // First match on page 21 stops at 20 pages with empty sessions and a live cursor for page 21;
+    // continuing with that cursor finds the page-21 match.
+    const { sessions: at21 } = manager({}, { agents: makePagedAgents(21) })
+    try {
+      const first = await at21.listImportable('antigravity', repo, null, false)
+      expect(first.sessions).toEqual([])
+      expect(first.nextCursor).toBe('page-21')
+
+      const second = await at21.listImportable('antigravity', repo, first.nextCursor, false)
+      expect(second.sessions.map((s) => s.acpSessionId)).toEqual(['match-21'])
+      expect(second.nextCursor).toBeNull()
+    } finally {
+      at21.shutdown()
+    }
+
+    // A repeated cursor returned on page 20 is cleared instead of looping indefinitely.
+    const { sessions: cyclic } = manager({}, { agents: makePagedAgents(99, true) })
+    try {
+      const first = await cyclic.listImportable('antigravity', repo, null, false)
+      expect(first.sessions).toEqual([])
+      expect(first.nextCursor).toBeNull()
+    } finally {
+      cyclic.shutdown()
+    }
+  })
+
   it('matches Windows Antigravity URL-pathname cwd in current-project and all-folders import (#4987)', async () => {
     const project =
       'D:\\projects\\datago-frontend-repository-v2\\apps\\datago-twin-isotope-separation'
