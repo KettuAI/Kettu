@@ -121,6 +121,8 @@ export type Command =
   | { kind: 'mcp-set'; patch: Partial<ExternalMcpSettings> }
   /** `mcp rotate-token`: 轮换本地 HTTP 端点的独立 Bearer Token。 */
   | { kind: 'mcp-rotate-token' }
+  /** `agents ...`: local CLI agent control subcommand family (progressive disclosure). */
+  | { kind: 'agents'; args: string[] }
   /** `sync` 子命令族：管理本 daemon 的 E2EE 配置云同步。 */
   | { kind: 'sync-status' }
   | { kind: 'sync-init' }
@@ -204,6 +206,8 @@ Commands:
   mcp http on|off              Enable or disable the local Streamable HTTP MCP endpoint
   mcp port <port|auto>         Set the local HTTP MCP port (1024-65535, or auto for random)
   mcp rotate-token             Rotate the bearer token for the local HTTP MCP endpoint
+  agents <subcommand>          Control local or paired agents (list, run, send, wait, show, history, sessions;
+                               run \`kettu agents --help\` for full usage)
   sync [status]                Show E2EE cloud sync status, backend, quota and domains
   sync init                    Create a new 256-bit E2EE master key and run initial sync
   sync restore <code>          Restore an existing E2EE master key from a recovery code
@@ -370,6 +374,7 @@ type Given = Map<OptionName, { raw: string; value: string | undefined }>
 export function parseCommand(argv: readonly string[]): Command {
   // 仅 `kettu mcp connect ...` 原样透传给轻量原生桥接二进制，其余 `kettu mcp ...` 子命令交由守护进程管理。
   if (argv[0] === 'mcp' && argv[1] === 'connect') return { kind: 'mcp', args: [...argv] }
+  if (argv[0] === 'agents') return { kind: 'agents', args: argv.slice(1) }
   const { tokens } = parseArgs({
     args: [...argv],
     options: OPTIONS,

@@ -43,6 +43,7 @@ import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
 import { isRanked, normalizeModeAlias } from './started-mode'
+import type { CliSessionEvent } from './cli-agents'
 import { writeFileAtomic, type LogFn } from './storage'
 
 const LEDGER_VERSION = 1
@@ -208,7 +209,28 @@ export class SessionDispatcher {
   private remoteTargetsCache: HostBridgeTarget[] = []
   private loaded = false
   private eventsNeeded = false
+  private readonly sessionEventListeners = new Set<(event: CliSessionEvent) => void>()
   private saveChain: Promise<void> = Promise.resolve()
+
+  /** Subscribes to live remote session/host updates (keeps bridge event forwarding active). */
+  subscribeSessionEvents(listener: (event: CliSessionEvent) => void): () => void {
+    this.sessionEventListeners.add(listener)
+    this.syncEventsNeeded()
+    return () => {
+      this.sessionEventListeners.delete(listener)
+      this.syncEventsNeeded()
+    }
+  }
+
+  private emitSessionEvent(event: CliSessionEvent): void {
+    for (const listener of [...this.sessionEventListeners]) {
+      try {
+        listener(event)
+      } catch {
+        // Isolate subscriber failures from dispatcher state updates.
+      }
+    }
+  }
 
   private summaryCacheKey(hostId: string, sessionId: string): string {
     return `${hostId}\0${sessionId}`
@@ -1406,6 +1428,11 @@ export class SessionDispatcher {
         }
       }
       await this.handleRemoteSessionSummary(event.hostId, event.summary, seq)
+      this.emitSessionEvent({
+        hostId: event.hostId,
+        sessionId: event.summary.id,
+        kind: 'update',
+      })
       return
     }
     if (event.kind === 'session_removed') {
@@ -1426,12 +1453,22 @@ export class SessionDispatcher {
           'The delegated session was removed on the target host.',
         )
       }
+      this.emitSessionEvent({
+        hostId: event.hostId,
+        sessionId: event.sessionId,
+        kind: 'removed',
+      })
       return
     }
     if (event.kind === 'host_offline') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((target) =>
         target.hostId === event.hostId ? { ...target, online: false, load: null } : target,
       )
+      this.emitSessionEvent({
+        hostId: event.hostId,
+        sessionId: '',
+        kind: 'host_offline',
+      })
       return
     }
     if (event.kind === 'host_online') {
@@ -1440,6 +1477,11 @@ export class SessionDispatcher {
           ? { ...target, online: true, name: event.hostName.trim() || target.name }
           : target,
       )
+      this.emitSessionEvent({
+        hostId: event.hostId,
+        sessionId: '',
+        kind: 'host_online',
+      })
       // Reconcile open dispatches on reconnect, in case one ended while the host was offline.
       const pending = [...this.dispatches.values()].filter(
         (item) => !item.settled && item.targetHostId === event.hostId,
@@ -1721,7 +1763,9 @@ export class SessionDispatcher {
 
   private syncEventsNeeded(): void {
     const needed =
-      this.pendingDispatches > 0 || [...this.dispatches.values()].some((item) => !item.settled)
+      this.pendingDispatches > 0 ||
+      this.sessionEventListeners.size > 0 ||
+      [...this.dispatches.values()].some((item) => !item.settled)
     if (needed === this.eventsNeeded) return
     this.eventsNeeded = needed
     this.deps.onEventsNeeded?.(needed)

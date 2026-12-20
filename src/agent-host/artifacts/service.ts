@@ -31,6 +31,7 @@ import {
   type TerminalToolDeps,
 } from '../terminals/tools'
 import { addLogSecret } from '@shared/log/process-log'
+import { CLI_AGENTS_PATH, type CliAgentsSettings } from '@shared/cli-agents'
 import {
   DEFAULT_EXTERNAL_MCP_SETTINGS,
   EXTERNAL_MCP_CLIENT_HEADER,
@@ -166,6 +167,7 @@ import {
   type SshTools,
 } from '../ssh/tools'
 import type { LogFn } from '../storage'
+import { CliAgentsService, type CliSessionEvent } from '../cli-agents'
 import {
   SessionTools,
   isSessionToolName,
@@ -585,6 +587,12 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   builtinFilter?(): BuiltinMcpFilter | undefined
   /** 用户在 Marketplace 中单独关闭的内置 `kettu-*` 技能名称列表（同步裁剪系统提示词）。 */
   disabledBuiltinSkills?(): readonly string[] | undefined
+  /** Optional hooks supporting local `kettu agents` CLI wait and turn accounting. */
+  cliAgents?: {
+    permissionCount?(sessionId: string): number
+    pendingCount?(sessionId: string): number
+    subscribeSessionEvents?(listener: (event: CliSessionEvent) => void): () => void
+  }
 }
 
 /** How a session receives next-message suggestions: via MCP tool, hidden marker, or none. */
@@ -833,6 +841,7 @@ export class ArtifactService {
   private readonly requestAbortStorage = new AsyncLocalStorage<AbortSignal>()
   private readonly tools: ArtifactTools
   private readonly sessionTools: SessionTools
+  private readonly cliAgents: CliAgentsService
   private readonly planTools: PlanTools
   private readonly reportTools: ReportTools
   private readonly suggestTools: SuggestTools | null
@@ -854,6 +863,31 @@ export class ArtifactService {
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
+    this.cliAgents = new CliAgentsService({
+      sessionTools: this.sessionTools,
+      sessions: {
+        info: (id) => deps.sessions.info(id),
+        list: (projectPath) => deps.sessions.list(projectPath),
+        ...(deps.sessions.listAll ? { listAll: () => deps.sessions.listAll!() } : {}),
+        lastReply: (id) => deps.sessions.lastReply(id),
+        history: (id, before, limit) => deps.sessions.history(id, before, limit),
+        mode: (id) => deps.sessions.mode(id),
+        choices: (id) => deps.sessions.choices(id),
+        held: (id) => deps.sessions.held(id),
+        agentLabel: (agentId) => deps.sessions.agentLabel(agentId),
+        ...(deps.cliAgents?.permissionCount
+          ? { permissionCount: (id) => deps.cliAgents!.permissionCount!(id) }
+          : {}),
+        ...(deps.cliAgents?.pendingCount
+          ? { pendingCount: (id) => deps.cliAgents!.pendingCount!(id) }
+          : {}),
+        ...(deps.sessions.dispatcher ? { dispatcher: deps.sessions.dispatcher } : {}),
+      },
+      platform: this.platform,
+      ...(deps.cliAgents?.subscribeSessionEvents
+        ? { subscribeSessionEvents: deps.cliAgents.subscribeSessionEvents }
+        : {}),
+    })
     this.planTools = new PlanTools(deps.plan)
     this.reportTools = new ReportTools(deps.report)
     this.suggestTools = deps.suggest ? new SuggestTools(deps.suggest) : null
@@ -976,6 +1010,11 @@ export class ArtifactService {
     if (!server) return
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+
+  /** Updates local `kettu agents` CLI opt-in configuration (independent of external MCP). */
+  configureCliAgents(settings: CliAgentsSettings): void {
+    this.cliAgents.configure(settings)
   }
 
   /**
@@ -2593,6 +2632,63 @@ export class ArtifactService {
     return server
   }
 
+  /** Handles authenticated loopback `/cli/agents` RPC requests from the local `kettu agents` CLI. */
+  private async handleCliAgentsHttp(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    if (req.method !== 'POST') {
+      return refuse(res, 405, 'Method not allowed', { Allow: 'POST' })
+    }
+    if (!this.isTerminalKey(req.headers.authorization)) {
+      return refuse(res, 401, 'A valid local bridge key is required', {
+        'WWW-Authenticate': 'Bearer',
+      })
+    }
+    if (!isJsonContentType(req.headers['content-type'])) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid',
+          message: 'Content-Type must be application/json.',
+        }),
+      )
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = await readJsonBody(req)
+    } catch (error) {
+      const status = error instanceof RangeError ? 413 : 400
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'invalid',
+          message: error instanceof RangeError ? error.message : 'Invalid JSON request body.',
+        }),
+      )
+      return
+    }
+    const abort = new AbortController()
+    const onClose = (): void => {
+      if (!res.writableEnded && !abort.signal.aborted) {
+        abort.abort(new Error('CLI client disconnected'))
+      }
+    }
+    res.once('close', onClose)
+    try {
+      const answer = await this.cliAgents.handle(parsed, abort.signal)
+      if (!res.writableEnded && !res.destroyed) {
+        res.writeHead(answer.httpStatus, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(answer.body))
+      }
+    } finally {
+      res.off('close', onClose)
+    }
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     // A browser sends Origin on every cross-origin request; no agent's MCP client does.
     if (req.headers.origin !== undefined) {
@@ -2603,6 +2699,10 @@ export class ArtifactService {
       return refuse(res, 403, 'Unknown host')
     }
     const path = (req.url ?? '').split('?')[0]!
+    if (path === CLI_AGENTS_PATH) {
+      await this.handleCliAgentsHttp(req, res)
+      return
+    }
     if (McpRouter.owns(path) && this.deps.router) {
       const caller = this.routerCaller(req.headers.authorization)
       if (!caller) {

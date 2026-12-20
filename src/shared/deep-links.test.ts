@@ -1,0 +1,233 @@
+import { describe, expect, it } from 'vitest'
+import {
+  NAVIGATION_DEEP_LINK_MAX_CHARS,
+  normalizeNavigationProjectPath,
+  parseNavigationDeepLink,
+  pickProjectNavigationSession,
+  resolveExistingSessionTarget,
+  resolveRegisteredProjectTarget,
+} from './deep-links'
+
+const hostHelpers = {
+  hostOfPath: (qualified: string) => {
+    const match = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/.exec(qualified)
+    return match ? match[1]! : null
+  },
+  rawPath: (qualified: string) => {
+    const match = /^kettu-host:([0-9a-f]{32}):([\s\S]*)$/.exec(qualified)
+    return match ? match[2]! : qualified
+  },
+}
+
+const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+describe('parseNavigationDeepLink', () => {
+  it('parses valid session navigation links with optional host', () => {
+    expect(parseNavigationDeepLink('kettu://session/sess-123')).toEqual({
+      ok: true,
+      target: { kind: 'session', sessionId: 'sess-123' },
+    })
+    expect(parseNavigationDeepLink(`KETTU://SESSION/sess_abc-1?host=${REMOTE_HOST}`)).toEqual({
+      ok: true,
+      target: { kind: 'session', sessionId: 'sess_abc-1', hostId: REMOTE_HOST },
+    })
+  })
+
+  it('parses valid project navigation links by path, id, name, or path segment', () => {
+    expect(parseNavigationDeepLink('kettu://project?path=%2FUsers%2Fdev%2Fkettu')).toEqual({
+      ok: true,
+      target: { kind: 'project', path: '/Users/dev/kettu' },
+    })
+    expect(
+      parseNavigationDeepLink(`kettu://project?path=C%3A%5Ccode%5Capp&host=${REMOTE_HOST}`),
+    ).toEqual({
+      ok: true,
+      target: { kind: 'project', path: 'C:\\code\\app', hostId: REMOTE_HOST },
+    })
+    expect(parseNavigationDeepLink('kettu://project?id=my-app')).toEqual({
+      ok: true,
+      target: { kind: 'project', id: 'my-app' },
+    })
+    expect(parseNavigationDeepLink('kettu://project?name=Kettu')).toEqual({
+      ok: true,
+      target: { kind: 'project', id: 'Kettu' },
+    })
+    expect(parseNavigationDeepLink('kettu://project/Kettu')).toEqual({
+      ok: true,
+      target: { kind: 'project', id: 'Kettu' },
+    })
+  })
+
+  it('rejects mutating parameters, prompt injection, traversal paths, credentials, and malformed URLs', () => {
+    const rejected: Array<[string, string]> = [
+      ['kettu://session/sess-1?prompt=rm+-rf', 'invalid_params'],
+      ['kettu://session/sess-1?text=evil', 'invalid_params'],
+      ['kettu://session/sess-1#prompt=evil', 'invalid_params'],
+      ['kettu://session/', 'missing_target'],
+      ['kettu://session/a/b', 'invalid_target'],
+      ['kettu://session/..', 'invalid_target'],
+      ['kettu://session/valid/../other', 'invalid_target'],
+      ['kettu://session/sess%2F1', 'invalid_target'],
+      ['kettu://session/sess-1?host=', 'invalid_params'],
+      ['kettu://session/sess-1?host=../evil', 'invalid_params'],
+      ['kettu://user:pass@session/sess-1', 'invalid_url'],
+      ['kettu://session:8080/sess-1', 'invalid_url'],
+      ['kettu://project', 'missing_target'],
+      ['kettu://project?path=relative/dir', 'invalid_target'],
+      ['kettu://project?path=/Users/dev/../../etc/passwd', 'invalid_target'],
+      ['kettu://project?path=/repo&prompt=run', 'invalid_params'],
+      ['kettu://project?path=/repo&register=true', 'invalid_params'],
+      ['kettu://project?path=/repo&id=dup', 'invalid_params'],
+      ['kettu://project/seg?path=/repo', 'invalid_params'],
+      ['kettu://project/..', 'invalid_target'],
+      ['kettu://project?path=%2Frepo%00evil', 'invalid_target'],
+      [`kettu://session/${'a'.repeat(NAVIGATION_DEEP_LINK_MAX_CHARS)}`, 'too_long'],
+    ]
+    for (const [url, reason] of rejected) {
+      expect(parseNavigationDeepLink(url), url).toEqual({ ok: false, reason })
+    }
+  })
+
+  it('returns not_navigation_link for non-navigation schemes or hosts', () => {
+    expect(parseNavigationDeepLink('kettu://provider/import?preset=deepseek')).toEqual({
+      ok: false,
+      reason: 'not_navigation_link',
+    })
+    expect(parseNavigationDeepLink('kettu://artifact/art_123')).toEqual({
+      ok: false,
+      reason: 'not_navigation_link',
+    })
+    expect(parseNavigationDeepLink('https://example.com/session/1')).toEqual({
+      ok: false,
+      reason: 'not_navigation_link',
+    })
+  })
+})
+
+describe('read-only registered project and existing session resolvers', () => {
+  const projects = [
+    {
+      path: '/Users/dev/kettu',
+      name: 'Kettu',
+      folders: ['/Users/dev/kettu', '/Users/dev/kettu-extra'],
+      archivedAt: null,
+    },
+    { path: '/Users/dev/archived-repo', name: 'OldRepo', folders: undefined, archivedAt: 1000 },
+    {
+      path: `kettu-host:${REMOTE_HOST}:/srv/app`,
+      name: 'RemoteApp',
+      folders: undefined,
+      archivedAt: null,
+    },
+    { path: '/Users/dev/a/dup', name: 'Dup', folders: undefined, archivedAt: null },
+    { path: '/Users/dev/b/dup', name: 'Dup', folders: undefined, archivedAt: null },
+  ]
+
+  it('matches only already-registered active projects within the target host scope', () => {
+    expect(normalizeNavigationProjectPath('/Users/dev/kettu/')).toBe('/Users/dev/kettu')
+    expect(normalizeNavigationProjectPath('C:\\Code\\App\\')).toBe('c:/code/app')
+
+    expect(
+      resolveRegisteredProjectTarget(projects, { path: '/Users/dev/kettu/' }, hostHelpers),
+    ).toEqual({ ok: true, project: projects[0] })
+
+    expect(
+      resolveRegisteredProjectTarget(projects, { path: '/Users/dev/kettu-extra' }, hostHelpers),
+    ).toEqual({ ok: true, project: projects[0] })
+
+    expect(
+      resolveRegisteredProjectTarget(
+        projects,
+        { path: '/srv/app', hostId: REMOTE_HOST },
+        hostHelpers,
+      ),
+    ).toEqual({ ok: true, project: projects[2] })
+
+    expect(resolveRegisteredProjectTarget(projects, { id: 'kettu' }, hostHelpers)).toEqual({
+      ok: true,
+      project: projects[0],
+    })
+
+    // Unregistered directory is rejected (never registered)
+    expect(
+      resolveRegisteredProjectTarget(projects, { path: '/etc/unregistered' }, hostHelpers),
+    ).toEqual({ ok: false, reason: 'not_found' })
+
+    // Archived project is rejected without unarchiving
+    expect(
+      resolveRegisteredProjectTarget(projects, { path: '/Users/dev/archived-repo' }, hostHelpers),
+    ).toEqual({ ok: false, reason: 'archived' })
+
+    // Ambiguous name is rejected cleanly
+    expect(resolveRegisteredProjectTarget(projects, { id: 'Dup' }, hostHelpers)).toEqual({
+      ok: false,
+      reason: 'ambiguous',
+    })
+  })
+
+  it('picks only the newest active non-archived non-subagent project session', () => {
+    const sessions = [
+      {
+        id: 's-old',
+        projectPath: '/Users/dev/kettu',
+        archivedAt: null,
+        origin: 'user' as const,
+        updatedAt: 100,
+        scratch: false,
+      },
+      {
+        id: 's-archived',
+        projectPath: '/Users/dev/kettu',
+        archivedAt: 500,
+        origin: 'user' as const,
+        updatedAt: 999,
+        scratch: false,
+      },
+      {
+        id: 's-sub',
+        projectPath: '/Users/dev/kettu',
+        archivedAt: null,
+        origin: 'subagent' as const,
+        updatedAt: 950,
+        scratch: false,
+      },
+      {
+        id: 's-bot',
+        projectPath: '/Users/dev/kettu',
+        archivedAt: null,
+        origin: 'bot_main' as const,
+        updatedAt: 980,
+        scratch: false,
+      },
+      {
+        id: 's-new',
+        projectPath: '/Users/dev/kettu-extra',
+        projectOwner: '/Users/dev/kettu',
+        archivedAt: null,
+        origin: 'user' as const,
+        updatedAt: 300,
+        scratch: false,
+      },
+    ]
+    expect(pickProjectNavigationSession(sessions, projects[0]!)?.id).toBe('s-new')
+    expect(pickProjectNavigationSession(sessions, projects[2]!)).toBeNull()
+  })
+
+  it('resolves existing sessions strictly honoring optional host scope', () => {
+    const byId = {
+      'local-1': { id: 'local-1', projectPath: '/Users/dev/kettu' },
+      'remote-1': { id: 'remote-1', projectPath: `kettu-host:${REMOTE_HOST}:/srv/app` },
+    }
+    const hostOf = (s: { projectPath: string }) => hostHelpers.hostOfPath(s.projectPath)
+
+    expect(resolveExistingSessionTarget(byId, { sessionId: 'local-1' }, hostOf)?.id).toBe('local-1')
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: 'local-1', hostId: REMOTE_HOST }, hostOf),
+    ).toBeNull()
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: 'remote-1', hostId: REMOTE_HOST }, hostOf)
+        ?.id,
+    ).toBe('remote-1')
+    expect(resolveExistingSessionTarget(byId, { sessionId: 'missing' }, hostOf)).toBeNull()
+  })
+})

@@ -2,6 +2,7 @@
 // the host's key and the settings, starts the hosts and stops them in order. It alone writes the
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
+import { resolveCliAgentsSettings } from '@shared/cli-agents'
 import {
   isOwnRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
@@ -707,6 +708,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const status = await starting().externalMcpStatus(true)
       if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
       return status
+    },
+    'agents.cli.get': async () => {
+      starting()
+      return resolveCliAgentsSettings(settings.get().cli?.agents)
+    },
+    'agents.cli.set': async ({ enabled }) => {
+      starting()
+      changeSettings({ cli: { agents: { enabled } } })
+      await settings.flush()
+      return resolveCliAgentsSettings(settings.get().cli?.agents)
     },
     'sync.status': () => runSyncAction((service) => service.getState()),
     'sync.init': () => runSyncAction((service) => service.enableFresh()),
