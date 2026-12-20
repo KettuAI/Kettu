@@ -251,6 +251,60 @@ export function themeFontAttributes(theme: Theme | null): [string, string | null
   })
 }
 
+export type PreviewToken = (typeof PREVIEW_TOKENS)[number]
+
+/**
+ * Tokens drawn by `ThemePreview` thumbnails: all catalog `PREVIEW_TOKENS` plus `control-on` for
+ * the miniature button accent.
+ */
+export const THEME_PREVIEW_TOKENS = [
+  ...PREVIEW_TOKENS,
+  'control-on',
+] as const satisfies readonly ThemeToken[]
+export type ThemePreviewToken = (typeof THEME_PREVIEW_TOKENS)[number]
+
+function normalizeThemeColors(colors: ThemeColors | undefined): ThemeColors {
+  const own: ThemeColors = {}
+  if (!colors) return own
+  for (const [token, value] of Object.entries(colors)) {
+    if (isThemeToken(token) && typeof value === 'string' && value.trim() !== '') {
+      own[token] = value.trim()
+    }
+  }
+  return own
+}
+
+/**
+ * Resolves a theme variant's full color table against `builtin`, applying `THEME_FALLBACKS`
+ * inheritance (`themeFallbacks`) so omitted tokens inherit from defined or chained tokens in the
+ * same palette before falling back to `builtin`.
+ */
+export function resolveThemeColors(
+  colors: ThemeColors | undefined,
+  builtin: Readonly<Record<ThemeToken, string>>,
+): Record<ThemeToken, string> {
+  const own = normalizeThemeColors(colors)
+  const resolved: Record<ThemeToken, string> = { ...builtin, ...own }
+  for (const [token, from] of themeFallbacks(own)) {
+    resolved[token] = resolved[from]
+  }
+  return resolved
+}
+
+/**
+ * Resolves the token subset drawn by `ThemePreview` thumbnails using the shared `THEME_FALLBACKS`
+ * inheritance rules so thumbnails stay consistent with `themeColors()` and runtime `themeCss()`.
+ */
+export function resolvePreviewColors(
+  colors: ThemeColors | undefined,
+  builtin: Readonly<Record<ThemeToken, string>>,
+): Record<ThemePreviewToken, string> {
+  const resolved = resolveThemeColors(colors, builtin)
+  return Object.fromEntries(
+    THEME_PREVIEW_TOKENS.map((token) => [token, resolved[token]]),
+  ) as Record<ThemePreviewToken, string>
+}
+
 const PREVIEW_LIGHT_TEXT = '#ffffff'
 const PREVIEW_DARK_TEXT = '#111111'
 
@@ -261,30 +315,29 @@ function parseSurfaceOrColor(value: string | undefined): Rgba | null {
 
 /**
  * Resolves the scoped CSS variables for an uninstalled theme's Marketplace mock preview.
- * When the listing summary omits `primary-foreground` while customizing `primary-to` /
- * `primary-from`, derives a WCAG AA contrasting foreground so dark or vivid solid primary buttons
- * do not inherit a low-contrast built-in tint foreground (e.g. `#0a59cc` on `#14151b`).
+ * Applies `THEME_FALLBACKS` inheritance from the supplied colors and, when the listing summary
+ * omits `primary-foreground` while customizing `primary-to` / `primary-from`, derives a WCAG AA
+ * contrasting foreground so dark or vivid solid primary buttons do not inherit a low-contrast
+ * built-in tint foreground (e.g. `#0a59cc` on `#14151b`).
  */
 export function resolvePreviewStageColors(
   preview: ThemeColors | undefined,
   builtin: Readonly<Record<ThemeToken, string>>,
 ): Record<ThemeToken, string> {
-  const resolved: Record<ThemeToken, string> = { ...builtin }
-  if (!preview) return resolved
+  if (!preview) return { ...builtin }
 
-  for (const token of PREVIEW_TOKENS) {
-    const value = preview[token]
-    if (typeof value === 'string' && value.trim() !== '') {
-      resolved[token] = value.trim()
-    }
-  }
-  if (preview['primary-to'] === undefined && preview['primary-from'] !== undefined) {
-    resolved['primary-to'] = resolved['primary-from']
+  const own = normalizeThemeColors(preview)
+  const resolved: Record<ThemeToken, string> = { ...builtin, ...own }
+  for (const [token, from] of themeFallbacks(own)) {
+    // Keep `primary-foreground` on the built-in value when omitted so the contrast check below can
+    // preserve a readable built-in tint foreground (e.g. `#0a59cc` on `#dbeafe`) and only derive
+    // a contrasting foreground when needed.
+    if (token === 'primary-foreground') continue
+    resolved[token] = resolved[from]
   }
 
-  const hasCustomPrimary =
-    preview['primary-to'] !== undefined || preview['primary-from'] !== undefined
-  if (preview['primary-foreground'] !== undefined || !hasCustomPrimary) {
+  const hasCustomPrimary = own['primary-to'] !== undefined || own['primary-from'] !== undefined
+  if (own['primary-foreground'] !== undefined || !hasCustomPrimary) {
     return resolved
   }
 
@@ -305,6 +358,9 @@ export function resolvePreviewStageColors(
     const parsed = parseSurfaceOrColor(rawCandidate)
     if (parsed && contrastRatio(parsed, ctaBg) >= MIN_CONTRAST) {
       resolved['primary-foreground'] = toHex(parsed)
+      if (own['composer-send-fg'] === undefined) {
+        resolved['composer-send-fg'] = resolved['primary-foreground']
+      }
       return resolved
     }
   }
@@ -321,5 +377,8 @@ export function resolvePreviewStageColors(
     }
   }
   resolved['primary-foreground'] = bestColor
+  if (own['composer-send-fg'] === undefined) {
+    resolved['composer-send-fg'] = bestColor
+  }
   return resolved
 }

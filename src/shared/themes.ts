@@ -328,6 +328,11 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['status-dot-unread', 'control-on'],
 ]
 
+const hasColorValue = (colors: ThemeColors, token: ThemeToken): boolean => {
+  const value = colors[token]
+  return typeof value === 'string' && value.trim() !== ''
+}
+
 /**
  * The tokens a theme's variant leaves out that take another from its palette, each with the
  * token it takes; only where the variant sets that one, or it takes one in turn.
@@ -335,7 +340,9 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
 export function themeFallbacks(colors: ThemeColors): [ThemeToken, ThemeToken][] {
   const taken = new Set<ThemeToken>()
   return THEME_FALLBACKS.flatMap(([token, from]) => {
-    if (colors[token] !== undefined || (colors[from] === undefined && !taken.has(from))) return []
+    if (hasColorValue(colors, token) || (!hasColorValue(colors, from) && !taken.has(from))) {
+      return []
+    }
     taken.add(token)
     return [[token, from]]
   })
