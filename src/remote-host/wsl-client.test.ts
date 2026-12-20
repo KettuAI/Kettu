@@ -32,9 +32,9 @@ function tempDir(prefix: string): string {
 
 /**
  * Creates a fake `wsl.exe` Node script supporting:
- * - `exec /bin/sleep infinity`: stays alive until killed (keepalive handle)
- * - `sh -s` setup probe: prints kettu-wsl systemd + kettu-ssh system/version/host JSON
- * - `sh -c "... bridge <port>"`: bridges stdio to 127.0.0.1:<port>
+ * - `--exec /bin/sleep infinity`: stays alive until killed (keepalive handle)
+ * - `--exec sh -s` setup probe: prints kettu-wsl systemd + kettu-ssh system/version/host JSON
+ * - `--exec sh -c "... bridge <port>"`: bridges stdio to 127.0.0.1:<port>
  */
 function makeFakeWslProgram(
   dir: string,
@@ -46,6 +46,10 @@ function makeFakeWslProgram(
     `
 const net = require('node:net');
 const args = process.argv.slice(2);
+if (!args.includes('--exec') || args.includes('--')) {
+  process.stderr.write('expected --exec (not --): ' + JSON.stringify(args) + '\\n');
+  process.exit(2);
+}
 const info = ${JSON.stringify(hostInfo)};
 if (args.includes('/bin/sleep')) {
   setInterval(() => {}, 1000);
@@ -536,6 +540,10 @@ const http = require('node:http');
 const net = require('node:net');
 
 const args = process.argv.slice(2);
+if (!args.includes('--exec') || args.includes('--')) {
+  process.stderr.write('expected --exec (not --): ' + JSON.stringify(args) + '\\n');
+  process.exit(2);
+}
 const last = args[args.length - 1] || '';
 
 function post(route, payload) {
