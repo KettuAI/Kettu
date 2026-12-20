@@ -394,7 +394,7 @@ export function PanoramaView({
       if (job.kind === 'workflow') {
         await host('tasks.cancel', { taskId: job.targetId })
       } else if (job.kind === 'routine' && job.runId) {
-        await host('routines.cancelRun', { runId: job.runId })
+        await useRoutinesStore.getState().cancelRun(job.targetId, job.runId)
       } else if (job.sessionId) {
         await host('sessions.cancel', { sessionId: job.sessionId })
       }
