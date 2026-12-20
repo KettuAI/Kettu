@@ -75,6 +75,11 @@ export class WebDataLane {
     return this.active && !this.active.closed ? this.active.routeKind : null
   }
 
+  /** Configured non-official-relay route kind, or null on hosted P2P-only pages. */
+  get directRouteKind(): 'lan-direct' | 'direct' | 'own-relay' | null {
+    return this.options.direct?.routeKind ?? null
+  }
+
   async openStream(
     target: LaneTarget,
     options?: OpenStreamOptions & { bypassP2pBackoff?: boolean },

@@ -2565,17 +2565,12 @@ class HostLink {
   }
 
   /** Returns live capability & route metadata for this host's Control Lane session. */
-  routeInfo(): {
-    online: boolean
-    supportsDataLane: boolean
-    supportsP2p: boolean
-    onOfficialRelay: boolean
-    onBlockedRdRelay: boolean
-  } {
+  routeInfo(): HostRouteInfo {
     const session = this.session
-    const features = session?.welcome?.features ?? []
+    const online = session?.open === true
+    const features = online ? (session.welcome?.features ?? []) : []
     const onCloudRelay =
-      session?.open === true &&
+      online &&
       'relay' in session.via &&
       !(session.via.own !== undefined
         ? session.via.own
@@ -2585,12 +2580,20 @@ class HostLink {
         ? this.client.cloudRelayGroup(session.via.relay, this.id)
         : null
     const onBlockedRdRelay = cloudGroup === 'community' || cloudGroup === 'main'
+    const routeKind = online
+      ? classifyRouteKind(session.via, {
+          ssh: Boolean(this.host?.ssh),
+          onCloudRelay,
+          cloudGroup,
+        })
+      : null
     return {
-      online: session?.open === true,
+      online,
       supportsDataLane: features.includes(DATA_LANE_FEATURE),
       supportsP2p: features.includes(P2P_DATA_FEATURE) || features.includes(P2P_FEATURE),
       onOfficialRelay: onCloudRelay,
       onBlockedRdRelay,
+      routeKind,
     }
   }
 
@@ -6649,13 +6652,7 @@ export class HostClient {
   }
 
   /** Returns live Control Lane route & feature metadata for a known host. */
-  hostRouteInfo(hostId: string): {
-    online: boolean
-    supportsDataLane: boolean
-    supportsP2p: boolean
-    onOfficialRelay: boolean
-    onBlockedRdRelay: boolean
-  } {
+  hostRouteInfo(hostId: string): HostRouteInfo {
     const link = this.links.get(hostId)
     return (
       link?.routeInfo() ?? {
@@ -6664,6 +6661,7 @@ export class HostClient {
         supportsP2p: false,
         onOfficialRelay: false,
         onBlockedRdRelay: false,
+        routeKind: null,
       }
     )
   }
@@ -7058,21 +7056,11 @@ export class HostClient {
         cloudGroup !== 'official' &&
         'relay' in via &&
         !this.isBulkOfficialRelay(via.relay, hostId)
-      const routeKind: DataLaneRouteKind = route
-        ? 'ssh'
-        : 'peer' in via
-          ? 'p2p'
-          : 'relay' in via
-            ? via.own
-              ? 'own-relay'
-              : viaMainRelay
-                ? 'main-relay'
-                : viaCommunityRelay
-                  ? 'community-relay'
-                  : 'official-relay'
-            : isLocalHost(via.address.host)
-              ? 'lan-direct'
-              : 'direct'
+      const routeKind = classifyRouteKind(via, {
+        ssh: Boolean(route),
+        onCloudRelay: viaCloudRelay,
+        cloudGroup,
+      })
 
       return {
         channel,
@@ -7547,4 +7535,34 @@ export function dataLaneRelayPolicy(target: LaneTarget): DataLaneRelayPolicy {
  */
 export function disallowsMainOfficialRelay(target: LaneTarget): boolean {
   return dataLaneRelayPolicy(target) !== 'any'
+}
+
+/** Live Control Lane capability and route metadata for a known host. */
+export interface HostRouteInfo {
+  online: boolean
+  supportsDataLane: boolean
+  supportsP2p: boolean
+  onOfficialRelay: boolean
+  onBlockedRdRelay: boolean
+  routeKind: DataLaneRouteKind | null
+}
+
+/** Classifies an established Control or Data Lane transport path into a `DataLaneRouteKind`. */
+export function classifyRouteKind(
+  via: Via,
+  options: {
+    ssh: boolean
+    onCloudRelay: boolean
+    cloudGroup: RelayGroup | 'main' | null
+  },
+): DataLaneRouteKind {
+  if (options.ssh) return 'ssh'
+  if ('peer' in via) return 'p2p'
+  if ('relay' in via) {
+    if (!options.onCloudRelay) return 'own-relay'
+    if (options.cloudGroup === 'main') return 'main-relay'
+    if (options.cloudGroup === 'community') return 'community-relay'
+    return 'official-relay'
+  }
+  return isLocalHost(via.address.host) ? 'lan-direct' : 'direct'
 }

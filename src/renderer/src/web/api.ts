@@ -1530,11 +1530,23 @@ function openWebRemoteDesktopBinaryViewer(
   }
 
   void (async () => {
-    const features = link.welcomeFeatures
-    if (!officialRelayOnly && features.length > 0 && !features.includes(DATA_LANE_FEATURE)) {
+    // Yield one microtask so callers registering `onMessage` immediately after
+    // `openBinaryViewer()` always receive synchronous fallback/phase events before `cleanup()`.
+    await Promise.resolve()
+    if (closed) return
+
+    const canFallbackToControlRpc = (): boolean => {
+      if (officialRelayOnly) return false
+      const state = link.state
+      return state.kind === 'connected' && !state.welcome.features.includes(DATA_LANE_FEATURE)
+    }
+    const fallbackRoute = (): RemoteDesktopRouteKind =>
+      dataLane.routeKind ?? dataLane.directRouteKind ?? 'direct'
+
+    if (canFallbackToControlRpc()) {
       emit({
         type: 'fallback-rpc',
-        routeKind: dataLane.routeKind ?? 'direct',
+        routeKind: fallbackRoute(),
       })
       cleanup()
       return
@@ -1576,8 +1588,12 @@ function openWebRemoteDesktopBinaryViewer(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      if (!officialRelayOnly && error instanceof PortRequestError && error.code === 'unavailable') {
-        emit({ type: 'fallback-rpc', routeKind: 'direct' })
+      if (
+        error instanceof PortRequestError &&
+        error.code === 'unavailable' &&
+        canFallbackToControlRpc()
+      ) {
+        emit({ type: 'fallback-rpc', routeKind: fallbackRoute() })
         cleanup()
         return
       }

@@ -21,7 +21,7 @@ import {
 } from '@shared/remote-desktop'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
-import type { HostClient } from './client'
+import type { HostClient, HostRouteInfo } from './client'
 import type { DataLaneRouteKind } from './data-lane'
 
 function toViewerRouteKind(route: DataLaneRouteKind): RemoteDesktopRouteKind {
@@ -29,6 +29,15 @@ function toViewerRouteKind(route: DataLaneRouteKind): RemoteDesktopRouteKind {
     return 'relay'
   }
   return route
+}
+
+function fallbackRouteKindOf(route?: DataLaneRouteKind | null): RemoteDesktopRouteKind {
+  return route ? toViewerRouteKind(route) : 'direct'
+}
+
+function canFallbackToControlRpc(info: HostRouteInfo): boolean {
+  const blockedRdRelay = info.onBlockedRdRelay ?? info.onOfficialRelay
+  return info.online && !info.supportsDataLane && !blockedRdRelay
 }
 
 function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
@@ -140,8 +149,8 @@ export function attachRemoteDesktopViewerPort(
     const info = client.hostRouteInfo(hostId)
     const blockedRdRelay = info.onBlockedRdRelay ?? info.onOfficialRelay
     // Legacy host without Data Lane support: ONLY allow RPC fallback on RD-permitted paths!
-    if (info.online && !info.supportsDataLane && !blockedRdRelay) {
-      sendToRenderer({ type: 'fallback-rpc', routeKind: 'direct' })
+    if (canFallbackToControlRpc(info)) {
+      sendToRenderer({ type: 'fallback-rpc', routeKind: fallbackRouteKindOf(info.routeKind) })
       cleanup()
       return
     }
@@ -184,14 +193,18 @@ export function attachRemoteDesktopViewerPort(
       )
     } catch (error) {
       if (closed || aborting.signal.aborted) return
-      // Fallback to RPC ONLY if host lacks Data Lane on an RD-permitted route.
+      // Fallback to RPC ONLY if the host is still online without Data Lane support on an
+      // RD-permitted route.
       const latestInfo = client.hostRouteInfo(hostId)
       if (
         error instanceof PortRequestError &&
         error.code === 'unavailable' &&
-        !(latestInfo.onBlockedRdRelay ?? latestInfo.onOfficialRelay)
+        canFallbackToControlRpc(latestInfo)
       ) {
-        sendToRenderer({ type: 'fallback-rpc', routeKind: 'direct' })
+        sendToRenderer({
+          type: 'fallback-rpc',
+          routeKind: fallbackRouteKindOf(latestInfo.routeKind),
+        })
         cleanup()
         return
       }
