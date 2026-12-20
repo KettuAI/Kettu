@@ -273,6 +273,13 @@ export function resolveStartOption(
     }
   }
 
+  if (id === 'mode' || id === SYNTHETIC_MODE_ID) {
+    const matches = config.filter((o) => o.category === 'mode')
+    if (matches.length === 1) {
+      return { option: matches[0]!, value: asked, mapped: true }
+    }
+  }
+
   return null
 }
 

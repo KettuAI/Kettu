@@ -53,6 +53,7 @@ const TARGETS = {
   start_session: ['title'],
   read_session_history: [{ session: 'id' }],
   send_message: [{ session: 'id' }],
+  switch_session_agent: [{ session: 'id' }],
   stop_session: [{ session: 'id' }],
   request_decision: ['title'],
   post_inbox: ['title'],

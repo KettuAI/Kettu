@@ -156,10 +156,11 @@ import type {
   RemoteToolDelivery,
   RemoteToolMarkReadResult,
   RemoteToolStopResult,
+  RemoteToolSwitchAgentResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
-import type { WorkflowPermissionMode } from './permission-modes'
+import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -3510,6 +3511,21 @@ export interface HostContract {
     params: { sessionId: string }
     result: RemoteToolMarkReadResult
   }
+  /** 统一跨机调度 RPC：原地切换目标会话的智能体、模型、思考强度、速度档位或权限模式，可选附带续跑消息。 */
+  'sessions.toolSwitchAgent': {
+    params: {
+      sessionId: string
+      agentId: AgentId
+      options?: Record<string, string | boolean>
+      mode?: string
+      maxRank?: ModeRank
+      summarize?: boolean
+      text?: string
+      from?: FromSession
+      botUserSession?: boolean
+    }
+    result: RemoteToolSwitchAgentResult
+  }
   /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
   'sessions.toolRespondPermission': {
     params: {
@@ -4835,6 +4851,7 @@ export const HOST_METHODS = [
   'sessions.toolArchive',
   'sessions.toolRename',
   'sessions.toolMarkRead',
+  'sessions.toolSwitchAgent',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',

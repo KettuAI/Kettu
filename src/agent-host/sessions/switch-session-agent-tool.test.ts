@@ -1,0 +1,617 @@
+// Integration tests for in-place session agent/model switching via `switch_session_agent`
+// and `SessionManager.switchAgentFromTool` (#7573).
+
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentStatus } from '@shared/agent-host'
+import { DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
+import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
+import type { AgentManager } from '../agents'
+import type { AgentConnection, PromptBlock, PromptResult, SessionTarget } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionTools, type SessionToolsDeps } from '../session-tools'
+import { SessionManager, type SessionEvents } from '../sessions'
+import { returnedFile, sessionsFile } from '../storage'
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: unknown) => void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const tempDirs: string[] = []
+const managers: SessionManager[] = []
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  for (const mgr of managers.splice(0)) {
+    mgr.shutdown()
+    await mgr.flush()
+  }
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+async function createSwitchToolHarness(options?: {
+  onPrompt?: (
+    agentId: AgentId,
+    acpId: string,
+    text: string,
+    target: SessionTarget | undefined,
+  ) => Promise<PromptResult>
+}) {
+  const dir = await makeTempDir('kettu-switch-tool-')
+  const repoDir = path.join(dir, 'repo')
+  const wtDir = path.join(dir, 'worktree-child')
+  await mkdir(repoDir, { recursive: true })
+  await mkdir(wtDir, { recursive: true })
+
+  let acpSeq = 0
+  let msgSeq = 0
+  const targets = new Map<string, SessionTarget>()
+  const sessionConfigs = new Map<string, ConfigOption[]>()
+  const promptCalls: { agentId: AgentId; acpId: string; text: string }[] = []
+  const setConfigCalls: { agentId: AgentId; acpId: string; id: string; value: string | boolean }[] =
+    []
+
+  const emitReply = (target: SessionTarget | undefined, markdown: string) => {
+    target?.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: `m:reply-${++msgSeq}`,
+            markdown,
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+  }
+
+  const baseConfigFor = (agentId: AgentId): ConfigOption[] =>
+    agentId === 'claude-code'
+      ? [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Ask' },
+              { value: 'acceptEdits', name: 'Accept edits' },
+              { value: 'auto', name: 'Auto' },
+              { value: 'bypassPermissions', name: 'Full access' },
+            ],
+          },
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'claude-sonnet-4-6',
+            choices: [
+              { value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+              { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+            ],
+          },
+          {
+            id: 'effort',
+            name: 'Effort',
+            category: 'thought_level',
+            type: 'select',
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ]
+      : [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            value: 'read-only',
+            choices: [
+              { value: 'read-only', name: 'Read only' },
+              { value: 'workspace-write', name: 'Workspace write' },
+              { value: 'agent', name: 'Agent' },
+              { value: 'agent-full-access', name: 'Full access' },
+            ],
+          },
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'gpt-5.4',
+            choices: [
+              { value: 'gpt-5.4', name: 'GPT-5.4' },
+              { value: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' },
+            ],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level',
+            type: 'select',
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ]
+
+  const runtimeFor = (agentId: AgentId) => {
+    const connection: Partial<AgentConnection> = {
+      isClosed: false,
+      newSession: async () => {
+        const acpId = `acp-${agentId}-${++acpSeq}`
+        const cfg = baseConfigFor(agentId).map((o) => ({ ...o }))
+        sessionConfigs.set(acpId, cfg)
+        return { sessionId: acpId, config: cfg }
+      },
+      resumeSession: async (acpSessionId) => {
+        const cfg = (sessionConfigs.get(acpSessionId) ?? baseConfigFor(agentId)).map((o) => ({
+          ...o,
+        }))
+        sessionConfigs.set(acpSessionId, cfg)
+        return { sessionId: acpSessionId, config: cfg }
+      },
+      setConfigOption: async (acpSessionId, optionId, value) => {
+        setConfigCalls.push({ agentId, acpId: acpSessionId, id: optionId, value })
+        const prev = sessionConfigs.get(acpSessionId) ?? baseConfigFor(agentId)
+        const next = prev.map((opt) => (opt.id === optionId ? { ...opt, value } : opt))
+        sessionConfigs.set(acpSessionId, next)
+        return next
+      },
+      prompt: async (acpId, blocks: readonly PromptBlock[]) => {
+        const text = blocks
+          .flatMap((b) => (b.type === 'text' ? [b.text] : []))
+          .join('\n')
+          .trim()
+        promptCalls.push({ agentId, acpId, text })
+        if (options?.onPrompt) {
+          return options.onPrompt(agentId, acpId, text, targets.get(acpId))
+        }
+        emitReply(targets.get(acpId), `Reply from ${agentId}`)
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      register: (acpId, target) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      closeSession: async () => {},
+    }
+    return {
+      init: { capabilities: { resumeSession: true, closeSession: true } },
+      connection,
+    }
+  }
+
+  const runtimes = new Map<AgentId, ReturnType<typeof runtimeFor>>([
+    ['claude-code', runtimeFor('claude-code')],
+    ['codex', runtimeFor('codex')],
+  ])
+
+  const optionsStore = new AgentOptionsStore({
+    file: agentOptionsFile(dir, () => {}),
+    changed: () => {},
+  })
+  await optionsStore.load()
+  optionsStore.started('claude-code', baseConfigFor('claude-code'))
+  optionsStore.started('codex', baseConfigFor('codex'))
+
+  const sessions = new SessionManager({
+    platform: 'darwin',
+    agents: {
+      has: (id: AgentId) => runtimes.has(id),
+      name: (id: AgentId) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      offersFullAccess: () => true,
+      status: () => ({
+        capabilities: { steering: false },
+        signIn: 'signed-in',
+      }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: (id: AgentId) => runtimes.get(id),
+      ensureReady: async (id: AgentId) => runtimes.get(id)!,
+      authRequired: vi.fn(),
+      signedIn: vi.fn(),
+    } as unknown as AgentManager,
+    options: optionsStore,
+    projects: {
+      list: () => [],
+      find: () => null,
+      resolveDirectory: async (folder: string) => folder,
+      add: async () => {},
+    } as unknown as Projects,
+    scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => true,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
+    settings: () => ({ startModes: {}, startedSessions: DEFAULT_STARTED_LIMITS }) as never,
+  })
+  managers.push(sessions)
+
+  const agentStatuses = [
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      state: 'ready',
+      signIn: 'signed-in',
+    },
+    {
+      id: 'codex',
+      name: 'Codex',
+      harnessId: 'codex',
+      harnessName: 'Codex',
+      state: 'ready',
+      signIn: 'signed-in',
+    },
+  ] as unknown as AgentStatus[]
+
+  const tools = new SessionTools({
+    info: (id) => sessions.sessionInfo(id),
+    list: (project) => sessions.toolSessions(project),
+    listAll: () => sessions.allToolSessions(),
+    lastReply: (id) => sessions.lastReply(id),
+    history: (id, before, limit) => sessions.historyTurnPage(id, before, limit),
+    rename: (id, title, opts) => sessions.renameByAgent(id, title, opts),
+    work: (id) => sessions.runningWork([id]),
+    archiveAfterTurn: (id, agentName) => sessions.archiveWhenIdle(id, agentName),
+    archiveNow: (id, agentName) => sessions.archiveStarted(id, agentName),
+    unarchive: (id) => sessions.unarchive(id),
+    markRead: (id, opts) => sessions.markReadFromTool(id, opts),
+    start: (callerId, params) => sessions.startFromTool(callerId, params),
+    carried: (callerId, agentId) => sessions.carriedOptions(callerId, agentId),
+    agentOptions: (agentId) => optionsStore.get(agentId),
+    readOptions: async () => {},
+    choices: (id) => sessions.toolChoices(id),
+    held: (id) => sessions.firstHeld(id),
+    send: (id, text, from, now) => sessions.sendFromTool(id, text, from, now),
+    switchAgent: (id, params) => sessions.switchAgentFromTool(id, params),
+    stop: (id, cascade) => sessions.stopFromTool(id, cascade),
+    started: (callerId) => sessions.startedBy(callerId),
+    limits: () => DEFAULT_STARTED_LIMITS,
+    name: (id) => sessions.toolName(id),
+    agentName: (id) => sessions.agentName(id),
+    agentLabel: (id) => (id === 'claude-code' ? 'Claude Code' : 'Codex'),
+    agents: () => agentStatuses,
+    roles: async () => [],
+    role: async () => null,
+    mode: (id) => sessions.toolMode(id),
+    starterRank: (id) => (sessions.has(id) ? sessions.starterRank(id) : null),
+    inheritanceScope: (id, target) => sessions.inheritanceScope(id, target),
+    offersFullAccess: () => true,
+    startMode: () => undefined,
+  } satisfies SessionToolsDeps)
+
+  return {
+    sessions,
+    tools,
+    optionsStore,
+    repoDir,
+    wtDir,
+    promptCalls,
+    setConfigCalls,
+    emitReply,
+  }
+}
+
+async function waitForStatus(
+  sessions: SessionManager,
+  sessionId: string,
+  expected: string | readonly string[],
+  timeoutMs = 3_000,
+): Promise<void> {
+  const allowed = Array.isArray(expected) ? expected : [expected]
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const info = sessions.sessionInfo(sessionId)
+    if (info && allowed.includes(info.status)) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(
+    `Timed out waiting for ${sessionId} to reach ${allowed.join('/')}; got ${sessions.sessionInfo(sessionId)?.status}`,
+  )
+}
+
+describe('SessionManager.switchAgentFromTool + switch_session_agent integration (#7573)', () => {
+  it('switches a child session to another agent with summarize + follow-up text while preserving id, history, worktree, parent link, and turn-end report', async () => {
+    const h = await createSwitchToolHarness()
+    const parent = await h.sessions.create({
+      agentId: 'claude-code',
+      projectPath: h.repoDir,
+      options: { mode: 'bypassPermissions' },
+    })
+    const childId = await h.sessions.startFromTool(parent.id, {
+      prompt: 'Investigate test failure',
+      title: 'Worker',
+      agentId: 'claude-code',
+      mode: 'bypassPermissions',
+      options: {},
+      report: true,
+    })
+    await waitForStatus(h.sessions, childId, 'ready')
+
+    // Attach an active git worktree record to verify worktree preservation across handover.
+    const childLive = (
+      h.sessions as unknown as { live: Map<string, { record: Record<string, unknown> }> }
+    ).live.get(childId)!
+    childLive.record.worktree = {
+      path: h.wtDir,
+      branch: 'kettu/worker-branch',
+      base: 'dev',
+    }
+    const priorHistory = await h.sessions.historyTurnPage(childId, undefined, 10)
+    expect(priorHistory.total).toBe(1)
+
+    const out = await h.tools.call(
+      { sessionId: parent.id, project: h.repoDir },
+      'switch_session_agent',
+      {
+        id: childId,
+        agent: 'codex',
+        model: 'gpt-5.4',
+        effort: 'high',
+        mode: 'full-access',
+        summarize: true,
+        text: 'Continue the fix on Codex.',
+        report: true,
+      },
+    )
+    expect(out.isError).toBeUndefined()
+    expect(out.structuredContent).toMatchObject({
+      id: childId,
+      agent: 'codex',
+      previous_agent: 'claude-code',
+      switched: true,
+      parent_id: parent.id,
+      started_by_you: true,
+      worktree_path: h.wtDir,
+      branch: 'kettu/worker-branch',
+      delivered: 'sent',
+    })
+
+    await waitForStatus(h.sessions, childId, 'ready')
+
+    // Same session ID, preserved parent-child & worktree, accumulated history, and Codex saw carried context.
+    const afterInfo = h.sessions.sessionInfo(childId)!
+    expect(afterInfo.id).toBe(childId)
+    expect(afterInfo.agentId).toBe('codex')
+    expect(afterInfo.parentId).toBe(parent.id)
+    expect(afterInfo.startedBy).toBe(parent.id)
+    expect(afterInfo.worktreePath).toBe(h.wtDir)
+    expect(afterInfo.worktreeBranch).toBe('kettu/worker-branch')
+
+    const afterHistory = await h.sessions.historyTurnPage(childId, undefined, 10)
+    expect(afterHistory.total).toBe(2)
+
+    const codexPrompt = h.promptCalls.find((c) => c.agentId === 'codex')
+    expect(codexPrompt).toBeDefined()
+    expect(codexPrompt!.text).toContain('Investigate test failure')
+    expect(codexPrompt!.text).toContain('Continue the fix on Codex.')
+    expect(codexPrompt!.text.toLowerCase()).toContain('short summary')
+
+    // Turn-end report was delivered back to the parent session naming Codex.
+    let parentPrompt: (typeof h.promptCalls)[number] | undefined
+    const reportDeadline = Date.now() + 2_000
+    while (Date.now() < reportDeadline) {
+      parentPrompt = h.promptCalls.find((c) => c.text.includes(`Codex session ${childId}`))
+      if (parentPrompt) break
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    expect(parentPrompt).toBeDefined()
+  })
+
+  it('updates model and effort in place on the same agent without tearing down acpSessionId or polluting remembered defaults', async () => {
+    const h = await createSwitchToolHarness()
+    const parent = await h.sessions.create({
+      agentId: 'claude-code',
+      projectPath: h.repoDir,
+      options: { mode: 'bypassPermissions' },
+    })
+    const childId = await h.sessions.startFromTool(parent.id, {
+      prompt: 'Initial pass',
+      agentId: 'claude-code',
+      options: {},
+      report: false,
+    })
+    await waitForStatus(h.sessions, childId, 'ready')
+
+    const beforeAcpId = h.sessions.sessionInfo(childId)!.acpSessionId
+    const out = await h.tools.call(
+      { sessionId: parent.id, project: h.repoDir },
+      'switch_session_agent',
+      {
+        id: childId,
+        model: 'claude-opus-4-6',
+        effort: 'high',
+      },
+    )
+    expect(out.isError).toBeUndefined()
+    expect(out.structuredContent).toMatchObject({
+      id: childId,
+      agent: 'claude-code',
+      previous_agent: 'claude-code',
+      switched: true,
+      model: { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+      effort: { id: 'high', name: 'High' },
+    })
+
+    // Native session stayed attached in place and global remembered defaults were NOT overwritten.
+    expect(h.sessions.sessionInfo(childId)!.acpSessionId).toBe(beforeAcpId)
+    expect(h.setConfigCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          agentId: 'claude-code',
+          acpId: beforeAcpId,
+          id: 'model',
+          value: 'claude-opus-4-6',
+        }),
+        expect.objectContaining({
+          agentId: 'claude-code',
+          acpId: beforeAcpId,
+          id: 'effort',
+          value: 'high',
+        }),
+      ]),
+    )
+    expect(h.optionsStore.rememberedOf('claude-code')?.model).not.toBe('claude-opus-4-6')
+  })
+
+  it('clamps takeover mode to maxRank even when the target agent has Full access remembered in AgentOptionsStore', async () => {
+    const h = await createSwitchToolHarness()
+    // Simulate the user previously picking Full access on Codex globally.
+    const codexModeOpt = h.optionsStore.get('codex')!.config.find((opt) => opt.id === 'mode')!
+    h.optionsStore.chose(
+      'codex',
+      codexModeOpt,
+      'agent-full-access',
+      h.optionsStore.get('codex')!.config,
+    )
+    expect(h.optionsStore.rememberedOf('codex')?.mode).toBe('agent-full-access')
+
+    // Parent is in acceptEdits (rank 2).
+    const parent = await h.sessions.create({
+      agentId: 'claude-code',
+      projectPath: h.repoDir,
+      options: { mode: 'acceptEdits' },
+    })
+    const childId = await h.sessions.startFromTool(parent.id, {
+      prompt: 'Check files',
+      agentId: 'claude-code',
+      options: {},
+      report: false,
+    })
+    await waitForStatus(h.sessions, childId, 'ready')
+
+    // Switch child to Codex without specifying mode or text, then send a follow-up later.
+    const switched = await h.tools.call(
+      { sessionId: parent.id, project: h.repoDir },
+      'switch_session_agent',
+      { id: childId, agent: 'codex' },
+    )
+    expect(switched.isError).toBeUndefined()
+    expect(switched.structuredContent).toMatchObject({
+      id: childId,
+      agent: 'codex',
+      mode: { id: 'workspace-write', name: expect.any(String) },
+    })
+
+    // Triggering the new agent's first turn must apply workspace-write (rank 2), NEVER agent-full-access!
+    await h.sessions.sendFromTool(childId, 'Now continue', undefined, false)
+    await waitForStatus(h.sessions, childId, 'ready')
+    const effectiveMode = await h.sessions.toolMode(childId)
+    expect(effectiveMode?.id).toBe('workspace-write')
+    expect(
+      h.setConfigCalls.some(
+        (call) =>
+          call.agentId === 'codex' && call.id === 'mode' && call.value === 'agent-full-access',
+      ),
+    ).toBe(false)
+  })
+
+  it('rejects switching a session while its turn is actively running and succeeds after stop_session', async () => {
+    const gate = deferred<PromptResult>()
+    let blockNext = false
+    const h = await createSwitchToolHarness({
+      onPrompt: async (agentId, _acpId, _text, target) => {
+        if (blockNext) {
+          blockNext = false
+          return gate.promise
+        }
+        h.emitReply(target, `Reply from ${agentId}`)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    const parent = await h.sessions.create({
+      agentId: 'claude-code',
+      projectPath: h.repoDir,
+      options: { mode: 'bypassPermissions' },
+    })
+    blockNext = true
+    const childId = await h.sessions.startFromTool(parent.id, {
+      prompt: 'Long running job',
+      agentId: 'claude-code',
+      options: {},
+      report: false,
+    })
+    await waitForStatus(h.sessions, childId, 'running')
+
+    const busyRes = await h.tools.call(
+      { sessionId: parent.id, project: h.repoDir },
+      'switch_session_agent',
+      { id: childId, agent: 'codex' },
+    )
+    expect(busyRes.isError).toBe(true)
+    expect(busyRes.structuredContent).toMatchObject({ code: 'busy' })
+
+    // Stop the running session, settle the blocked turn as cancelled, then switch succeeds.
+    const stopPromise = h.tools.call({ sessionId: parent.id, project: h.repoDir }, 'stop_session', {
+      id: childId,
+    })
+    gate.resolve({ stopReason: 'cancelled', tokens: null, models: [] })
+    const stopRes = await stopPromise
+    expect(stopRes.isError).toBeUndefined()
+    await waitForStatus(h.sessions, childId, ['ready', 'closed'])
+
+    const okRes = await h.tools.call(
+      { sessionId: parent.id, project: h.repoDir },
+      'switch_session_agent',
+      { id: childId, agent: 'codex', text: 'Resume after stop' },
+    )
+    expect(okRes.isError).toBeUndefined()
+    expect(okRes.structuredContent).toMatchObject({
+      id: childId,
+      agent: 'codex',
+      previous_agent: 'claude-code',
+      switched: true,
+      delivered: 'sent',
+    })
+  })
+})

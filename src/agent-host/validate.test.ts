@@ -6199,4 +6199,61 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates sessions.toolSwitchAgent parameters and botUserSession invariants (#7573)', () => {
+    const sw = posix['sessions.toolSwitchAgent']
+    expect(
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        options: { model: 'gpt-5', fast_mode: true },
+        mode: 'workspace-write',
+        maxRank: 2,
+        summarize: true,
+        text: 'Continue task',
+        from: { sessionId: 'parent-1', title: 'Parent', report: false },
+        extra: 1,
+      }),
+    ).toEqual({
+      sessionId: 'sess-1',
+      agentId: 'codex',
+      options: { model: 'gpt-5', fast_mode: true },
+      mode: 'workspace-write',
+      maxRank: 2,
+      summarize: true,
+      text: 'Continue task',
+      from: { sessionId: 'parent-1', title: 'Parent', report: false },
+    })
+
+    expect(
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'claude-code',
+        botUserSession: true,
+        from: {
+          sessionId: 'bot-main',
+          title: 'Bot',
+          bot: { id: 'bot-1', name: 'Helper', level: 'write' },
+        },
+      }),
+    ).toMatchObject({
+      sessionId: 'sess-1',
+      agentId: 'claude-code',
+      botUserSession: true,
+    })
+
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'unknown-agent' }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', maxRank: 5 }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', maxRank: 0 }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', summarize: 'yes' }))
+    rejects(() => sw({ sessionId: 'sess-1', agentId: 'codex', botUserSession: true }))
+    rejects(() =>
+      sw({
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        botUserSession: true,
+        from: { sessionId: 'user-1', title: 'User' },
+      }),
+    )
+  })
 })

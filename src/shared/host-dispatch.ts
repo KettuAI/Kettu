@@ -14,7 +14,7 @@ import type {
 import { WORKTREE_DEFAULT_REPO_LIMIT, type ProjectWorktreeSettings } from './git'
 import type { Platform } from './platform'
 import type { PortErrorCode } from './port-rpc'
-import type { WorkflowPermissionMode } from './permission-modes'
+import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
 
 /** The session on another host that started this one, so the target allows no further hop. */
@@ -511,6 +511,19 @@ export interface RemoteToolUnarchiveResult {
   unarchived: boolean
 }
 
+/** Result of `sessions.toolSwitchAgent`: updated session state after an in-place agent/model switch. */
+export interface RemoteToolSwitchAgentResult {
+  summary: SessionSummary
+  previousAgentId: AgentId
+  switched: boolean
+  mode: RemoteToolOption | null
+  choices: {
+    model: RemoteToolOption | null
+    effort: RemoteToolOption | null
+  }
+  delivery?: RemoteToolDelivery
+}
+
 /** Parameters of `sessions.dispatchRemote`, manual cross-host delegation run on the host. */
 export interface RemoteDispatchParams {
   originSessionId: string
@@ -586,6 +599,20 @@ export type HostBridgeCall =
       visibility: BotWorkVisibility
     }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
+  | {
+      kind: 'switch_session_agent'
+      hostId: string
+      sessionId: string
+      agentId: AgentId
+      options?: Record<string, string | boolean>
+      mode?: string
+      maxRank?: ModeRank
+      summarize?: boolean
+      text?: string
+      from?: FromSession
+      /** True when a Bot writes a follow-up into one of the user's own sessions (enforces Bot clamping). */
+      botUserSession?: boolean
+    }
   | {
       kind: 'computer_call'
       hostId: string

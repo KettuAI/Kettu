@@ -136,6 +136,7 @@
     "start_session": "Start session",
     "read_session_history": "Read session history",
     "send_message": "Send message",
+    "switch_session_agent": "Switch session agent",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
     "post_inbox": "Post to Overview",

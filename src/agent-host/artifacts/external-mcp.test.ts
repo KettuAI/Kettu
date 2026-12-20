@@ -397,6 +397,30 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
     const renameMock = vi.fn()
     const archiveMock = vi.fn(async () => {})
     const unarchiveMock = vi.fn(async () => {})
+    const switchAgentMock = vi.fn(async (sessionId: string, params: { agentId: string }) => {
+      const target = sessionsMap.get(sessionId)!
+      const previousAgentId = target.agentId
+      target.agentId = params.agentId as typeof target.agentId
+      return {
+        summary: {
+          id: target.id,
+          title: target.title,
+          agentId: target.agentId,
+          status: target.status,
+          updatedAt: target.updatedAt,
+          createdAt: target.createdAt,
+          parentId: target.parentId,
+          archivedAt: target.archived ? 1 : null,
+          projectPath: target.projectPath,
+          origin: target.origin ?? 'user',
+          permissionCount: 0,
+        },
+        previousAgentId,
+        switched: true,
+        mode: null,
+        choices: { model: null, effort: null },
+      }
+    })
 
     const tools = new SessionTools({
       info: (id: string) => sessionsMap.get(id) ?? null,
@@ -418,6 +442,7 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
       choices: async () => ({ model: null, effort: null }),
       held: () => false,
       send: sendMock,
+      switchAgent: switchAgentMock,
       stop: stopMock,
       started: (ownerId: string) =>
         [...sessionsMap.values()].filter((s) => s.startedBy === ownerId),
@@ -429,6 +454,13 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
         {
           id: 'claude-code',
           name: 'Claude Code',
+          installed: true,
+          status: 'ready',
+          authenticated: true,
+        } as never,
+        {
+          id: 'codex',
+          name: 'Codex',
           installed: true,
           status: 'ready',
           authenticated: true,
@@ -487,6 +519,13 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
     expect(unarchiveUser.isError).toBe(true)
     expect(unarchiveMock).not.toHaveBeenCalled()
 
+    const switchUser = await tools.call(extCaller, 'switch_session_agent', {
+      id: userSession.id,
+      agent: 'codex',
+    })
+    expect(switchUser.isError).toBe(true)
+    expect(switchAgentMock).not.toHaveBeenCalled()
+
     // 3. 对外部自己创建的会话执行上述写操作全部允许
     const sendExt = await tools.call(extCaller, 'send_message', {
       id: extSession.id,
@@ -510,6 +549,16 @@ describe('SessionTools 外部 MCP 归属隔离与无父会话编排', () => {
     const stopExt = await tools.call(extCaller, 'stop_session', { id: extSession.id })
     expect(stopExt.isError).toBeFalsy()
     expect(stopMock).toHaveBeenCalledWith(extSession.id, true)
+
+    const switchExt = await tools.call(extCaller, 'switch_session_agent', {
+      id: extSession.id,
+      agent: 'codex',
+    })
+    expect(switchExt.isError).toBeFalsy()
+    expect(switchAgentMock).toHaveBeenCalledWith(
+      extSession.id,
+      expect.objectContaining({ agentId: 'codex' }),
+    )
 
     const archiveExt = await tools.call(extCaller, 'archive_session', { id: extSession.id })
     expect(archiveExt.isError).toBeFalsy()

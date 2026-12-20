@@ -32,9 +32,10 @@ import {
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
+  type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
-import type { WorkflowPermissionMode } from '@shared/permission-modes'
+import type { ModeRank, WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
@@ -1238,6 +1239,156 @@ export class SessionDispatcher {
       hostId,
       sessionId,
     })
+  }
+
+  /**
+   * Switches a session on a paired host to another agent, model, effort, speed tier, or mode in
+   * place, optionally sending a follow-up prompt and tracking its turn for a completion report.
+   */
+  async switchRemoteSessionAgentFromTool(params: {
+    originSessionId: string
+    targetHost: HostBridgeTarget
+    targetSessionId: string
+    agentId: AgentId
+    agentName: string
+    options?: Record<string, string | boolean>
+    mode?: string
+    maxRank?: ModeRank
+    summarize?: boolean
+    text?: string
+    report: boolean
+    bot?: FromBot
+    botUserSession?: boolean
+  }): Promise<RemoteToolSwitchAgentResult> {
+    await this.load()
+    if (!params.targetHost.hostId) {
+      throw invalidParams('switchRemoteSessionAgentFromTool requires a remote hostId.')
+    }
+    if (!params.targetHost.online) {
+      throw new HostError('unavailable', `Host "${params.targetHost.name}" is offline.`)
+    }
+    const sendsFollowUp = params.text !== undefined
+    const trackReport = sendsFollowUp && params.report
+    const localHostId = this.deps.hostId()
+    const localHostName = this.deps.hostName()
+    const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const from: FromSession | undefined =
+      sendsFollowUp || params.bot
+        ? {
+            sessionId: params.originSessionId,
+            title: originTitle,
+            hostId: localHostId,
+            hostName: localHostName,
+            ...(trackReport ? {} : { report: false }),
+            ...(params.bot ? { bot: params.bot } : {}),
+          }
+        : undefined
+    let inspectBefore: RemoteSessionInspect | null = null
+    if (trackReport) {
+      inspectBefore = await this.inspectRemoteSession(
+        params.targetHost.hostId,
+        params.targetSessionId,
+      ).catch(() => null)
+    }
+    const cacheKey = this.summaryCacheKey(params.targetHost.hostId, params.targetSessionId)
+    const cachedBefore = trackReport ? this.recentSummaries.get(cacheKey) : undefined
+    const minSummarySeq = this.summarySeq
+    if (trackReport) {
+      this.pendingDispatches++
+      this.syncEventsNeeded()
+    }
+    let outcome: RemoteToolSwitchAgentResult
+    try {
+      outcome = await this.callBridge<RemoteToolSwitchAgentResult>({
+        kind: 'switch_session_agent',
+        hostId: params.targetHost.hostId,
+        sessionId: params.targetSessionId,
+        agentId: params.agentId,
+        ...(params.options && Object.keys(params.options).length > 0
+          ? { options: params.options }
+          : {}),
+        ...(params.mode !== undefined ? { mode: params.mode } : {}),
+        ...(params.maxRank !== undefined ? { maxRank: params.maxRank } : {}),
+        ...(params.summarize === true ? { summarize: true } : {}),
+        ...(params.text !== undefined ? { text: params.text } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(params.botUserSession === true ? { botUserSession: true } : {}),
+      })
+      if (!trackReport) {
+        this.recentSummaries.delete(cacheKey)
+      } else {
+        const latest = this.findLatestAgentDispatch(
+          params.originSessionId,
+          params.targetHost.hostId,
+          params.targetSessionId,
+        )
+        const now = this.now()
+        const rootId = latest ? dispatchRootId(latest.id) : null
+        let nextRound = latest ? normalizedDispatchRound(latest.round) + 1 : 1
+        let recordId = rootId ? `${rootId}-r${nextRound}` : `rsend-${randomUUID()}`
+        while (this.dispatches.has(recordId)) {
+          nextRound++
+          recordId = rootId ? `${rootId}-r${nextRound}` : `rsend-${randomUUID()}`
+        }
+        const inspectTurnAt = inspectBefore?.summary.lastTurn?.endedAt ?? null
+        const cachedTurnAt = cachedBefore?.summary.lastTurn?.endedAt ?? null
+        const lastSettled = this.lastSettledSummary.get(cacheKey)
+        const settledDuringSend = lastSettled !== undefined && lastSettled.seq > minSummarySeq
+        const preSendBaseLastTurnAt = maxTimestamp(
+          inspectTurnAt,
+          cachedTurnAt,
+          settledDuringSend ? null : lastSettled?.turnEndedAt,
+        )
+        const cachedAfter = this.recentSummaries.get(cacheKey)
+        const activeSinceSeq = settledDuringSend ? lastSettled.seq : minSummarySeq
+        const baseLastTurnAt = maxTimestamp(preSendBaseLastTurnAt, lastSettled?.turnEndedAt)
+        const sawActive =
+          ACTIVE_DISPATCH_STATUSES.has(outcome.summary.status) ||
+          (cachedAfter?.lastActiveSeq ?? 0) > activeSinceSeq
+        const queueOrder = this.assignQueueOrder(
+          params.targetHost.hostId,
+          params.targetSessionId,
+          'tail',
+        )
+        const record: PersistedRemoteDispatch = {
+          id: recordId,
+          kind: 'agent',
+          originSessionId: params.originSessionId,
+          targetHostId: params.targetHost.hostId,
+          targetHostName: params.targetHost.name,
+          targetHostPlatform: params.targetHost.platform,
+          targetSessionId: params.targetSessionId,
+          targetProjectPath: outcome.summary.projectPath ?? latest?.targetProjectPath ?? null,
+          targetProjectName:
+            latest?.targetProjectName ??
+            (outcome.summary.projectPath ? basenameOf(outcome.summary.projectPath) : null),
+          targetAgentId: outcome.summary.agentId,
+          targetAgentName:
+            params.agentName ||
+            params.targetHost.agents.find((a) => a.id === outcome.summary.agentId)?.name ||
+            outcome.summary.agentId,
+          targetTitle: outcome.summary.title ?? latest?.targetTitle ?? 'Untitled session',
+          report: true,
+          startedAt: now,
+          sawActive,
+          baseLastTurnAt,
+          queueOrder,
+          settled: false,
+          status: outcome.summary.status,
+          round: nextRound,
+        }
+        this.dispatches.set(record.id, record)
+        this.pruneAndPersist()
+        this.syncEventsNeeded()
+        this.replayCachedSummary(params.targetHost.hostId, params.targetSessionId, activeSinceSeq)
+      }
+    } finally {
+      if (trackReport) {
+        this.pendingDispatches--
+        this.syncEventsNeeded()
+      }
+    }
+    return outcome
   }
 
   /**

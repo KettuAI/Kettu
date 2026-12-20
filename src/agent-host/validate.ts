@@ -139,7 +139,11 @@ import {
 } from '@shared/marketplace'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
-import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
+import {
+  isWorkflowPermissionMode,
+  type ModeRank,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
@@ -4983,6 +4987,45 @@ export function createValidators(platform: Platform): Validators {
       return { sessionId: sessionId(o), title: o.title === null ? null : string(o, 'title', 200) }
     },
     'sessions.toolMarkRead': session,
+    'sessions.toolSwitchAgent': (params) => {
+      const o = fields(params)
+      const options = o.options === undefined ? undefined : configValues(o.options)
+      const mode = optionalString(o, 'mode', START_MODE_CHARS)
+      let maxRank: ModeRank | undefined
+      if (o.maxRank !== undefined) {
+        if (o.maxRank !== 1 && o.maxRank !== 2 && o.maxRank !== 3 && o.maxRank !== 4) {
+          throw invalidParams('maxRank must be 1, 2, 3, or 4')
+        }
+        maxRank = o.maxRank
+      }
+      if (o.summarize !== undefined && typeof o.summarize !== 'boolean') {
+        throw invalidParams('summarize must be a boolean')
+      }
+      const text = o.text === undefined ? undefined : string(o, 'text', PROMPT_BYTES)
+      let from: FromSession | undefined
+      if (o.from !== undefined) {
+        const parsed = parseFromSession(o.from)
+        if (!parsed) throw invalidParams('from must be a valid session origin')
+        from = parsed
+      }
+      if (o.botUserSession !== undefined && typeof o.botUserSession !== 'boolean') {
+        throw invalidParams('botUserSession must be a boolean')
+      }
+      if (o.botUserSession === true && !from?.bot) {
+        throw invalidParams('botUserSession requires from.bot')
+      }
+      return {
+        sessionId: sessionId(o),
+        agentId: agentId(o),
+        ...(options !== undefined ? { options } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        ...(maxRank !== undefined ? { maxRank } : {}),
+        ...(o.summarize === true ? { summarize: true } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(o.botUserSession === true ? { botUserSession: true } : {}),
+      }
+    },
     'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,

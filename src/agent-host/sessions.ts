@@ -28,6 +28,7 @@ import type {
   RemoteSessionInspect,
   RemoteStarterRef,
   RemoteToolMarkReadResult,
+  RemoteToolSwitchAgentResult,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { effectiveEffortOf, reconcileThoughtLevelForModelSwitch } from '@shared/effort'
@@ -237,6 +238,7 @@ import {
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
+  grantLevelRank,
   minGrantLevel,
   requestedModeGrantLevel,
   scopeLevelOf,
@@ -685,6 +687,7 @@ import {
   type ToolMode,
   type ToolSession,
   type ToolStopResult,
+  type ToolSwitchAgentParams,
 } from './session-tools'
 import { classifySessionFailure } from './session-failure'
 import {
@@ -27148,21 +27151,45 @@ export class SessionManager {
 
   /**
    * The options a takeover's agent starts with, as a new session's would: its start mode, its
-   * remembered values, then what was chosen with the switch.
+   * remembered values, then what was chosen with the switch. When `carry.maxRank` is set (from
+   * `switch_session_agent`), every mode value is clamped fail-closed to that ceiling.
    */
   private takeoverValues(
     agentId: AgentId,
     config: readonly ConfigOption[],
     carry: PendingCarry,
   ): ConfigOption[] {
-    const values = {
-      ...this.deps.options?.rememberedOf(agentId),
-      ...this.startModeOf(agentId),
-      ...carry.values,
+    const merged = mergeStartValues(
+      config,
+      this.deps.options?.rememberedOf(agentId),
+      this.startModeOf(agentId),
+      carry.values,
+    )
+    const byId = new Map<string, string | boolean>()
+    for (const [id, raw] of Object.entries(merged)) {
+      const resolved = resolveStartOption(config, id, raw)
+      if (resolved && isValueOf(resolved.option, resolved.value)) {
+        byId.set(resolved.option.id, resolved.value)
+      }
     }
-    return config.flatMap((option): ConfigOption[] => {
-      const value = values[option.id]
-      return value !== undefined && isValueOf(option, value) ? [{ ...option, value }] : [option]
+    const maxRank = carry.maxRank
+    const harness = harnessOf(agentId)
+    const ranked = this.isRankedTarget(harness)
+    const allowFull =
+      maxRank !== undefined && maxRank >= FULL_ACCESS_RANK && this.allowsAgentFullAccess(agentId)
+    return config.map((option): ConfigOption => {
+      let value: string | boolean | undefined = byId.get(option.id)
+      if (maxRank !== undefined && option.category === 'mode' && option.type === 'select') {
+        const current = typeof value === 'string' ? value : String(option.value)
+        if (ranked) {
+          const clamped = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+          if (isValueOf(option, clamped)) value = clamped
+        } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+          const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+          if (safe !== null && isValueOf(option, safe)) value = safe
+        }
+      }
+      return value !== undefined && isValueOf(option, value) ? { ...option, value } : option
     })
   }
 
@@ -45847,6 +45874,287 @@ export class SessionManager {
           `Could not put back session ${live.id}'s mode after a Bot's turn: ${(error as Error).message}`,
         )
       })
+  }
+
+  /**
+   * Switches an idle session's agent, model, effort, speed tier, or permission mode in place via
+   * `switch_session_agent` / `sessions.toolSwitchAgent`. Preserves session ID, thread history,
+   * worktree, and parent-child link; enforces `maxRank` / Bot grant ceilings fail-closed; rejects
+   * busy sessions cleanly; and optionally sends a follow-up prompt right after switching.
+   */
+  async switchAgentFromTool(
+    sessionId: string,
+    params: ToolSwitchAgentParams,
+  ): Promise<RemoteToolSwitchAgentResult> {
+    const record = this.recordOf(sessionId)
+    if (this.live.get(sessionId)?.prepared) throw notFound(t('session.notFound'))
+    if (record.origin === 'subagent') {
+      throw new HostError('restricted', t('session.subagent.noPrompt'))
+    }
+    if (record.origin === 'bot_main') {
+      throw new HostError('restricted', 'You cannot switch a Bot main conversation.')
+    }
+    if (this.isArchived(record)) {
+      throw new HostError('restricted', t('session.archived'), { archived: true })
+    }
+    if (this.isProjectArchived(record)) {
+      throw new HostError('restricted', t('session.projectArchived'))
+    }
+    if (record.worktree?.removed === 'branch') {
+      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+    }
+    if (!this.deps.agents.has(params.agentId)) {
+      throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    }
+    this.deps.agents.assertEnabled(params.agentId)
+
+    let effectiveMaxRank = params.maxRank
+    if (params.botUserSession && params.from?.bot) {
+      if (params.from.bot.level === 'read') {
+        throw new HostError('forbidden', 'A read-only Bot grant cannot switch user sessions.')
+      }
+      const botRank = (grantLevelRank(params.from.bot.level) + 1) as ModeRank
+      effectiveMaxRank =
+        effectiveMaxRank !== undefined ? (Math.min(effectiveMaxRank, botRank) as ModeRank) : botRank
+    }
+
+    const targetHarness = harnessOf(params.agentId)
+    const targetRanked = this.isRankedTarget(targetHarness)
+    const allowFullAccess =
+      effectiveMaxRank === undefined
+        ? this.allowsAgentFullAccess(params.agentId)
+        : effectiveMaxRank >= FULL_ACCESS_RANK && this.allowsAgentFullAccess(params.agentId)
+    const modeIds = this.modeOptionIdsOf(params.agentId)
+    const assertModeAllowed = (rawMode: string): string => {
+      if (targetRanked) {
+        const normalized = normalizeModeAlias(targetHarness, rawMode)
+        if (!startableModes(targetHarness, FULL_ACCESS_RANK).includes(normalized)) {
+          throw invalidParams(
+            `${this.deps.agents.name(params.agentId)} has no startable mode ${rawMode}.`,
+          )
+        }
+        if (effectiveMaxRank !== undefined) {
+          const allowed = startableModes(targetHarness, effectiveMaxRank, { allowFullAccess })
+          if (!allowed.includes(normalized)) {
+            throw new HostError(
+              'forbidden',
+              `${this.deps.agents.name(params.agentId)} mode ${normalized} exceeds the caller's permission ceiling.`,
+            )
+          }
+        }
+        return normalized
+      }
+      if (
+        effectiveMaxRank !== undefined &&
+        effectiveMaxRank < FULL_ACCESS_RANK &&
+        !unrankedModeAllowed(rawMode, effectiveMaxRank)
+      ) {
+        throw new HostError(
+          'forbidden',
+          `${this.deps.agents.name(params.agentId)} mode ${rawMode} exceeds the caller's permission ceiling.`,
+        )
+      }
+      return rawMode
+    }
+
+    const normalizedExplicitMode =
+      params.mode !== undefined ? assertModeAllowed(params.mode) : undefined
+    const validatedOptions: Record<string, string | boolean> = {}
+    for (const [key, value] of Object.entries(params.options ?? {})) {
+      if (
+        (key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)) &&
+        typeof value === 'string'
+      ) {
+        validatedOptions[key] = assertModeAllowed(value)
+      } else {
+        validatedOptions[key] = value
+      }
+    }
+
+    const live = await this.revive(sessionId)
+    if (live.closing || live.removing || this.live.get(sessionId) !== live) {
+      throw busyError(live.thread.session.status)
+    }
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+      if (live.closing || live.removing || this.live.get(sessionId) !== live) {
+        throw busyError(live.thread.session.status)
+      }
+    }
+    if (live.record.worktree?.removed === 'branch') {
+      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
+    }
+
+    const previousAgentId = live.record.agentId
+    const currentRank = this.starterRank(sessionId)
+
+    let explicitProvider: SessionProviderView | null | undefined = undefined
+    const modelIds = new Set<string>([
+      'model',
+      ...this.modelOptionIdsOf(params.agentId, live.thread.session.config),
+    ])
+    for (const modelKey of modelIds) {
+      const rawModel = validatedOptions[modelKey]
+      if (typeof rawModel !== 'string') continue
+      const decoded = decodeProviderModelChoice(rawModel)
+      if (decoded) {
+        explicitProvider = { providerId: decoded.providerId, model: decoded.modelId }
+      } else if (live.record.provider) {
+        explicitProvider = null
+      }
+      break
+    }
+    const providerChanged =
+      explicitProvider !== undefined &&
+      ((live.record.provider?.providerId ?? null) !== (explicitProvider?.providerId ?? null) ||
+        (live.record.provider?.model ?? null) !== (explicitProvider?.model ?? null))
+    const switching =
+      live.record.agentId !== params.agentId || Boolean(live.record.carry) || providerChanged
+    const hasOptionChanges =
+      normalizedExplicitMode !== undefined || Object.keys(validatedOptions).length > 0
+
+    const { status } = live.thread.session
+    const canSwitchStatus =
+      canSend(status) ||
+      (switching && (status === 'failed' || status === 'auth_required')) ||
+      (!switching && hasOptionChanges && status === 'failed')
+    if (
+      !this.isLiveCurrent(sessionId, live) ||
+      !canSwitchStatus ||
+      live.opening ||
+      live.turn ||
+      this.hasActiveTransition(live) ||
+      this.isTeardownPending(sessionId) ||
+      this.blockingWaitingCount(live) > 0
+    ) {
+      throw busyError(status)
+    }
+
+    const effectiveFrom =
+      params.from ??
+      (live.record.origin === 'bot_work' && live.record.bot
+        ? this.botWorkFromSession(live.record.bot)
+        : undefined)
+
+    let switched = false
+    let delivery: ToolDelivery | undefined
+
+    if (switching) {
+      const handoffOptions: Record<string, string | boolean> = { ...validatedOptions }
+      let modeForHandoff = normalizedExplicitMode
+      if (modeForHandoff === undefined && effectiveMaxRank !== undefined && targetRanked) {
+        const targetRank: ModeRank =
+          currentRank !== null
+            ? (Math.min(currentRank, effectiveMaxRank) as ModeRank)
+            : effectiveMaxRank
+        modeForHandoff = inheritedMode(targetHarness, targetRank, {
+          allowFullAccess:
+            targetRank >= FULL_ACCESS_RANK && this.allowsAgentFullAccess(params.agentId),
+        })
+      }
+      if (modeForHandoff !== undefined) {
+        for (const id of modeIds) handoffOptions[id] = modeForHandoff
+      }
+
+      const activeHandoff = this.beginHandoff(live)
+      try {
+        if ((live.record.agentId !== params.agentId || providerChanged) && live.record.rewound) {
+          await this.applyRewind(live).catch((error: unknown) => {
+            throw agentError(error)
+          })
+          if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
+            throw busyError(live.thread.session.status)
+          }
+        }
+        await this.handOver(
+          live,
+          params.agentId,
+          handoffOptions,
+          params.summarize === true,
+          explicitProvider,
+          activeHandoff,
+        )
+        if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
+          throw busyError(live.thread.session.status)
+        }
+        if (effectiveMaxRank !== undefined && live.record.carry) {
+          live.record.carry = { ...live.record.carry, maxRank: effectiveMaxRank }
+          this.save(live)
+        }
+        switched = true
+        if (params.text !== undefined && !(params.botUserSession && params.from?.bot)) {
+          this.sendPrompt(
+            live,
+            [{ type: 'text', text: params.text }],
+            effectiveFrom,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            true,
+          )
+          delivery = { delivered: 'sent' }
+        }
+      } finally {
+        if (live.handoff === activeHandoff.token) live.handoff = null
+        if (this.isLiveCurrent(sessionId, live)) {
+          this.refreshRelease(live)
+          this.resumeDeferredDispatch(live)
+        }
+      }
+      if (params.text !== undefined && params.botUserSession && params.from?.bot) {
+        delivery = await this.sendFromBot(sessionId, params.text, params.from)
+      }
+    } else {
+      const targetOptions: Record<string, string | boolean> = { ...validatedOptions }
+      if (normalizedExplicitMode !== undefined) {
+        const canonicalModeId = modeOptionId(params.agentId)
+        targetOptions[canonicalModeId ?? 'mode'] = normalizedExplicitMode
+      }
+      if (Object.keys(targetOptions).length > 0) {
+        if (status === 'failed') {
+          live.failure = null
+          this.update(live, { status: 'closed', error: null })
+          this.save(live)
+        }
+        if (live.thread.session.config.length === 0 && !live.connection) {
+          await this.attachClosed(live)
+        }
+        const appliedIds = new Set<string>()
+        for (const rawKey of startOrder(live.thread.session.config, Object.keys(targetOptions))) {
+          const rawVal = targetOptions[rawKey]
+          if (rawVal === undefined) continue
+          const resolved = resolveStartOption(live.thread.session.config, rawKey, rawVal)
+          if (!resolved || appliedIds.has(resolved.option.id)) continue
+          appliedIds.add(resolved.option.id)
+          if (resolved.option.value === resolved.value) continue
+          await this.setConfigOptionInternal(sessionId, resolved.option.id, resolved.value, {
+            remember: false,
+          })
+          switched = true
+        }
+      }
+      if (params.text !== undefined) {
+        if (params.botUserSession && params.from?.bot) {
+          delivery = await this.sendFromBot(sessionId, params.text, params.from)
+        } else {
+          delivery = await this.sendFromTool(sessionId, params.text, effectiveFrom, false)
+        }
+      }
+    }
+
+    const [mode, choices] = await Promise.all([
+      this.toolMode(sessionId),
+      this.toolChoices(sessionId),
+    ])
+    return {
+      summary: this.summary(sessionId),
+      previousAgentId,
+      switched,
+      mode,
+      choices,
+      ...(delivery ? { delivery } : {}),
+    }
   }
 
   /**

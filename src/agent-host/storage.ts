@@ -29,6 +29,7 @@ import type { RemoteStarterRef } from '@shared/host-dispatch'
 import {
   isTaskPermissionPolicy,
   isWorkflowPermissionMode,
+  type ModeRank,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
 import type {
@@ -805,6 +806,8 @@ export interface PendingCarry {
   summarize?: boolean
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
+  /** Server-authoritative permission ceiling enforced when the takeover opens (from tool switches). */
+  maxRank?: ModeRank
 }
 
 /** An agent that had a session before another took it over, and its own session for it. */
@@ -1762,12 +1765,17 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const maxRank =
+    value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
+      ? (value.maxRank as ModeRank)
+      : undefined
   return {
     carry: {
       entryId: value.entryId,
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(maxRank !== undefined ? { maxRank } : {}),
     },
   }
 }
