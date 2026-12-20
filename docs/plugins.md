@@ -295,9 +295,9 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
 
-Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
+Declare one or more chat integrations under `botChannels` with capabilities (`direct`, `group`, `pairing`, `replyModes`, `scopes`, `sharedApp`, `proactiveSend`) and optional per-Bot `connection` credential schemas (`fields`, `ownerIdentity: 'platform' | 'connection'`).
 
-- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, and `botChannel.test`.
+- Handle `botChannel.start`, `botChannel.stop`, `botChannel.reply`, `botChannel.send` (optional hook returning `{ ok, messageId?, error?, code? }` for host-initiated proactive outbound push to paired targets), and `botChannel.test`.
 - Call `bots.inbound` to deliver normalized external messages (including optional `network.download` file handles), `bots.list` to inspect routed Bots, `bots.channelStatus` to report connection status, and `bots.credentials` to fetch a Bot connection's keychain credentials.
 - `bots.inbound` uses Kettu's Bot router and guardrails independently of `sessions.start`'s daily rate limit.
 

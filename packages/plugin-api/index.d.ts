@@ -206,6 +206,39 @@ export interface BotChannelReplyEvent {
   }
 }
 
+/** Proactive outbound message delivered from the host to a Bot channel plugin via `botChannel.send`. */
+export interface BotChannelSendEvent {
+  /** Manifest `botChannels[].id`. */
+  channel: string
+  /** The connection to send on, on a channel that declares `connection`. */
+  connection?: string
+  botId: string
+  botName: string
+  botHandle: string
+  /** Target platform chat ID (paired owner direct chat or allowlisted/joined group chat). */
+  chatId: string
+  /** Optional topic or thread ID within an allowlisted group chat; null for chat root or direct chats. */
+  threadId: string | null
+  /** True when delivering to a paired owner direct chat; false for an allowlisted/joined group chat. */
+  isDirect: boolean
+  payload: {
+    title?: string
+    body: string
+    meta?: string
+  }
+}
+
+/** Structured delivery outcome returned by a plugin's `botChannel.send` hook listener. */
+export interface BotChannelSendResult {
+  ok: boolean
+  /** Platform-assigned message ID when `ok` is true. */
+  messageId?: string
+  /** Human-readable failure reason when `ok` is false. */
+  error?: string
+  /** Optional machine-readable error code (such as `unsupported`, `rate_limited`, or `not_found`). */
+  code?: string
+}
+
 export interface BotChannelTestResult {
   ok: boolean
   /** Required on a channel that declares `connection`: Kettu refuses a bot another Bot uses. */
@@ -1471,6 +1504,8 @@ export interface KettuEvents {
   'botChannel.stop': { channel: string; connection?: string }
   /** Needs `bots.bridge`: deliver an outbound Bot reply or Routine failure alert back to the platform. */
   'botChannel.reply': BotChannelReplyEvent
+  /** Needs `bots.bridge`: hook to proactively push an outbound message to a paired channel target. */
+  'botChannel.send': BotChannelSendEvent
   /**
    * Needs `bots.bridge`: hook to check a connection. With `draft`, the credentials are being
    * entered and are kept only if this answers `ok` with an `identity`.
@@ -1531,6 +1566,7 @@ export interface KettuHookResults {
   'mention.search': MentionSearchResult | void
   'mention.content': MentionContent | void
   'link.card': LinkCard | void
+  'botChannel.send': BotChannelSendResult | void
   'botChannel.test': BotChannelTestResult | void
   'sync.getStatus': SyncBackendStatus
   'sync.listItems': SyncBackendListResult
@@ -1714,6 +1750,7 @@ export interface PluginManifestBotChannelCapabilities {
   replyModes?: BotChannelReplyMode[]
   scopes?: boolean
   sharedApp?: boolean
+  proactiveSend?: boolean
 }
 
 /** 插件在清单 `botChannels` 中声明的双向 Bot 渠道（需 `bots.bridge` 权限）。 */

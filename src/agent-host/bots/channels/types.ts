@@ -82,6 +82,92 @@ export interface ChannelReplyPayload {
   meta?: string
 }
 
+/** Verified paired or allowlisted outbound target on a plugin Bot channel. */
+export interface ChannelPairedTarget {
+  botId: string
+  channelKey: string
+  channelId: string
+  channelTitle: string
+  channelShortLabel: string
+  connectionId: string | null
+  /** Display label of the Bot's own bot or app on this channel, when known. */
+  sendAs: string | null
+  chatId: string
+  /** Recorded forum topic or thread ID for this chat, when known. */
+  threadId: string | null
+  /** Human-readable group title or paired owner label, when known. */
+  chatTitle: string | null
+  /** True for a paired owner direct chat; false for an allowlisted/joined group chat. */
+  isDirect: boolean
+  /** Whether the underlying channel or Bot connection is currently running. */
+  active: boolean
+  /**
+   * Explicit manifest capability flag: `true` advertises `botChannel.send`, `false` explicitly
+   * opts out, `null` leaves support unspecified until probed on send.
+   */
+  proactiveSend: boolean | null
+}
+
+/** Proactive outbound message payload sent to a channel plugin via `botChannel.send`. */
+export interface ChannelOutboundPayload {
+  title?: string
+  body: string
+  meta?: string
+}
+
+/** Machine-readable failure codes for proactive outbound channel delivery. */
+export type ChannelSendErrorCode =
+  | 'unsupported'
+  | 'not_installed'
+  | 'needs_update'
+  | 'not_connected'
+  | 'not_paired'
+  | 'target_not_allowed'
+  | 'private_bot'
+  | 'paused'
+  | 'rate_limited'
+  | 'invalid'
+  | 'plugin_error'
+  | 'delivery_failed'
+
+/** Structured delivery outcome for a proactive outbound `botChannel.send` attempt. */
+export interface ChannelSendResult {
+  ok: boolean
+  /** Platform-assigned message ID when `ok` is true and reported by the plugin. */
+  messageId: string | null
+  /** True when the installed channel plugin does not implement `botChannel.send`. */
+  unsupported?: boolean
+  /** Machine-readable error code when `ok` is false. */
+  code?: ChannelSendErrorCode
+  /** Human-readable failure reason when `ok` is false. */
+  error?: string
+  /** Seconds until the rate limit window allows another send, when `code === 'rate_limited'`. */
+  retryAfterSeconds?: number
+  /** Verified target metadata resolved by the host, when available. */
+  target?: ChannelPairedTarget
+  /** Unique audit entry identifier recorded for this outbound attempt. */
+  auditId?: string
+}
+
+/** Bounded secret-free audit record kept for every proactive outbound push attempt. */
+export interface ChannelOutboundAuditEntry {
+  id: string
+  at: number
+  botId: string
+  channelKey: string
+  chatId: string
+  threadId: string | null
+  isDirect: boolean | null
+  callerSessionId: string | null
+  titlePreview?: string
+  bodyPreview: string
+  bodyChars: number
+  ok: boolean
+  messageId: string | null
+  code?: ChannelSendErrorCode
+  error?: string
+}
+
 /** Parses built-in control commands (`/pair 123456`, `/status`, `/stop`, `/new`) from external messages. */
 export function parseChannelCommand(
   text: string,

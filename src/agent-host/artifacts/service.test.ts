@@ -152,6 +152,7 @@ describe('the servers a session attaches with', () => {
       'escalate_work_request',
       'handoff_to_bot',
       'open_bot_chat',
+      'list_bot_channel_targets',
       'create_bot',
       'update_bot',
       'delete_bot',
@@ -232,6 +233,7 @@ describe('the servers a session attaches with', () => {
       'computer_drag',
       'computer_invoke_menu',
       'computer_screen_act',
+      'send_bot_channel_message',
     ]
     for (const server of [
       ...service.servers('s1', '/repo'),
@@ -1506,6 +1508,8 @@ describe('MCP tool exposure by session role', () => {
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
     expect(userTop.listed).toContain('get_bot')
+    expect(userTop.listed).toContain('list_bot_channel_targets')
+    expect(userTop.listed).toContain('send_bot_channel_message')
     expect(userTop.listed).not.toContain('read_bot_work')
     expect(userTop.listed).not.toContain('request_bot_target_access')
     expect(userTop.listed).not.toContain('report_delivery')
@@ -1531,11 +1535,18 @@ describe('MCP tool exposure by session role', () => {
     expect(botMain.listed).toContain('handoff_to_bot')
     expect(botMain.listed).toContain('create_bot')
     expect(botMain.listed).toContain('open_bot_chat')
+    expect(botMain.listed).toContain('list_bot_channel_targets')
+    expect(botMain.listed).toContain('send_bot_channel_message')
     expect(botMain.listed).not.toContain('report_delivery')
 
     // Bot work sessions: report_delivery is exposed only when the session owns an active worktree (#6622).
     const botWorkWt = await listAndCall('bot-work-wt')
     expect(botWorkWt.listed).toContain('report_delivery')
+    expect(botWorkWt.listed).not.toContain('list_bot_channel_targets')
+    expect(botWorkWt.listed).not.toContain('send_bot_channel_message')
+    const deniedPushWork = await botWorkWt.call('send_bot_channel_message')
+    expect(deniedPushWork.result.isError).toBe(true)
+    expect(deniedPushWork.result.structuredContent).toMatchObject({ code: 'not_allowed' })
     const botWorkInPlace = await listAndCall('bot-work-inplace')
     expect(botWorkInPlace.listed).not.toContain('report_delivery')
     const deniedDelivery = await botWorkInPlace.call('report_delivery')
@@ -1567,8 +1578,16 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('update_bot')
     expect(child.listed).not.toContain('delete_bot')
     expect(child.listed).not.toContain('open_bot_chat')
+    expect(child.listed).not.toContain('list_bot_channel_targets')
+    expect(child.listed).not.toContain('send_bot_channel_message')
     expect((await child.call('create_bot')).result.isError).toBeUndefined()
-    for (const blocked of ['update_bot', 'delete_bot', 'handoff_to_bot']) {
+    for (const blocked of [
+      'update_bot',
+      'delete_bot',
+      'handoff_to_bot',
+      'list_bot_channel_targets',
+      'send_bot_channel_message',
+    ]) {
       const res = await child.call(blocked)
       expect(res.result.isError).toBe(true)
       expect(res.result.structuredContent).toMatchObject({ code: 'not_allowed' })
@@ -1584,11 +1603,18 @@ describe('MCP tool exposure by session role', () => {
       expect(sub.listed).not.toContain('delete_bot')
       expect(sub.listed).not.toContain('handoff_to_bot')
       expect(sub.listed).not.toContain('open_bot_chat')
+      expect(sub.listed).not.toContain('list_bot_channel_targets')
+      expect(sub.listed).not.toContain('send_bot_channel_message')
       expect((await sub.call('create_bot')).result.isError).toBeUndefined()
       const deniedUpdate = await sub.call('update_bot')
       expect(deniedUpdate.result.isError).toBe(true)
       expect(deniedUpdate.result.structuredContent).toMatchObject({ code: 'not_allowed' })
     }
+
+    // External HTTP MCP clients must never see or call proactive Bot channel tools (#7500).
+    const externalNames = service.externalTools().map((tool) => tool.name)
+    expect(externalNames).not.toContain('list_bot_channel_targets')
+    expect(externalNames).not.toContain('send_bot_channel_message')
   })
 
   it('lists start_session, list_targets, and list_agents for top-level Codex scratch sessions and explains omissions for derived/routine roles', async () => {

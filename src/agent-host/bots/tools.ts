@@ -70,6 +70,12 @@ import type { BotChangeEntry, BotTargetAccessEntry, QuestionAnswer } from '@shar
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT, sliceReply } from '../session-tools'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
+import {
+  BOT_CHANNEL_SEND_MAX_BODY_CHARS,
+  BOT_CHANNEL_SEND_MAX_META_CHARS,
+  BOT_CHANNEL_SEND_MAX_TITLE_CHARS,
+} from './channels/manager'
+import type { ChannelPairedTarget, ChannelSendResult } from './channels/types'
 import { parseDeliveryReport, REPORT_DELIVERY, type BotDeliveryReport } from './delivery'
 
 export const LIST_BOTS = 'list_bots'
@@ -82,6 +88,8 @@ export const ANSWER_WORK_REQUEST = 'answer_work_request'
 export const ESCALATE_WORK_REQUEST = 'escalate_work_request'
 export const HANDOFF_TO_BOT = 'handoff_to_bot'
 export const OPEN_BOT_CHAT = 'open_bot_chat'
+export const LIST_BOT_CHANNEL_TARGETS = 'list_bot_channel_targets'
+export const SEND_BOT_CHANNEL_MESSAGE = 'send_bot_channel_message'
 export const CREATE_BOT = 'create_bot'
 export const UPDATE_BOT = 'update_bot'
 export const DELETE_BOT = 'delete_bot'
@@ -90,6 +98,8 @@ export const DELETE_BOT = 'delete_bot'
 export const MAX_OPEN_BOT_CHATS_PER_TURN = 2
 /** Maximum character length of the handoff brief passed to `open_bot_chat`. */
 export const OPEN_BOT_CHAT_BRIEF_CHARS = 12_000
+/** Maximum number of proactive outbound channel pushes allowed in a single user turn. */
+export const MAX_BOT_CHANNEL_SENDS_PER_TURN = 3
 
 export const BOT_TOOL_NAMES = [
   LIST_BOTS,
@@ -102,11 +112,21 @@ export const BOT_TOOL_NAMES = [
   ESCALATE_WORK_REQUEST,
   HANDOFF_TO_BOT,
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
   REPORT_DELIVERY,
 ] as const
+
+/** Bot tools with external side effects that must remain outside harness auto-allow lists. */
+export const BOT_GUARDED_TOOLS = [SEND_BOT_CHANNEL_MESSAGE] as const
+
+/** Bot tools eligible for harness auto-allow (read-only, internal, or backed by Kettu cards). */
+export const BOT_AUTO_ALLOW_TOOLS = BOT_TOOL_NAMES.filter(
+  (name) => !(BOT_GUARDED_TOOLS as readonly string[]).includes(name),
+)
 
 /** Tools that always show a mandatory confirmation card regardless of permission mode. */
 export const BOT_ASKING_TOOLS = [
@@ -126,11 +146,13 @@ const NAMES = new Set<string>(BOT_TOOL_NAMES)
 /** Bot tools exposed to derived or child user sessions: only card-confirmed Bot creation. */
 const DERIVED_USER_BOT_TOOLS: ReadonlySet<string> = new Set([CREATE_BOT])
 
-/** A top-level session's Bot tools: listing, inspection, hand-off and card-confirmed changes. */
+/** A top-level session's Bot tools: listing, inspection, hand-off, paired channel push and card-confirmed changes. */
 const USER_SESSION_BOT_TOOLS: ReadonlySet<string> = new Set([
   LIST_BOTS,
   GET_BOT,
   HANDOFF_TO_BOT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
   CREATE_BOT,
   UPDATE_BOT,
   DELETE_BOT,
@@ -143,6 +165,8 @@ const BOT_MAIN_BOT_TOOLS: ReadonlySet<string> = new Set([
   READ_BOT_WORK,
   HANDOFF_TO_BOT,
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
   ANSWER_WORK_REQUEST,
   ESCALATE_WORK_REQUEST,
   REQUEST_BOT_TARGET_ACCESS,
@@ -718,6 +742,95 @@ export const BOT_TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: LIST_BOT_CHANNEL_TARGETS,
+    title: 'List paired external channel targets for a Bot',
+    description:
+      'Lists verified paired owner direct chats and allowlisted/joined group chats on installed ' +
+      'external Bot channels (such as Telegram or Feishu) eligible for send_bot_channel_message. ' +
+      'Works ONLY during a direct user-initiated turn in a personal Bot chat or top-level user ' +
+      'session; never exposes credentials, unapproved groups, or other Bots from inside a Bot session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: {
+          type: 'string',
+          description:
+            'Bot id or @handle (optional in a personal Bot chat, where it always scopes to the ' +
+            'current Bot; optional in a top-level user session to inspect one Bot instead of all visible Bots).',
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: SEND_BOT_CHANNEL_MESSAGE,
+    title: 'Send a proactive message to a paired Bot channel target',
+    description:
+      'Proactively delivers an outbound message through an installed Bot channel plugin ' +
+      '(via botChannel.send) to a verified paired owner DM or allowlisted/joined group chat ' +
+      'returned by list_bot_channel_targets. Works ONLY during a direct user-initiated turn in ' +
+      'a personal Bot chat or top-level user session; external channel messages, webhooks, ' +
+      'routines, handoff_to_bot chains, work sessions, derived sessions, and unverified chat IDs ' +
+      `are strictly refused. Capped at ${MAX_BOT_CHANNEL_SENDS_PER_TURN} per turn plus sliding-window ` +
+      'rate limits, with mandatory audit logging.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bot: {
+          type: 'string',
+          description:
+            'Bot id or @handle sending the message. Optional in a personal Bot chat (defaults to ' +
+            'the current Bot; cannot name another Bot); required in a top-level user session.',
+        },
+        channelKey: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 300,
+          description:
+            'Global plugin channel key (plugin:<pluginId>:<channelId>) from list_bot_channel_targets.',
+        },
+        chatId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description:
+            'Verified paired owner DM or allowlisted/joined group chatId from list_bot_channel_targets.',
+        },
+        threadId: {
+          type: ['string', 'null'],
+          maxLength: 200,
+          description:
+            'Optional forum topic or thread ID within an allowlisted group chat (omit or pass null for direct chats).',
+        },
+        title: {
+          type: 'string',
+          maxLength: BOT_CHANNEL_SEND_MAX_TITLE_CHARS,
+          description: `Optional short heading or subject line (up to ${BOT_CHANNEL_SEND_MAX_TITLE_CHARS} characters).`,
+        },
+        body: {
+          type: 'string',
+          minLength: 1,
+          maxLength: BOT_CHANNEL_SEND_MAX_BODY_CHARS,
+          description: `Message body to deliver proactively (1-${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters).`,
+        },
+        meta: {
+          type: 'string',
+          maxLength: BOT_CHANNEL_SEND_MAX_META_CHARS,
+          description: `Optional short footer or metadata line (up to ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters).`,
+        },
+        recordInChannelChat: {
+          type: 'boolean',
+          description:
+            'Whether to record the delivered message in the matching open channel chat transcript when present (default true).',
+        },
+      },
+      required: ['channelKey', 'chatId', 'body'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  {
     name: CREATE_BOT,
     title: 'Create a Bot',
     description:
@@ -1030,6 +1143,27 @@ export interface BotToolsDeps {
     started: boolean
   }>
   /**
+   * Whether `sessionId` is currently running a direct user-initiated turn in a personal Bot chat
+   * or top-level user session eligible for proactive external channel listing and messaging.
+   */
+  canSendBotChannelMessage?(sessionId: string): boolean
+  /** Lists verified paired owner DMs and allowlisted/joined groups for one Bot. */
+  listBotChannelTargets?(botId: string): Promise<ChannelPairedTarget[]>
+  /** Proactively delivers a message to a verified paired/allowlisted channel target via `botChannel.send`. */
+  sendBotChannelMessage?(params: {
+    callerSessionId: string
+    botId: string
+    channelKey: string
+    chatId: string
+    threadId?: string | null
+    title?: string
+    body: string
+    meta?: string
+    recordInChannelChat?: boolean
+  }): Promise<
+    ChannelSendResult & { recordedInChannelChat: boolean; channelChatSessionId: string | null }
+  >
+  /**
    * Enriches proposed grants with display names, marks grants the proposing Bot does not itself
    * hold, and captures provenance (`createdBy`) for the create card and created Bot.
    */
@@ -1108,7 +1242,10 @@ interface TargetAccessJob {
 }
 
 class Refusal extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly code: string = 'refused',
+  ) {
     super(message)
     this.name = 'Refusal'
   }
@@ -1130,10 +1267,14 @@ function okResult(text: string, data?: Record<string, unknown>): CallToolResult 
   }
 }
 
-function errResult(message: string): CallToolResult {
+function errResult(
+  message: string,
+  code = 'refused',
+  extra?: Record<string, unknown>,
+): CallToolResult {
   return {
     content: [{ type: 'text', text: message }],
-    structuredContent: { code: 'refused', message },
+    structuredContent: { code, message, ...extra },
     isError: true,
   }
 }
@@ -1542,16 +1683,20 @@ export class BotTools {
   private readonly targetJobs = new Map<string, TargetAccessJob>()
   /** Number of sibling chats opened by `open_bot_chat` in each session's active turn. */
   private readonly openChatTurnCounts = new Map<string, number>()
+  /** Number of proactive channel sends attempted by `send_bot_channel_message` in each active turn. */
+  private readonly channelSendTurnCounts = new Map<string, number>()
 
   constructor(private readonly deps: BotToolsDeps) {}
 
   /**
-   * The session's turn ended: resets per-turn `open_bot_chat` quota, keeps any pending target
-   * authorization card open for its own wait window, and reports an unconsumed outcome back to
-   * the session. A card already reported clears once the turn it woke ends.
+   * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
+   * quotas, keeps any pending target authorization card open for its own wait window, and reports
+   * an unconsumed outcome back to the session. A card already reported clears once the turn it woke
+   * ends.
    */
   turnEnded(sessionId: string): void {
     this.openChatTurnCounts.delete(sessionId)
+    this.channelSendTurnCounts.delete(sessionId)
     const job = this.targetJobs.get(sessionId)
     if (!job) return
     if (job.told) {
@@ -1588,6 +1733,10 @@ export class BotTools {
           return await this.handoff(caller, o)
         case OPEN_BOT_CHAT:
           return await this.openBotChat(caller, o)
+        case LIST_BOT_CHANNEL_TARGETS:
+          return await this.listBotChannelTargets(caller, o)
+        case SEND_BOT_CHANNEL_MESSAGE:
+          return await this.sendBotChannelMessage(caller, o)
         case CREATE_BOT:
           return await this.proposeCreate(caller, o)
         case UPDATE_BOT:
@@ -1600,7 +1749,7 @@ export class BotTools {
           return errResult(`Unknown tool ${name}`)
       }
     } catch (error) {
-      if (error instanceof Refusal) return errResult(error.message)
+      if (error instanceof Refusal) return errResult(error.message, error.code)
       return errResult(error instanceof Error ? error.message : String(error))
     }
   }
@@ -2797,6 +2946,248 @@ export class BotTools {
       title: created.title,
       bot_id: created.botId,
       started: created.started,
+    })
+  }
+
+  private assertAuthorizedChannelPushCaller(caller: Caller, toolName: string): void {
+    if (
+      !this.deps.canSendBotChannelMessage ||
+      !this.deps.canSendBotChannelMessage(caller.sessionId)
+    ) {
+      throw new Refusal(
+        `${toolName} only works during a direct user-initiated turn in a personal Bot chat or ` +
+          'top-level user session; external channel chats, webhooks, routines, handoff_to_bot ' +
+          'chains, work sessions, derived sessions, and external callers are blocked.',
+        'unauthorized',
+      )
+    }
+  }
+
+  private async listBotChannelTargets(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.listBotChannelTargets) {
+      throw new Refusal('Listing paired Bot channel targets is unavailable in this session.')
+    }
+    this.assertAuthorizedChannelPushCaller(caller, LIST_BOT_CHANNEL_TARGETS)
+
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    let botsToInspect: Pick<BotView, 'id' | 'handle' | 'name'>[]
+    if (ownBotId) {
+      if (o.bot !== undefined) {
+        const requested = await this.resolveBot(o.bot, caller)
+        if (requested.id !== ownBotId) {
+          throw new Refusal(
+            'A Bot session cannot inspect paired channel targets belonging to another Bot.',
+            'unauthorized',
+          )
+        }
+        botsToInspect = [requested]
+      } else {
+        botsToInspect = [await this.deps.get(ownBotId)]
+      }
+    } else if (o.bot !== undefined) {
+      botsToInspect = [await this.resolveBot(o.bot, caller)]
+    } else {
+      const all = (await this.deps.list()).bots
+      const canSee = this.deps.canSeeBot
+      botsToInspect = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
+    }
+
+    const targets: (ChannelPairedTarget & { botHandle: string; botName: string })[] = []
+    for (const bot of botsToInspect) {
+      const list = await this.deps.listBotChannelTargets(bot.id)
+      for (const item of list) {
+        targets.push({ ...item, botHandle: bot.handle, botName: bot.name })
+      }
+    }
+    if (targets.length === 0) {
+      return okResult('No paired or allowlisted external Bot channel targets found.', {
+        targets: [],
+      })
+    }
+    const lines = targets.map((t) => {
+      const kind = t.isDirect ? 'direct_dm' : 'joined_group'
+      const fields = [
+        `bot=@${t.botHandle} (${t.botId})`,
+        `channelKey=${t.channelKey}`,
+        `chatId=${t.chatId}`,
+        `kind=${kind}`,
+        ...(t.threadId ? [`threadId=${t.threadId}`] : []),
+        ...(t.chatTitle ? [`title=${t.chatTitle}`] : []),
+        ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
+        `active=${t.active}`,
+        ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
+      ]
+      return `- ${t.channelTitle} (${fields.join(', ')})`
+    })
+    return okResult(lines.join('\n'), { targets })
+  }
+
+  private async sendBotChannelMessage(
+    caller: Caller,
+    o: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    if (!this.deps.sendBotChannelMessage) {
+      throw new Refusal('Proactive Bot channel messaging is unavailable in this session.')
+    }
+    this.assertAuthorizedChannelPushCaller(caller, SEND_BOT_CHANNEL_MESSAGE)
+
+    const ownBotId = this.deps.botIdOfSession(caller.sessionId)
+    let botId: string
+    if (ownBotId) {
+      if (o.bot !== undefined) {
+        const requested = await this.resolveBot(o.bot, caller)
+        if (requested.id !== ownBotId) {
+          throw new Refusal(
+            'A Bot session cannot send proactive channel messages on behalf of another Bot.',
+            'unauthorized',
+          )
+        }
+      }
+      botId = ownBotId
+    } else {
+      if (o.bot === undefined) {
+        throw new Refusal(
+          'bot (id or @handle) is required when calling send_bot_channel_message outside a Bot conversation.',
+        )
+      }
+      botId = (await this.resolveBot(o.bot, caller)).id
+    }
+
+    if (typeof o.channelKey !== 'string' || !o.channelKey.trim()) {
+      throw new Refusal('channelKey must be a non-empty plugin channel key.')
+    }
+    const channelKey = o.channelKey.trim()
+    if (channelKey.length > 300 || /[\r\n\0]/.test(channelKey)) {
+      throw new Refusal('channelKey must be a valid plugin channel key without control characters.')
+    }
+    if (typeof o.chatId !== 'string' || !o.chatId.trim()) {
+      throw new Refusal('chatId must be a non-empty paired or allowlisted target chatId.')
+    }
+    const chatId = o.chatId.trim()
+    if (chatId.length > 200 || /[\r\n\0]/.test(chatId)) {
+      throw new Refusal('chatId must be at most 200 characters without control characters.')
+    }
+    let threadId: string | null = null
+    if (o.threadId !== undefined && o.threadId !== null) {
+      if (typeof o.threadId !== 'string' || !o.threadId.trim()) {
+        throw new Refusal('threadId must be a non-empty string or null.')
+      }
+      threadId = o.threadId.trim()
+      if (threadId.length > 200 || /[\r\n\0]/.test(threadId)) {
+        throw new Refusal('threadId must be at most 200 characters without control characters.')
+      }
+    }
+    if (typeof o.body !== 'string' || !o.body.trim()) {
+      throw new Refusal(
+        `body must be a non-empty string (1-${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters).`,
+      )
+    }
+    const body = o.body.trim()
+    if (body.length > BOT_CHANNEL_SEND_MAX_BODY_CHARS) {
+      throw new Refusal(`body must be at most ${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters.`)
+    }
+    let title: string | undefined
+    if (o.title !== undefined) {
+      if (typeof o.title !== 'string') throw new Refusal('title must be a string.')
+      const trimmed = o.title.trim()
+      if (trimmed.length > BOT_CHANNEL_SEND_MAX_TITLE_CHARS) {
+        throw new Refusal(`title must be at most ${BOT_CHANNEL_SEND_MAX_TITLE_CHARS} characters.`)
+      }
+      if (trimmed) title = trimmed
+    }
+    let meta: string | undefined
+    if (o.meta !== undefined) {
+      if (typeof o.meta !== 'string') throw new Refusal('meta must be a string.')
+      const trimmed = o.meta.trim()
+      if (trimmed.length > BOT_CHANNEL_SEND_MAX_META_CHARS) {
+        throw new Refusal(`meta must be at most ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters.`)
+      }
+      if (trimmed) meta = trimmed
+    }
+    if (o.recordInChannelChat !== undefined && typeof o.recordInChannelChat !== 'boolean') {
+      throw new Refusal('recordInChannelChat must be a boolean.')
+    }
+    const recordInChannelChat = o.recordInChannelChat !== false
+
+    const used = this.channelSendTurnCounts.get(caller.sessionId) ?? 0
+    if (used >= MAX_BOT_CHANNEL_SENDS_PER_TURN) {
+      return errResult(
+        `send_bot_channel_message is limited to at most ${MAX_BOT_CHANNEL_SENDS_PER_TURN} ` +
+          'proactive sends per user turn. Wait for the user to send another message before pushing more.',
+        'rate_limited',
+        { ok: false },
+      )
+    }
+    // Reserve synchronously before awaiting so parallel tool calls cannot race past the turn cap.
+    this.channelSendTurnCounts.set(caller.sessionId, used + 1)
+    const refundTurnSlot = () => {
+      const current = this.channelSendTurnCounts.get(caller.sessionId) ?? 0
+      if (current <= 1) this.channelSendTurnCounts.delete(caller.sessionId)
+      else this.channelSendTurnCounts.set(caller.sessionId, current - 1)
+    }
+
+    let res: ChannelSendResult & {
+      recordedInChannelChat: boolean
+      channelChatSessionId: string | null
+    }
+    try {
+      res = await this.deps.sendBotChannelMessage({
+        callerSessionId: caller.sessionId,
+        botId,
+        channelKey,
+        chatId,
+        threadId,
+        ...(title !== undefined ? { title } : {}),
+        body,
+        ...(meta !== undefined ? { meta } : {}),
+        recordInChannelChat,
+      })
+    } catch (error) {
+      refundTurnSlot()
+      throw error
+    }
+
+    if (!res.ok) {
+      if (res.code !== 'delivery_failed' && res.code !== 'plugin_error') {
+        refundTurnSlot()
+      }
+      const message =
+        res.error ??
+        (res.unsupported
+          ? 'The target channel plugin does not support proactive outbound messaging (botChannel.send).'
+          : 'Failed to deliver proactive Bot channel message.')
+      return errResult(message, res.code ?? 'delivery_failed', {
+        ok: false,
+        unsupported: res.unsupported === true,
+        ...(res.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: res.retryAfterSeconds }
+          : {}),
+        ...(res.auditId ? { auditId: res.auditId } : {}),
+      })
+    }
+
+    const where = res.target
+      ? `${res.target.channelTitle} (${res.target.isDirect ? 'owner DM' : (res.target.chatTitle ?? res.target.chatId)}, chatId=${res.target.chatId})`
+      : `${channelKey} (chatId=${chatId})`
+    const parts = [
+      `Sent proactive message to ${where}.`,
+      ...(res.messageId ? [`Platform messageId=${res.messageId}.`] : []),
+      ...(res.recordedInChannelChat ? ['Recorded in the channel chat transcript.'] : []),
+    ]
+    return okResult(parts.join(' '), {
+      ok: true,
+      botId,
+      channelKey: res.target?.channelKey ?? channelKey,
+      chatId: res.target?.chatId ?? chatId,
+      threadId: res.target?.threadId ?? threadId,
+      isDirect: res.target?.isDirect ?? null,
+      messageId: res.messageId,
+      auditId: res.auditId ?? null,
+      recordedInChannelChat: res.recordedInChannelChat,
+      ...(res.channelChatSessionId ? { channelChatSessionId: res.channelChatSessionId } : {}),
     })
   }
 

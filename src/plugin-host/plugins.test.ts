@@ -595,3 +595,91 @@ describe('crashes', () => {
     expect(state(manager, 'old')).toMatchObject({ state: 'disabled', reason: 'memory' })
   })
 })
+
+describe('botChannel.send QuickJS hook contract (#7500)', () => {
+  it('returns structured delivery result, handles unsupported legacy plugins, and surfaces listener errors', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'chan-modern',
+      `kettu.on('botChannel.send', async (event) => {
+        if (event.chatId === 'dm-1') return { ok: true, messageId: 'tg-msg-42' }
+        return { ok: false, error: 'chat blocked' }
+      })`,
+    )
+    const sent = await manager.hook(
+      'chan-modern',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { title: 'Notice', body: 'Upgrade complete' },
+      },
+      'call',
+    )
+    expect(sent).toEqual({ answers: [{ ok: true, messageId: 'tg-msg-42' }], errors: [] })
+
+    const failed = await manager.hook(
+      'chan-modern',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-2',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Blocked' },
+      },
+      'call',
+    )
+    expect(failed).toEqual({ answers: [{ ok: false, error: 'chat blocked' }], errors: [] })
+
+    // Existing channel plugin that only listens to botChannel.reply returns empty answers/errors.
+    await wake('chan-legacy', `kettu.on('botChannel.reply', () => {})`)
+    const unsupported = await manager.hook(
+      'chan-legacy',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Ping' },
+      },
+      'call',
+    )
+    expect(unsupported).toEqual({ answers: [], errors: [] })
+
+    // Throwing listener surfaces its error separately from unsupported plugins.
+    await wake(
+      'chan-broken',
+      `kettu.on('botChannel.send', async () => { throw new Error('upstream 502') })`,
+    )
+    const errored = await manager.hook(
+      'chan-broken',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Ping' },
+      },
+      'call',
+    )
+    expect(errored.answers).toEqual([])
+    expect(errored.errors).toEqual(['Error: upstream 502'])
+  })
+})

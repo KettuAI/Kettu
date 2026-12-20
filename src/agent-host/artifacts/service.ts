@@ -129,9 +129,11 @@ import {
 import { REPORT_DELIVERY } from '../bots/delivery'
 import {
   BOT_ASKING_TOOLS,
-  BOT_TOOL_NAMES,
+  BOT_AUTO_ALLOW_TOOLS,
   BOT_TOOLS,
+  LIST_BOT_CHANNEL_TARGETS,
   OPEN_BOT_CHAT,
+  SEND_BOT_CHANNEL_MESSAGE,
   botToolsForRole,
   isBotToolAllowedForRole,
   isBotToolName,
@@ -334,7 +336,7 @@ const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...SETTINGS_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
-  ...BOT_TOOL_NAMES,
+  ...BOT_AUTO_ALLOW_TOOLS,
 ])
 /** The group of tools each guide topic is about, for the tools it lists to call by the gateway. */
 const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
@@ -393,6 +395,8 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'report_delivery',
   'handoff_to_bot',
   OPEN_BOT_CHAT,
+  LIST_BOT_CHANNEL_TARGETS,
+  SEND_BOT_CHANNEL_MESSAGE,
   'ssh_read_file',
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
@@ -749,7 +753,7 @@ function entry(
         ...SETTINGS_TOOL_NAMES,
         ...ROUTINE_TOOL_NAMES,
         ...MCP_TOOL_NAMES,
-        ...BOT_TOOL_NAMES,
+        ...BOT_AUTO_ALLOW_TOOLS,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
         ...INBOX_TOOL_NAMES,

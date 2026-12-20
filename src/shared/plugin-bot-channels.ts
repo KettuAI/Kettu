@@ -4,7 +4,8 @@
 // kept per Bot in the home computer's key store and every message belongs to the Bot whose
 // connection received it. A shared app (GitHub) keeps one connection for every Bot and routes by
 // @handle. Kettu enforces 6-digit /pair owner binding, 24h deduplication and client-only approval,
-// and delivers outbound replies and alerts back to the plugin via `botChannel.reply`.
+// and delivers outbound replies, proactive sends and alerts back to the plugin via
+// `botChannel.reply` and `botChannel.send`.
 
 import type { PluginSetting, PluginTexts } from './plugins'
 
@@ -94,6 +95,8 @@ export interface PluginBotChannelCapabilities {
   scopes?: boolean
   /** One app shared by every Bot (GitHub), routed by `@handle`; chat channels declare `connection`. */
   sharedApp?: boolean
+  /** Supports host-initiated proactive outbound push via `botChannel.send`. */
+  proactiveSend?: boolean
 }
 
 /** Field types a connection credential may take; a switch is not a credential. */
@@ -157,6 +160,7 @@ export const PLUGIN_BOT_CHANNEL_EVENTS = {
   start: 'botChannel.start',
   stop: 'botChannel.stop',
   reply: 'botChannel.reply',
+  send: 'botChannel.send',
   test: 'botChannel.test',
 } as const
 
