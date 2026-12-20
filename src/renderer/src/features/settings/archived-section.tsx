@@ -29,6 +29,10 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import {
+  reconcileArchivedSectionFilter,
+  resolveInitialArchivedFilter,
+} from '@shared/archived-filter'
+import {
   canDeleteBotRequest,
   canUserDeleteBotWorkSession,
   findBotWorkRequest,
@@ -87,7 +91,13 @@ import {
   projectGroupSummaries,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { openBot, openSearch, openSession } from '@renderer/stores/view'
+import {
+  clearArchivedFilter,
+  openBot,
+  openSearch,
+  openSession,
+  useViewStore,
+} from '@renderer/stores/view'
 import {
   agentFacets,
   buildArchivedEntries,
@@ -210,11 +220,13 @@ function Highlight({ text, query }: { text: string; query: string }) {
 /**
  * Settings > Archived sessions: toolbar (search, Project and Agent filter menus, By date / By
  * project switch), grouped single-line rows, read-only open on click, and multi-select restore and
- * delete. Grouping is remembered per computer; search and filters clear each time the page opens.
+ * delete. Grouping is remembered per computer; search and filters clear each time the page opens
+ * directly, while opening from a project's sidebar menu pre-filters to that project.
  */
 export function ArchivedSection() {
   const { t } = useTranslation(['settings', 'sidebar', 'common'])
   const { hostId } = useHostScope()
+  const archivedFilterNav = useViewStore((s) => s.archivedFilter)
   const otherHost = useOtherHost(hostId)
   const away = isAway(otherHost?.connection ?? null)
   const connecting = otherHost?.connection.state === 'connecting'
@@ -227,10 +239,12 @@ export function ArchivedSection() {
   const projects = useProjectsStore((s) => s.projects)
   const requestsById = useBotsStore((s) => s.requestsById)
 
+  const [initialFilter] = useState(() => resolveInitialArchivedFilter(archivedFilterNav, hostId))
   const [groupBy, setGroupBy] = useState<ArchivedGroupBy>(readArchivedGroupBy)
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [projectFilter, setProjectFilter] = useState<string | null>(null)
+  const [projectFilter, setProjectFilter] = useState<string | null>(initialFilter.projectFilter)
+  const [appliedFilterSeq, setAppliedFilterSeq] = useState(initialFilter.appliedSeq)
   const [agentFilter, setAgentFilter] = useState<AgentId | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(() => new Set())
@@ -312,21 +326,38 @@ export function ArchivedSection() {
 
   const noProjectLabel = t('sidebar:project.noProject')
 
-  // Reset host-scoped filters, selection, and paginated caches when switching hosts.
+  // Apply fresh project-menu / direct Archived navigations while mounted, and reset host-scoped
+  // filters, selection, and paginated caches when switching hosts.
   const [prevHostId, setPrevHostId] = useState(hostId)
-  if (prevHostId !== hostId) {
-    setPrevHostId(hostId)
-    setQuery('')
-    setDebouncedQuery('')
-    setProjectFilter(null)
-    setAgentFilter(null)
-    setCollapsed(new Set())
-    setExpandedProjects(new Set())
-    setSelected(new Set())
-    setLoadedProjectItems(new Map())
-    setProjectLoadErrors(new Map())
-    setProjectRetryCounts(new Map())
-    setProjectSettledKeys(new Map())
+  const filterSync = reconcileArchivedSectionFilter({
+    prevHostId,
+    hostId,
+    appliedSeq: appliedFilterSeq,
+    navigation: archivedFilterNav,
+    currentProjectFilter: projectFilter,
+  })
+  if (filterSync.hostChanged || filterSync.navigationApplied) {
+    if (filterSync.hostChanged) {
+      setPrevHostId(hostId)
+      setCollapsed(new Set())
+      setExpandedProjects(new Set())
+      setLoadedProjectItems(new Map())
+      setProjectLoadErrors(new Map())
+      setProjectRetryCounts(new Map())
+      setProjectSettledKeys(new Map())
+    }
+    if (filterSync.nextAppliedSeq !== appliedFilterSeq) {
+      setAppliedFilterSeq(filterSync.nextAppliedSeq)
+    }
+    if (filterSync.nextProjectFilter !== projectFilter) {
+      setProjectFilter(filterSync.nextProjectFilter)
+    }
+    if (filterSync.resetAuxFilters) {
+      setQuery('')
+      setDebouncedQuery('')
+      setAgentFilter(null)
+      setSelected(new Set())
+    }
   }
 
   // Clear stale project detail errors once an offline host reconnects so expanded cards retry.
@@ -704,7 +735,13 @@ export function ArchivedSection() {
     saveArchivedGroupBy(next)
   }
 
+  const handleProjectFilterChange = (next: string | null) => {
+    clearArchivedFilter()
+    setProjectFilter(next)
+  }
+
   const clearFilters = () => {
+    clearArchivedFilter()
     setQuery('')
     setProjectFilter(null)
     setAgentFilter(null)
@@ -880,7 +917,7 @@ export function ArchivedSection() {
     supportsLazy && !away && loadingPage && hostItemsCount === 0 && (!hostLoaded || retryingPage)
   const showSessionsSection = supportsLazy
     ? totalArchivedCount > 0 || hasFilters || initialLoading || loadError !== null
-    : entries.length > 0
+    : entries.length > 0 || hasFilters
 
   if (archivedProjectEntries.length === 0 && !showSessionsSection) {
     return <EmptyCard title={t('archived.emptyTitle')} hint={t('archived.emptyHint')} />
@@ -995,7 +1032,7 @@ export function ArchivedSection() {
               selectedLabel={activeProjectLabel}
               total={projectMenu.total}
               options={projectMenu.options}
-              onChange={setProjectFilter}
+              onChange={handleProjectFilterChange}
             />
 
             <AgentFilterMenu

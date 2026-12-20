@@ -11749,4 +11749,302 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(pendingMod.hasPendingSessions()).toBe(false)
     })
   })
+
+  describe('Settings › Archived project-menu pre-filtering', () => {
+    const REMOTE_A = 'a'.repeat(32)
+    const REMOTE_B = 'b'.repeat(32)
+
+    async function resetSettingsNavigationState(): Promise<void> {
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      viewMod.useViewStore.setState({
+        settings: { open: false, section: null, item: null },
+        archivedFilter: null,
+      })
+      hostScopeMod.useSettingsHostStore.setState({ hostId: null })
+    }
+
+    it('opens Settings › Archived from a local project menu with projectFilter set to that project', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+      const archivedMod = await import('./archived-sessions')
+
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/local-alpha',
+      })
+
+      expect(viewMod.useViewStore.getState().settings).toEqual({
+        open: true,
+        section: 'storage',
+        item: 'archived',
+      })
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBeNull()
+
+      const initial = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(initial.projectFilter).toBe('/work/local-alpha')
+      expect(initial.appliedSeq).toBeGreaterThan(0)
+      expect(
+        archivedMod.buildLazyArchivedPageParams(
+          initial.projectFilter,
+          null,
+          '',
+          archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+          50,
+        ),
+      ).toEqual({ limit: 50, projectPath: '/work/local-alpha' })
+    })
+
+    it('opens Settings › Archived from a remote host project menu without colliding with a same-path local project', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const hostPathsMod = await import('@renderer/lib/host-paths')
+      const archivedFilterMod = await import('@shared/archived-filter')
+      const archivedMod = await import('./archived-sessions')
+
+      const sharedNativePath = '/work/shared-repo'
+      const remoteProjectPath = hostPathsMod.onHost(REMOTE_A, sharedNativePath)
+
+      hostSectionsMod.openHostSettingsItem(REMOTE_A, 'archived', null, {
+        projectFilter: remoteProjectPath,
+      })
+
+      expect(viewMod.useViewStore.getState().settings).toEqual({
+        open: true,
+        section: 'storage',
+        item: 'archived',
+      })
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBe(REMOTE_A)
+
+      const nav = viewMod.useViewStore.getState().archivedFilter
+      // On REMOTE_A, resolves to the host-qualified remote path.
+      const remoteInit = archivedFilterMod.resolveInitialArchivedFilter(nav, REMOTE_A)
+      expect(remoteInit.projectFilter).toBe(remoteProjectPath)
+      expect(remoteInit.projectFilter).not.toBe(sharedNativePath)
+      expect(
+        archivedMod.buildLazyArchivedPageParams(
+          remoteInit.projectFilter,
+          null,
+          '',
+          archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+          50,
+        ),
+      ).toEqual({ limit: 50, projectPath: remoteProjectPath })
+
+      // On local host or another remote host, the remote navigation NEVER leaks or collides.
+      expect(archivedFilterMod.resolveInitialArchivedFilter(nav, null).projectFilter).toBeNull()
+      expect(archivedFilterMod.resolveInitialArchivedFilter(nav, REMOTE_B).projectFilter).toBeNull()
+
+      // Also works for remote "No project" group, translating to `projectPath: null` for RPC.
+      hostSectionsMod.openHostSettingsItem(REMOTE_A, 'archived', null, {
+        projectFilter: archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+      })
+      const noProjNav = viewMod.useViewStore.getState().archivedFilter
+      const noProjInit = archivedFilterMod.resolveInitialArchivedFilter(noProjNav, REMOTE_A)
+      expect(noProjInit.projectFilter).toBe(archivedFilterMod.ARCHIVED_NO_PROJECT_KEY)
+      expect(
+        archivedMod.buildLazyArchivedPageParams(
+          noProjInit.projectFilter,
+          null,
+          '',
+          archivedFilterMod.ARCHIVED_NO_PROJECT_KEY,
+          50,
+        ),
+      ).toEqual({ limit: 50, projectPath: null })
+      expect(
+        archivedFilterMod.resolveInitialArchivedFilter(noProjNav, null).projectFilter,
+      ).toBeNull()
+    })
+
+    it('updates projectFilter from Project A to Project B when re-opened while Settings › Archived is already open', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const init = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(init.projectFilter).toBe('/work/project-a')
+
+      // Trigger "Show archived" on Project B while Archived is already open on the same host.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-b',
+      })
+      const synced = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: init.appliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: init.projectFilter,
+      })
+      expect(synced.navigationApplied).toBe(true)
+      expect(synced.hostChanged).toBe(false)
+      expect(synced.nextProjectFilter).toBe('/work/project-b')
+      expect(synced.resetAuxFilters).toBe(true)
+
+      // Switching straight from local Project B to a remote project on REMOTE_A sets both host and filter.
+      const remotePath = `kettu-host:${REMOTE_A}:/work/project-b`
+      hostSectionsMod.openHostSettingsItem(REMOTE_A, 'archived', null, {
+        projectFilter: remotePath,
+      })
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBe(REMOTE_A)
+      const crossHost = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: synced.nextAppliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: synced.nextProjectFilter,
+      })
+      expect(crossHost.hostChanged).toBe(true)
+      expect(crossHost.navigationApplied).toBe(true)
+      expect(crossHost.nextProjectFilter).toBe(remotePath)
+    })
+
+    it('clears projectFilter to null when opening Settings › Archived directly without project context', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+
+      // Start from a project-filtered Archived view.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const init = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        null,
+      )
+      expect(init.projectFilter).toBe('/work/project-a')
+
+      // 1. Direct entry via Settings › Storage › Archived sessions (`openSettingsItem('storage', 'archived')`).
+      viewMod.openSettingsItem('storage', 'archived')
+      const afterStorageLink = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: init.appliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: init.projectFilter,
+      })
+      expect(afterStorageLink.navigationApplied).toBe(true)
+      expect(afterStorageLink.nextProjectFilter).toBeNull()
+
+      // 2. Direct entry via `openSettings('archived')` while previously filtered.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const reFiltered = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: null,
+        appliedSeq: afterStorageLink.nextAppliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: afterStorageLink.nextProjectFilter,
+      })
+      expect(reFiltered.nextProjectFilter).toBe('/work/project-a')
+
+      viewMod.openSettings('archived')
+      const afterOpenSettings = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: null,
+        appliedSeq: reFiltered.nextAppliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: reFiltered.nextProjectFilter,
+      })
+      expect(afterOpenSettings.navigationApplied).toBe(true)
+      expect(afterOpenSettings.nextProjectFilter).toBeNull()
+
+      // 3. Closing Settings and reopening via `openSettings()` (remembered section) starts unfiltered.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      viewMod.closeSettings()
+      expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
+
+      viewMod.openSettings()
+      const afterReopen = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(afterReopen.projectFilter).toBeNull()
+
+      // 4. `openHostSettingsItem(hostId, 'archived', null)` without project context clears filter.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/project-a',
+      })
+      const seqBeforeClear = viewMod.useViewStore.getState().archivedFilter!.seq
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null)
+      const afterHostDirect = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: null,
+        appliedSeq: seqBeforeClear,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: '/work/project-a',
+      })
+      expect(afterHostDirect.navigationApplied).toBe(true)
+      expect(afterHostDirect.nextProjectFilter).toBeNull()
+    })
+
+    it('clears projectFilter when manually switching hosts inside Settings › Archived', async () => {
+      await resetSettingsNavigationState()
+      const viewMod = await import('./view')
+      const hostScopeMod = await import('./host-scope')
+      const hostSectionsMod = await import('@renderer/features/settings/host-sections')
+      const archivedFilterMod = await import('@shared/archived-filter')
+
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/local-only',
+      })
+      const init = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(init.projectFilter).toBe('/work/local-only')
+
+      // Manual host switch via store (e.g. host scope switch / fallback) clears archivedFilter and resets filter to null.
+      hostScopeMod.useSettingsHostStore.setState({ hostId: REMOTE_A })
+      expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
+
+      const afterManualHostSwitch = archivedFilterMod.reconcileArchivedSectionFilter({
+        prevHostId: null,
+        hostId: hostScopeMod.useSettingsHostStore.getState().hostId,
+        appliedSeq: init.appliedSeq,
+        navigation: viewMod.useViewStore.getState().archivedFilter,
+        currentProjectFilter: init.projectFilter,
+      })
+      expect(afterManualHostSwitch.hostChanged).toBe(true)
+      expect(afterManualHostSwitch.navigationApplied).toBe(false)
+      expect(afterManualHostSwitch.nextProjectFilter).toBeNull()
+      expect(afterManualHostSwitch.resetAuxFilters).toBe(true)
+
+      // Switching back to local host manually does NOT resurrect the old local filter.
+      hostScopeMod.useSettingsHostStore.setState({ hostId: null })
+      const afterSwitchBack = archivedFilterMod.resolveInitialArchivedFilter(
+        viewMod.useViewStore.getState().archivedFilter,
+        hostScopeMod.useSettingsHostStore.getState().hostId,
+      )
+      expect(afterSwitchBack.projectFilter).toBeNull()
+
+      // HostPicker (`openHostSettings`) also clears any stored archivedFilter.
+      hostSectionsMod.openHostSettingsItem(null, 'archived', null, {
+        projectFilter: '/work/local-only',
+      })
+      expect(viewMod.useViewStore.getState().archivedFilter?.projectFilter).toBe('/work/local-only')
+      hostSectionsMod.openHostSettings(REMOTE_A)
+      expect(hostScopeMod.useSettingsHostStore.getState().hostId).toBe(REMOTE_A)
+      expect(viewMod.useViewStore.getState().archivedFilter).toBeNull()
+    })
+  })
 })
