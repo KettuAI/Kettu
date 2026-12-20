@@ -105,9 +105,12 @@ function scheduleRemovalUndoToast(
         cleanup.settled = true
         pendingCleanups.delete(cleanup)
         dismissToast(toastId)
-        const { evicted } = restoreRemovedStashedPrompts(removed)
+        const { evicted, persisted } = restoreRemovedStashedPrompts(removed)
         if (evicted.length > 0) {
           releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
+        }
+        if (!persisted) {
+          toast(i18n.t('composer:stash.stashedMemoryOnly'), undefined, { tone: 'warning' })
         }
       },
     },
@@ -117,7 +120,14 @@ function scheduleRemovalUndoToast(
 
 /** Removes a single stashed entry with an Undo toast and deferred orphan attachment cleanup. */
 export function removeStashedPromptEntry(id: string): void {
-  const { removed } = removeStashedPrompt(id)
+  const { removed, persisted } = removeStashedPrompt(id)
+  if (!persisted) {
+    toast(i18n.t('composer:stash.updateStorageFailed'), undefined, {
+      tone: 'warning',
+      description: i18n.t('composer:stash.updateStorageFailedHint'),
+    })
+    return
+  }
   if (!removed) return
   scheduleRemovalUndoToast(
     [removed],
@@ -128,7 +138,14 @@ export function removeStashedPromptEntry(id: string): void {
 
 /** Clears all stashed entries visible in `scopeKey` with an Undo toast and deferred attachment cleanup. */
 export function clearStashedPromptEntriesForScope(scopeKey: string): void {
-  const { removed } = clearStashedPromptsForScope(scopeKey)
+  const { removed, persisted } = clearStashedPromptsForScope(scopeKey)
+  if (!persisted) {
+    toast(i18n.t('composer:stash.updateStorageFailed'), undefined, {
+      tone: 'warning',
+      description: i18n.t('composer:stash.updateStorageFailedHint'),
+    })
+    return
+  }
   if (removed.length === 0) return
   scheduleRemovalUndoToast(
     removed,
@@ -306,15 +323,25 @@ export function usePromptStash({
 
       const hadCurrent = hasStashableContent(current)
       let restored: StashedPrompt | null
+      let takePersisted = true
 
       if (hadCurrent) {
         const result = swapStashedPrompt(id, current)
+        if (!result.persisted) {
+          toast(t('stash.swapStorageFull'), undefined, {
+            tone: 'warning',
+            description: t('stash.storageFullHint'),
+          })
+          return
+        }
         restored = result.restored
         if (result.evicted.length > 0) {
           releaseUnusedSavedAttachments(result.evicted.flatMap((item) => item.attachments))
         }
       } else {
-        restored = takeStashedPrompt(id, scopeKey).entry
+        const result = takeStashedPrompt(id, scopeKey)
+        restored = result.entry
+        takePersisted = result.persisted
       }
 
       if (!restored) return
@@ -335,6 +362,9 @@ export function usePromptStash({
       emitAppEvent({ kind: 'stash-tray', scopeKey, paneId, action: 'close' })
       requestAnimationFrame(() => box.focus())
 
+      if (!takePersisted) {
+        toast(t('stash.restoreStorageFailed'), undefined, { tone: 'warning' })
+      }
       if (otherHost.length > 0) {
         toast(t('stash.skippedOtherHost', { count: otherHost.length }), undefined, {
           tone: 'warning',
@@ -355,7 +385,16 @@ export function usePromptStash({
     if (snapshot === 'blocked') return false
     if (!hasStashableContent(snapshot)) return false
 
-    const { entry, evicted, persisted } = stashPrompt(snapshot)
+    const { entry, evicted, persisted } = stashPrompt(snapshot, Date.now(), {
+      requirePersist: true,
+    })
+    if (!persisted) {
+      toast(t('stash.stashStorageFull'), undefined, {
+        tone: 'warning',
+        description: t('stash.storageFullHint'),
+      })
+      return false
+    }
     if (!entry) return false
 
     // Clear the composer and draft while keeping host attachments held by the stashed entry.
@@ -364,10 +403,6 @@ export function usePromptStash({
       releaseUnusedSavedAttachments(evicted.flatMap((item) => item.attachments))
     }
     requestAnimationFrame(() => box.focus())
-
-    if (!persisted) {
-      toast(t('stash.stashedMemoryOnly'), undefined, { tone: 'warning' })
-    }
     return true
   }, [box, effectiveDisabled, readCurrentSnapshot, t])
 

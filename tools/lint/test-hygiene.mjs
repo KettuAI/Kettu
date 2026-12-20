@@ -32,6 +32,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/app/host-sessions.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
+  'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
   'src/renderer/src/features/session/markdown/diff-pool.test.ts',
   'src/renderer/src/lib/host.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
