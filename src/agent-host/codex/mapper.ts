@@ -22,6 +22,7 @@ import { replayedBlock } from '../acp/mapper'
 import { currentLocale, hasMessage, t } from '../i18n'
 import { isSleepMcpTool, isSleepToolName } from '../interruptible-wait'
 import { imageType } from '../media'
+import { stripSuggestionMarker } from '../next-message-marker'
 import { planMarkdown, planRevision } from '../plan-revision'
 import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
 import { ANSWERS_OPTION } from '../question-answers'
@@ -643,7 +644,10 @@ export class ThreadMapper {
         break
       case 'agentMessage':
         if (isAsyncQuestion(item)) this.askedQuestion(ctx, out, item)
-        else this.message(ctx, out, item.id, item.text, done)
+        else {
+          const text = ctx.replaying ? stripSuggestionMarker(item.text).text : item.text
+          this.message(ctx, out, item.id, text, done)
+        }
         break
       case 'plan':
         this.proposedPlan(ctx, out, item.id, item.text, done)

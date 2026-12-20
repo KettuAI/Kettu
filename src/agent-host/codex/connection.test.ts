@@ -38,6 +38,7 @@ import {
   threadResponse,
   turn,
 } from '../testing/fake-app-server'
+import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
 import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
 import type { Model } from './protocol'
@@ -1737,6 +1738,7 @@ describe('a turn', () => {
         },
       ],
       turnId: 'turn-1',
+      markerSuggestion: { text: null, status: 'miss' },
     })
     const entries = t.entries()
     // The host adds the user's own entry.
@@ -8371,5 +8373,432 @@ describe('autonomous turns and dynamic MCP approvals', () => {
     expect(connection.isClosed).toBe(true)
     await connection.readAuthStatus({ force: true })
     expect(h.logs.some((line) => line.includes("reading 'promise'"))).toBe(false)
+  })
+})
+
+describe('hidden reply-tail next-message marker stripping for Codex (#7560)', () => {
+  function agentMarkdowns(base: ReturnType<typeof threadTarget>): string[] {
+    return base
+      .entries()
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+      .map((entry) => entry.markdown)
+  }
+
+  it('injects standalone suggestMarkerPrompt into developerInstructions when MCP guide is absent', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project', {
+      suggestMarkerPrompt: SUGGEST_MARKER_PROMPT,
+    })
+    expect(server.sent('thread/start')[0]).toMatchObject({
+      developerInstructions: SUGGEST_MARKER_PROMPT,
+    })
+    connection.close()
+  })
+
+  it('strips markers split across streaming deltas and item/completed without leaking and returns hit', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    const running = connection.prompt(sessionId, [{ type: 'text', text: 'fix the bug' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1', 'inProgress') })
+    server.notify('item/started', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'msg-1', text: '' },
+    })
+
+    const parts = [
+      'Fixed the issue.',
+      '\n\n<!--ke',
+      'ttu-next: ',
+      'Run the full test suite',
+      '-->\n',
+    ]
+    for (const delta of parts) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sessionId,
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta,
+      })
+      await tick()
+      for (const md of agentMarkdowns(base)) {
+        expect(md).not.toContain('<!--')
+        expect(md).not.toContain('kettu-next')
+      }
+    }
+
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: {
+        type: 'agentMessage',
+        id: 'msg-1',
+        text: parts.join(''),
+      },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+
+    const result = await running
+    expect(agentMarkdowns(base)).toEqual(['Fixed the issue.'])
+    expect(result.markerSuggestion).toEqual({ text: 'Run the full test suite', status: 'hit' })
+    connection.close()
+  })
+
+  it('keeps comments inside balanced code fences verbatim while stripping outside and unclosed-fence trailing markers', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    // Turn 1: balanced backtick & tilde fences preserve literal markers; trailing outside marker is stripped.
+    const turn1 = connection.prompt(sessionId, [{ type: 'text', text: 'show syntax' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1', 'inProgress') })
+    const expectedBalanced = [
+      'Use this syntax:',
+      '```markdown',
+      '<!--kettu-next: Inside backtick-->',
+      '```',
+      '~~~html',
+      '<!--kettu-next: Inside tilde-->',
+      '~~~',
+    ].join('\n')
+    const fullBalanced = `${expectedBalanced}\n<!--kettu-next: Try it on a real session-->`
+    for (let i = 0; i < fullBalanced.length; i += 5) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sessionId,
+        turnId: 'turn-1',
+        itemId: 'msg-1',
+        delta: fullBalanced.slice(i, i + 5),
+      })
+      await tick()
+    }
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'msg-1', text: fullBalanced },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+    const res1 = await turn1
+    expect(agentMarkdowns(base)).toEqual([expectedBalanced])
+    expect(res1.markerSuggestion).toEqual({
+      text: 'Try it on a real session',
+      status: 'hit',
+    })
+
+    // Turn 2: nested/unclosed fence with trailing marker strips without mid-stream leaks.
+    const turn2 = connection.prompt(sessionId, [{ type: 'text', text: 'nested fences' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-2', 'inProgress') })
+    const unclosedBody = ['````markdown', '```js', 'console.log(1)', '```'].join('\n')
+    const fullUnclosed = `${unclosedBody}\n<!--kettu-next: Check build output-->`
+    for (let i = 0; i < fullUnclosed.length; i += 4) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sessionId,
+        turnId: 'turn-2',
+        itemId: 'msg-2',
+        delta: fullUnclosed.slice(i, i + 4),
+      })
+      await tick()
+      const current = agentMarkdowns(base)[1] ?? ''
+      expect(current).not.toContain('<!--')
+      expect(current).not.toContain('kettu-next')
+    }
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-2',
+      item: { type: 'agentMessage', id: 'msg-2', text: fullUnclosed },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-2', 'completed') })
+    const res2 = await turn2
+    expect(agentMarkdowns(base)).toEqual([expectedBalanced, unclosedBody])
+    expect(res2.markerSuggestion).toEqual({ text: 'Check build output', status: 'hit' })
+    connection.close()
+  })
+
+  it('handles omitted, NONE, malformed, non-streamed, multi-item, cancelled, and /compact turns cleanly', async () => {
+    const { server, connection } = await connect()
+    const { sessionId } = await connection.newSession('/project')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    // 1. Omitted marker -> miss (silent empty fallback).
+    const t1 = connection.prompt(sessionId, [{ type: 'text', text: 'plain reply' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      itemId: 'm1',
+      delta: 'Plain answer.',
+    })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm1', text: 'Plain answer.' },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+    expect((await t1).markerSuggestion).toEqual({ text: null, status: 'miss' })
+
+    // 2. Explicit NONE marker (non-streamed item/completed) -> stripped cleanly with miss status.
+    const t2 = connection.prompt(sessionId, [{ type: 'text', text: 'nothing next' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-2', 'inProgress') })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-2',
+      item: {
+        type: 'agentMessage',
+        id: 'm2',
+        text: 'All finished.\n<!--kettu-next: NONE-->',
+      },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-2', 'completed') })
+    expect((await t2).markerSuggestion).toEqual({ text: null, status: 'miss' })
+
+    // 3. Malformed empty marker -> stripped cleanly with malformed status.
+    const t3 = connection.prompt(sessionId, [{ type: 'text', text: 'malformed' }])
+    await until(() => server.sent('turn/start').length === 3)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-3', 'inProgress') })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-3',
+      item: {
+        type: 'agentMessage',
+        id: 'm3',
+        text: 'Done.\n<!--kettu-next:   -->',
+      },
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-3', 'completed') })
+    expect((await t3).markerSuggestion).toEqual({ text: null, status: 'malformed' })
+
+    // 4. Multi-message turn: trailing plan update after final message keeps extracted marker.
+    const t4 = connection.prompt(sessionId, [{ type: 'text', text: 'multi-step' }])
+    await until(() => server.sent('turn/start').length === 4)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-4', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      itemId: 'm4a',
+      delta: 'Checking file.\n',
+    })
+    server.notify('item/started', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      item: {
+        type: 'commandExecution',
+        id: 'cmd-1',
+        command: 'git status',
+        cwd: '/project',
+        status: 'inProgress',
+        commandActions: [],
+      },
+    })
+    await tick()
+    expect(agentMarkdowns(base).at(-1)).toBe('Checking file.\n')
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      item: {
+        type: 'commandExecution',
+        id: 'cmd-1',
+        command: 'git status',
+        cwd: '/project',
+        status: 'completed',
+        commandActions: [],
+      },
+    })
+    server.notify('item/completed', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      item: {
+        type: 'agentMessage',
+        id: 'm4b',
+        text: 'Updated the file.\n<!--kettu-next: Push the branch-->',
+      },
+    })
+    server.notify('turn/plan/updated', {
+      threadId: sessionId,
+      turnId: 'turn-4',
+      plan: [{ step: 'Fix issue', status: 'completed' }],
+    })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-4', 'completed') })
+    expect((await t4).markerSuggestion).toEqual({ text: 'Push the branch', status: 'hit' })
+
+    // 5. Cancelled turn discards partial marker and returns no markerSuggestion.
+    const t5 = connection.prompt(sessionId, [{ type: 'text', text: 'cancel me' }])
+    await until(() => server.sent('turn/start').length === 5)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-5', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: sessionId,
+      turnId: 'turn-5',
+      itemId: 'm5',
+      delta: 'Halfway done.\n<!--ke',
+    })
+    await tick()
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-5', 'interrupted') })
+    const res5 = await t5
+    expect(res5.stopReason).toBe('cancelled')
+    expect(res5.markerSuggestion).toBeUndefined()
+
+    // 6. Empty /compact turn omits markerSuggestion.
+    server.on('thread/compact/start', () => ({}))
+    const t6 = connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    await until(() => server.sent('thread/compact/start').length === 1)
+    server.notify('turn/started', { threadId: sessionId, turn: turn('turn-6', 'inProgress') })
+    server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-6', 'completed') })
+    expect((await t6).markerSuggestion).toBeUndefined()
+
+    expect(agentMarkdowns(base)).toEqual([
+      'Plain answer.',
+      'All finished.',
+      'Done.',
+      'Checking file.\n',
+      'Updated the file.',
+      'Halfway done.',
+    ])
+    connection.close()
+  })
+
+  it('strips markers on loadSession replay, subagent streams, sideQuestion, and forkAtMessage text fallback', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/resume', ({ threadId }) =>
+      threadResponse(String(threadId), { cwd: '/project' }),
+    )
+    server.on('thread/items/list', ({ threadId }) => ({
+      data:
+        threadId === 'replayed-1'
+          ? [
+              {
+                turnId: 'turn-r1',
+                item: {
+                  type: 'userMessage',
+                  id: 'u1',
+                  content: [{ type: 'text', text: 'Question' }],
+                },
+              },
+              {
+                turnId: 'turn-r1',
+                item: {
+                  type: 'agentMessage',
+                  id: 'a1',
+                  text: 'Earlier answer.\n<!--kettu-next: Replayed marker-->',
+                },
+              },
+              {
+                turnId: 'turn-r2',
+                item: {
+                  type: 'agentMessage',
+                  id: 'a2',
+                  text: '```html\n<!--kettu-next: Inside code block-->\n```\n<!--kettu-next: Outside marker-->',
+                },
+              },
+            ]
+          : [],
+      nextCursor: null,
+    }))
+
+    // 1. Replay strips outside markers while preserving code blocks.
+    const replayTarget = threadTarget()
+    replayTarget.state.replaying = true
+    connection.register('replayed-1', replayTarget.target)
+    await connection.loadSession('replayed-1', '/project')
+    replayTarget.state.replaying = false
+    expect(agentMarkdowns(replayTarget)).toEqual([
+      'Earlier answer.',
+      '```html\n<!--kettu-next: Inside code block-->\n```',
+    ])
+
+    // 2. forkAtMessage text fallback still resolves the turn using stripped markdown.
+    await connection.forkSession(
+      'replayed-1',
+      '/project',
+      {},
+      {
+        messageId: 'unknown-id',
+        text: 'Earlier answer.',
+        occurrence: 1,
+      },
+    )
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: 'replayed-1',
+      lastTurnId: 'turn-r1',
+    })
+
+    // 3. Subagent stream strips markers cleanly without emitting suggestions.
+    server.notify('thread/started', {
+      thread: {
+        id: 'child-1',
+        cwd: '/project',
+        source: { subAgent: { thread_spawn: { parent_thread_id: 'replayed-1' } } },
+      },
+    })
+    const childTarget = threadTarget()
+    connection.register('child-1', childTarget.target)
+    server.notify('turn/started', { threadId: 'child-1', turn: turn('child-t1', 'inProgress') })
+    server.notify('item/agentMessage/delta', {
+      threadId: 'child-1',
+      turnId: 'child-t1',
+      itemId: 'cm-1',
+      delta: 'Subagent done.\n<!--kettu-next: Never leak-->',
+    })
+    server.notify('item/completed', {
+      threadId: 'child-1',
+      turnId: 'child-t1',
+      item: {
+        type: 'agentMessage',
+        id: 'cm-1',
+        text: 'Subagent done.\n<!--kettu-next: Never leak-->',
+      },
+    })
+    server.notify('turn/completed', { threadId: 'child-1', turn: turn('child-t1', 'completed') })
+    await tick()
+    expect(agentMarkdowns(childTarget)).toEqual(['Subagent done.'])
+
+    // 4. sideQuestion strips trailing markers inherited from parent developerInstructions.
+    const sideTexts: string[] = []
+    const sidePromise = connection.sideQuestion(
+      'replayed-1',
+      {
+        question: 'Where is foo?',
+        history: [],
+        options: { suggestMarkerPrompt: SUGGEST_MARKER_PROMPT },
+      },
+      { text: (t) => sideTexts.push(t), step: () => {} },
+      new AbortController().signal,
+    )
+    await until(() => server.sent('turn/start').length === 1)
+    const sideThreadId = String(server.sent('turn/start')[0]!.threadId)
+    server.notify('turn/started', { threadId: sideThreadId, turn: turn('turn-1', 'inProgress') })
+    for (const delta of ['It is in foo.ts.', '\n<!--ket', 'tu-next: Open foo.ts-->']) {
+      server.notify('item/agentMessage/delta', {
+        threadId: sideThreadId,
+        turnId: 'turn-1',
+        itemId: 'sm-1',
+        delta,
+      })
+      await tick()
+      for (const seen of sideTexts) {
+        expect(seen).not.toContain('<!--')
+        expect(seen).not.toContain('kettu-next')
+      }
+    }
+    server.notify('item/completed', {
+      threadId: sideThreadId,
+      turnId: 'turn-1',
+      item: {
+        type: 'agentMessage',
+        id: 'sm-1',
+        text: 'It is in foo.ts.\n<!--kettu-next: Open foo.ts-->',
+      },
+    })
+    server.notify('turn/completed', { threadId: sideThreadId, turn: turn('turn-1', 'completed') })
+    const sideResult = await sidePromise
+    expect(sideResult.text).toBe('It is in foo.ts.')
+    connection.close()
   })
 })

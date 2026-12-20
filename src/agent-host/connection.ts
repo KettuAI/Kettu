@@ -28,7 +28,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import type { Shell } from './command-safety'
-import type { AgySuggestMode } from './next-message'
+import type { AgySuggestMode, CodexSuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { MapperContext, MapperOutput } from './session-updates'
@@ -701,6 +701,13 @@ export interface SessionOptions {
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
   agySuggestRoute?: AgySuggestMode
+  /** Codex next-message suggestion route chosen for this attach, persisted on `session/new`. */
+  codexSuggestRoute?: CodexSuggestMode
+  /**
+   * Standalone hidden-marker prompt instruction for agents that take developer instructions
+   * directly (e.g. Codex) when Kettu's own MCP server guide is not attached.
+   */
+  suggestMarkerPrompt?: string
   /** The session already has a fixed title, so the agent does not need to generate one. */
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */

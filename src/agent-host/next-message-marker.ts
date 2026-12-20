@@ -1,4 +1,4 @@
-// Fence-aware streaming stripper for Antigravity's hidden reply-tail next-message suggestion marker
+// Fence-aware streaming stripper for hidden reply-tail next-message suggestion markers
 // (`<!--kettu-next: MESSAGE-->`). Runs on the host before patches reach ThreadDb or any client so
 // raw markers never leak to UIs or stored threads, while leaving comments inside CommonMark fenced
 // code blocks untouched.
@@ -738,3 +738,5 @@ export function stripSuggestionMarker(markdown: string): {
     status: tail.status === 'ignored' ? 'miss' : tail.status,
   }
 }
+
+export { AgySuggestionStripper as SuggestionMarkerStripper }
