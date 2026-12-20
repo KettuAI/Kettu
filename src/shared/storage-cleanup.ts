@@ -76,8 +76,66 @@ export interface StorageCleanItemResult {
   freedBytes: number
   /** Count of files removed during this category's cleanup. */
   removedFiles: number
+  /** Count of targeted entries that could not be removed or were skipped as unsafe. */
+  failedEntries?: number
   ok: boolean
   error?: string
+}
+
+/**
+ * Computes the next selected category set after a cleanup pass: clears categories that finished
+ * cleanly (`ok: true`) while preserving failed (`ok: false`) and uncleaned selections.
+ */
+export function nextSelectionAfterClean(
+  previous: ReadonlySet<CleanableStorageCategoryId>,
+  result: Pick<StorageCleanResult, 'items'>,
+): Set<CleanableStorageCategoryId> {
+  const succeeded = new Set<CleanableStorageCategoryId>()
+  const failed = new Set<CleanableStorageCategoryId>()
+  for (const item of result.items) {
+    if (item.ok) succeeded.add(item.id)
+    else failed.add(item.id)
+  }
+  const next = new Set<CleanableStorageCategoryId>()
+  for (const id of previous) {
+    if (!succeeded.has(id)) next.add(id)
+  }
+  for (const id of failed) {
+    next.add(id)
+  }
+  return next
+}
+
+/**
+ * Formats a concise detail string summarizing failed categories from a cleanup run, or returns
+ * null when every cleaned category succeeded.
+ */
+export function formatCleanPartialFailureDetail(
+  items: readonly StorageCleanItemResult[],
+  labelForCategory?: (id: CleanableStorageCategoryId) => string,
+): string | null {
+  const failed = items.filter((item) => !item.ok)
+  if (failed.length === 0) return null
+  return failed
+    .map((item) => {
+      const label = labelForCategory ? labelForCategory(item.id) : item.id
+      if (item.error) {
+        return item.error.startsWith(`${label}:`) ? item.error : `${label}: ${item.error}`
+      }
+      if (item.failedEntries && item.failedEntries > 0) {
+        const unit = item.failedEntries === 1 ? 'entry' : 'entries'
+        return `${label}: ${item.failedEntries} ${unit} could not be removed`
+      }
+      return label
+    })
+    .join('; ')
+}
+
+/** True when a cleanup pass freed zero bytes only because every category finished cleanly. */
+export function isCleanZeroSuccess(
+  result: Pick<StorageCleanResult, 'freedBytes' | 'items'>,
+): boolean {
+  return result.freedBytes === 0 && result.items.every((item) => item.ok)
 }
 
 export interface StorageCleanResult {
