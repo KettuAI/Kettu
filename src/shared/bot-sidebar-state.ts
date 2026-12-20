@@ -2,6 +2,7 @@
 
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { botChats, type BotChat, type BotRequest, type BotStatus, type BotView } from '@shared/bots'
+import type { Platform } from '@shared/platform'
 import type { TaskSummary } from '@shared/workflow'
 
 export interface BotLiveSidebarInput {
@@ -312,4 +313,32 @@ export function resolveBotTasksEmptyState(params: {
   if (!params.isIdle || params.notDoneCount !== 0) return 'none'
   if (!params.offline && !params.paused && params.status === 'running') return 'replying'
   return 'idle'
+}
+
+export interface BotSidebarWorkingHost {
+  hostId: string | null
+  name: string
+  platform: Platform
+}
+
+/**
+ * Returns the shared cross-host target when every active working request runs on the same computer
+ * other than the Bot's own `homeHostId`. Renderer-stored requests are already translated into
+ * window-relative coordinates (`null` = this computer, `string` = paired remote host), so comparing
+ * against `homeHostId` hides redundant self-host chips under a remote host's sidebar section while
+ * still surfacing cross-host work delegated to this computer or another paired host.
+ */
+export function resolveBotWorkingHost(
+  working: readonly Pick<BotRequest, 'targetHostId' | 'targetHostName' | 'targetPlatform'>[],
+  homeHostId: string | null,
+): BotSidebarWorkingHost | null {
+  if (working.length === 0) return null
+  const first = working[0]!
+  if (first.targetHostId === homeHostId) return null
+  if (!working.every((request) => request.targetHostId === first.targetHostId)) return null
+  return {
+    hostId: first.targetHostId,
+    name: first.targetHostName,
+    platform: first.targetPlatform,
+  }
 }
