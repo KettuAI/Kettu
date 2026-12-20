@@ -16029,6 +16029,25 @@ body[data-sidebar-sorting]
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);
 }
+:is(.kettu-settings, .kettu-sd) .k-ar-proj__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-proj__more-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
 
 :is(.kettu-settings, .kettu-sd) .k-ar-tb {
   display: flex;
