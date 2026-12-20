@@ -20,8 +20,11 @@ import type {
   ArtifactContentResult,
 } from '@shared/host-control'
 import {
+  ACCESS_CODE_MAX,
+  ACCESS_CODE_MIN,
   CLOUDFLARE_ACCOUNT_ID,
   CLOUDFLARE_TOKEN,
+  parseAccessCode,
   SHARE_ACCESS,
   SHARING_TARGETS,
   type AutoBlock,
@@ -144,6 +147,31 @@ function isAccess(value: unknown): value is ShareAccess {
 
 function isArtifactId(value: unknown): value is string {
   return typeof value === 'string' && ARTIFACT_ID.test(value)
+}
+
+function optionalCode(
+  rawCode: unknown,
+  target: SharingTarget,
+  access: ShareAccess,
+): { ok: true; code: string | undefined } | { ok: false; error: Failed } {
+  if (rawCode === undefined || rawCode === null) return { ok: true, code: undefined }
+  if (target !== 'kettu' || access !== 'code') {
+    return {
+      ok: false,
+      error: failed('invalid_code', 'An access code can only be set for a code-protected page.'),
+    }
+  }
+  const parsed = parseAccessCode(rawCode)
+  if (parsed === null) {
+    return {
+      ok: false,
+      error: failed(
+        'invalid_code',
+        `Access code must be ${ACCESS_CODE_MIN} to ${ACCESS_CODE_MAX} ASCII letters or numbers.`,
+      ),
+    }
+  }
+  return { ok: true, code: parsed }
 }
 
 /** How long changes are gathered before the artifacts are looked at again. */
@@ -419,13 +447,16 @@ export class Sharing {
     rawVersion: unknown,
     rawTarget: unknown,
     rawAccess: unknown,
+    rawCode?: unknown,
   ): Promise<SharingResult> {
     const wanted = target(rawId, rawVersion)
     if (!wanted) return failed('failed', 'Not an artifact id and version.')
     if (!isTarget(rawTarget)) return failed('failed', 'Not a place to publish to.')
     if (!isAccess(rawAccess)) return failed('failed', 'Not a level a page can have.')
+    const parsedCode = optionalCode(rawCode, rawTarget, rawAccess)
+    if (!parsedCode.ok) return parsedCode.error
     return this.withArtifactLock(wanted.id, () =>
-      this.publishLocked(wanted.id, wanted.version, rawTarget, rawAccess),
+      this.publishLocked(wanted.id, wanted.version, rawTarget, rawAccess, parsedCode.code),
     )
   }
 
@@ -442,10 +473,27 @@ export class Sharing {
     })
   }
 
-  /** Changes who can open a Kettu page, at once and at the same address. */
-  async setAccess(rawId: unknown, rawAccess: unknown): Promise<SharingResult> {
+  /** Changes who can open a Kettu page, optionally setting a custom access code at the same time. */
+  async setAccess(rawId: unknown, rawAccess: unknown, rawCode?: unknown): Promise<SharingResult> {
     if (!isAccess(rawAccess)) return failed('failed', 'Not a level a page can have.')
-    return this.changeAccess(rawId, { access: rawAccess })
+    const parsedCode = optionalCode(rawCode, 'kettu', rawAccess)
+    if (!parsedCode.ok) return parsedCode.error
+    return this.changeAccess(rawId, {
+      access: rawAccess,
+      ...(parsedCode.code !== undefined ? { code: parsedCode.code } : {}),
+    })
+  }
+
+  /** Sets a custom 4–16 character alphanumeric access code on a code-protected Kettu page. */
+  async setCode(rawId: unknown, rawCode: unknown): Promise<SharingResult> {
+    const code = parseAccessCode(rawCode)
+    if (code === null) {
+      return failed(
+        'invalid_code',
+        `Access code must be ${ACCESS_CODE_MIN} to ${ACCESS_CODE_MAX} ASCII letters or numbers.`,
+      )
+    }
+    return this.changeAccess(rawId, { code })
   }
 
   /** Draws a Kettu page a new access code; whoever used the old one must enter the new one. */
@@ -760,13 +808,14 @@ export class Sharing {
     version: number,
     rawTarget: SharingTarget,
     rawAccess: ShareAccess,
+    code?: string,
   ): Promise<SharingResult> {
     const page = this.store.page(id)
     if (page) {
       if (!this.isPageVisible(page)) return failed('not_found', 'This artifact is not published.')
-      return this.publishExistingLocked(page, version, rawTarget, rawAccess)
+      return this.publishExistingLocked(page, version, rawTarget, rawAccess, code)
     }
-    return this.createPageLocked(id, version, rawTarget, rawAccess, true)
+    return this.createPageLocked(id, version, rawTarget, rawAccess, true, code)
   }
 
   private async publishExistingLocked(
@@ -774,10 +823,13 @@ export class Sharing {
     version: number,
     rawTarget: SharingTarget,
     rawAccess: ShareAccess,
+    code?: string,
   ): Promise<SharingResult> {
     const needsDeploy = page.version !== version
     const needsAccess =
-      rawTarget === 'kettu' && page.target === 'kettu' && page.access !== rawAccess
+      rawTarget === 'kettu' &&
+      page.target === 'kettu' &&
+      (page.access !== rawAccess || (code !== undefined && page.code !== code))
     let result: SharingResult | null = null
     if (needsDeploy) {
       result = await this.deploy(page, version)
@@ -793,8 +845,14 @@ export class Sharing {
     if (!current || !samePublishedPage(current, page)) return result ?? { status: this.status() }
     this.undecline(current.id)
     const clearedBlocked = this.skipped.delete(current.id)
-    if (needsAccess && current.access !== rawAccess) {
-      return this.applyAccessLocked(current, { access: rawAccess })
+    if (
+      needsAccess &&
+      (current.access !== rawAccess || (code !== undefined && current.code !== code))
+    ) {
+      return this.applyAccessLocked(current, {
+        access: rawAccess,
+        ...(code !== undefined ? { code } : {}),
+      })
     }
     if (clearedBlocked) return this.report()
     return result ?? { status: this.status() }
@@ -806,6 +864,7 @@ export class Sharing {
     rawTarget: SharingTarget,
     rawAccess: ShareAccess,
     manual: true,
+    code?: string,
   ): Promise<SharingResult>
   private createPageLocked(
     id: string,
@@ -813,6 +872,7 @@ export class Sharing {
     rawTarget: SharingTarget,
     rawAccess: ShareAccess,
     manual: false,
+    code?: string,
   ): Promise<SharingResult | null>
   private async createPageLocked(
     id: string,
@@ -820,6 +880,7 @@ export class Sharing {
     rawTarget: SharingTarget,
     rawAccess: ShareAccess,
     manual: boolean,
+    code?: string,
   ): Promise<SharingResult | null> {
     const owner = this.owner(rawTarget)
     if (!owner) return failed(rawTarget === 'kettu' ? 'signed_out' : 'no_account')
@@ -861,7 +922,7 @@ export class Sharing {
         await this.publishCloudflare(id, owner.id, content.files, commit)
       } else {
         const published = await this.atKettu(owner.id, (share) =>
-          share.publish(content.files, pageHeaders(), rawAccess),
+          share.publish(content.files, pageHeaders(), rawAccess, code),
         )
         commit(published)
       }
@@ -920,7 +981,7 @@ export class Sharing {
 
   private async changeAccess(
     rawId: unknown,
-    change: { access?: ShareAccess; newCode?: true },
+    change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<SharingResult> {
     if (!isArtifactId(rawId)) return failed('failed', 'Not an artifact id.')
     return this.withArtifactLock(rawId, () => {
@@ -931,13 +992,18 @@ export class Sharing {
       if (page.target !== 'kettu') {
         return Promise.resolve(failed('failed', 'Pages on Cloudflare are always public.'))
       }
+      if (change.code !== undefined && change.access === undefined && page.access !== 'code') {
+        return Promise.resolve(
+          failed('invalid_code', 'An access code can only be set for a code-protected page.'),
+        )
+      }
       return this.applyAccessLocked(page, change)
     })
   }
 
   private async applyAccessLocked(
     page: PublishedPage,
-    change: { access?: ShareAccess; newCode?: true },
+    change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<SharingResult> {
     try {
       const given = await this.atKettu(page.accountId, (share) => share.setAccess(page.ref, change))
