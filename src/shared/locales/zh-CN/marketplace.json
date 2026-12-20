@@ -3501,7 +3501,97 @@
     "importFromAgentsAction": "从智能体导入",
     "emptyBody": "在这里安装的能力可用于这台电脑上的每个智能体——大家共用同一份配置。",
     "pluginAsksNewPermissions": "{{version}} 请求了新的权限。",
-    "noMatchingItems": "没有与“{{query}}”匹配的已安装项。"
+    "noMatchingItems": "没有与“{{query}}”匹配的已安装项。",
+    "onThisComputerShort": "这台电脑上共 {{count}} 项",
+    "onComputerShort": "{{host}} 上共 {{count}} 项",
+    "tabsLabel": "已安装分类",
+    "tabs": {
+      "overview": "概览",
+      "plugins": "插件",
+      "mcp": "MCP 服务器",
+      "skills": "技能",
+      "workflows": "工作流",
+      "appearance": "外观"
+    },
+    "byKind": "按类型",
+    "kindStatus": {
+      "onCount": "{{count}} 项开启",
+      "allOn": "全部开启",
+      "allOff": "全部关闭",
+      "bothOn": "均已开启",
+      "noneInstalled": "尚未安装",
+      "unusedCount": "{{count}} 项未使用",
+      "updateCount_one": "{{count}} 项更新",
+      "updateCount_other": "{{count}} 项更新",
+      "needsReviewNamed": "{{name}} 需要确认",
+      "needsSignInNamed": "{{name}} 需要登录",
+      "needsSetupNamed": "{{name}} 需要配置",
+      "needsAttentionNamed": "{{name}} 需要处理",
+      "needsAttentionCount_one": "{{count}} 项需要处理",
+      "needsAttentionCount_other": "{{count}} 项需要处理",
+      "themeInUse": "正在使用 {{name}}",
+      "avatarPacksCount_one": "{{count}} 套头像包",
+      "avatarPacksCount_other": "{{count}} 套头像包"
+    },
+    "importCard": {
+      "title": "在你的智能体中",
+      "foundIn": "发现于 {{agents}}。",
+      "foundGeneric": "在这台电脑的智能体中发现。"
+    },
+    "mcpTab": {
+      "searchPlaceholder": "搜索已安装的 MCP 服务器",
+      "addServer": "添加服务器",
+      "footerNote": "Kettu 只运行一次每个服务器并共享给所有智能体，密钥保留在系统钥匙串中。",
+      "emptyTitle": "尚未安装 MCP 服务器",
+      "emptyBody": "从发现页安装 MCP 服务器，或通过 URL 或命令添加。"
+    },
+    "pluginsTab": {
+      "searchPlaceholder": "搜索已安装的插件",
+      "emptyTitle": "尚未安装插件",
+      "emptyBody": "从发现页安装插件，或从 GitHub 或本地文件夹添加。"
+    },
+    "workflowsTab": {
+      "searchPlaceholder": "搜索已安装的工作流",
+      "emptyTitle": "尚未安装工作流",
+      "emptyBody": "从发现页安装工作流，或在工作区中创建。"
+    },
+    "skillsTab": {
+      "searchPlaceholder": "搜索已安装的技能",
+      "publisherLabel": "发布者",
+      "groupByLabel": "分组方式",
+      "groupBy": {
+        "use": "用途",
+        "publisher": "发布者",
+        "none": "不分组"
+      },
+      "otherGroup": "其他",
+      "you": "你",
+      "publishedBadge": "已发布",
+      "unusedHintLead_one": "{{count}} 项技能已 30 天未使用。",
+      "unusedHintLead_other": "{{count}} 项技能已 30 天未使用。",
+      "unusedHintBody": "关闭它们可以减小智能体的上下文占用。",
+      "showThem": "查看它们",
+      "notUsedIn30Days": "30 天未使用",
+      "turnAllOff": "全部关闭（{{count}}）",
+      "turnedAllOff_one": "已关闭 {{count}} 项技能",
+      "turnedAllOff_other": "已关闭 {{count}} 项技能",
+      "turnedAllOn_one": "已开启 {{count}} 项技能",
+      "turnedAllOn_other": "已开启 {{count}} 项技能",
+      "offNote": "关闭后的技能仍保留在本地，智能体不会再读取它，直到你重新开启。",
+      "today": "今天",
+      "yesterday": "昨天",
+      "notUsedYet": "尚未使用",
+      "offSince": "自 {{date}} 起关闭",
+      "groupStatus": {
+        "updating": "{{count}} 项更新中",
+        "offCount": "{{count}} 项关闭",
+        "allOn": "全部开启",
+        "allOff": "全部关闭"
+      },
+      "emptyTitle": "尚未安装技能",
+      "emptyBody": "从发现页安装技能，或从 GitHub 或本地文件夹添加。",
+      "emptyUnused": "所有可追踪的技能在过去 30 天内都使用过。"
+    }
   },
   "builtinPage": {
     "title": "Kettu 工具",
@@ -3972,6 +4062,13 @@
     "upToDateChecked": "全部已是最新 · {{time}}检查过",
     "asksForMore": "请求更多权限",
     "autoUpdateNote": "不扩大已批准权限的更新会自动安装。你可以在此处更改：",
-    "settingsUpdatesLink": "设置 › 更新"
+    "settingsUpdatesLink": "设置 › 更新",
+    "recentHeading": "过去 7 天已更新",
+    "rollBack": "回滚",
+    "rolledBack": "已将 {{name}} 回滚至 {{version}}",
+    "rolledBackSimple": "已回滚 {{name}}",
+    "onItsOwnWhen": "自动更新，{{when}}",
+    "today": "今天",
+    "yesterday": "昨天"
   }
 }

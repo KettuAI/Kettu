@@ -8,7 +8,7 @@ export function useHostInfo(hostId: string | null): { name: string; platform: st
   const { t } = useTranslation('composer')
   const other = useOtherHost(hostId)
   const web = useWebHostStore((s) => s.host)
-  const localName = useLocalHostLabel(t('place.thisComputer', isMac ? { context: 'mac' } : {}))
+  const localName = useLocalHostLabel(isMac ? t('place.thisComputer_mac') : t('place.thisComputer'))
   if (hostId !== null) {
     return { name: other?.name ?? t('place.unknownHost'), platform: other?.platform ?? '' }
   }

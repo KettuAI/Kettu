@@ -22,7 +22,9 @@ import {
   type MarketSearch,
   type MarketSkillRepository,
   type MarketSkills,
+  type SkillRecentUpdate,
   type SkillUpdateInfo,
+  type SkillUsageSnapshot,
 } from '@shared/marketplace'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
 import type {
@@ -167,6 +169,10 @@ export interface MarketplaceStore {
   /** Upstream update check results for managed skills, indexed by skill ID. */
   skillUpdates: Record<string, SkillUpdateInfo>
   skillUpdatesLoading: boolean
+  /** Host-tracked Skill last-used timestamps; null until loaded or on older hosts. */
+  skillUsage: SkillUsageSnapshot | null
+  /** Recent 7-day Skill updates that can be rolled back on the host. */
+  recentSkillUpdates: SkillRecentUpdate[]
   /** Pre-classified update risk for community workflows, indexed by workflow entry ID. */
   workflowUpdateRisks: Record<string, WorkflowUpdateRisk>
   /** Timestamp (epoch ms) of the last completed Marketplace-wide update check, or null. */
@@ -237,6 +243,8 @@ export interface MarketplaceStore {
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
+  /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
+  loadSkillUsage(): Promise<void>
   /** Records or clears pre-inspected update risk for a community workflow entry. */
   setWorkflowUpdateRisk(workflowId: string, risk: WorkflowUpdateRisk | null): void
   /** Runs a combined update check across plugins, skills, community listings, and optional local native plugins. */
@@ -322,6 +330,7 @@ export function createMarketplaceStore(
     | 'mcpChecks'
     | 'mcpToolChanges'
     | 'commandsAndRoles'
+    | 'skillUsage'
   const auxReadAt: Record<AuxKind, number | null> = {
     keys: null,
     connections: null,
@@ -331,6 +340,7 @@ export function createMarketplaceStore(
     mcpChecks: null,
     mcpToolChanges: null,
     commandsAndRoles: null,
+    skillUsage: null,
   }
   const auxInFlight = new Set<AuxKind>()
   const auxStale = (kind: AuxKind): boolean =>
@@ -511,6 +521,8 @@ export function createMarketplaceStore(
     skillsLoading: false,
     skillUpdates: {},
     skillUpdatesLoading: false,
+    skillUsage: null,
+    recentSkillUpdates: [],
     workflowUpdateRisks: {},
     lastCheckedAt: null,
     checkingUpdates: false,
@@ -560,6 +572,7 @@ export function createMarketplaceStore(
       if (installed) {
         if (auxStale('skillTerminal') || s.skillTerminalError) void s.loadSkillTerminal()
         if (auxStale('commandsAndRoles')) void s.loadCommandsAndRoles()
+        if (auxStale('skillUsage')) void s.loadSkillUsage()
       }
     },
     async loadCatalog(refresh = false, cached = false) {
@@ -909,6 +922,21 @@ export function createMarketplaceStore(
         set({ skillUpdatesLoading: false })
       }
     },
+    async loadSkillUsage() {
+      auxInFlight.add('skillUsage')
+      try {
+        const res = await request('market.skillUsage', undefined)
+        auxReadAt.skillUsage = Date.now()
+        set({
+          skillUsage: { trackedSince: res.trackedSince, usage: res.usage },
+          recentSkillUpdates: res.recentUpdates ?? [],
+        })
+      } catch {
+        // Older remote hosts may not expose `market.skillUsage`; fall back cleanly.
+      } finally {
+        auxInFlight.delete('skillUsage')
+      }
+    },
     setWorkflowUpdateRisk(workflowId, risk) {
       set((s) => {
         if (risk === null) {
@@ -937,6 +965,7 @@ export function createMarketplaceStore(
         if (options?.hasSkills !== false) {
           tasks.push(get().checkSkillUpdates())
         }
+        tasks.push(get().loadSkillUsage())
         if (options?.checkNative) {
           tasks.push(options.checkNative().catch(() => undefined))
         }

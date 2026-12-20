@@ -1360,6 +1360,8 @@ export interface SessionManagerDeps {
   artifactAccount?(): string | null
   /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
   onThreadHistoryChanged?(sessionId: string): void
+  /** Called for live (non-replayed) user or tool thread entries so usage trackers can observe them. */
+  onThreadEntry?(sessionId: string, agentId: AgentId, entry: ThreadEntry): void
   /**
    * The text of a file a session's agent keeps for it, read only from that session's own folder;
    * null when it cannot be read. Without it no such file is read.
@@ -5807,6 +5809,19 @@ export class SessionManager {
       live.turn.hadOutput = true
     }
     this.track(live, normalized)
+    if (!live.replaying && this.deps.onThreadEntry) {
+      if (
+        normalized.op === 'entry.add' &&
+        (normalized.entry.kind === 'tool' || normalized.entry.kind === 'user')
+      ) {
+        this.deps.onThreadEntry(live.id, live.record.agentId, normalized.entry)
+      } else if (normalized.op === 'entry.update') {
+        const updated = live.thread.byId[normalized.id]
+        if (updated?.kind === 'tool') {
+          this.deps.onThreadEntry(live.id, live.record.agentId, updated)
+        }
+      }
+    }
     live.queue.push(normalized)
     return true
   }

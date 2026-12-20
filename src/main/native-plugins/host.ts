@@ -743,6 +743,8 @@ interface StoredNativePluginEntry {
   migratedLegacy?: boolean
   /** 标记用户主动卸载过，防止重启时被老版本迁移逻辑重新自动装回。 */
   uninstalledByUser?: boolean
+  /** True when the current version was restored by rollback rather than updated forward. */
+  rolledBack?: boolean
 }
 
 interface NativePluginRegistryFile {
@@ -1702,6 +1704,7 @@ export class ClientNativePluginHost {
       current.previousSha256 = oldCurrentSha
       current.previousSizeBytes = oldCurrentSize
       current.updatedAt = this.now()
+      current.rolledBack = true
       this.installStates.set(id, 'installed')
       this.installProgress.delete(id)
       this.installErrors.delete(id)
@@ -2018,6 +2021,7 @@ export class ClientNativePluginHost {
           updatedAt: now,
           migratedLegacy: prev?.migratedLegacy,
           uninstalledByUser: false,
+          rolledBack: false,
         }
         this.stored.set(id, next)
         this.installStates.set(id, 'installed')
@@ -2158,6 +2162,7 @@ export class ClientNativePluginHost {
           updatedAt: now,
           migratedLegacy: prev.migratedLegacy,
           uninstalledByUser: false,
+          rolledBack: false,
         }
         nextEnabled = next.enabled
         this.stored.set(id, next)
@@ -2354,6 +2359,7 @@ export class ClientNativePluginHost {
           installedAt: state.installedAt ?? now,
           updatedAt: now,
           uninstalledByUser: false,
+          rolledBack: false,
         }
         this.stored.set(entry.id, next)
         this.installStates.set(entry.id, 'installed')
@@ -2599,6 +2605,8 @@ export class ClientNativePluginHost {
       installError: this.installErrors.get(entry.id) ?? null,
       installedVersion,
       previousVersion: isInstalledOnDisk ? (state?.previousVersion ?? null) : null,
+      updatedAt: isInstalledOnDisk ? (state?.updatedAt ?? null) : null,
+      rolledBack: isInstalledOnDisk ? Boolean(state?.rolledBack) : false,
       latestVersion,
       updateAvailable,
       updateNotes: updateAvailable ? (entry.releaseNotes ?? null) : null,
@@ -2661,6 +2669,7 @@ export class ClientNativePluginHost {
         updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : null,
         migratedLegacy: Boolean(item.migratedLegacy),
         uninstalledByUser: Boolean(item.uninstalledByUser),
+        rolledBack: Boolean(item.rolledBack),
       })
     }
   }

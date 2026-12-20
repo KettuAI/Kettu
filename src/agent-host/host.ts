@@ -323,6 +323,8 @@ import {
 import type { CodexRequest } from './codex/rpc'
 import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
+import { SkillUsageStore, skillUsageFile } from './marketplace/skill-usage'
+import { extractUsedSkillNamesFromEntry } from '@shared/skill-usage'
 import { CommandsService } from './commands/service'
 import { RolesService } from './roles/service'
 import { PluginsService } from './plugins/service'
@@ -1059,6 +1061,8 @@ export class AgentHost {
   private readonly ownPlugins: OwnPluginsService
   /** The skills catalog, the skills Kettu keeps, and what each agent gets of them. */
   private readonly marketSkills: MarketSkillsService
+  /** Per-skill last-used timestamps kept for the Installed › Skills view. */
+  private readonly skillUsage: SkillUsageStore
   /** E2EE 云同步在 agent-host 侧的 5 域读写桥接协调器。 */
   private readonly syncBridge: AgentHostSyncBridge
   /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
@@ -2267,6 +2271,7 @@ export class AgentHost {
       kettuOn: (agentId) => !this.settings.mcp.kettu.off.includes(agentId),
       fetch: net,
     })
+    this.skillUsage = new SkillUsageStore(skillUsageFile(options.userDataPath, log))
     this.skillTerminal = new SkillTerminalService({
       log,
       ledger: skillTerminalLedgerFile(options.userDataPath, log),
@@ -2740,6 +2745,9 @@ export class AgentHost {
           const added = this.sessions.sessionCommandTools(sessionId)?.skills ?? []
           return this.marketSkills.sessionSkills(agentId, [...step, ...added])
         },
+        onRead: (skillName) => {
+          void this.skillUsage.recordUsedByName([skillName], this.settings.marketplace.skills)
+        },
       },
       router: this.mcpRouter,
       terminal: {
@@ -3162,6 +3170,15 @@ export class AgentHost {
       worktrees: this.worktrees,
       artifactAccount: () => this.artifacts.account(),
       onThreadHistoryChanged: (sessionId) => this.media.forgetSession(sessionId),
+      onThreadEntry: (_sessionId, _agentId, entry) => {
+        const installed = this.settings.marketplace.skills
+        if (installed.length === 0) return
+        const known = new Set(installed.map((skill) => skill.name))
+        const used = extractUsedSkillNamesFromEntry(entry, known)
+        if (used.length > 0) {
+          void this.skillUsage.recordUsedByName(used, installed)
+        }
+      },
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
       file: sessionsFile(options.userDataPath, log),
@@ -4884,6 +4901,7 @@ export class AgentHost {
     })
     host.routines.start()
     void host.marketSkills.sync()
+    void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
     host.plugins.start()
     host.lastPluginTools = JSON.stringify(host.plugins.tools())
     await host.pluginScripts.sync(host.plugins.scripts())
@@ -7411,6 +7429,7 @@ export class AgentHost {
    */
   private async skillsChanged(before: HostSettings['marketplace']['skills']): Promise<void> {
     await this.marketSkills.sync()
+    await this.skillUsage.syncInstalled(this.settings.marketplace.skills)
     await this.skillTerminal.sync()
     this.hub.broadcast({ type: 'market.skillTerminalChanged' })
     const now = this.settings.marketplace.skills
@@ -9474,6 +9493,7 @@ export class AgentHost {
         this.marketCatalog.flush(),
         this.mcpDiscovery.flush(),
         this.marketSkills.flush(),
+        this.skillUsage.flush(),
         this.marketBundles.flush(),
         this.plugins.flush(),
         this.publishDrafts.flush(),
@@ -9808,6 +9828,21 @@ export class AgentHost {
         return result
       },
       'market.checkSkillUpdates': ({ ids }) => this.marketSkills.checkSkillUpdates(ids),
+      'market.skillUsage': async () => {
+        const [usage, recentUpdates] = await Promise.all([
+          this.skillUsage.snapshot(this.settings.marketplace.skills),
+          this.marketSkills.recentUpdates(),
+        ])
+        return { ...usage, recentUpdates }
+      },
+      'market.rollBackSkill': async ({ id }) => {
+        const restored = await this.marketSkills.rollBackSkill(id)
+        await this.settingsCall({
+          kind: 'change',
+          patch: { marketplace: { skillsEdit: { put: [restored] } } },
+        })
+        return restored
+      },
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {

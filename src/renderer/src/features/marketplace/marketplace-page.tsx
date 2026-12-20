@@ -520,6 +520,7 @@ function MarketplaceShell({
                 subtab={subtab ?? 'overview'}
                 forceSearch
                 onOpenAddGithub={addController.openAddGithub}
+                onOpenAddMcp={() => addController.openAddMcp('')}
                 onOpenImport={addController.openImportAgents}
               />
             ) : tab === 'updates' ? (
@@ -545,6 +546,7 @@ function MarketplaceShell({
                 tab={tab}
                 subtab={subtab ?? 'overview'}
                 onOpenAddGithub={addController.openAddGithub}
+                onOpenAddMcp={() => addController.openAddMcp('')}
                 onOpenImport={addController.openImportAgents}
               />
             )}

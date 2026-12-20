@@ -378,8 +378,85 @@ async function changeSkill(
   }
 }
 
-export function setSkillOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
-  return changeSkill(scope, id, (skill) => ({ ...skill, on }))
+export async function setSkillOn(scope: HostScope, id: string, on: boolean): Promise<boolean> {
+  const ok = await changeSkill(scope, id, (skill) => ({ ...skill, on }))
+  if (ok) void scope.useMarketplaceStore.getState().loadSkillUsage()
+  return ok
+}
+
+/** Turns a batch of installed skills on or off in a single settings update. */
+export async function setSkillsOnBatch(
+  scope: HostScope,
+  ids: readonly string[],
+  on: boolean,
+): Promise<boolean> {
+  if (ids.length === 0) return true
+  const idSet = new Set(ids)
+  const changed = keptSkills(scope)
+    .filter((skill) => idSet.has(skill.id) && skill.on !== on)
+    .map((skill) => ({ ...skill, on }))
+  if (changed.length === 0) return true
+  try {
+    await editSkills(scope, { put: changed })
+    void scope.useMarketplaceStore.getState().loadSkillUsage()
+    toast(
+      on
+        ? t('installedView.skillsTab.turnedAllOn', { count: changed.length })
+        : t('installedView.skillsTab.turnedAllOff', { count: changed.length }),
+      undefined,
+      { tone: 'success' },
+    )
+    return true
+  } catch (e) {
+    warn(
+      t('toast.changeFailed', {
+        name: t('installedView.tabs.skills'),
+        error: errorMessage(e),
+      }),
+    )
+    return false
+  }
+}
+
+/** Rolls back a recently updated skill to its previous version on disk. */
+export async function rollBackSkill(
+  scope: HostScope,
+  id: string,
+  title?: string,
+): Promise<boolean> {
+  const busy = busyKey('skill', id)
+  const market = scope.useMarketplaceStore
+  if (market.getState().busy.includes(busy)) return false
+  setBusy(market, busy, true)
+  try {
+    const restored = await scope.request('market.rollBackSkill', { id })
+    void market.getState().loadSkillUsage()
+    void market.getState().checkSkillUpdates([id])
+    const restoredVer = restored.version?.slice(0, 7) ?? ''
+    toast(
+      restoredVer
+        ? t('updatesPage.rolledBack', {
+            name: title ?? displayTitle(restored.name),
+            version: restoredVer,
+          })
+        : t('updatesPage.rolledBackSimple', {
+            name: title ?? displayTitle(restored.name),
+          }),
+      undefined,
+      { tone: 'success' },
+    )
+    return true
+  } catch (e) {
+    warn(
+      t('toast.changeFailed', {
+        name: title ?? id,
+        error: errorMessage(e),
+      }),
+    )
+    return false
+  } finally {
+    setBusy(market, busy, false)
+  }
 }
 
 export function setSkillAgents(
@@ -583,6 +660,7 @@ export async function updateManagedSkill(
     }
     await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
     clearSkillUpdate(market, kept.id)
+    void market.getState().loadSkillUsage()
     if (!options?.silentSuccess) {
       toast(
         t('toast.updated', { name: fresh.name, version: fresh.version?.slice(0, 7) ?? '' }),
@@ -880,6 +958,7 @@ export async function updateCommunitySkill(
     await editSkills(scope, { put: [{ ...skill, agents: current.agents, on: current.on }] })
     clearSkillUpdate(market, kept.id)
     communityChanged(scope)
+    void market.getState().loadSkillUsage()
     if (!options?.silentSuccess) {
       toast(t('toast.updated', { name: skill.name, version: skill.version ?? '' }), undefined, {
         tone: 'success',

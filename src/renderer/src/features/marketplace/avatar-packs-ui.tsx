@@ -647,11 +647,11 @@ export function InstalledAvatarPacksSection({
 
   return (
     <section className="mx-igroup">
-      <div className="mx-group__head">
+      <div className="mx-igroup__head">
         <h2>{t('appearance.avatarPacksHeading')}</h2>
-        <span className="mx-group__n">{filtered.length}</span>
+        <span className="mx-igroup__n">{filtered.length}</span>
         {!compact && !isWeb && scope.hostId === null && (
-          <span className="mx-group__end">
+          <div className="mx-igroup__acts">
             <Button
               size="sm"
               variant="secondary"
@@ -660,7 +660,7 @@ export function InstalledAvatarPacksSection({
             >
               {t('appearance.installFromFolder')}
             </Button>
-          </span>
+          </div>
         )}
       </div>
 

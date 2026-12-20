@@ -140,12 +140,14 @@ export function Directory({
   subtab,
   forceSearch = false,
   onOpenAddGithub,
+  onOpenAddMcp,
   onOpenImport,
 }: {
   tab: MarketplaceTab
   subtab: MarketplaceInstalledTab
   forceSearch?: boolean
   onOpenAddGithub: () => void
+  onOpenAddMcp: () => void
   onOpenImport: (targetHostId?: string | null) => void
 }) {
   const { i18n } = useTranslation('marketplace')
@@ -297,6 +299,7 @@ export function Directory({
               subtab={subtab}
               onSubtabChange={(next) => setMarketplaceSubtab(next)}
               onOpenImport={onOpenImport}
+              onOpenAddMcp={onOpenAddMcp}
               onOpenDiscover={() => setMarketplaceTab('all')}
               onPublishPath={(path) => openPublishFolder({ path, draftId: null })}
               checkingUpdates={checkingUpdates}

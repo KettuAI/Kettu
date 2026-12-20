@@ -1620,7 +1620,7 @@ export class PluginsService {
       this.save()
       return
     }
-    await this.put(record.id, record.source, fetched, record, true)
+    await this.put(record.id, record.source, fetched, record, true, !agreed)
     if (record.source.kind === 'kettu' && fetched.revision) {
       this.deps.count?.(record.source.id, fetched.revision, 'update')
     }
@@ -1657,6 +1657,7 @@ export class PluginsService {
     fetched: Fetched,
     before: PluginRecord | undefined,
     keep: boolean,
+    automatic = false,
   ): Promise<PluginRecord> {
     const was = before ? await this.snapshot(before) : null
     const file = await this.load()
@@ -1715,7 +1716,12 @@ export class PluginsService {
       throw error
     }
     const old = was
-      ? { dir: was.dir, version: was.contents.version, revision: record.revision }
+      ? {
+          dir: was.dir,
+          version: was.contents.version,
+          revision: record.revision,
+          ...(automatic ? { automatic: true } : {}),
+        }
       : null
     const stale = record.previous?.dir
     record.previous = keep && old ? old : null
@@ -2020,7 +2026,11 @@ export class PluginsService {
         workflows: [...record.kept.workflows],
       },
       previous: record.previous
-        ? { version: record.previous.version, revision: record.previous.revision }
+        ? {
+            version: record.previous.version,
+            revision: record.previous.revision,
+            ...(record.previous.automatic ? { automatic: true } : {}),
+          }
         : null,
       held: record.held,
       availableUpdate: record.availableUpdate ?? null,
