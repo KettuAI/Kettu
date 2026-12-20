@@ -32,6 +32,7 @@ import {
   normalizeDeviceId,
   REFRESH_FAILURE_COOLDOWN_MS,
   REFRESH_RETRY_WINDOW_MS,
+  REFRESH_TIMEOUT_MS,
   retryRefresh,
   signedOutReason,
   signInFailure,
@@ -64,8 +65,8 @@ export const AVATAR_RETRY_COOLDOWN_MS = 30_000
 const PERSIST_RETRY_DELAYS_MS: readonly number[] = [50, 150]
 /** Escalating backoff delays (ms) for background retries when flushing an unpersisted rotated token. */
 const PENDING_PERSIST_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000]
-/** Default upper bound (ms) for waiting on an in-flight refresh/persist during shutdown. */
-const DEFAULT_FLUSH_TIMEOUT_MS = 3_000
+/** Default upper bound (ms) for waiting on local persistence during shutdown. */
+export const DEFAULT_FLUSH_TIMEOUT_MS = 3_000
 
 export interface AccountOptions {
   file: string
@@ -150,6 +151,9 @@ function isBetaAuthRefused(error: unknown): boolean {
 /** The stored sign-in went while a request was out, as by Sign out. */
 class SignedOut extends Error {}
 
+/** Shutdown already started before a new refresh request was dispatched. */
+class AccountStopped extends Error {}
+
 /** The refresh token could not be decrypted, as in a data folder copied from another computer. */
 class TokenUnreadable extends Error {}
 
@@ -209,6 +213,8 @@ export class Account {
   private reloading: Promise<void> | null = null
   private refreshBackoffAbort: AbortController | null = null
   private refreshStartedAt: number | null = null
+  private refreshPhase: 'idle' | 'starting' | 'request' | 'persisting' = 'idle'
+  private refreshAttemptStartedAt: number | null = null
   private lastPersistedToken: string | null = null
   private pendingPersist: PendingTokenPersist | null = null
   private pendingPersistTimer: ReturnType<typeof setTimeout> | null = null
@@ -856,13 +862,16 @@ export class Account {
   }
 
   /**
-   * Aborts any scheduled retry backoff and waits (up to `timeoutMs`) for an in-flight refresh
-   * exchange and pending `account.json` write to finish so shutdown or update restarts do not
-   * strand a rotated refresh token in memory.
+   * Aborts any scheduled retry backoff and waits for an in-flight refresh exchange and pending
+   * `account.json` write to finish so shutdown or update restarts do not strand a rotated refresh
+   * token in memory. When `timeoutMs` is omitted, an idle or local-only drain uses
+   * `DEFAULT_FLUSH_TIMEOUT_MS`, while an active refresh exchange extends the bound to cover the
+   * remaining refresh request timeout plus `DEFAULT_FLUSH_TIMEOUT_MS` for persistence.
    */
-  async flush(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): Promise<void> {
+  async flush(timeoutMs?: number): Promise<void> {
     this.refreshBackoffAbort?.abort()
     this.clearPendingPersistTimer()
+    const effectiveTimeoutMs = timeoutMs ?? this.defaultFlushTimeoutMs()
     const drain = async (): Promise<void> => {
       await this.reloadPending?.catch(() => undefined)
       await this.refreshing?.catch(() => undefined)
@@ -873,7 +882,7 @@ export class Account {
       }
       await this.persisting.catch(() => undefined)
     }
-    if (timeoutMs <= 0) {
+    if (effectiveTimeoutMs <= 0) {
       await drain()
       return
     }
@@ -882,13 +891,29 @@ export class Account {
       await Promise.race([
         drain(),
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs)
+          timer = setTimeout(resolve, effectiveTimeoutMs)
           timer.unref?.()
         }),
       ])
     } finally {
       if (timer !== null) clearTimeout(timer)
     }
+  }
+
+  private defaultFlushTimeoutMs(): number {
+    const configured = this.options.api.refreshTimeoutMs
+    const refreshTimeoutMs =
+      typeof configured === 'number' && Number.isFinite(configured)
+        ? Math.max(0, configured)
+        : REFRESH_TIMEOUT_MS
+    if (this.refreshPhase === 'request' && this.refreshAttemptStartedAt !== null) {
+      const elapsed = Math.max(0, this.now() - this.refreshAttemptStartedAt)
+      return Math.max(0, refreshTimeoutMs - elapsed) + DEFAULT_FLUSH_TIMEOUT_MS
+    }
+    if (this.refreshPhase === 'starting' && !this.stopped) {
+      return refreshTimeoutMs + DEFAULT_FLUSH_TIMEOUT_MS
+    }
+    return DEFAULT_FLUSH_TIMEOUT_MS
   }
 
   private async cameBack(
@@ -1209,6 +1234,8 @@ export class Account {
         )
       }
     }
+    if (this.stopped) return Promise.reject(new AccountStopped())
+    this.refreshPhase = 'starting'
     const run = (async () => {
       try {
         if (this.reloading) {
@@ -1221,6 +1248,7 @@ export class Account {
             reloadedAccess.expiresAt > this.now()
           ) {
             if (this.hasPendingPersist()) {
+              this.refreshPhase = 'persisting'
               await this.flushPendingPersist({ retries: false })
               if (
                 !this.options.cloud() ||
@@ -1242,6 +1270,8 @@ export class Account {
         return await this.refresh(refused)
       } finally {
         this.refreshing = null
+        this.refreshPhase = 'idle'
+        this.refreshAttemptStartedAt = null
       }
     })()
     this.refreshing = run
@@ -1293,6 +1323,7 @@ export class Account {
 
   private async refresh(refused: string | null): Promise<string> {
     if (!this.stored) throw new SignedOut()
+    if (this.stopped) throw new AccountStopped()
     const generation = this.generation
     let scheduleRetry = false
     const accessToken = await withAccountRefreshLock(this.options.file, async () => {
@@ -1303,6 +1334,7 @@ export class Account {
       if (cached && cached.token !== refused && cached.expiresAt > this.now()) {
         return cached.token
       }
+      if (this.stopped) throw new AccountStopped()
       const abort = new AbortController()
       this.refreshBackoffAbort = abort
       this.refreshStartedAt = this.now()
@@ -1321,9 +1353,20 @@ export class Account {
             ) {
               return { kind: 'cached' as const, token: currentAccess.token }
             }
+            if (this.stopped) throw new AccountStopped()
             const token = await this.loadLatestRefreshToken(generation)
-            const tokens = await this.options.api.refresh(this.client, token)
-            return { kind: 'rotated' as const, tokens }
+            if (this.stopped) throw new AccountStopped()
+            let rotated = false
+            this.refreshPhase = 'request'
+            this.refreshAttemptStartedAt = this.now()
+            try {
+              const tokens = await this.options.api.refresh(this.client, token)
+              rotated = true
+              return { kind: 'rotated' as const, tokens }
+            } finally {
+              this.refreshAttemptStartedAt = null
+              this.refreshPhase = rotated ? 'persisting' : 'starting'
+            }
           },
           {
             delaysMs: this.options.refreshRetryDelaysMs,
@@ -1633,7 +1676,7 @@ export class Account {
   }
 
   private async failed(error: unknown): Promise<void> {
-    if (error instanceof SignedOut) return
+    if (error instanceof SignedOut || error instanceof AccountStopped) return
     if (error instanceof TokenUnreadable) {
       // Keep the stored sign-in intact: OS keychain / DPAPI decryption can fail transiently after
       // wake, lock screen, or early startup, and will recover once unlocked.
@@ -1835,7 +1878,13 @@ export class Account {
           }
         }
       } catch (error) {
-        if (error instanceof NotSignedIn || error instanceof SignedOut) return
+        if (
+          error instanceof NotSignedIn ||
+          error instanceof SignedOut ||
+          error instanceof AccountStopped
+        ) {
+          return
+        }
         if (
           error instanceof AccountServiceError &&
           (error.status === 404 || error.status === 405)

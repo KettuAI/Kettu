@@ -6,8 +6,8 @@ import type { ProxySettings } from '@shared/settings'
 import type { Logger } from '../log'
 import { detectUnsupportedSocksProxyAuth } from '../proxy'
 import type { IdentityCipher } from '../remote-identity'
-import { Account, NotSignedIn } from './index'
-import { AccountApi, type AccountFetch } from './service'
+import { Account, DEFAULT_FLUSH_TIMEOUT_MS, NotSignedIn } from './index'
+import { AccountApi, REFRESH_TIMEOUT_MS, type AccountFetch } from './service'
 import { accountFile, readAccount, writeAccount, type StoredAccount } from './store'
 
 let writeHook: ((path: string, stored: StoredAccount) => Promise<void>) | null = null
@@ -1268,6 +1268,320 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     await pendingRefresh
     expect(flushed).toBe(true)
     expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('waits past 3s in default flush() for an in-flight refresh and persists the rotated token before relaunch (#8137)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const usedTokens = new Set<string>()
+    let seq = 1
+    let delayFirstResponse = true
+    const firstRefreshStarted = deferred<void>()
+    const firstRefreshGate = deferred<Response>()
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      if (usedTokens.has(token)) {
+        return json({ error: 'invalid_grant', reason: 'refresh_token_reused' }, 400)
+      }
+      // Server records rotation immediately, even if the proxy delays the HTTP response.
+      usedTokens.add(token)
+      seq++
+      const response = json({
+        access_token: `access-${seq}`,
+        refresh_token: `refresh-${seq}`,
+        expires_in: 43_200,
+      })
+      if (delayFirstResponse) {
+        delayFirstResponse = false
+        firstRefreshStarted.resolve()
+        // Deliver the response 8s later (well past the 3s local flush bound, within 30s refresh timeout).
+        setTimeout(() => firstRefreshGate.resolve(response), 8_000)
+        return firstRefreshGate.promise
+      }
+      return response
+    })
+
+    const api = new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now())
+    let writeAttempts = 0
+    const account = await loadAccount(fetchMock, {
+      api,
+      now: () => Date.now(),
+      persistRetryDelaysMs: [0],
+      pendingPersistRetryDelaysMs: [],
+      writeAccount: async (path, stored) => {
+        writeAttempts++
+        // Fail the in-refresh write retries once so flush() also proves it drains pendingPersist.
+        if (writeAttempts <= 2) {
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        }
+        await writeAccount(path, stored)
+      },
+    })
+
+    const pendingRefresh = account.currentToken()
+    await firstRefreshStarted.promise
+
+    // User quits 1s into the slow refresh exchange.
+    await vi.advanceTimersByTimeAsync(1_000)
+    account.stop()
+    let flushed = false
+    const flushPromise = account.flush().then(() => {
+      flushed = true
+    })
+
+    // Passing the old 3s shutdown timeout must NOT abandon the active refresh.
+    await vi.advanceTimersByTimeAsync(DEFAULT_FLUSH_TIMEOUT_MS + 1_000)
+    expect(flushed).toBe(false)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // At 8s total (3s more), the response arrives and flush() persists refresh-2 before resolving.
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromise
+    expect((await pendingRefresh)?.token).toBe('access-2')
+    expect(flushed).toBe(true)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+
+    // Relaunching after the server's 120s reuse grace window presents refresh-2 and stays signed in.
+    await vi.advanceTimersByTimeAsync(200_000)
+    const restarted = await loadAccount(fetchMock, {
+      api,
+      now: () => Date.now(),
+    })
+    expect((await restarted.currentToken())?.token).toBe('access-3')
+    expect(restarted.status().state).toBe('signed-in')
+    expect([...usedTokens]).toEqual(['refresh-1', 'refresh-2'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('resolves idle shutdown flush() immediately without waiting and refuses new refreshes after stop() (#8137)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      throw new Error('Unexpected network call during idle shutdown')
+    })
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now()),
+      now: () => Date.now(),
+    })
+
+    account.stop()
+    await account.flush()
+
+    expect(Date.now()).toBe(1_700_000_000_000)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(await account.currentToken()).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(account.status().state).toBe('signed-in')
+  })
+
+  it('keeps the short default flush() bound for stuck persistence when no refresh is in flight (#8137)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    let hangWrites = false
+    const writeGate = deferred<void>()
+    const writeStarted = deferred<void>()
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 43_200 }),
+    )
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now()),
+      now: () => Date.now(),
+      persistRetryDelaysMs: [0],
+      pendingPersistRetryDelaysMs: [],
+      writeAccount: async (path, stored) => {
+        if (hangWrites) {
+          writeStarted.resolve()
+          await writeGate.promise
+          return
+        }
+        if (stored.token === 'refresh-2') {
+          throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        }
+        await writeAccount(path, stored)
+      },
+    })
+
+    // Finish the refresh first with a failed write so pendingPersist exists while no refresh runs.
+    expect((await account.currentToken())?.token).toBe('access-2')
+    hangWrites = true
+
+    account.stop()
+    let flushed = false
+    const flushPromise = account.flush().then(() => {
+      flushed = true
+    })
+    await writeStarted.promise
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_FLUSH_TIMEOUT_MS - 1)
+    expect(flushed).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromise
+    expect(flushed).toBe(true)
+
+    // Release the hung write cleanly before afterEach removes the temp directory.
+    writeGate.resolve()
+    await account.flush(0)
+  })
+
+  it('bounds a hanging in-flight refresh in default flush() to its remaining refresh timeout plus persist margin (#8137)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const refreshStarted = deferred<void>()
+    const refreshGate = deferred<Response>()
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      refreshStarted.resolve()
+      return refreshGate.promise
+    })
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now()),
+      now: () => Date.now(),
+    })
+
+    const pendingRefresh = account.currentToken()
+    await refreshStarted.promise
+
+    // 5s elapse before shutdown; remaining refresh budget is (30s - 5s) + 3s persist margin = 28s.
+    await vi.advanceTimersByTimeAsync(5_000)
+    account.stop()
+    let flushed = false
+    const flushPromise = account.flush().then(() => {
+      flushed = true
+    })
+
+    const expectedBudgetMs = REFRESH_TIMEOUT_MS - 5_000 + DEFAULT_FLUSH_TIMEOUT_MS
+    await vi.advanceTimersByTimeAsync(expectedBudgetMs - 1)
+    expect(flushed).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromise
+    expect(flushed).toBe(true)
+
+    // Cleanly reject the still-pending mock fetch before afterEach tears down the temp folder.
+    refreshGate.reject(new Error('test cleanup'))
+    expect(await pendingRefresh).toBeNull()
+  })
+
+  it('computes default flush() remaining budget from the active retry attempt rather than the first failed attempt (#8137)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    let attempts = 0
+    const firstAttemptStarted = deferred<void>()
+    const secondAttemptStarted = deferred<void>()
+    const secondAttemptGate = deferred<Response>()
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      attempts++
+      if (attempts === 1) {
+        firstAttemptStarted.resolve()
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => resolve(json({ error: 'temporarily_unavailable' }, 503)), 10_000)
+        })
+      }
+      secondAttemptStarted.resolve()
+      return secondAttemptGate.promise
+    })
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now()),
+      now: () => Date.now(),
+      refreshRetryDelaysMs: [2_000],
+    })
+
+    const pendingRefresh = account.currentToken()
+    await firstAttemptStarted.promise
+    // Attempt 1 fails at 10s; backoff waits 2s; attempt 2 starts at 12s.
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await secondAttemptStarted.promise
+
+    // Quit at 15s (3s into attempt 2): budget must cover attempt 2's full 30s timeout (until 42s + 3s).
+    await vi.advanceTimersByTimeAsync(3_000)
+    account.stop()
+    let flushed = false
+    const flushPromise = account.flush().then(() => {
+      flushed = true
+    })
+
+    // At 35s total (20s into attempt 2, past 33s from attempt 1), flush() must still be waiting.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(flushed).toBe(false)
+
+    secondAttemptGate.resolve(
+      json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 43_200 }),
+    )
+    await flushPromise
+    expect((await pendingRefresh)?.token).toBe('access-2')
+    expect(flushed).toBe(true)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('does not dispatch a new HTTP refresh when stop() arrives before the network request starts (#8137)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+
+    const decryptStarted = deferred<void>()
+    const decryptGate = deferred<string>()
+    const slowCipher: IdentityCipher = {
+      available: async () => true,
+      encrypt: async (text) => Buffer.from(text, 'utf8'),
+      decrypt: async () => {
+        decryptStarted.resolve()
+        return { result: await decryptGate.promise, shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    }
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+      subscription: 'active',
+      token: Buffer.from('refresh-1', 'utf8').toString('base64'),
+      encrypted: true,
+      plainText: false,
+    })
+
+    const fetchMock = vi.fn<AccountFetch>(async () => {
+      throw new Error('Refresh HTTP call must not start after stop()')
+    })
+
+    const account = await loadAccount(fetchMock, {
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => Date.now()),
+      cipher: slowCipher,
+      now: () => Date.now(),
+    })
+
+    const pendingRefresh = account.currentToken()
+    await decryptStarted.promise
+
+    // Stop while decrypting the local token, before /api/oauth/token is ever sent.
+    account.stop()
+    let flushed = false
+    const flushPromise = account.flush().then(() => {
+      flushed = true
+    })
+
+    // Since no HTTP refresh started, a hung decrypt still honors the short 3s default bound.
+    await vi.advanceTimersByTimeAsync(DEFAULT_FLUSH_TIMEOUT_MS - 1)
+    expect(flushed).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromise
+    expect(flushed).toBe(true)
+
+    // Once decrypt eventually resolves, refresh aborts cleanly without sending an HTTP request.
+    decryptGate.resolve('refresh-1')
+    expect(await pendingRefresh).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(account.status().state).toBe('signed-in')
   })
 
   it('persists and restores the last passive sign-out reason across restarts and clears it on sign-in or manual sign-out', async () => {
