@@ -6,7 +6,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import { useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import { useCodeThemes } from './code-themes'
-import { getDiffsPool } from './diff-pool'
+import { useDiffsPool } from './diff-pool'
 import type { DiffProps } from './index'
 import { parseStructuredFileDiff, parseUnifiedFileDiff } from './structured-diff'
 
@@ -110,18 +110,20 @@ function DiffImpl({
     }),
     [dark, theme, diffStyle, overflow],
   )
-  const pool = useMemo(() => getDiffsPool(), [])
+  const { pool, generation } = useDiffsPool()
   return (
     <WorkerPoolContext.Provider value={pool}>
       <div ref={setBox}>
         {structuredFileDiff ? (
           <FileDiff
+            key={generation}
             fileDiff={structuredFileDiff}
             options={options}
             className={cn('diff', className)}
           />
         ) : (
           <MultiFileDiff
+            key={generation}
             {...(files.oldFile
               ? { oldFile: files.oldFile, newFile: files.newFile }
               : { oldFile: null, newFile: files.newFile })}
