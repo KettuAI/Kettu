@@ -1268,6 +1268,31 @@ export class WorkflowSuggestions {
     return this.data.drafts[draftId]?.agentId ?? null
   }
 
+  /**
+   * Read-only inspection of a draft workflow, strictly scoped to drafts written in `sessionId`
+   * (or when `allowAnySession` is true, e.g. for a task already authorized for the caller).
+   */
+  async inspectDraft(
+    sessionId: string,
+    draftId: string,
+    options?: { allowAnySession?: boolean },
+  ): Promise<{ id: string; workflow: Workflow; hash: string; createdAt: number } | null> {
+    if (!DRAFT_ID.test(draftId)) return null
+    const draft = this.data.drafts[draftId]
+    if (!draft) return null
+    if (!options?.allowAnySession && draft.sessionId !== sessionId) return null
+    const text = await this.text(draft.hash)
+    if (text === null) return null
+    const parsed = parseWorkflow(text)
+    if (!parsed.workflow) return null
+    return {
+      id: draftId,
+      workflow: parsed.workflow,
+      hash: draft.hash,
+      createdAt: draft.createdAt,
+    }
+  }
+
   // Keeping.
 
   private record(id: string): SuggestionRecord {

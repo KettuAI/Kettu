@@ -2587,6 +2587,7 @@ export class AgentHost {
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
+        platform,
         report: (sessionId, input, options) => this.tasks.report(sessionId, input, options),
         pick: (sessionId, picks) => this.tasks.pick(sessionId, picks),
         suggestions: {
@@ -2596,6 +2597,40 @@ export class AgentHost {
           revoke: (id, by, options) => this.workflowSuggestions.revoke(id, by, options),
           revokeSession: (sessionId, by, reason) =>
             this.workflowSuggestions.revokeSession(sessionId, by, reason),
+          inspectDraft: (sessionId, draftId, options) =>
+            this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
+        },
+        tasks: {
+          list: () => this.tasks.list(),
+          get: (taskId) => this.tasks.get(taskId),
+          canAccess: (caller, task) => {
+            if (caller.external) return false
+            const callerBotId =
+              this.bots.botIdOfMainSession(caller.sessionId) ??
+              this.sessions.botIdOfSession(caller.sessionId)
+            if (callerBotId) {
+              if (task.from?.sessionId) {
+                const taskBotId =
+                  this.bots.botIdOfMainSession(task.from.sessionId) ??
+                  this.sessions.botIdOfSession(task.from.sessionId)
+                if (taskBotId === callerBotId) return true
+                if (taskBotId !== null) return false
+              }
+              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
+                return true
+              }
+              return (
+                this.bots.userSessionLevel(
+                  callerBotId,
+                  caller.sessionId,
+                  this.sessions.botRefOf(caller.sessionId),
+                  { hostId: null, projectPath: task.projectPath, platform },
+                ) !== null
+              )
+            }
+            if (task.from?.sessionId === caller.sessionId) return true
+            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
+          },
         },
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
@@ -2861,6 +2896,9 @@ export class AgentHost {
         history: (sessionId, before, limit) =>
           this.sessions.historyTurnPage(sessionId, before, limit),
         mode: (sessionId) => this.sessions.toolMode(sessionId),
+        permission: (sessionId) => this.sessions.toolPermission(sessionId),
+        botWorkPermission: (sessionId, hostId) =>
+          this.bots?.workPermissionForSession(hostId ?? null, sessionId) ?? null,
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
@@ -2972,6 +3010,9 @@ export class AgentHost {
             worktree: req.worktree,
             error: req.error,
             waitsFor: req.waitsFor ?? null,
+            ...(req.level ? { level: req.level } : {}),
+            scopeLevel: req.scope.level,
+            ...(req.requestedMode ? { requestedMode: req.requestedMode } : {}),
           }
         },
       },
@@ -3755,6 +3796,8 @@ export class AgentHost {
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
+      botWorkPermission: (sessionId) =>
+        this.bots?.workPermissionForSession(null, sessionId) ?? null,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {

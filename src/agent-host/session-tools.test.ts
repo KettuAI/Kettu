@@ -11845,3 +11845,355 @@ describe('switch_session_agent (#7573)', () => {
     }
   })
 })
+
+describe('Bot work effective permission reporting (#7709)', () => {
+  const getSchema = SESSION_TOOLS.find((tool) => tool.name === 'get_session')!.outputSchema!
+  const startSchema = SESSION_TOOLS.find((tool) => tool.name === 'start_session')!.outputSchema!
+  const validateGet = new AjvJsonSchemaValidator().getValidator(
+    getSchema as Record<string, unknown>,
+  )
+  const validateStart = new AjvJsonSchemaValidator().getValidator(
+    startSchema as Record<string, unknown>,
+  )
+
+  it('surfaces Kettu read-only ceiling in get_session when Bot work native mode falls back to default/Ask', async () => {
+    const workSessions: ToolSession[] = [
+      { ...session('bot-main', null), origin: 'bot_main', agentId: 'claude-code' },
+      {
+        ...session('work-claude', 'bot-main'),
+        origin: 'bot_work',
+        agentId: 'claude-code',
+        status: 'ready',
+      },
+      {
+        ...session('work-codex', 'bot-main'),
+        origin: 'bot_work',
+        agentId: 'codex',
+        status: 'ready',
+      },
+      {
+        ...session('work-write', 'bot-main'),
+        origin: 'bot_work',
+        agentId: 'claude-code',
+        status: 'ready',
+      },
+      { ...session('user-sess', null), origin: 'user', agentId: 'claude-code', status: 'ready' },
+    ]
+    const modes: Record<string, ToolMode> = {
+      'work-claude': { id: 'default', name: 'Ask before edits' },
+      'work-codex': { id: 'read-only', name: 'Read-only' },
+      'work-write': { id: 'auto', name: 'Auto' },
+      'user-sess': { id: 'default', name: 'Ask before edits' },
+    }
+    const permissions: Record<
+      string,
+      NonNullable<ReturnType<NonNullable<SessionToolsDeps['permission']>>>
+    > = {
+      'work-claude': { level: 'read', scopeLevel: 'read', requestedMode: 'read-only' },
+      'work-codex': { level: 'read', scopeLevel: 'read', requestedMode: 'read-only' },
+      'work-write': { level: 'commands', scopeLevel: 'commands', requestedMode: 'auto' },
+    }
+    const t = new SessionTools({
+      info: (id: string) => workSessions.find((s) => s.id === id) ?? null,
+      name: () => 'Bot',
+      lastReply: async () => 'Audit complete.',
+      mode: async (id: string) => modes[id] ?? null,
+      permission: (id: string) => permissions[id] ?? null,
+      choices: async () => ({ model: null, effort: null }),
+    } as unknown as SessionToolsDeps)
+
+    const botCaller: Caller = { sessionId: 'bot-main', project: '/bot-home' }
+
+    // 1. Claude Code read-only Bot work: native mode is default/Ask before edits,
+    // but get_session unambiguously surfaces effective read-only + native_mode + permission.
+    const claudeOut = await t.call(botCaller, 'get_session', { id: 'work-claude' })
+    expect(claudeOut.isError).toBeUndefined()
+    expect(validateGet(claudeOut.structuredContent).valid).toBe(true)
+    expect(claudeOut.structuredContent).toMatchObject({
+      id: 'work-claude',
+      mode: { id: 'read-only', name: 'Read-only' },
+      native_mode: { id: 'default', name: 'Ask before edits' },
+      permission: {
+        level: 'read',
+        scope_level: 'read',
+        effective_mode: 'read-only',
+        requested_mode: 'read-only',
+        enforced_by: 'kettu_ceiling',
+      },
+    })
+    const claudeText = text(claudeOut)
+    expect(claudeText).toContain('Read-only (read-only')
+    expect(claudeText).toContain('Kettu Bot ceiling')
+    expect(claudeText).toContain('level=read, scope=read, requested=read-only')
+    expect(claudeText).toContain('native agent mode: Ask before edits / default')
+
+    // 2. Codex read-only Bot work: native mode is already read-only -> omits redundant native_mode while reporting kettu_ceiling.
+    const codexOut = await t.call(botCaller, 'get_session', { id: 'work-codex' })
+    expect(codexOut.isError).toBeUndefined()
+    expect(validateGet(codexOut.structuredContent).valid).toBe(true)
+    expect(codexOut.structuredContent).toMatchObject({
+      id: 'work-codex',
+      mode: { id: 'read-only', name: 'Read-only' },
+      permission: {
+        level: 'read',
+        scope_level: 'read',
+        effective_mode: 'read-only',
+        requested_mode: 'read-only',
+        enforced_by: 'kettu_ceiling',
+      },
+    })
+    expect('native_mode' in (codexOut.structuredContent as Record<string, unknown>)).toBe(false)
+    expect(text(codexOut)).toContain(
+      'Kettu Bot ceiling: level=read, scope=read, requested=read-only',
+    )
+
+    // 3. Writable Bot work (`commands`): preserves native mode and reports permission grant ceiling.
+    const writeOut = await t.call(botCaller, 'get_session', { id: 'work-write' })
+    expect(writeOut.isError).toBeUndefined()
+    expect(validateGet(writeOut.structuredContent).valid).toBe(true)
+    expect(writeOut.structuredContent).toMatchObject({
+      mode: { id: 'auto', name: 'Auto' },
+      permission: {
+        level: 'commands',
+        scope_level: 'commands',
+        effective_mode: 'auto',
+        requested_mode: 'auto',
+        enforced_by: 'harness_native',
+      },
+    })
+    expect('native_mode' in (writeOut.structuredContent as Record<string, unknown>)).toBe(false)
+
+    // 4. Ordinary user session: unchanged (no permission or native_mode fields).
+    const userOut = await t.call(botCaller, 'get_session', { id: 'user-sess' })
+    expect(userOut.isError).toBeUndefined()
+    expect(validateGet(userOut.structuredContent).valid).toBe(true)
+    const userData = userOut.structuredContent as Record<string, unknown>
+    expect(userData.mode).toEqual({ id: 'default', name: 'Ask before edits' })
+    expect('native_mode' in userData).toBe(false)
+    expect('permission' in userData).toBe(false)
+  })
+
+  it('surfaces remote Bot work read-only permission via inspect_session or Home Host ledger fallback', async () => {
+    let remoteReturnsPermission = true
+    const bridge = vi.fn(async (call: { kind: string; sessionId?: string }) => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'remote-1',
+              name: 'BuildMac',
+              platform: 'darwin',
+              online: true,
+              self: false,
+              projects: [{ path: '/srv/app', name: 'app' }],
+              agents: [],
+              load: null,
+            } satisfies HostBridgeTarget,
+          ],
+        }
+      }
+      if (call.kind === 'inspect_session') {
+        return {
+          ok: true,
+          data: {
+            summary: {
+              id: 'rem-ro-1',
+              title: 'Remote Audit',
+              agentId: 'claude-code',
+              status: 'ready',
+              updatedAt: 2000,
+              createdAt: 1000,
+              parentId: null,
+              archivedAt: null,
+              projectPath: '/srv/app',
+              origin: 'bot_work',
+              permissionCount: 0,
+            },
+            lastReply: 'Checked remote files.',
+            mode: { id: 'default', name: 'Ask before edits' },
+            ...(remoteReturnsPermission
+              ? {
+                  permission: {
+                    level: 'read' as const,
+                    scopeLevel: 'read' as const,
+                    requestedMode: 'read-only',
+                  },
+                }
+              : {}),
+            choices: { model: null, effort: null },
+            held: false,
+          },
+        }
+      }
+      return { ok: false, code: 'failed' as const, message: `unexpected ${call.kind}` }
+    })
+
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'kettu-remote-perm-'))
+    let dispatcher: SessionDispatcher | null = null
+    try {
+      dispatcher = new SessionDispatcher({
+        userDataPath: tempDir,
+        platform: 'darwin',
+        hostId: () => 'local-host',
+        hostName: () => 'HomeMac',
+        projects: () => [],
+        agents: () => [],
+        localWorkingSessions: () => 0,
+        bridge: bridge as never,
+        sessionTitle: () => 'Bot',
+        recordDelegation: async () => ({ entryId: 'e1' }),
+        deliverRemoteReport: async () => {},
+        createLocalSession: async () => {
+          throw new Error('unused')
+        },
+        log: () => {},
+      })
+
+      const botWorkPermission = vi.fn((sessionId: string, hostId?: string | null) =>
+        hostId === 'remote-1' && sessionId === 'rem-ro-1'
+          ? { level: 'read' as const, scopeLevel: 'read' as const, requestedMode: 'read-only' }
+          : null,
+      )
+      const t = new SessionTools({
+        info: (id: string) =>
+          id === 'bot-main' ? { ...session('bot-main', null), origin: 'bot_main' } : null,
+        name: () => 'Bot',
+        dispatcher,
+        botWorkPermission,
+      } as unknown as SessionToolsDeps)
+
+      // 1. Remote host returns inspected.permission directly.
+      const directOut = await t.call(
+        { sessionId: 'bot-main', project: '/bot-home' },
+        'get_session',
+        { host: 'remote-1', id: 'rem-ro-1' },
+      )
+      expect(directOut.isError).toBeUndefined()
+      expect(validateGet(directOut.structuredContent).valid).toBe(true)
+      expect(directOut.structuredContent).toMatchObject({
+        id: 'rem-ro-1',
+        mode: { id: 'read-only', name: 'Read-only' },
+        native_mode: { id: 'default', name: 'Ask before edits' },
+        permission: {
+          level: 'read',
+          scope_level: 'read',
+          effective_mode: 'read-only',
+          requested_mode: 'read-only',
+          enforced_by: 'kettu_ceiling',
+        },
+      })
+      expect(botWorkPermission).not.toHaveBeenCalled()
+
+      // 2. Older remote host omits inspected.permission; Home Host ledger fallback fills it in.
+      remoteReturnsPermission = false
+      const fallbackOut = await t.call(
+        { sessionId: 'bot-main', project: '/bot-home' },
+        'get_session',
+        { host: 'remote-1', id: 'rem-ro-1' },
+      )
+      expect(fallbackOut.isError).toBeUndefined()
+      expect(validateGet(fallbackOut.structuredContent).valid).toBe(true)
+      expect(botWorkPermission).toHaveBeenCalledWith('rem-ro-1', 'remote-1')
+      expect(fallbackOut.structuredContent).toMatchObject({
+        id: 'rem-ro-1',
+        mode: { id: 'read-only', name: 'Read-only' },
+        native_mode: { id: 'default', name: 'Ask before edits' },
+        permission: {
+          level: 'read',
+          scope_level: 'read',
+          effective_mode: 'read-only',
+          requested_mode: 'read-only',
+          enforced_by: 'kettu_ceiling',
+        },
+      })
+    } finally {
+      await dispatcher?.flush()
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('surfaces effective read-only ceiling in start_session result for bot_main dispatch', async () => {
+    const botDispatch = vi.fn<NonNullable<SessionToolsDeps['botDispatch']>>(
+      async (): Promise<BotDispatchBridgeResult> => ({
+        status: 'running',
+        requestId: 'req-ro-1',
+        sessionId: 'work-ro-1',
+        targetHostName: 'HomeMac',
+        projectName: 'Bot workspace',
+        projectPath: '/bot-home',
+        workspace: true,
+        branch: null,
+        error: null,
+        level: 'read',
+        scopeLevel: 'read',
+        requestedMode: 'read-only',
+      }),
+    )
+    const botMainSession: ToolSession = {
+      ...session('bot-main', null),
+      origin: 'bot_main',
+      projectPath: '/bot-home',
+    }
+    const workSession: ToolSession = {
+      ...session('work-ro-1', 'bot-main'),
+      origin: 'bot_work',
+      agentId: 'claude-code',
+      projectPath: '/bot-home',
+    }
+    const t = new SessionTools({
+      info: (id: string) =>
+        id === 'bot-main' ? botMainSession : id === 'work-ro-1' ? workSession : null,
+      botIdOfSession: (id: string) => (id === 'bot-main' ? 'bot-1' : null),
+      list: () => [botMainSession],
+      limits: () => DEFAULT_STARTED_LIMITS,
+      starterRank: () => 4 as ModeRank,
+      carried: () => ({}),
+      mode: async (id: string) =>
+        id === 'work-ro-1' ? { id: 'default', name: 'Ask before edits' } : null,
+      permission: (id: string) =>
+        id === 'work-ro-1'
+          ? { level: 'read', scopeLevel: 'read', requestedMode: 'read-only' }
+          : null,
+      choices: async () => ({ model: null, effort: null }),
+      agents: () => [],
+      name: () => 'Bot',
+      dispatcher: {
+        listTargets: async () => [
+          {
+            hostId: null,
+            name: 'HomeMac',
+            platform: 'darwin',
+            online: true,
+            self: true,
+            projects: [],
+            agents: [],
+            load: null,
+          },
+        ],
+      },
+      botDispatch,
+    } as unknown as SessionToolsDeps)
+
+    const out = await t.call({ sessionId: 'bot-main', project: '/bot-home' }, 'start_session', {
+      prompt: 'Inspect files read-only',
+      mode: 'read-only',
+    })
+    expect(out.isError).toBeUndefined()
+    expect(validateStart(out.structuredContent).valid).toBe(true)
+    expect(out.structuredContent).toMatchObject({
+      id: 'work-ro-1',
+      mode: { id: 'read-only', name: 'Read-only' },
+      native_mode: { id: 'default', name: 'Ask before edits' },
+      permission: {
+        level: 'read',
+        scope_level: 'read',
+        effective_mode: 'read-only',
+        requested_mode: 'read-only',
+        enforced_by: 'kettu_ceiling',
+      },
+    })
+    expect(text(out)).toContain('Read-only (read-only')
+    expect(text(out)).toContain('Kettu Bot ceiling')
+  })
+})

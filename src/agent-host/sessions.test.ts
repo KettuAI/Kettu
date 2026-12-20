@@ -20818,7 +20818,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
   function toolRequest(
     toolEntryId: string,
     extra: {
-      toolKind?: 'execute' | 'edit' | 'other'
+      toolKind?: 'execute' | 'edit' | 'read' | 'other'
       rawInput?: string
       risk?: 'safe' | 'risky' | 'destructive'
       locations?: { path: string }[]
@@ -21738,7 +21738,89 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       mode: 'auto',
     })
 
-    // 8. Reloading restores persisted permissionPolicy and resumes full-access cleanly.
+    // 8. #7709: step-level readOnly policy & allowedPaths block out-of-scope auto-approvals.
+    const readOnlyStep = await sessions.createStep({
+      agentId: 'claude-code',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'ask', readOnly: true },
+      prompt: 'Audit only',
+      title: 'Task · Read-only Audit',
+      task: { taskId: 't-u-7709-ro', stepId: 'audit', roundId: 'r1' },
+    })
+    const roTarget = targets.get((await sessions.open(readOnlyStep.id)).session.acpSessionId!)!
+    expect(
+      await roTarget.requestPermission(
+        toolRequest('ro-read', {
+          toolKind: 'read',
+          locations: [{ path: path.join(repo, 'README.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+    const roEditPending = roTarget.requestPermission(
+      toolRequest('ro-edit', {
+        toolKind: 'edit',
+        locations: [{ path: path.join(repo, 'README.md') }],
+      }),
+      new AbortController().signal,
+    )
+    const roSnap = await sessions.snapshot(readOnlyStep.id)
+    const roEditEntry = roSnap?.entries.find((e) => e.id === 'ro-edit')
+    expect(roEditEntry?.kind === 'tool' && roEditEntry.permission !== null).toBe(true)
+    if (roEditEntry?.kind !== 'tool' || !roEditEntry.permission) {
+      throw new Error('Expected read-only workflow step to prompt on edit')
+    }
+    await sessions.respond(readOnlyStep.id, roEditEntry.permission.requestId, {
+      optionId: 'reject',
+    })
+    expect(await roEditPending).toEqual({ optionId: 'reject' })
+
+    const scopedPathStep = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      allowedPaths: ['docs/guide.md'],
+      prompt: 'Edit docs only',
+      title: 'Task · Scoped Paths',
+      task: { taskId: 't-u-7709-paths', stepId: 'docs', roundId: 'r1' },
+    })
+    const scopedTarget = targets.get(
+      (await sessions.open(scopedPathStep.id)).session.acpSessionId!,
+    )!
+    expect(
+      await scopedTarget.requestPermission(
+        toolRequest('path-inside', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'docs/guide.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+    const outsidePending = scopedTarget.requestPermission(
+      toolRequest('path-outside', {
+        toolKind: 'edit',
+        locations: [{ path: path.join(repo, 'src/secret.ts') }],
+      }),
+      new AbortController().signal,
+    )
+    const scopedSnap = await sessions.snapshot(scopedPathStep.id)
+    const outsideEntry = scopedSnap?.entries.find((e) => e.id === 'path-outside')
+    expect(outsideEntry?.kind === 'tool' && outsideEntry.permission !== null).toBe(true)
+    if (outsideEntry?.kind !== 'tool' || !outsideEntry.permission) {
+      throw new Error('Expected allowedPaths to block auto-approval for out-of-scope edit')
+    }
+    await sessions.respond(scopedPathStep.id, outsideEntry.permission.requestId, {
+      optionId: 'reject',
+    })
+    expect(await outsidePending).toEqual({ optionId: 'reject' })
+
+    // 9. Reloading restores persisted permissionPolicy and resumes full-access cleanly.
     const fullClaude2 = await sessions.createStep({
       agentId: 'claude-code',
       projectPath: repo,

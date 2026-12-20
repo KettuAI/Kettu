@@ -20,11 +20,13 @@ import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_OUTCOMES,
   MAX_SEND_BACK_LIMIT,
+  MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_CHOICES,
   MAX_TOOLS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
+  STEP_ALLOWED_PATH_CHARS,
   STEP_HINT_CHARS,
   STEP_HOST_CHARS,
   STEP_INPUT_CHOICE_CHARS,
@@ -42,6 +44,7 @@ import {
   WORKFLOW_SHORT_NAME_CHARS,
   isBackArrow,
   isLocalHostAlias,
+  isStepPermissionCap,
   stepIndex,
   stepModeOf,
   stepOutputOf,
@@ -50,6 +53,7 @@ import {
   type StepInputConfig,
   type StepMode,
   type StepOutput,
+  type StepPermissionCap,
   type StepTools,
   type TaskEnd,
   type Workflow,
@@ -116,6 +120,8 @@ export interface WorkflowAstStep {
   role: string
   host: string
   project: string
+  permission?: StepPermissionCap
+  allowedPaths?: string[]
   outcomes: WorkflowAstOutcome[]
 }
 
@@ -518,6 +524,10 @@ function buildStepMapV2(step: WorkflowAstStep): YAMLMap {
     if (step.reviewOf.length > 0) setStringList(optMap, 'review_of', step.reviewOf, { flow: true })
     if (step.hint.trim()) setScalar(optMap, 'model_hint', step.hint.trim())
     if (step.role.trim()) setScalar(optMap, 'role', step.role.trim())
+    if (step.permission) setScalar(optMap, 'permission', step.permission)
+    if (step.allowedPaths && step.allowedPaths.length > 0) {
+      setStringList(optMap, 'allowed_paths', step.allowedPaths)
+    }
     if (step.tools.mcp.length > 0 || step.tools.skills.length > 0) {
       const toolsMap = new YAMLMap()
       if (step.tools.mcp.length > 0) setStringList(toolsMap, 'mcp', step.tools.mcp)
@@ -780,6 +790,37 @@ function validateView(
       }
     }
     if (isV2 && rawStepObj) {
+      const rawOpts =
+        rawStepObj.options &&
+        typeof rawStepObj.options === 'object' &&
+        !Array.isArray(rawStepObj.options)
+          ? (rawStepObj.options as Record<string, unknown>)
+          : null
+      if (rawOpts?.permission !== undefined) {
+        if (typeof rawOpts.permission !== 'string' || !isStepPermissionCap(rawOpts.permission)) {
+          add(`${at}.options.permission`, 'must be read-only, ask, accept-edits, or auto')
+        }
+      }
+      if (rawOpts?.allowed_paths !== undefined) {
+        if (!Array.isArray(rawOpts.allowed_paths)) {
+          add(`${at}.options.allowed_paths`, 'must be a list of relative paths')
+        } else if (rawOpts.allowed_paths.length > MAX_STEP_ALLOWED_PATHS) {
+          add(
+            `${at}.options.allowed_paths`,
+            `cannot list more than ${MAX_STEP_ALLOWED_PATHS} paths`,
+          )
+        } else {
+          rawOpts.allowed_paths.forEach((entry, pi) => {
+            if (
+              typeof entry !== 'string' ||
+              !entry.trim() ||
+              entry.length > STEP_ALLOWED_PATH_CHARS
+            ) {
+              add(`${at}.options.allowed_paths[${pi}]`, 'invalid relative path')
+            }
+          })
+        }
+      }
       if (
         rawStepObj.mode !== undefined &&
         (typeof rawStepObj.mode !== 'string' ||
@@ -884,6 +925,12 @@ function validateView(
         add(isV2 ? `${at}.options.role` : `${at}.role`, 'manual step cannot set role')
       if (step.host.trim() || step.project.trim()) {
         add(isV2 ? `${at}.options.host` : `${at}.host`, 'manual step cannot set remote host')
+      }
+      if (step.permission) {
+        add(`${at}.options.permission`, 'manual step cannot set permission')
+      }
+      if (step.allowedPaths && step.allowedPaths.length > 0) {
+        add(`${at}.options.allowed_paths`, 'manual step cannot set allowed_paths')
       }
     } else if (step.project.trim() && (!step.host.trim() || isLocalHostAlias(step.host))) {
       add(isV2 ? `${at}.options.project` : `${at}.project`, 'project requires a remote host')
@@ -1150,6 +1197,12 @@ export function inspectWorkflowYaml(raw: string): WorkflowAstInspection {
         role: typeof opts.role === 'string' ? opts.role : '',
         host: typeof opts.host === 'string' && !isLocalHostAlias(opts.host) ? opts.host : '',
         project: typeof opts.project === 'string' ? opts.project : '',
+        ...(typeof opts.permission === 'string' && isStepPermissionCap(opts.permission)
+          ? { permission: opts.permission }
+          : {}),
+        ...(Array.isArray(opts.allowed_paths) && opts.allowed_paths.length > 0
+          ? { allowedPaths: readStringArray(opts.allowed_paths) }
+          : {}),
         outcomes,
       }
     }
@@ -2392,6 +2445,10 @@ export function serializeWorkflowToYamlV2(workflow: Workflow): string {
         role: step.role ?? '',
         host: step.host ?? '',
         project: step.project ?? '',
+        ...(step.permission ? { permission: step.permission } : {}),
+        ...(step.allowedPaths && step.allowedPaths.length > 0
+          ? { allowedPaths: [...step.allowedPaths] }
+          : {}),
         outcomes: step.outcomes.map((o) => ({
           name: o.name,
           to: [...o.to],

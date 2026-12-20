@@ -130,6 +130,16 @@ export const STEP_OUTPUTS = ['note', 'document'] as const
 /** Expected output artifact type for a workflow step (`format: 2`). */
 export type StepOutput = (typeof STEP_OUTPUTS)[number]
 
+/**
+ * Optional step-level permission ceiling declared in workflow YAML (`options.permission`).
+ * Intentionally excludes `'full-access'`: workflow files may narrow a step below the task
+ * permission policy, never widen or escalate privileges.
+ */
+export const STEP_PERMISSION_CAPS = ['read-only', 'ask', 'accept-edits', 'auto'] as const
+export type StepPermissionCap = (typeof STEP_PERMISSION_CAPS)[number]
+export const MAX_STEP_ALLOWED_PATHS = 20
+export const STEP_ALLOWED_PATH_CHARS = 260
+
 /** Optional input widget configuration for a `mode: 'input'` step. */
 export interface StepInputConfig {
   placeholder?: string
@@ -211,6 +221,10 @@ export interface WorkflowStep {
   host?: string
   /** Optional project path or name on the target host (used only with `host`). */
   project?: string
+  /** Optional step-level permission ceiling (`options.permission` in v2); narrows only, never widens. */
+  permission?: StepPermissionCap
+  /** Optional relative file/folder allowlist (`options.allowed_paths` in v2) constraining edits. */
+  allowedPaths?: string[]
 }
 
 /** A workflow's text, step names, prefixes and outcome names in another language. */
@@ -1283,6 +1297,15 @@ export function isStepMode(value: unknown): value is StepMode {
 
 export function isStepOutput(value: unknown): value is StepOutput {
   return typeof value === 'string' && (STEP_OUTPUTS as readonly string[]).includes(value)
+}
+
+export function isStepPermissionCap(value: unknown): value is StepPermissionCap {
+  return typeof value === 'string' && (STEP_PERMISSION_CAPS as readonly string[]).includes(value)
+}
+
+/** Maps a step-level permission cap to the corresponding cross-harness workflow permission tier. */
+export function stepPermissionCapMode(cap: StepPermissionCap): WorkflowPermissionMode {
+  return cap === 'read-only' ? 'ask' : cap
 }
 
 const STEP_INPUT_ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,128}$/

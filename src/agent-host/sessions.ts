@@ -26,6 +26,7 @@ import type { PublishVisibility } from '@shared/market-publish'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type {
   RemoteSessionInspect,
+  RemoteSessionPermission,
   RemoteStarterRef,
   RemoteToolMarkReadResult,
   RemoteToolSwitchAgentResult,
@@ -1545,6 +1546,8 @@ export interface SessionManagerDeps {
   workflowStepActive?(sessionId: string): boolean
   /** Resolves Bot `FromSession` metadata for attributing prompts inside its work sessions. */
   botWorkFrom?(bot: BotSessionRef, level?: BotGrantLevel): FromSession | null
+  /** Fallback Bot work permission ceiling lookup from the Bot dispatch ledger (for legacy sessions). */
+  botWorkPermission?(sessionId: string): RemoteSessionPermission | null
   /** Default visibility for a Bot's new project work sessions (`bot_private` or `project`). */
   botDefaultWorkVisibility?(botId: string): BotWorkVisibility
   /** Notifies BotManager when a local `bot_work` session's visibility changes in place. */
@@ -2142,6 +2145,8 @@ interface Live {
   startedMode: StartedModeHold | null
   /** Task-level permission policy handed to a workflow step session, if any. */
   taskPermission: TaskPermissionPolicy | null
+  /** Optional relative file/folder allowlist constraining edits in a workflow step session. */
+  stepAllowedPaths?: readonly string[]
   /** True when this task step session lacks Kettu MCP and reports via a fenced JSON block. */
   stepStructuredReport: boolean
   /** Fallback first-turn prompt used if a task step session attaches without Kettu MCP. */
@@ -10722,6 +10727,12 @@ export class SessionManager {
       parentId: null,
       origin: 'bot_work',
       bot: params.bot,
+      botWorkPermission: {
+        level,
+        ...(typeof params.mode === 'string' && params.mode.trim() !== ''
+          ? { requestedMode: params.mode.trim() }
+          : {}),
+      },
       description: null,
       branch: worktree?.branch ?? null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
@@ -15520,7 +15531,12 @@ export class SessionManager {
       routineScope:
         record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
           ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
-          : null,
+          : record.origin === 'bot_work' &&
+              !record.botModeChosen &&
+              record.botWorkPermission?.level === 'read' &&
+              BOT_GATED_HARNESSES.has(harnessOf(record.agentId))
+            ? scopeOfLevel('read')
+            : null,
       routineReadRoots: [],
       routineTurnStarted: false,
       routineTurnEnded: false,
@@ -19631,6 +19647,16 @@ export class SessionManager {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
+      ...(params.bot && botLevel !== undefined
+        ? {
+            botWorkPermission: {
+              level: botLevel,
+              ...(typeof rawBotMode === 'string' && rawBotMode.trim() !== ''
+                ? { requestedMode: rawBotMode.trim() }
+                : {}),
+            },
+          }
+        : {}),
       ...(params.bot && params.botContext && hasActiveWorktree(worktree)
         ? {
             botContext: sanitizeLegacyBotWorkContext(params.botContext, {
@@ -20071,7 +20097,13 @@ export class SessionManager {
         : givenResolved
     live.taskPermission = effectivePermission ? { ...effectivePermission } : null
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
+    if (params.allowedPaths && params.allowedPaths.length > 0) {
+      live.stepAllowedPaths = [...params.allowedPaths]
+    }
     if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
+    if (effectivePermission?.readOnly === true && BOT_GATED_HARNESSES.has(harness)) {
+      live.routineScope = scopeOfLevel('read')
+    }
     if (effectivePermission) {
       if (isRanked(harness)) {
         if (resolved.mode !== null) {
@@ -41715,13 +41747,42 @@ export class SessionManager {
     ])
   }
 
+  /** Whether a workflow step's `allowed_paths` constraint blocks auto-approving this tool write. */
+  private isOutsideStepAllowedPaths(live: Live, entry: ThreadEntry | undefined): boolean {
+    const allowed = live.stepAllowedPaths
+    if (live.record.origin !== 'task' || !allowed || allowed.length === 0) return false
+    if (entry?.kind !== 'tool') return false
+    if (entry.toolKind !== 'edit' && entry.toolKind !== 'delete' && entry.toolKind !== 'move') {
+      return false
+    }
+    if (entry.locations.length === 0) return false
+    const root = workDir(live.record)
+    return entry.locations.some((loc) => {
+      const resolved = path.isAbsolute(loc.path)
+        ? path.resolve(loc.path)
+        : path.resolve(root, loc.path)
+      const rel = path.relative(root, resolved)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return true
+      const normRel = rel.replace(/\\/g, '/')
+      const fold =
+        this.deps.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
+      const target = fold(normRel)
+      return !allowed.some((pattern) => {
+        const clean = fold(pattern.replace(/\/+$/, ''))
+        return target === clean || target.startsWith(`${clean}/`)
+      })
+    })
+  }
+
   private askPermission(
     live: Live,
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
     const gateEntry = live.thread.byId[request.toolEntryId]
+    const blockedByStepPaths = this.isOutsideStepAllowedPaths(live, gateEntry)
     const isPlainToolGate =
+      !blockedByStepPaths &&
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
@@ -41763,7 +41824,9 @@ export class SessionManager {
     // Scoped sessions (a Routine's first turn, a Bot's sessions, a task's) answer within their
     // scope; anything outside it waits for the user.
     const scopeActive =
-      live.routineScope !== null && (live.record.origin !== 'routine' || !live.routineTurnEnded)
+      !blockedByStepPaths &&
+      live.routineScope !== null &&
+      (live.record.origin !== 'routine' || !live.routineTurnEnded)
     if (scopeActive) {
       const optionId = this.routineAnswer(live, live.routineScope!, request)
       if (optionId !== null) {
@@ -41890,6 +41953,7 @@ export class SessionManager {
     // unified permission level before prompting the user.
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
     const hasPolicyGate =
+      !blockedByStepPaths &&
       live.routineScope === null &&
       !this.autoFixSessions.has(live.id) &&
       (live.record.origin === 'task' ||
@@ -41978,6 +42042,7 @@ export class SessionManager {
           riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
         ))
     if (
+      !blockedByStepPaths &&
       live.sessionAlwaysAllow &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
@@ -43455,6 +43520,7 @@ export class SessionManager {
         ) {
           live.routineScope = null
           live.routineMode = null
+          if (live.record.botWorkPermission) delete live.record.botWorkPermission
           if (!live.record.botModeChosen) {
             live.record.botModeChosen = true
             if (live.saved) this.save(live)
@@ -44453,11 +44519,13 @@ export class SessionManager {
       this.toolMode(sessionId),
       this.toolChoices(sessionId),
     ])
+    const permission = this.toolPermission(sessionId)
     const summary = this.summary(sessionId)
     return {
       summary,
       lastReply,
       mode,
+      ...(permission ? { permission } : {}),
       choices,
       held: this.firstHeld(sessionId),
     }
@@ -44804,6 +44872,35 @@ export class SessionManager {
     const starter = live?.record.startedBy
     if (!live || !starter || !live.thread.session.queuePaused) return false
     return live.thread.session.queue.some((item) => item.from?.sessionId === starter)
+  }
+
+  /**
+   * Returns the effective Kettu Bot work permission ceiling enforced on `sessionId`, or null when
+   * no Bot work ceiling governs the session (e.g. non-Bot sessions or user-switched modes).
+   */
+  toolPermission(sessionId: string): RemoteSessionPermission | null {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (!record || record.origin !== 'bot_work' || record.botModeChosen === true) return null
+    const ledger = this.deps.botWorkPermission?.(sessionId) ?? null
+    const persisted = record.botWorkPermission
+    const liveScopeLevel = live?.routineScope ? grantLevelOfScope(live.routineScope.level) : null
+    const policyLevel = record.permissionPolicy?.level
+      ? grantLevelOfWorkflowPermission(record.permissionPolicy.level)
+      : null
+    const baseLevel = persisted?.level ?? liveScopeLevel ?? ledger?.level ?? policyLevel
+    if (!baseLevel) return null
+    const level = minGrantLevel(baseLevel, liveScopeLevel, ledger?.level)
+    const requestedMode = persisted?.requestedMode ?? ledger?.requestedMode ?? null
+    const scopeLevel =
+      level === 'full'
+        ? (live?.routineScope?.level ?? ledger?.scopeLevel ?? 'commands')
+        : scopeLevelOf(level)
+    return {
+      level,
+      scopeLevel,
+      ...(requestedMode ? { requestedMode } : {}),
+    }
   }
 
   /** A session's permission mode, from memory or its stored thread; null when it has none. */

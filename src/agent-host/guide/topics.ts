@@ -381,7 +381,8 @@ When the user asks for a workflow to keep, write it with \`create_workflow\` and
 - Routing (pick one):
   - Single target: \`next\` — a step id, a list of step ids to run in parallel, \`done\`, or \`dropped\`.
   - Conditional branches or send-back: \`branches\` — a list of \`{ label, to?, end?, limit? }\` where \`to\` names one step or a parallel list and \`end\` is \`done\` or \`dropped\`. An arrow to the step itself or an earlier one sends the work back and may set \`limit\`.
-- Optional \`options\` groups engineering settings (not allowed on \`mode: input\`): \`review_of\` (steps it reviews whose agent+model it should not share), \`tools\` (\`mcp\` and \`skills\` installed or Marketplace refs), \`host\` and \`project\` (remote execution), \`role\`, and \`model_hint\` (hint for Auto model selection).
+- Optional \`options\` groups engineering settings (not allowed on \`mode: input\`): \`review_of\` (steps it reviews whose agent+model it should not share), \`tools\` (\`mcp\` and \`skills\` installed or Marketplace refs), \`host\` and \`project\` (remote execution), \`role\`, \`model_hint\` (hint for Auto model selection), \`permission\` (\`read-only\`, \`ask\`, \`accept-edits\`, or \`auto\`; narrows only, never widens to \`full-access\`), and \`allowed_paths\` (relative file/folder allowlist constraining edits in that step).
+- Inspect workflow definitions and task state read-only with \`get_workflow\` (step roles, permission caps/pins, \`allowed_paths\`, routing), \`list_tasks\` (running, queued, completed, dropped, and cancelled tasks plus duplicate active/queued task counts), and \`get_task\` (full task permission policy, per-step role/effective permission, queued/waiting rounds, and related active tasks).
 - Every step must be reachable from the first, and every path must be able to reach \`done\` or \`dropped\`. Never name an agent, harness or model. (\`format: 1\` files remain 100% supported for backward compatibility.)
 
 \`\`\`yaml

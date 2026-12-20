@@ -16,6 +16,7 @@ import {
   isPickedBy,
   isStepMode,
   isStepOutput,
+  isStepPermissionCap,
   isStepPick,
   isStepUserInput,
   isTaskCircuitBreaker,
@@ -495,6 +496,8 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         (step.role === undefined || isString(step.role)) &&
         (step.host === undefined || isString(step.host)) &&
         (step.project === undefined || isString(step.project)) &&
+        (step.permission === undefined || isStepPermissionCap(step.permission)) &&
+        (step.allowedPaths === undefined || isStringList(step.allowedPaths)) &&
         Array.isArray(step.outcomes) &&
         step.outcomes.every(
           (outcome) =>
