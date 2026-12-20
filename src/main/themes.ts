@@ -63,7 +63,7 @@ import {
   BUILTIN_THEME_ID,
   gradientFallbackColor,
   parseColor,
-  parseThemeFile,
+  parseStandaloneThemeFile,
   plainText,
   serializeThemeManifest,
   THEME_ASSET_MAX_BYTES,
@@ -431,16 +431,8 @@ function checkThemeJsonBytes(
   } catch {
     return { ok: false, error: { code: 'not-json', file, line: 1 } }
   }
-  const result = parseThemeFile(text, { file })
+  const result = parseStandaloneThemeFile(text, { file })
   if (!result.ok) return result
-  // Single JSON file cannot carry extra assets; reject if manifest references package assets.
-  if (result.assetRefs.length > 0) {
-    const first = result.assetRefs[0]!
-    return {
-      ok: false,
-      error: { code: 'missing-asset', asset: first.asset, file, line: first.line },
-    }
-  }
   return {
     ok: true,
     theme: result.theme,
@@ -3233,12 +3225,9 @@ export class ThemeStore {
   /** The name of the theme in a file the renderer built to export, checked in full. */
   exportName(text: unknown): string {
     if (typeof text !== 'string') throw new Error('A theme file must be text')
-    if (UTF8_ENCODER.encode(text).byteLength > THEME_MAX_BYTES) {
-      throw new Error('Not a theme file: too-large')
-    }
-    const parsed = parseThemeFile(text)
-    if (!parsed.ok) throw new Error(`Not a theme file: ${parsed.error.code}`)
-    return parsed.theme.name
+    const checked = checkThemeText(text)
+    if (!checked.ok) throw new Error(`Not a theme file: ${checked.error.code}`)
+    return checked.theme.name
   }
 
   /** An installed theme from a file or the catalog; the ones plugins bring are not these. */
