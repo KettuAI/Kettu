@@ -6,8 +6,15 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
-import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
-import type { PluginMentionRef } from '@shared/plugin-refs'
+import {
+  referencedModelMentions,
+  serializeModelMentionsPrompt,
+  type ModelMentionRef,
+} from '@shared/model-mentions'
+import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
+import { PLUGIN_ID } from '@shared/plugins'
+import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/prompt-stash'
+import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from '@shared/rewound-draft'
 import {
   failedAfterTurnEnd,
   retryableTurn,
@@ -52,26 +59,35 @@ import {
 } from '@renderer/features/session/composer/browser-annotations'
 import {
   draftDelegateTarget,
+  hydrateDraftDelegateTarget,
   restoreDraftDelegateTarget,
   setDraftDelegateTarget,
 } from '@renderer/features/session/composer/delegation'
+import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/session/composer/chips'
 import {
   draftQuotes,
+  hydrateDraftQuotes,
   restoreDraftQuotes,
   serializeComposerQuotes,
   setDraftQuotes,
 } from '@renderer/features/session/composer/draft-quotes'
 import {
   draftModelMentions,
+  hydrateDraftModelMentions,
   restoreDraftModelMentions,
   setDraftModelMentions,
 } from '@renderer/features/session/composer/model-mentions'
 import {
   draftMentions,
+  hydrateDraftMentions,
   restoreDraftMentions,
   setDraftMentions,
 } from '@renderer/features/session/composer/plugin-mentions'
-import { setDraftSessionMentions } from '@renderer/features/session/composer/session-mentions'
+import {
+  draftSessionMentions,
+  hydrateDraftSessionMentions,
+  setDraftSessionMentions,
+} from '@renderer/features/session/composer/session-mentions'
 import {
   attachmentContent,
   contentAttachments,
@@ -668,15 +684,54 @@ function resolveSessionHost(sessionId: string): string | null {
  */
 export async function editFromMessage(sessionId: string, entryId: string): Promise<void> {
   const hostId = resolveSessionHost(sessionId)
+  hydrateDraftQuotes(sessionId)
+  hydrateDraftMentions(sessionId)
+  hydrateDraftSessionMentions(sessionId)
+  hydrateDraftModelMentions(sessionId)
+  hydrateDraftArtifactAttachments(sessionId)
+  hydrateDraftBrowserAnnotations(sessionId)
+  hydrateDraftDelegateTarget(sessionId)
   const held = draftAttachments(sessionId).filter((item) => item.status === 'ready')
-  const withBrowser = formatBrowserAnnotationsPrompt(
-    readDraft(sessionId),
-    draftBrowserAnnotations(sessionId),
+  const rawText = readDraft(sessionId)
+  const withBrowser = formatBrowserAnnotationsPrompt(rawText, draftBrowserAnnotations(sessionId))
+  const withArtifacts = formatAttachedArtifactsPrompt(
+    withBrowser,
+    draftArtifactAttachments(sessionId),
   )
-  const text = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(sessionId))
+  const text = formatRewoundDraftMetadata(
+    withArtifacts,
+    {
+      quotes: draftQuotes(sessionId),
+      modelMentions: draftModelMentions(sessionId),
+      sessionMentions: draftSessionMentions(sessionId),
+      delegateTarget: draftDelegateTarget(sessionId),
+    },
+    rawText,
+  )
+  const mentions = pluginRefs(
+    rawText,
+    mentionResolver([], null, NO_SURFACES, draftMentions(sessionId)),
+  )
+    .filter(
+      (ref) =>
+        PLUGIN_ID.test(ref.pluginId) &&
+        PLUGIN_REF_ID.test(ref.source) &&
+        ref.item.length > 0 &&
+        ref.item.length <= PLUGIN_REF_LIMITS.itemId &&
+        ref.word.length > 0 &&
+        ref.word.length <= PLUGIN_REF_LIMITS.itemWord &&
+        !/\s/.test(ref.word) &&
+        ref.name.length > 0 &&
+        ref.name.length <= PLUGIN_REF_LIMITS.itemTitle,
+    )
+    .slice(0, PLUGIN_REF_LIMITS.perMessage)
   const draft: UserContent[] = [
     ...(text.trim() ? [{ type: 'text' as const, text }] : []),
     ...attachmentContent(held),
+    ...mentions.map((ref) => ({
+      type: 'ref' as const,
+      ref: { kind: 'plugin' as const, ...ref },
+    })),
   ]
   const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
   const parsed = splitRestorablePrompt(promptText(content), hostId)
@@ -741,11 +796,30 @@ export async function editQueuedMessage(
 export async function putBackRewound(sessionId: string): Promise<void> {
   const hostId = resolveSessionHost(sessionId)
   const { draft } = await host('sessions.putBack', { sessionId })
-  const parsed = splitRestorablePrompt(promptText(draft), hostId)
+  const raw = promptText(draft)
+  const meta = splitRewoundDraftMetadata(raw)
+  const parsed = splitRestorablePrompt(meta ? meta.text : raw, hostId)
+  if (!meta) {
+    hydrateDraftQuotes(sessionId)
+    hydrateDraftModelMentions(sessionId)
+    hydrateDraftSessionMentions(sessionId)
+  }
+  const quotes = referencedDraftQuotes(parsed.text, meta ? meta.quotes : draftQuotes(sessionId))
+  const modelMentions = referencedModelMentions(
+    parsed.text,
+    meta ? meta.modelMentions : draftModelMentions(sessionId),
+  )
+  const sessionMentions = referencedDraftSessionMentions(
+    parsed.text,
+    meta ? meta.sessionMentions : draftSessionMentions(sessionId),
+  )
   writeDraft(sessionId, parsed.text)
   setDraftArtifactAttachments(sessionId, parsed.artifacts)
   setDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
-  setDraftQuotes(sessionId, [])
+  setDraftQuotes(sessionId, quotes)
+  setDraftModelMentions(sessionId, modelMentions)
+  setDraftSessionMentions(sessionId, sessionMentions)
+  setDraftDelegateTarget(sessionId, meta?.delegateTarget ?? null)
   resetAttachments(sessionId, draft, hostId)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
