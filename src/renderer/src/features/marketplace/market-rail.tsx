@@ -44,7 +44,9 @@ import { useMarketRailContext } from './market-rail-context'
 
 const RAIL_GLIDE: GlideFillOptions = {
   resolve: (target) => {
-    const row = target.closest('.ui-as-side__item')
+    const row =
+      target.closest('.ui-as-side__item') ??
+      target.closest('.mk4-rail__split')?.querySelector('.ui-as-side__item')
     if (row) return row
     return target.closest('.mk4-rail__groups') ? undefined : null
   },
@@ -314,7 +316,9 @@ interface RailRowDef {
   customIcon?: ReactNode
   selected: boolean
   badge?: number
-  badgeTone?: 'info' | 'attention'
+  badgeTone?: 'info' | 'attention' | 'muted'
+  badgeAriaLabel?: string
+  onBadgeClick?: () => void
   mutedCount?: number
   onSelect: () => void
   onPrefetch?: () => void
@@ -324,11 +328,17 @@ function RailRow({ row, compact }: { row: RailRowDef; compact: boolean }) {
   const tooltipCount = row.badge && row.badge > 0 ? row.badge : row.mutedCount
   const tooltipText =
     tooltipCount && tooltipCount > 0 ? `${row.label} · ${tooltipCount}` : row.label
+  const splitBadge =
+    !compact && row.badge !== undefined && row.badge > 0 && Boolean(row.onBadgeClick)
 
   const button = (
     <button
       type="button"
-      className="ui-as-side__item app-region-no-drag"
+      className={
+        splitBadge
+          ? 'ui-as-side__item mk4-rail__split-main app-region-no-drag'
+          : 'ui-as-side__item app-region-no-drag'
+      }
       aria-current={row.selected ? 'page' : undefined}
       aria-label={compact ? tooltipText : undefined}
       onClick={row.onSelect}
@@ -343,18 +353,48 @@ function RailRow({ row, compact }: { row: RailRowDef; compact: boolean }) {
         row.icon && <Icon icon={row.icon} size={15} />
       )}
       <span className="ui-as-side__text">{row.label}</span>
-      {row.badge !== undefined && row.badge > 0 ? (
+      {!splitBadge && row.badge !== undefined && row.badge > 0 ? (
         <span
           className="mk4-badge"
-          data-tone={row.badgeTone === 'attention' ? 'attention' : undefined}
+          data-tone={
+            row.badgeTone === 'attention'
+              ? 'attention'
+              : row.badgeTone === 'muted'
+                ? 'muted'
+                : undefined
+          }
         >
           {row.badge}
         </span>
-      ) : row.mutedCount !== undefined && row.mutedCount > 0 ? (
+      ) : !splitBadge && row.mutedCount !== undefined && row.mutedCount > 0 ? (
         <span className="mk4-count">{row.mutedCount}</span>
       ) : null}
     </button>
   )
+
+  if (splitBadge) {
+    return (
+      <div className="mk4-rail__split">
+        {button}
+        <button
+          type="button"
+          className="mk4-badge mk4-badge--btn app-region-no-drag"
+          data-tone={
+            row.badgeTone === 'attention'
+              ? 'attention'
+              : row.badgeTone === 'muted'
+                ? 'muted'
+                : undefined
+          }
+          aria-label={row.badgeAriaLabel}
+          title={row.badgeAriaLabel}
+          onClick={row.onBadgeClick}
+        >
+          {row.badge}
+        </button>
+      </div>
+    )
+  }
 
   if (!compact) return button
 
@@ -379,9 +419,11 @@ export interface MarketRailProps {
   disabled: boolean
   importCount: number
   installedNeeds: number
+  installedNeedsBlocking?: number
   installedCount: number
   updatesReady: number
   listingsNeeds: number
+  onOpenInstalledInbox?: () => void
   onAddGithub: () => void
   onAddLocal: () => void
   onAddMcp: () => void
@@ -406,9 +448,11 @@ export function MarketRail({
   disabled,
   importCount,
   installedNeeds,
+  installedNeedsBlocking = 0,
   installedCount,
   updatesReady,
   listingsNeeds,
+  onOpenInstalledInbox,
   onAddGithub,
   onAddLocal,
   onAddMcp,
@@ -534,7 +578,16 @@ export function MarketRail({
       icon: PackageIcon,
       selected: !searching && activeTab === 'installed',
       badge: installedNeeds > 0 ? installedNeeds : undefined,
-      badgeTone: installedNeeds > 0 ? 'attention' : undefined,
+      badgeTone:
+        installedNeeds > 0 ? (installedNeedsBlocking > 0 ? 'attention' : 'muted') : undefined,
+      badgeAriaLabel: installedNeeds > 0 ? `${t('inbox.title')} · ${installedNeeds}` : undefined,
+      onBadgeClick:
+        installedNeeds > 0 && onOpenInstalledInbox
+          ? () => {
+              onCloseOverlay?.()
+              onOpenInstalledInbox()
+            }
+          : undefined,
       mutedCount: installedNeeds === 0 && installedCount > 0 ? installedCount : undefined,
       onSelect: () => pickTab('installed'),
       onPrefetch: onPrefetchInstalled,

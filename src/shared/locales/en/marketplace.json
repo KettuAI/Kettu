@@ -4224,5 +4224,111 @@
     "usedAt": "used {{when}}",
     "todayLower": "today",
     "yesterdayLower": "yesterday"
+  },
+  "inbox": {
+    "title": "Needs you",
+    "viewLabel": "Group by",
+    "justNow": "Just now",
+    "onlyHost": "Only {{host}}",
+    "computersCount_one": "{{count}} computer",
+    "computersCount_other": "{{count}} computers",
+    "itemsCount_one": "{{count}} item",
+    "itemsCount_other": "{{count}} items",
+    "hostsAndMore": "{{hosts}} and {{count}} more",
+    "showMore": "Show {{count}} more",
+    "moreOnOthers_one": "{{count}} more on other computers · See all",
+    "moreOnOthers_other": "{{count}} more on other computers · See all",
+    "moreComputers_one": "{{count}} more computer",
+    "moreComputers_other": "{{count}} more computers",
+    "emptyTitle": "All handled",
+    "emptyHostTitle": "All handled on {{host}}",
+    "emptyBodyMany": "Nothing waits on your {{count}} computers. New items show up here; anything that blocks agents will remind you once at the bottom of the screen.",
+    "emptyBodyOne": "Nothing waits for you. New items show up here; anything that blocks agents will remind you once at the bottom of the screen.",
+    "mode": {
+      "byThing": "By thing",
+      "byComputer": "By computer"
+    },
+    "filter": {
+      "all": "All",
+      "sign-in": "Sign in",
+      "not-installed": "Not installed",
+      "review": "Review",
+      "setup": "Set up"
+    },
+    "group": {
+      "blocking": "Agents can’t use these now",
+      "waiting": "Waiting for you"
+    },
+    "action": {
+      "signInEach": "Sign in on each",
+      "goThrough": "Go through them",
+      "reviewAll": "Review all"
+    },
+    "sub": {
+      "fromToast": "Opened from the notice, focused on what just came up",
+      "onlyComputer": "Showing only {{host}}",
+      "byComputer": "{{items}} across {{computers}} · most first",
+      "byThingMany": "{{computers}} computers · blocking agents first · handled items move out",
+      "byThingOne": "Blocking agents first · handled items move out"
+    },
+    "foot": {
+      "onlyComputer": "Click × on the filter chip to see every computer.",
+      "byComputer": "“Go through them” walks through that computer’s items one after another in one panel.",
+      "byThingMany": "The same thing across several computers counts once. Sign-ins are handled on each computer.",
+      "byThingOne": "Handled items clear automatically and stay in Handled for 7 days."
+    },
+    "hover": {
+      "blocking_one": "{{count}} blocks agents:",
+      "blocking_other": "{{count}} block agents:",
+      "waiting_one": "{{count}} waiting for you:",
+      "waiting_other": "{{count}} waiting for you:",
+      "more": "+{{count}} more",
+      "clickToSeeAll": "Click to see all"
+    },
+    "later": {
+      "button": "Later",
+      "buttonNamed": "Remind later about {{name}}",
+      "title": "Remind later about {{name}}",
+      "inOneHour": "In 1 hour",
+      "tomorrowMorning": "Tomorrow morning",
+      "nextCheck": "At the next check"
+    },
+    "snooze": {
+      "inMinutes_one": "Back in {{count}} min",
+      "inMinutes_other": "Back in {{count}} min",
+      "untilTomorrow": "Back tomorrow at {{time}}",
+      "untilNextCheck": "Back at the next check"
+    },
+    "snoozed": {
+      "heading": "Snoozed",
+      "bringBack": "Bring back"
+    },
+    "handled": {
+      "heading": "Handled · last 7 days"
+    },
+    "toast": {
+      "goToIt": "Go to it",
+      "signInMany": "{{name}} sign-in expired on {{count}} computers",
+      "signInOneHost": "{{name}} sign-in expired on {{host}}",
+      "signInOne": "{{name}} sign-in expired",
+      "installFailedMany": "{{name}} didn’t install on {{count}} computers",
+      "installFailedOneHost": "{{name}} didn’t install on {{host}}",
+      "installFailedOne": "{{name}} didn’t install",
+      "cantConnectMany": "{{name}} can’t connect on {{count}} computers",
+      "cantConnectOneHost": "{{name}} can’t connect on {{host}}",
+      "cantConnectOne": "{{name}} can’t connect",
+      "agentsCantUseMany": "Agents on those computers can’t use it for now",
+      "agentsCantUseHost": "Agents on that computer can’t use it for now",
+      "agentsCantUse": "Agents can’t use it for now"
+    },
+    "step": {
+      "signInEachTitle": "Sign in to {{name}}",
+      "progress": "{{current}} of {{total}} · {{done}} done",
+      "skip": "Skip",
+      "openPage": "Open details",
+      "resolvedItem": "{{name}} is handled",
+      "finishedTitle": "Done going through this list",
+      "finishedBody": "{{done}} of {{total}} handled."
+    }
   }
 }

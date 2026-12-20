@@ -103,6 +103,7 @@ import {
 import { useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { NeedsYouHeadButton } from './needs-inbox'
 import {
   applyAvailablePluginUpdate,
   pluginBusy,
@@ -1061,6 +1062,7 @@ function HostInstalledView({
 
   const headEnd = (
     <>
+      <NeedsYouHeadButton />
       {onCheckAllUpdates && (
         <button
           type="button"
@@ -1396,134 +1398,86 @@ function HostInstalledView({
       </div>
 
       {subtab === 'overview' && (
-        <>
-          {needsYou.visible.length > 0 && (
-            <section className="mk4-sec mk4-sec--first">
-              <div className="mk4-gh" data-tone="attention">
-                <h2>{t('marketplace:installedView.needsYou')}</h2>
-                <span className="mk4-gh__n">{needsYou.visible.length}</span>
-              </div>
-              <div className="mk4-card">
-                {needsYou.visible.map((entry) => (
-                  <div
-                    key={entry.itemKey}
-                    className="mk4-r"
-                    role="link"
-                    tabIndex={0}
-                    onClick={entry.meta.onOpen}
-                    onKeyDown={cardKeyDown(entry.meta.onOpen)}
-                  >
-                    {entry.meta.tile}
-                    <div className="mk4-r__body">
-                      <div className="mk4-r__n">{entry.meta.title}</div>
-                      <div className="mk4-r__s">
-                        <span className="mk4-r__warn">
-                          <Icon icon={Alert02Icon} size={13} />
-                          <span>{entry.meta.marker}</span>
-                        </span>
-                      </div>
-                      <div className="mk4-r__w">{entry.meta.note}</div>
-                    </div>
-                    <div
-                      className="mk4-r__end"
-                      onClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => event.stopPropagation()}
-                    >
-                      {entry.meta.action}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          <section className={needsYou.visible.length > 0 ? 'mk4-sec' : 'mk4-sec mk4-sec--first'}>
-            <div className="mk4-gh">
-              <h2>{t('marketplace:installedView.byKind')}</h2>
-            </div>
-            <div className="mk4-kinds">
-              <KindOverviewCard
-                icon={PuzzleIcon}
-                title={t('marketplace:installedView.tabs.plugins')}
-                count={pluginsTabCount}
-                tiles={pluginStackTiles.slice(0, 5)}
-                moreCount={Math.max(0, pluginStackTiles.length - 5)}
-                status={pluginStatus}
-                onOpen={() => onSubtabChange('plugins')}
-              />
-              <KindOverviewCard
-                icon={PlugSocketIcon}
-                title={t('marketplace:installedView.tabs.mcp')}
-                count={mcpTabCount}
-                tiles={mcpStackTiles.slice(0, 5)}
-                moreCount={Math.max(0, mcpStackTiles.length - 5)}
-                status={mcpStatus}
-                onOpen={() => onSubtabChange('mcp')}
-              />
-              <KindOverviewCard
-                icon={SparklesIcon}
-                title={t('marketplace:installedView.tabs.skills')}
-                count={skillsTabCount}
-                tiles={skillStackTiles}
-                moreCount={Math.max(0, skillsTabCount - 5)}
-                status={skillStatus}
-                onOpen={() => onSubtabChange('skills')}
-              />
-              <KindOverviewCard
-                icon={WorkflowSquare03Icon}
-                title={t('marketplace:installedView.tabs.workflows')}
-                count={workflowsTabCount}
-                tiles={workflowStackTiles}
-                moreCount={Math.max(0, workflowsTabCount - 5)}
-                status={workflowStatus}
-                onOpen={() => onSubtabChange('workflows')}
-              />
-              <KindOverviewCard
-                icon={PaintBoardIcon}
-                title={t('marketplace:installedView.tabs.appearance')}
-                count={appearanceTabCount}
-                tiles={appearanceStackTiles.slice(0, 5)}
-                moreCount={Math.max(0, appearanceStackTiles.length - 5)}
-                status={appearanceStatus}
-                onOpen={() => onSubtabChange('themes')}
-              />
-              {importSummary.total > 0 && (
-                <div className="mk4-kc" data-import="">
-                  <div className="mk4-kc__h">
-                    <Icon icon={FileImportIcon} size={16} />
-                    <b>{t('marketplace:installedView.importCard.title')}</b>
-                    <span className="mk4-kc__n">{importSummary.total}</span>
-                  </div>
-                  <div className="mk4-kc__imp">
-                    {importSummary.agentIds.length > 0 && (
-                      <span className="mk4-kc__marks" aria-hidden="true">
-                        {importSummary.agentIds.slice(0, 4).map((id) => (
-                          <AgentMark
-                            key={id}
-                            agent={id}
-                            size={16}
-                            hostId={scope.hostId}
-                            dot={null}
-                          />
-                        ))}
-                      </span>
-                    )}
-                    <span>
-                      {importSources
-                        ? t('marketplace:installedView.importCard.foundIn', {
-                            agents: importSources,
-                          })
-                        : t('marketplace:installedView.importCard.foundGeneric')}
-                    </span>
-                  </div>
-                  <Button size="sm" variant="secondary" onClick={() => onOpenImport(scope.hostId)}>
-                    {t('marketplace:installedView.reviewAndImport')}
-                  </Button>
+        <section className="mk4-sec mk4-sec--first">
+          <div className="mk4-gh">
+            <h2>{t('marketplace:installedView.byKind')}</h2>
+          </div>
+          <div className="mk4-kinds">
+            <KindOverviewCard
+              icon={PuzzleIcon}
+              title={t('marketplace:installedView.tabs.plugins')}
+              count={pluginsTabCount}
+              tiles={pluginStackTiles.slice(0, 5)}
+              moreCount={Math.max(0, pluginStackTiles.length - 5)}
+              status={pluginStatus}
+              onOpen={() => onSubtabChange('plugins')}
+            />
+            <KindOverviewCard
+              icon={PlugSocketIcon}
+              title={t('marketplace:installedView.tabs.mcp')}
+              count={mcpTabCount}
+              tiles={mcpStackTiles.slice(0, 5)}
+              moreCount={Math.max(0, mcpStackTiles.length - 5)}
+              status={mcpStatus}
+              onOpen={() => onSubtabChange('mcp')}
+            />
+            <KindOverviewCard
+              icon={SparklesIcon}
+              title={t('marketplace:installedView.tabs.skills')}
+              count={skillsTabCount}
+              tiles={skillStackTiles}
+              moreCount={Math.max(0, skillsTabCount - 5)}
+              status={skillStatus}
+              onOpen={() => onSubtabChange('skills')}
+            />
+            <KindOverviewCard
+              icon={WorkflowSquare03Icon}
+              title={t('marketplace:installedView.tabs.workflows')}
+              count={workflowsTabCount}
+              tiles={workflowStackTiles}
+              moreCount={Math.max(0, workflowsTabCount - 5)}
+              status={workflowStatus}
+              onOpen={() => onSubtabChange('workflows')}
+            />
+            <KindOverviewCard
+              icon={PaintBoardIcon}
+              title={t('marketplace:installedView.tabs.appearance')}
+              count={appearanceTabCount}
+              tiles={appearanceStackTiles.slice(0, 5)}
+              moreCount={Math.max(0, appearanceStackTiles.length - 5)}
+              status={appearanceStatus}
+              onOpen={() => onSubtabChange('themes')}
+            />
+            {importSummary.total > 0 && (
+              <div className="mk4-kc" data-import="">
+                <div className="mk4-kc__h">
+                  <Icon icon={FileImportIcon} size={16} />
+                  <b>{t('marketplace:installedView.importCard.title')}</b>
+                  <span className="mk4-kc__n">{importSummary.total}</span>
                 </div>
-              )}
-            </div>
-          </section>
-        </>
+                <div className="mk4-kc__imp">
+                  {importSummary.agentIds.length > 0 && (
+                    <span className="mk4-kc__marks" aria-hidden="true">
+                      {importSummary.agentIds.slice(0, 4).map((id) => (
+                        <AgentMark key={id} agent={id} size={16} hostId={scope.hostId} dot={null} />
+                      ))}
+                    </span>
+                  )}
+                  <span>
+                    {importSources
+                      ? t('marketplace:installedView.importCard.foundIn', {
+                          agents: importSources,
+                        })
+                      : t('marketplace:installedView.importCard.foundGeneric')}
+                  </span>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => onOpenImport(scope.hostId)}>
+                  {t('marketplace:installedView.reviewAndImport')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </section>
       )}
 
       {subtab === 'plugins' && (

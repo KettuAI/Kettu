@@ -44,6 +44,7 @@ import { itemKey, keptItemKey, updateFor } from './model'
 import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
 import { nativePluginItemKey, useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
+import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { MarketAway } from './parts'
 import { useInstalledPlugins } from './plugin-hooks'
 import { rollBackPlugin } from './plugin-actions'
@@ -593,6 +594,7 @@ function SingleHostUpdatesView() {
   }
 
   const handleCheck = () => {
+    notifyMarketUpdateCheckCompleted()
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
