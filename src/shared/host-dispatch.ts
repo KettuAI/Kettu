@@ -1,7 +1,14 @@
 // Cross-session and cross-host dispatch types: bridge calls between the agent host and main,
 // remote targets and catalogs, remote session reads and manual delegation parameters.
 
-import type { AgentStatus, Project, SessionAttention, SessionSummary } from './agent-host'
+import type {
+  AgentStatus,
+  Project,
+  RunningWork,
+  SessionAttention,
+  SessionSummary,
+  StillRunning,
+} from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
 import type { BotGrantLevel, BotWorkVisibility } from './bots'
@@ -483,6 +490,95 @@ export interface RemoteSessionInspect {
     effort: RemoteToolOption | null
   }
   held: boolean
+  /** Live pending user requests and active background work for this session and its descendants. */
+  runningWork?: RunningWork[]
+}
+
+/**
+ * Count-only summary of pending user requests and active background work attached to a child
+ * session when its turn ends. Carries no untrusted titles, commands, or agent prose so it can be
+ * included safely in parent completion reports.
+ */
+export interface ReportPendingWork {
+  waitingRequests: number
+  descendantTurns?: number
+  commands?: number
+  tasks?: number
+  subagents?: number
+  monitors?: number
+  scheduled?: number
+  unnamed?: boolean
+}
+
+/**
+ * Aggregates live `RunningWork` entries (or fallback `SessionSummary` metadata) into a count-only
+ * `ReportPendingWork` snapshot for parent turn-end reports. Returns null when nothing remains.
+ */
+export function summarizeReportPendingWork(
+  targetId: string,
+  work?: readonly RunningWork[],
+  fallback?: { waitingRequests?: number; stillRunning?: StillRunning | null },
+): ReportPendingWork | null {
+  let waitingRequests = 0
+  let descendantTurns = 0
+  let commands = 0
+  let tasks = 0
+  let subagents = 0
+  let monitors = 0
+  let scheduled = 0
+  let unnamed = false
+
+  if (work !== undefined) {
+    let ownWaiting = 0
+    for (const item of work) {
+      const own = item.sessionId === targetId
+      if (!own && item.turn) descendantTurns++
+      if (item.waiting > 0) {
+        waitingRequests += item.waiting
+        if (own) ownWaiting += item.waiting
+      }
+      commands += item.commands.length
+      tasks += item.tasks.length
+      subagents += item.subagents.length
+      scheduled += item.scheduled
+      if (item.unnamed) unnamed = true
+    }
+    const extraOwnWaiting = Math.max(0, (fallback?.waitingRequests ?? 0) - ownWaiting)
+    waitingRequests += extraOwnWaiting
+  } else {
+    waitingRequests = Math.max(0, fallback?.waitingRequests ?? 0)
+    const still = fallback?.stillRunning
+    if (still) {
+      commands += still.commands
+      subagents += still.subagents
+      monitors += still.monitors ?? 0
+      scheduled += still.scheduled ?? 0
+      if (still.unnamed) unnamed = true
+    }
+  }
+
+  if (
+    waitingRequests === 0 &&
+    descendantTurns === 0 &&
+    commands === 0 &&
+    tasks === 0 &&
+    subagents === 0 &&
+    monitors === 0 &&
+    scheduled === 0 &&
+    !unnamed
+  ) {
+    return null
+  }
+  return {
+    waitingRequests,
+    ...(descendantTurns > 0 ? { descendantTurns } : {}),
+    ...(commands > 0 ? { commands } : {}),
+    ...(tasks > 0 ? { tasks } : {}),
+    ...(subagents > 0 ? { subagents } : {}),
+    ...(monitors > 0 ? { monitors } : {}),
+    ...(scheduled > 0 ? { scheduled } : {}),
+    ...(unnamed ? { unnamed: true } : {}),
+  }
 }
 
 /** One formatted turn of history, from `sessions.toolHistory`. */

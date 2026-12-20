@@ -614,8 +614,10 @@ function extractConfiguredPermissionConfig(
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
  * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
  * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode, where Codex otherwise asks in plain text; `mcp_tool_list_changed` so Codex
- * refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
+ * Default mode for interactive top-level sessions (turned off via
+ * `disableDefaultModeRequestUserInput` on delegated child sessions so they report blockers back to
+ * their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
+ * Codex refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
  * memory Codex's own off, so it neither reads its memories nor makes them from it.
  */
 interface BuiltSessionConfig {
@@ -634,7 +636,7 @@ function sessionConfig(
 ): BuiltSessionConfig {
   const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
   const features: Record<string, JsonValue> = {
-    default_mode_request_user_input: true,
+    default_mode_request_user_input: !options.disableDefaultModeRequestUserInput,
     // Codex gates `notifications/tools/list_changed` catalog refreshes behind this flag
     // (off by default since 0.165.0; Kettu requires >= 0.166.0).
     mcp_tool_list_changed: true,

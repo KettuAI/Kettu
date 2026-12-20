@@ -24,12 +24,14 @@ import type {
 } from './genui/tools'
 import type { PublishVisibility } from '@shared/market-publish'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
-import type {
-  RemoteSessionInspect,
-  RemoteSessionPermission,
-  RemoteStarterRef,
-  RemoteToolMarkReadResult,
-  RemoteToolSwitchAgentResult,
+import {
+  summarizeReportPendingWork,
+  type RemoteSessionInspect,
+  type RemoteSessionPermission,
+  type RemoteStarterRef,
+  type RemoteToolMarkReadResult,
+  type RemoteToolSwitchAgentResult,
+  type ReportPendingWork,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { effectiveEffortOf, reconcileThoughtLevelForModelSwitch } from '@shared/effort'
@@ -15911,6 +15913,12 @@ export class SessionManager {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
+    const disableDefaultModeRequestUserInput =
+      record.parentId !== null ||
+      record.startedBy !== undefined ||
+      record.remoteStartedBy !== undefined ||
+      record.origin === 'subagent' ||
+      record.origin === 'routine'
     const liveForPerms = this.live.get(sessionId)
     const enforcePermissions =
       record.origin === 'routine' ||
@@ -15938,6 +15946,7 @@ export class SessionManager {
       ...(projectHooks ? { projectHooks } : {}),
       ...(memory ? { memory } : {}),
       ...(disableNativeComputerUse ? { disableNativeComputerUse: true } : {}),
+      ...(disableDefaultModeRequestUserInput ? { disableDefaultModeRequestUserInput: true } : {}),
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
@@ -45123,6 +45132,18 @@ export class SessionManager {
     return null
   }
 
+  /** Total pending user requests for a session (live waits, persisted decisions, or suggestion cards). */
+  private waitingRequestsOf(
+    record: SessionRecord,
+    live: Live | undefined,
+    now = this.now(),
+  ): number {
+    const persistedDecisions =
+      !live && record.archivedAt === undefined ? (record.waitingDecisions?.length ?? 0) : 0
+    const waitingCards = this.deps.cards?.waiting(record.id) ?? 0
+    return (live ? this.waitingCountOf(live, now) : persistedDecisions) + waitingCards
+  }
+
   /** A session the tools list: its record and live view, narrowed. */
   private toolSession(record: SessionRecord): ToolSession {
     const live = this.live.get(record.id)
@@ -45135,6 +45156,8 @@ export class SessionManager {
         ? record.worktree
         : null
     const error = this.sessionErrorForTool(record, live)
+    const waitingRequests = this.waitingRequestsOf(record, live)
+    const stillRunning = live ? this.stillRunning(live) : null
     return {
       id: record.id,
       ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
@@ -45148,6 +45171,8 @@ export class SessionManager {
       live.thread.session.modelWait
         ? { modelWait: live.thread.session.modelWait }
         : {}),
+      ...(waitingRequests > 0 ? { waitingRequests } : {}),
+      ...(stillRunning ? { stillRunning } : {}),
       ...(error ? { error } : {}),
       ...(worktreeGone ? { worktreeGone: true as const } : {}),
       ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
@@ -45234,6 +45259,7 @@ export class SessionManager {
     ])
     const permission = this.toolPermission(sessionId)
     const summary = this.summary(sessionId)
+    const runningWork = this.runningWork([sessionId])
     return {
       summary,
       lastReply,
@@ -45241,6 +45267,7 @@ export class SessionManager {
       ...(permission ? { permission } : {}),
       choices,
       held: this.firstHeld(sessionId),
+      ...(runningWork.length > 0 ? { runningWork } : {}),
     }
   }
 
@@ -48591,7 +48618,6 @@ export class SessionManager {
     const pos = live.positions.get(entryId)
     const endedFailure =
       stopReason === null ? sanitizeSessionEndedFailure(failure, completedAt) : null
-    const text = reportText(agent, live.id, stopReason, round, endedFailure)
     this.reportsOwed.set(starterId, (this.reportsOwed.get(starterId) ?? 0) + 1)
     const from: FromSession = {
       sessionId: live.id,
@@ -48621,6 +48647,16 @@ export class SessionManager {
         this.touch(starterId)
         return
       }
+      // Snapshot pending work after finishTurn/endTurn finish synchronously so cancelled blocking
+      // permissions are cleared while non-blocking user-input requests and background work remain.
+      const currentLive = this.live.get(live.id)
+      const currentRecord = currentLive?.record ?? this.records.get(live.id)
+      const pendingWork = currentRecord
+        ? summarizeReportPendingWork(live.id, this.runningWork([live.id]), {
+            waitingRequests: this.waitingRequestsOf(currentRecord, currentLive),
+          })
+        : null
+      const text = reportText(agent, live.id, stopReason, round, endedFailure, { pendingWork })
       void this.deliverReport(starterId, text, from, isStillValid)
         .catch((error: unknown) => {
           this.deps.diagnostics.log(
@@ -48649,6 +48685,7 @@ export class SessionManager {
     round: number
     failureReason?: SessionFailureReason
     retryAt?: number
+    pendingWork?: ReportPendingWork | null
   }): Promise<void> {
     const completedAt = this.now()
     const endedFailure =
@@ -48666,6 +48703,7 @@ export class SessionManager {
       stopReason: params.stopReason,
       round: params.round,
       failure: endedFailure,
+      pendingWork: params.pendingWork,
     })
     const from: FromSession = {
       sessionId: params.targetSessionId,
