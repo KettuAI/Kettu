@@ -1679,7 +1679,7 @@
       "description": "The permission mode a new session starts in, whatever a project’s own settings say. Sessions an agent starts never get Full access.",
       "follow": {
         "claude-code": "Follow Claude Code",
-        "codex": "Follow Codex (Auto review)",
+        "codex": "Follow Codex",
         "deepseek": "Follow DeepSeek Harness",
         "antigravity": "Follow Antigravity (Default)",
         "grok": "Follow Grok (Ask before edits)",

@@ -12,6 +12,7 @@ import type { Platform } from '@shared/platform'
 import { deleteEnv, getEnv, type Env } from '../find-command'
 import { pathKey } from '../paths'
 import { isObject } from '../settings-file'
+import { modeFromCodexConfig, type ModeId } from './config'
 
 export const CODEX_ORIGINATOR_ENV = 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE'
 export const CODEX_CLI_ORIGINATOR = 'codex_cli_rs'
@@ -178,12 +179,52 @@ export interface CodexCatalogSnapshot {
   catalogPath: string | null
 }
 
-function configuredServiceTier(config: Record<string, unknown>): string | null {
+function activeProfileTable(config: Record<string, unknown>): Record<string, unknown> | null {
   const profileName = nonEmptyString(config.profile)
   const profiles = isObject(config.profiles) ? config.profiles : null
-  const activeProfile =
-    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+  return profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+}
+
+function configuredServiceTier(config: Record<string, unknown>): string | null {
+  const activeProfile = activeProfileTable(config)
   return nonEmptyString(activeProfile?.service_tier) ?? nonEmptyString(config.service_tier)
+}
+
+function configuredPermissionSummary(config: Record<string, unknown>): string {
+  const activeProfile = activeProfileTable(config)
+  const sandbox =
+    nonEmptyString(activeProfile?.sandbox_mode) ?? nonEmptyString(config.sandbox_mode) ?? 'none'
+  const rawApproval =
+    activeProfile?.approval_policy !== undefined
+      ? activeProfile.approval_policy
+      : config.approval_policy
+  const approval =
+    rawApproval === undefined || rawApproval === null
+      ? 'none'
+      : typeof rawApproval === 'string'
+        ? (nonEmptyString(rawApproval) ?? 'none')
+        : JSON.stringify(rawApproval)
+  const reviewer =
+    nonEmptyString(activeProfile?.approvals_reviewer) ??
+    nonEmptyString(config.approvals_reviewer) ??
+    'none'
+  return `${sandbox}|${approval}|${reviewer}`
+}
+
+/**
+ * Reads the effective permission mode from Codex's user `config.toml` (honoring any active
+ * `profile`) when no live app-server connection is available.
+ */
+export async function readCodexDefaultMode(
+  env: Env,
+  options: CodexOriginatorOptions,
+): Promise<ModeId> {
+  const { platform, specEnv } = options
+  const effectiveEnv = mergeEnv(env, specEnv, platform)
+  const codexHome = resolveCodexHome(effectiveEnv, platform, options.home ?? os.homedir())
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const config = await readCodexConfig(p.join(codexHome, 'config.toml'))
+  return modeFromCodexConfig(config)
 }
 
 function configuredCatalogPath(
@@ -228,11 +269,13 @@ export async function fingerprintCodexCatalog(
   const config = configStat?.isFile() ? await readCodexConfig(configPath) : {}
   const catalogPath = configuredCatalogPath(config, codexHome, platform)
   const serviceTier = configuredServiceTier(config)
+  const permissionSummary = configuredPermissionSummary(config)
   const catalogStat = catalogPath ? await statOrNull(catalogPath) : null
 
   const hash = createHash('sha256')
   hash.update(`home:${pathKey(codexHome, platform)}\n`)
   hash.update(`service_tier:${serviceTier ?? 'none'}\n`)
+  hash.update(`permissions:${permissionSummary}\n`)
 
   let latestMtimeMs = 0
   let exists = false

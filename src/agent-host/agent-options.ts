@@ -756,8 +756,16 @@ export class AgentOptionsStore {
         }
         continue
       }
-      if (!before) continue
       const option = config.find((o) => o.id === id)
+      if (option?.category === 'mode') {
+        if (options?.externalConfigChanged !== true) continue
+        const previous = current?.config.find((o) => o.id === id)?.value
+        if (previous === undefined || previous === option.value) continue
+        delete remembered[id]
+        if (wanted !== option.value) replaced.push({ option, wanted })
+        continue
+      }
+      if (!before) continue
       if (!option || !(id in before) || before[id] === option.value) continue
       delete remembered[id]
       if (wanted !== option.value) replaced.push({ option, wanted })

@@ -1824,6 +1824,8 @@ interface Prepared {
   scratch: boolean
   /** Whether `newSession` was launched with the harness full-access flag. */
   fullAccess: boolean
+  /** Whether this prepared session followed the agent's native permission mode without a Kettu override. */
+  followNativeMode?: boolean
   /** Whether an external config file change triggered a refresh right before this prepare opened. */
   externalConfigChanged?: boolean
   /** Resolves once an in-flight `adopt` either claims this session or declines it. */
@@ -21358,11 +21360,24 @@ export class SessionManager {
     if (gone()) throw removedWhileStarting()
     const openPrepareOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
-      const initialWanted = await this.effectivePrepareOptions(live, picks)
+      const ignoreRememberedMode = live.prepared?.externalConfigChanged === true
+      const initialWanted = await this.effectivePrepareOptions(live, picks, undefined, {
+        ignoreRememberedMode,
+      })
       const startsFullAccess = this.startsInFullAccess(live, initialWanted)
-      if (live.prepared) live.prepared.fullAccess = startsFullAccess
+      const explicitMode = await this.explicitInitialMode(live, initialWanted, cwd, {
+        ignoreRememberedMode,
+      })
+      if (live.prepared) {
+        live.prepared.fullAccess = startsFullAccess
+        live.prepared.followNativeMode =
+          harnessOf(agentId) === 'codex' && explicitMode === undefined && !startsFullAccess
+      }
       if (startsFullAccess) {
         nextAttach = { ...nextAttach, fullAccess: true }
+      }
+      if (explicitMode !== undefined) {
+        nextAttach = { ...nextAttach, initialMode: explicitMode }
       }
       try {
         if (gone()) throw removedWhileStarting()
@@ -21492,7 +21507,12 @@ export class SessionManager {
     // The cache names values the session no longer lists, so it is read before it takes them.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
-    const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
+    const cacheConfig =
+      attach.fullAccess || attach.initialMode !== undefined
+        ? this.defaultConfigForCache(agentId, own, cached, {
+            explicitMode: attach.initialMode !== undefined,
+          })
+        : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
@@ -21708,6 +21728,7 @@ export class SessionManager {
     const values: Record<string, string | boolean> = {}
     for (const option of config) {
       if (switchedModel && option.category === 'thought_level') continue
+      if (option.category === 'mode' && asked.prepared.followNativeMode) continue
       values[option.id] = option.value
     }
     return values
@@ -22064,13 +22085,28 @@ export class SessionManager {
     let attach: SessionOptions | undefined
     const openNewOnce = async (currentRuntime: AgentRuntime) => {
       let nextAttach = await this.attachOptions(live.id, live.record, currentRuntime)
-      if (this.startsInFullAccess(live, live.startValues)) {
-        nextAttach = { ...nextAttach, fullAccess: true }
-      }
       try {
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
         const cwd = await this.cwdOf(live)
+        if (gone()) throw removedWhileStarting()
+        if (aborted()) throw routineStartCancelled()
+        const ignoreRememberedMode = live.externalConfigChanged === true
+        const effectiveStartValues =
+          ignoreRememberedMode && live.rememberedModeKeys?.size
+            ? Object.fromEntries(
+                Object.entries(live.startValues).filter(([k]) => !live.rememberedModeKeys?.has(k)),
+              )
+            : live.startValues
+        if (this.startsInFullAccess(live, effectiveStartValues)) {
+          nextAttach = { ...nextAttach, fullAccess: true }
+        }
+        const explicitMode = await this.explicitInitialMode(live, live.startValues, cwd, {
+          ignoreRememberedMode,
+        })
+        if (explicitMode !== undefined) {
+          nextAttach = { ...nextAttach, initialMode: explicitMode }
+        }
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
         const nextSetup = await currentRuntime.connection.newSession(cwd, nextAttach)
@@ -22212,7 +22248,12 @@ export class SessionManager {
     // The cache names options the agent may fail to report on start, so read it before `started`.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
-    const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
+    const cacheConfig =
+      attach.fullAccess || attach.initialMode !== undefined
+        ? this.defaultConfigForCache(agentId, own, cached, {
+            explicitMode: attach.initialMode !== undefined,
+          })
+        : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
     const replaced = poisonedAgyNew
       ? []
@@ -23688,9 +23729,21 @@ export class SessionManager {
       throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
     }
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
+    const reconnectModeId = modeOptionId(live.record.agentId)
+    const reconnectInitialMode =
+      attachBase.enforcePermissions && harnessOf(live.record.agentId) === 'codex'
+        ? await this.explicitInitialMode(
+            live,
+            typeof resumeMode === 'string' && reconnectModeId !== null
+              ? { [reconnectModeId]: resumeMode }
+              : {},
+            projectPath,
+          )
+        : undefined
     const attach: SessionOptions = {
       ...attachBase,
       ...(resumeFullAccess ? { fullAccess: true } : {}),
+      ...(reconnectInitialMode !== undefined ? { initialMode: reconnectInitialMode } : {}),
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
       ...(isOmp
         ? {
@@ -24551,22 +24604,28 @@ export class SessionManager {
   }
 
   /**
-   * Preserves the agent's non-full-access default mode value when caching options observed from a
-   * session launched directly with `fullAccess: true`, so Full access never leaks into cached
-   * defaults for later sessions.
+   * Preserves the agent's native default mode value when caching options observed from a session
+   * launched directly with `fullAccess: true` or an explicit `initialMode` override, so Kettu-side
+   * overrides never overwrite the agent's cached native default for later sessions.
    */
   private defaultConfigForCache(
     agentId: AgentId,
     own: readonly ConfigOption[],
     cached: readonly ConfigOption[],
+    options?: { explicitMode?: boolean },
   ): ConfigOption[] {
+    const explicitMode = options?.explicitMode === true
     const harness = harnessOf(agentId)
     const fallback = isRanked(harness) ? defaultMode(harness) : null
     return own.map((option) => {
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
-      if (!isFullAccessMode(option.value)) return option
+      if (!explicitMode && !isFullAccessMode(option.value)) return option
       const prev = cached.find((c) => c.id === option.id)?.value
-      if (typeof prev === 'string' && !isFullAccessMode(prev) && isValueOf(option, prev)) {
+      if (
+        typeof prev === 'string' &&
+        (explicitMode || !isFullAccessMode(prev)) &&
+        isValueOf(option, prev)
+      ) {
         return { ...option, value: prev }
       }
       if (fallback !== null && isValueOf(option, fallback)) {
@@ -24804,18 +24863,23 @@ export class SessionManager {
     live: Live,
     picks: Readonly<Record<string, string | boolean>>,
     targetConfig?: readonly ConfigOption[],
+    options?: { ignoreRememberedMode?: boolean },
   ): Promise<Record<string, string | boolean>> {
     const { agentId, parentId } = live.record
     const inherited =
       parentId !== null ? await this.inheritedParentModeOf(parentId, agentId, targetConfig) : {}
     const knownOptions = targetConfig ?? this.knownOptionsOf(agentId)
-    return mergeStartValues(
-      knownOptions,
-      this.deps.options?.rememberedOf(agentId),
-      this.startModeOf(agentId),
-      inherited,
-      picks,
-    )
+    const rawRemembered = this.deps.options?.rememberedOf(agentId)
+    let remembered = rawRemembered
+    if (options?.ignoreRememberedMode && rawRemembered) {
+      const modeIds = this.modeOptionIdsOf(agentId, targetConfig)
+      const filtered: Record<string, string | boolean> = {}
+      for (const [key, value] of Object.entries(rawRemembered)) {
+        if (!modeIds.has(key)) filtered[key] = value
+      }
+      remembered = filtered
+    }
+    return mergeStartValues(knownOptions, remembered, this.startModeOf(agentId), inherited, picks)
   }
 
   /**
@@ -24866,6 +24930,75 @@ export class SessionManager {
     }
     const mode = values[optionId]
     return this.allowsAgentFullAccess(agentId) && typeof mode === 'string' && isFullAccessMode(mode)
+  }
+
+  /**
+   * Resolves an explicit Codex initial permission mode when Kettu has an explicit override or
+   * enforced permission ceiling. Returns `undefined` when Codex should follow its own local
+   * `config.toml` defaults ("Follow Codex").
+   */
+  private async explicitInitialMode(
+    live: Live,
+    values: Readonly<Record<string, string | boolean>>,
+    cwd: string,
+    options?: { ignoreRememberedMode?: boolean },
+  ): Promise<string | undefined> {
+    const { agentId } = live.record
+    if (harnessOf(agentId) !== 'codex') return undefined
+    if (live.routineMode !== null) return live.routineMode
+    if (live.routineScope !== null) {
+      return askingModeForScope(agentId, live.routineScope.level) ?? 'read-only'
+    }
+    const optionId = modeOptionId(agentId)
+    const allowFullAccess = this.allowsAgentFullAccess(agentId)
+    if (live.startedMode) {
+      const hold = live.startedMode
+      if (hold.scope === 'same-scope' && hold.starter !== null) {
+        const ceiling = hold.ceiling ?? hold.starter
+        const desired = hold.wanted ?? inheritedMode('codex', ceiling, { allowFullAccess })
+        return startedMode('codex', desired, ceiling, { allowFullAccess })
+      }
+      const configured = startModeIn(this.deps.settings(), agentId)
+      if (hold.scope === 'same-scope') {
+        const ceiling = hold.ceiling ?? FULL_ACCESS_RANK
+        const rememberedRaw =
+          !options?.ignoreRememberedMode && optionId !== null
+            ? this.deps.options?.rememberedOf(agentId)?.[optionId]
+            : undefined
+        const explicit =
+          hold.wanted ?? configured ?? (typeof rememberedRaw === 'string' ? rememberedRaw : null)
+        if (explicit !== null) {
+          return startedMode('codex', explicit, ceiling, { allowFullAccess })
+        }
+        const ownDefault =
+          (await this.deps.agents.defaultMode?.(agentId, cwd)) ?? defaultMode('codex')
+        const capped = Math.min(ceiling, STARTED_MAX) as ModeRank
+        return startedMode('codex', ownDefault, capped, { allowFullAccess: false })
+      }
+      const ownDefault =
+        configured ?? (await this.deps.agents.defaultMode?.(agentId, cwd)) ?? defaultMode('codex')
+      const ceiling = hold.ceiling ?? startedCeiling(hold.starter, 'codex', ownDefault, hold.scope)
+      const desired = hold.wanted ?? ownDefault
+      return startedMode('codex', desired, ceiling, { allowFullAccess: false })
+    }
+    const policy = live.taskPermission ?? live.record.permissionPolicy ?? null
+    if (policy?.level) {
+      const ceiling = workflowPermissionRank(policy.level)
+      const raw = optionId !== null ? values[optionId] : undefined
+      const desired =
+        typeof raw === 'string' ? raw : inheritedMode('codex', ceiling, { allowFullAccess })
+      return startedMode('codex', desired, ceiling, { allowFullAccess })
+    }
+    if (optionId === null) return undefined
+    const raw = values[optionId]
+    if (typeof raw !== 'string') return undefined
+    if (options?.ignoreRememberedMode && live.rememberedModeKeys?.has(optionId)) {
+      return undefined
+    }
+    if (isFullAccessMode(raw) && !allowFullAccess) {
+      return startedMode('codex', raw, FULL_ACCESS_RANK, { allowFullAccess: false })
+    }
+    return raw
   }
 
   private exitDetailOf(
@@ -25964,6 +26097,10 @@ export class SessionManager {
           ) {
             attach = { ...attach, fullAccess: true }
           }
+          const rebuildInitialMode = await this.explicitInitialMode(live, targetValues, cwd)
+          if (rebuildInitialMode !== undefined) {
+            attach = { ...attach, initialMode: rebuildInitialMode }
+          }
           const setup = await runtime.connection.newSession(cwd, attach)
           if (gone()) {
             attach.providerLaunch?.bridgeLease?.release()
@@ -26007,9 +26144,16 @@ export class SessionManager {
           this.attach(live, runtime.connection)
           this.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
+          const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
+          const rebuildCacheConfig =
+            attach.fullAccess || attach.initialMode !== undefined
+              ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
+                  explicitMode: attach.initialMode !== undefined,
+                })
+              : setup.config
           this.deps.options?.started(
             agentId,
-            setup.config,
+            rebuildCacheConfig,
             pathKey(live.record.projectPath, this.deps.platform),
             setup.modelLevels,
             setup.modelSpeeds,
@@ -27401,10 +27545,33 @@ export class SessionManager {
     let version: string | undefined
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
+    const resolveAttachInitialMode = async (
+      baseAttach: SessionOptions,
+    ): Promise<string | undefined> => {
+      if (harnessOf(record.agentId) !== 'codex') return undefined
+      if (baseAttach.enforcePermissions) {
+        const modeId = modeOptionId(record.agentId)
+        const modeValues =
+          typeof resumeMode === 'string' && modeId !== null ? { [modeId]: resumeMode } : {}
+        return this.explicitInitialMode(live, modeValues, resolvedCwd ?? (await this.cwdOf(live)))
+      }
+      if (
+        !takeover &&
+        targetMode !== undefined &&
+        !live.startedMode &&
+        live.routineMode === null &&
+        live.routineScope === null
+      ) {
+        return targetMode
+      }
+      return undefined
+    }
     if (record.acpSessionId === '') {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      const initialMode = await resolveAttachInitialMode(attach)
+      if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
@@ -27422,9 +27589,16 @@ export class SessionManager {
         acpSessionId: record.acpSessionId,
       })
       if (!poisonedAgyRenew) {
+        const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
+        const renewCacheConfig =
+          attach.fullAccess || attach.initialMode !== undefined
+            ? this.defaultConfigForCache(record.agentId, config, cachedForRenew, {
+                explicitMode: attach.initialMode !== undefined,
+              })
+            : config
         this.deps.options?.started(
           record.agentId,
-          config,
+          renewCacheConfig,
           pathKey(record.projectPath, this.deps.platform),
           modelLevels,
           modelSpeeds,
@@ -27440,6 +27614,8 @@ export class SessionManager {
         : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      const initialMode = await resolveAttachInitialMode(attach)
+      if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       if (isOmp) {
         attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
@@ -27527,9 +27703,16 @@ export class SessionManager {
               acpSessionId: record.acpSessionId,
             })
           ) {
+            const cachedForTakeover = this.deps.options?.get(record.agentId)?.config ?? []
+            const takeoverCacheConfig =
+              freshAttach.fullAccess || freshAttach.initialMode !== undefined
+                ? this.defaultConfigForCache(record.agentId, config, cachedForTakeover, {
+                    explicitMode: freshAttach.initialMode !== undefined,
+                  })
+                : config
             this.deps.options?.started(
               record.agentId,
-              config,
+              takeoverCacheConfig,
               pathKey(record.projectPath, this.deps.platform),
               modelLevels,
               modelSpeeds,
@@ -27664,6 +27847,8 @@ export class SessionManager {
         : undefined
       let attach = await this.attachOptions(live.id, record, runtime)
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
+      const initialMode = await resolveAttachInitialMode(attach)
+      if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
       if (isOmp) {
         attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
@@ -28567,6 +28752,7 @@ export class SessionManager {
     return {
       ...fresh,
       ...(previous.fullAccess ? { fullAccess: true } : {}),
+      ...(previous.initialMode !== undefined ? { initialMode: previous.initialMode } : {}),
       ...(previous.afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
       ...(previous.signal ? { signal: previous.signal } : {}),
     }
@@ -43576,6 +43762,7 @@ export class SessionManager {
           if (activeOrPendingFull) this.allowPendingForFullAccess(live)
         }
         if (live.prepared) {
+          if (option.category === 'mode') live.prepared.followNativeMode = false
           // Chosen again, so whatever the notice said of it (or its peer speed option) no longer holds.
           const peer = peerSpeedOptionId(optionId)
           live.prepared.notices = live.prepared.notices.filter(
@@ -43714,6 +43901,7 @@ export class SessionManager {
 
     if (live.prepared) {
       live.prepared.fullAccess = wantFull
+      live.prepared.followNativeMode = false
       this.deps.prepared?.add({ agentId, acpSessionId: setup.sessionId, cwd })
     }
     if (oldAcpSessionId) {
