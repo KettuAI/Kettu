@@ -2860,8 +2860,8 @@
       "description": "开启这台电脑的远程访问后，即可直接生成二维码供手机端 Kettu 扫码连接。",
       "enableAction": "开启并显示二维码",
       "starting": "正在开启远程访问…",
-      "failed": "未能启动远程访问，请前往「远程访问」设置检查或重试。",
-      "openRemote": "前往远程访问"
+      "failed": "未能启动远程访问，请前往「远程控制」设置检查或重试。",
+      "openRemote": "前往远程控制"
     },
     "away": {
       "reconnect": "重新连接",
@@ -2910,23 +2910,26 @@
       "multiRelayCount": "已配置 {{count}} 个中继"
     },
     "relayNodes": {
-      "group": "Kettu 中继路由",
-      "description": "用于连接其他电脑。局域网直连始终优先；需要经 Kettu 中继时自动选择最快区域（自建中继在单台电脑详情页独立控制）。",
-      "keywords": "中继 节点 区域 延迟 测速 自动 优质 赞助 路由 relay node region latency quality sponsor",
+      "group": "连接其他电脑的区域节点",
+      "groupWeb": "偏好区域节点",
+      "description": "仅用于本机连接其他电脑时固定 Kettu 云中继的区域节点，不影响本机被连接时的中继组合。局域网直连始终优先，单台电脑的自建中继请在对应电脑详情页设置。",
+      "descriptionWeb": "仅用于当前浏览器连接这台电脑时固定 Kettu 云中继的区域节点，不影响主机自身的中继组合。",
+      "keywords": "中继 节点 区域 偏好 出向 连接其他电脑 延迟 测速 自动 优质 赞助 路由 relay node region preference outbound latency quality sponsor routing",
       "note": "局域网直连可用时始终优先于中继。",
       "ownLabel": "自建中继",
-      "changeRegion": "选择节点…",
+      "changeRegion": "选择区域…",
       "probing": "测速中…",
       "reprobe": "重新测速",
       "recommended": "推荐",
       "manualMode": "固定区域",
-      "modalTitle": "Kettu 中继节点",
-      "modalDescription": "仅用于选择连接其他电脑时的 Kettu 中继区域，不混入任何自建中继，不暴露底层域名或 IP。",
+      "modalTitle": "偏好区域节点",
+      "modalDescription": "仅用于在连接其他电脑、且经 Kettu 云中继转发时优先指定区域节点，不影响本机被连接时的中继组合，也不混入自建中继或暴露底层域名与 IP。",
+      "modalDescriptionWeb": "仅用于当前浏览器经 Kettu 云中继连接主机时优先指定区域节点，不影响主机自身的中继组合，也不混入自建中继或暴露底层域名与 IP。",
       "modalPerHostNote": "若某台电脑配置了自建中继，请进入该电脑详情页设置中继偏好。",
-      "unavailableNote": "原选节点当前不在可用清单中，暂按自动择优连接；恢复可用后会自动切回。",
+      "unavailableNote": "原选区域当前不在可用清单中，暂按自动选择区域连接；恢复可用后会自动切回。",
       "auto": {
         "name": "自动",
-        "summaryTitle": "自动择优",
+        "summaryTitle": "自动选择区域",
         "description": "按实测延迟自动选择最快的 Kettu 中继区域",
         "descriptionBoth": "按实测延迟自动选择最快的 Kettu 中继区域"
       },
@@ -2977,7 +2980,7 @@
         "stopped_externally": "已在外部停止"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程访问</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
+    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或使用本页顶部的<link>远程访问</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -2987,7 +2990,7 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
       "label": "配对链接或 8 位配对码",
       "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
       "add": "添加",
@@ -3019,7 +3022,7 @@
       "updated": "已更新 {{name}}",
       "updatedBody": "{{name}} 之前已经配对过，已更新它的中继和地址并重新连接。",
       "nameLabel": "这台电脑在 {{name}} 上显示的名称",
-      "nameHint": "将显示在 {{name}} 的「远程访问 › 已配对设备」列表中。",
+      "nameHint": "将显示在 {{name}} 的「远程控制 › 设备」列表中。",
       "done": "完成",
       "tabs": {
         "label": "怎么连",
@@ -3069,7 +3072,7 @@
           "via": "经 {{jump}}",
           "pick": "添加 {{alias}}",
           "added": "已添加",
-          "openHost": "在 设置 › 电脑 里打开 {{alias}}",
+          "openHost": "在 设置 › 远程控制 里打开 {{alias}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 台"
         },
@@ -3122,7 +3125,7 @@
           "failed": "读取 WSL 发行版失败：{{detail}}",
           "pick": "添加 {{distro}}",
           "added": "已添加",
-          "openHost": "在 设置 › 电脑 里打开 {{distro}}",
+          "openHost": "在 设置 › 远程控制 里打开 {{distro}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 个",
           "linkedExisting": "已关联至已有主机「{{name}}」，保留全部原有项目与会话。"
@@ -3159,7 +3162,7 @@
         "official": "仅 Kettu 中继",
         "noteAuto": "直连优先；无直连时在 Kettu 中继与自建中继间按实测延迟自动择优并无缝热备。",
         "noteOwn": "优先使用 {{name}} 的自建中继；自建节点不可达时自动回退至 Kettu 中继（局域网直连始终优先）。",
-        "noteOfficial": "仅通过 Kettu 中继连接此电脑，跳过其自建中继（遵循「电脑 › Kettu 中继路由」的区域偏好）。",
+        "noteOfficial": "仅通过 Kettu 中继连接此电脑，跳过其自建中继（遵循「远程控制 › 连接其他电脑的区域节点」的区域偏好）。",
         "descriptionMulti": "这台电脑配置了多个中继。可选择遵循宿主机优先级、自动择优，或为本机指定偏好的中继。",
         "follow": "跟随宿主机",
         "prefer": "指定偏好",
@@ -3176,7 +3179,7 @@
       "updateRelay": {
         "button": "更新中继…",
         "title": "更新 {{name}} 的中继",
-        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
+        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程控制 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
         "submit": "更新"
       },
       "sshTarget": "SSH 地址",
@@ -3373,7 +3376,7 @@
       "computer": {
         "added": "已添加",
         "remoteOff": "未开启远程访问",
-        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程访问里检查。",
+        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程控制里检查。",
         "lastSeen": "上次在线 {{ago}}"
       },
       "refresh": "刷新",
@@ -3413,7 +3416,7 @@
       "connectAllLabel": "连接全部 {{count}} 台电脑",
       "reverse": "也让 {{name}} 用这台电脑",
       "reverseAdded": "{{name}} 也能用这台电脑了。",
-      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程访问里添加它。",
+      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程控制里添加它。",
       "reverseUnsupported": "{{name}} 上的 Kettu 没有窗口，用不了别的电脑。",
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
@@ -3577,8 +3580,8 @@
       "noteDaemonWebAdminGeneric": "已授权通过网页端管理该主机的中继、设备发现开关和添加设备；直连端口、移除其他设备和重置远程访问仍需在主机本机操作。",
       "noteDaemonWebLocked": "网页端默认保持安全只读。在 {{host}} 上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
       "noteDaemonWebLockedGeneric": "网页端默认保持安全只读。在该主机上运行 kettu web-admin on（或设置环境变量 KETTU_WEB_REMOTE_ADMIN=1）后，即可直接在这里管理中继、设备发现与添加设备。",
-      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
-      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
+      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程控制。",
+      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程控制。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonPairable": "你可以直接在这里为 {{host}} 配对新设备；要移除其他设备，请在 {{host}} 上使用 kettu 命令行。",
@@ -3601,8 +3604,8 @@
       "relayWebGeneric": "网页端默认保持安全只读。可在该主机终端执行以下命令配置中继，或授权网页端直接管理：",
       "relayDaemon": "中继配置需在 {{host}} 本机终端更改，可复制以下命令：",
       "relayDaemonGeneric": "中继配置需在该主机本机终端更改，可复制以下命令：",
-      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程访问」修改。",
-      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程访问」修改。",
+      "relayDesktop": "桌面主机的中继配置保持安全只读，请在 {{host}} 桌面端打开「设置 › 远程控制」修改。",
+      "relayDesktopGeneric": "桌面主机的中继配置保持安全只读，请在该桌面端打开「设置 › 远程控制」修改。",
       "pairWeb": "当前未授权网页端添加设备。可在 {{host}} 终端运行 kettu pair 配对，或先授权网页端管理：",
       "pairWebGeneric": "当前未授权网页端添加设备。可在该主机终端运行 kettu pair 配对，或先授权网页端管理：",
       "pairDaemon": "请在 {{host}} 终端运行 kettu pair 添加新设备：",
@@ -3678,7 +3681,7 @@
     "devices": {
       "group": "设备",
       "emptyTitle": "还没有设备",
-      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 电脑 › 添加电脑…，粘贴链接。",
+      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 远程控制 › 添加电脑…，粘贴链接。",
       "add": "添加设备…",
       "addOff": "打开远程访问后才能添加设备。",
       "online": "在线",
@@ -3761,7 +3764,7 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 远程控制 › 添加电脑 中输入 8 位配对码或粘贴链接。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
       "target": "打开方式",
@@ -3826,7 +3829,7 @@
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
       "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
-      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。",
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程控制 › 直连 开启“局域网 HTTP 网页端”。",
       "ownRelaysMany": "配对链接也会包含当前启用的 {{count}} 个自建中继。"
     },
     "device": {
@@ -3909,7 +3912,7 @@
     "other": {
       "offBody": "所有设备马上断开，这台电脑也一样。要等 {{host}} 上再打开远程访问才会重新连上。",
       "resetBody": "这台电脑也是其中之一，之后要重新添加到 {{host}}。",
-      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 电脑 里 {{host}} 的页上改地址。"
+      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 远程控制 里 {{host}} 的页上改地址。"
     },
     "groups": {
       "permissions": "权限",
@@ -4086,8 +4089,8 @@
         "keyHint_web": "只存在 {{host}} 上，任何设备（包括这台）都读不回来。"
       },
       "comboGroup": "中继组合与故障切换",
-      "comboDescription": "自由组合优质中继池、赞助中继池与多个自建中继，拖动或上下移动即可设定故障切换顺序。",
-      "comboDescription_web": "在 {{host}} 上组合使用优质中继池、赞助中继池与自建中继。",
+      "comboDescription": "其他设备连接这台电脑时生效。自由组合优质中继池、赞助中继池与多个自建中继，拖动或上下移动即可设定故障切换顺序。",
+      "comboDescription_web": "其他设备连接 {{host}} 时生效。组合使用优质中继池、赞助中继池与自建中继。",
       "measureAll": "全部测速",
       "drawerRegions": "已连入与备用区域节点",
       "combo": {

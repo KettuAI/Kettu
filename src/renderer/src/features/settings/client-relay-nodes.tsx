@@ -17,6 +17,7 @@ import { useRefresh } from '@renderer/components/refresh'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { ControlError, Pill, SetButton } from './controls'
@@ -148,7 +149,9 @@ export function ClientRelayNodesSummary({
             </>
           }
         >
-          <ItemLine wrap>{t('hosts.relayNodes.description')}</ItemLine>
+          <ItemLine wrap>
+            {t(isWeb ? 'hosts.relayNodes.descriptionWeb' : 'hosts.relayNodes.description')}
+          </ItemLine>
           {summary.unavailablePreferenceId && (
             <ItemLine wrap>{t('hosts.relayNodes.unavailableNote')}</ItemLine>
           )}
@@ -211,7 +214,7 @@ export function OfficialRelayPickerDialog({
             ) : undefined
           }
         >
-          {t('hosts.relayNodes.modalDescription')}
+          {t(isWeb ? 'hosts.relayNodes.modalDescriptionWeb' : 'hosts.relayNodes.modalDescription')}
         </SettingsDialogHeader>
         <SettingsDialogBody>
           <ClientRelayNodesCard nodes={nodes} preference={preference} onSelect={onSelect} />
@@ -301,7 +304,7 @@ export function ClientRelayNodesCard({
       <ul
         className="k-inset k-list k-relay-nodes k-relay-modal-list"
         role="radiogroup"
-        aria-label={t('hosts.relayNodes.group')}
+        aria-label={t(isWeb ? 'hosts.relayNodes.groupWeb' : 'hosts.relayNodes.group')}
       >
         <li className="k-relay-node-item">
           <button

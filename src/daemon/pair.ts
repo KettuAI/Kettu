@@ -273,14 +273,14 @@ export function pairDevice(
       const appBlock = noQr
         ? mintedShortCode
           ? `Or paste this pairing link in Kettu:\n\n  ${pairing.link}\n\n`
-          : `Paste this pairing link in Kettu on your phone or another computer (Settings › Computers › Add computer…):\n\n  ${pairing.link}\n\n`
+          : `Paste this pairing link in Kettu on your phone or another computer (Settings › Remote control › Add computer…):\n\n  ${pairing.link}\n\n`
         : `${terminalQr(pairing.link)}\n\n` +
           shortCodeBlock +
           (mintedShortCode
             ? 'Scan the QR code with Kettu on iPhone, iPad, Android, or HarmonyOS, enter the short code\n' +
               `above, or paste this pairing link:\n\n  ${pairing.link}\n\n`
             : 'Scan it with Kettu on iPhone, iPad, Android, or HarmonyOS. Or paste this link in the app\n' +
-              `or another computer's Settings › Computers › Add computer…:\n\n  ${pairing.link}\n\n`)
+              `or another computer's Settings › Remote control › Add computer…:\n\n  ${pairing.link}\n\n`)
       const discoveryBlock =
         watchDiscovery && discoverable
           ? yes

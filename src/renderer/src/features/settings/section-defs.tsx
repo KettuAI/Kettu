@@ -1888,7 +1888,7 @@ function useWebHostsSection(): SectionDef {
   const online = host?.connection.state === 'online'
   const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
   const relayNodesGroup = showRelayNodes
-    ? group('relay-nodes', t('hosts.relayNodes.group'), {
+    ? group('relay-nodes', t('hosts.relayNodes.groupWeb'), {
         note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
       })
     : null
