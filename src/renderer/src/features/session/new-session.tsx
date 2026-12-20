@@ -41,7 +41,7 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import type { AgentId, SessionProviderView, SlashCommand, UserContent } from '@shared/thread'
+import type { AgentId, SessionProviderView, SlashCommand } from '@shared/thread'
 import {
   usableWorkflow,
   type StepPick,
@@ -161,12 +161,12 @@ import {
   keepHostArtifactAttachments,
   useDraftArtifactAttachments,
 } from './composer/artifact-attachments'
-import { attachmentContent, attachmentsBlock } from './composer/attachments'
+import { attachmentsBlock } from './composer/attachments'
 import {
   formatBrowserAnnotationsPrompt,
   useDraftBrowserAnnotations,
 } from './composer/browser-annotations'
-import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './composer/chips'
+import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
 import {
@@ -180,7 +180,6 @@ import {
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
-import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { draftModelMentions } from './composer/model-mentions'
 import { PromptStashTray } from './composer/prompt-stash-tray'
@@ -200,6 +199,7 @@ import {
   type NewSessionTargetChange,
   type TransferNewSessionDraftResult,
 } from './new-session/draft-transfer'
+import { buildNewSessionFirstPrompt } from './new-session/first-prompt'
 import { HostMenu } from './new-session/host-menu'
 import { ProjectMenu } from './new-session/project-menu'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
@@ -1145,12 +1145,13 @@ function DraftComposer({
         } as const)
       : ({ mode: 'follow' } as const)
     try {
+      const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
       const view = await useTasksStore.getState().start(
         {
           projectPath: taskPath,
           workflowId: entry.id,
           text: formatAttachedArtifactsPrompt(
-            formatBrowserAnnotationsPrompt(taken.prompt, taken.browserAnnotations),
+            formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations),
             taken.artifacts,
           ),
           agentId,
@@ -1240,7 +1241,7 @@ function DraftComposer({
       // instead of kicking the user out to a plain chat session.
       if (aiGenerateMode && taskPath) {
         const rawText = editor.current?.text() ?? box.source.text
-        const planPrompt = rawText.trim()
+        const planPrompt = serializeComposerQuotes(rawText, draftQuotes(draftKey)).trim()
         if (!planPrompt) return
         await runWorkflowAiPlan({
           hostId,
@@ -1326,35 +1327,25 @@ function DraftComposer({
       }
       const preparedId = prepared?.summary?.id ?? null
       const rawText = editor.current?.text() ?? box.source.text
-      const withModels = serializeModelMentionsPrompt(rawText, draftModelMentions(draftKey), {
-        includeMode: true,
-      })
-      const withBrowser = formatBrowserAnnotationsPrompt(withModels, browserAnnotations)
-      const baseText = formatAttachedArtifactsPrompt(withBrowser, artifacts)
-      const text = aiGenerateMode
+      const aiGenerateHeaderLines = aiGenerateMode
         ? [
             t('newSession.workflow.aiGeneratePromptHeader'),
             aiPrefs.preferMarket ? `- ${t('newSession.workflow.aiPrefMarket')}` : null,
             aiPrefs.addReview ? `- ${t('newSession.workflow.aiPrefReview')}` : null,
             aiPrefs.allowParallel ? `- ${t('newSession.workflow.aiPrefParallel')}` : null,
-            '',
-            baseText,
-          ]
-            .filter((line) => line !== null)
-            .join('\n')
-        : baseText
-      const surfaces = mentionSurfacesOf(sidePanel)
-      const content: UserContent[] = [
-        ...(text.trim() ? [{ type: 'text' as const, text }] : []),
-        ...attachmentContent(attachments),
-        ...surfaceRefs(rawText, mentionResolver([], null, surfaces)).map((ref) => ({
-          type: 'ref' as const,
-          ref,
-        })),
-        ...pluginRefs(rawText, mentionResolver([], null, NO_SURFACES, draftMentions(draftKey))).map(
-          (ref) => ({ type: 'ref' as const, ref: { kind: 'plugin' as const, ...ref } }),
-        ),
-      ]
+          ].filter((line): line is string => line !== null)
+        : null
+      const { baseText, content } = buildNewSessionFirstPrompt({
+        rawText,
+        quotes: draftQuotes(draftKey),
+        modelMentions: draftModelMentions(draftKey),
+        browserAnnotations,
+        artifacts,
+        attachments,
+        surfaces: mentionSurfacesOf(sidePanel),
+        pluginMentions: draftMentions(draftKey),
+        aiGenerateHeaderLines,
+      })
       const structurallyIneligible = !workingPath || inScratch || !!parent || workflowMode
       const knownNonGit =
         project?.repositories !== undefined &&

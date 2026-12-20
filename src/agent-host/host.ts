@@ -11088,9 +11088,9 @@ export class AgentHost {
         sessions.assertUserWritable(params.sessionId)
         return this.runProjectScript(params, device)
       },
-      'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
+      'sessions.unqueue': ({ sessionId, itemId, holdForUndo, holdForEdit }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.unqueue(sessionId, itemId, holdForUndo === true)
+        return sessions.unqueue(sessionId, itemId, holdForUndo === true, holdForEdit === true)
       },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)

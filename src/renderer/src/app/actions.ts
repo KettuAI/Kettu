@@ -6,11 +6,8 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
-import {
-  referencedModelMentions,
-  serializeModelMentionsPrompt,
-  type ModelMentionRef,
-} from '@shared/model-mentions'
+import { queuedAttachmentOverflow } from '@shared/composer-attachments'
+import { referencedModelMentions, type ModelMentionRef } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
 import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/prompt-stash'
@@ -37,6 +34,7 @@ import {
   newSessionDraftId,
   readDraft,
   writeDraft,
+  writeDraftAttachments,
   type DelegateTarget,
   type DraftQuote,
 } from '@renderer/features/session/composer/drafts'
@@ -91,12 +89,16 @@ import {
 import {
   attachmentContent,
   contentAttachments,
+  draftAttachmentCount,
   dropAttachments,
+  hydrateDraftAttachments,
   releaseResent,
   releaseResentDraft,
   resetAttachments,
   restoreAttachments,
+  savedAttachmentsOf,
 } from '@renderer/features/session/composer/attachments'
+import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { toast } from '@renderer/components/ui/toast'
 import {
@@ -397,13 +399,17 @@ function draftIsPrompt(
   draft: string,
   expectedText: string = promptText(prompt),
 ): boolean {
+  hydrateDraftQuotes(draft)
+  hydrateDraftModelMentions(draft)
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const withModels = serializeModelMentionsPrompt(readDraft(draft), draftModelMentions(draft), {
-    includeMode: true,
+  const composed = composeNewSessionDraftText({
+    text: readDraft(draft),
+    quotes: draftQuotes(draft),
+    modelMentions: draftModelMentions(draft),
+    browserAnnotations: draftBrowserAnnotations(draft),
+    artifacts: draftArtifactAttachments(draft),
   })
-  const withBrowser = formatBrowserAnnotationsPrompt(withModels, draftBrowserAnnotations(draft))
-  const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
     items.length === ids.length &&
@@ -753,43 +759,130 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
 }
 
+const inFlightQueueEdits = new Set<string>()
+const reservedQueueEditAttachments = new Map<string, number>()
+
+function adjustReservedQueueEditAttachments(sessionId: string, delta: number): void {
+  if (delta === 0) return
+  const next = (reservedQueueEditAttachments.get(sessionId) ?? 0) + delta
+  if (next > 0) reservedQueueEditAttachments.set(sessionId, next)
+  else reservedQueueEditAttachments.delete(sessionId)
+}
+
+async function rollbackQueuedEdit(
+  sessionId: string,
+  item: Pick<QueuedPrompt, 'id' | 'content'> & Partial<Pick<QueuedPrompt, 'comments'>>,
+): Promise<boolean> {
+  try {
+    const result = await host('sessions.restoreUnqueued', { sessionId, itemId: item.id })
+    if (result?.restored) return true
+  } catch (error) {
+    if (errorCode(error) !== 'unknown_method') throw error
+  }
+  // Older remote hosts ignore `holdForEdit` and hold no recovery snapshot; only re-queue when the
+  // session is still busy or its queue is paused so an edited prompt is never auto-sent.
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
+  const status = threadSession?.status ?? summary?.status
+  const canRequeueWithoutAutoSend =
+    status === 'running' || status === 'awaiting_permission' || threadSession?.queuePaused === true
+  if (!canRequeueWithoutAutoSend) return false
+  await host('sessions.queue', {
+    sessionId,
+    content: item.content,
+    ...(item.comments ? { comments: item.comments } : {}),
+  })
+  return true
+}
+
 /**
  * Unqueues a pending message and restores its text, attachments, attached artifact chips, and
- * browser element annotation chips into the session composer. Returns how many attachments did not
- * fit under the composer limit.
+ * browser element annotation chips into the originating session's draft (even if the user switched
+ * sessions while the unqueue request was in flight). Checks attachment capacity both before and
+ * after unqueue so queued attachments and host cache files are never deleted on overflow.
+ * Returns how many attachments did not fit under the composer limit.
  */
 export async function editQueuedMessage(
   sessionId: string,
-  item: Pick<QueuedPrompt, 'id' | 'content'>,
+  item: Pick<QueuedPrompt, 'id' | 'content'> & Partial<Pick<QueuedPrompt, 'comments'>>,
   hostId: string | null = resolveSessionHost(sessionId),
 ): Promise<number> {
-  await host('sessions.unqueue', { sessionId, itemId: item.id })
-  const overflow = restoreAttachments(sessionId, item.content, hostId)
-  const parsed = splitRestorablePrompt(promptText(item.content), hostId)
-  if (parsed.artifacts.length > 0) {
-    hydrateDraftArtifactAttachments(sessionId)
-    restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
-  }
-  if (parsed.browserAnnotations.length > 0) {
-    hydrateDraftBrowserAnnotations(sessionId)
-    restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
-  }
-  const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
-  const links = item.content.flatMap((c) =>
-    c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
+  const editKey = `${sessionId}\0${item.id}`
+  if (inFlightQueueEdits.has(editKey)) return 0
+
+  const incomingCount = contentAttachments(item.content).length
+  const reserved = reservedQueueEditAttachments.get(sessionId) ?? 0
+  const preOverflow = queuedAttachmentOverflow(
+    draftAttachmentCount(sessionId) + reserved,
+    incomingCount,
   )
-  const text = [body, ...links].filter(Boolean).join(' ')
-  if (text) {
-    const written = readDraft(sessionId).replace(/\s+$/, '')
-    writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
+  if (preOverflow > 0) return preOverflow
+
+  inFlightQueueEdits.add(editKey)
+  adjustReservedQueueEditAttachments(sessionId, incomingCount)
+  let reservedReleased = false
+  const releaseReserved = (): void => {
+    if (reservedReleased) return
+    reservedReleased = true
+    adjustReservedQueueEditAttachments(sessionId, -incomingCount)
   }
-  flushDraft(sessionId)
-  emitAppEvent(
-    text
-      ? { kind: 'draft-written', draft: sessionId, focus: true }
-      : { kind: 'focus-composer', sessionId },
-  )
-  return overflow
+  let unqueued = false
+  let finalized = false
+  try {
+    await host('sessions.unqueue', { sessionId, itemId: item.id, holdForEdit: true })
+    unqueued = true
+
+    // Release our own reservation before checking live capacity against any attachments added
+    // while `sessions.unqueue` was in flight.
+    releaseReserved()
+    const postOverflow = queuedAttachmentOverflow(draftAttachmentCount(sessionId), incomingCount)
+    if (postOverflow > 0) {
+      await rollbackQueuedEdit(sessionId, item)
+      finalized = true
+      return postOverflow
+    }
+
+    if (incomingCount > 0) hydrateDraftAttachments(sessionId)
+    const overflow = restoreAttachments(sessionId, item.content, hostId)
+    if (incomingCount > 0) {
+      writeDraftAttachments(sessionId, savedAttachmentsOf(draftAttachments(sessionId)))
+    }
+    const parsed = splitRestorablePrompt(promptText(item.content), hostId)
+    if (parsed.artifacts.length > 0) {
+      hydrateDraftArtifactAttachments(sessionId)
+      restoreDraftArtifactAttachments(sessionId, parsed.artifacts)
+    }
+    if (parsed.browserAnnotations.length > 0) {
+      hydrateDraftBrowserAnnotations(sessionId)
+      restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
+    }
+    const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
+    const links = item.content.flatMap((c) =>
+      c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
+    )
+    const text = [body, ...links].filter(Boolean).join(' ')
+    if (text) {
+      const written = readDraft(sessionId).replace(/\s+$/, '')
+      writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
+    }
+    flushDraft(sessionId)
+    finalized = true
+    void host('sessions.discardUnqueued', { sessionId, itemId: item.id }).catch(() => {})
+    emitAppEvent(
+      text
+        ? { kind: 'draft-written', draft: sessionId, focus: true }
+        : { kind: 'focus-composer', sessionId },
+    )
+    return overflow
+  } catch (error) {
+    if (unqueued && !finalized) {
+      await rollbackQueuedEdit(sessionId, item).catch(() => {})
+    }
+    throw error
+  } finally {
+    releaseReserved()
+    inFlightQueueEdits.delete(editKey)
+  }
 }
 
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */

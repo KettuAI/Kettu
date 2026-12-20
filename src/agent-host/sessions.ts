@@ -3376,6 +3376,8 @@ interface HeldUnqueuedPrompt {
   queuedBy?: string
   queuedLanguage?: string
   kettuMeta?: KettuQueuedMeta
+  /** When false (edit-in-composer hold), discarding never releases host attachment records. */
+  releaseAttachments: boolean
   expiresAt: number
   timer: ReturnType<typeof setTimeout> | null
   restoring?: Promise<{ restored: boolean }>
@@ -3861,6 +3863,8 @@ export class SessionManager {
   private readonly sideCleared = new Map<string, SideChatEntry[]>()
   /** The most recently removed queued prompt per session held during its undo window. */
   private readonly unqueuedUndo = new Map<string, HeldUnqueuedPrompt>()
+  /** Queued prompts temporarily held while being restored into a session's composer draft. */
+  private readonly unqueuedEdits = new Map<string, Map<string, HeldUnqueuedPrompt>>()
   /** Sessions whose outline titles are being written, and when the last failed for others. */
   private readonly titling = new Set<string>()
   private readonly summaryFailedAt = new Map<string, number>()
@@ -32366,7 +32370,12 @@ export class SessionManager {
     return false
   }
 
-  async unqueue(sessionId: string, itemId: string, holdForUndo = false): Promise<void> {
+  async unqueue(
+    sessionId: string,
+    itemId: string,
+    holdForUndo = false,
+    holdForEdit = false,
+  ): Promise<void> {
     const live = await this.revive(sessionId)
     const { queue } = live.thread.session
     const index = queue.findIndex((item) => item.id === itemId)
@@ -32399,11 +32408,35 @@ export class SessionManager {
         ...(queuedBy !== undefined ? { queuedBy } : {}),
         ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
         ...(meta !== undefined ? { kettuMeta: meta } : {}),
+        releaseAttachments: true,
         expiresAt: this.now() + HELD_UNQUEUED_TTL_MS,
         timer: null,
       }
       this.unqueuedUndo.set(sessionId, held)
       this.armHeldUnqueuedTimer(sessionId, held, HELD_UNQUEUED_TTL_MS)
+      return
+    }
+    if (holdForEdit) {
+      this.discardHeldEdit(sessionId, itemId)
+      const held: HeldUnqueuedPrompt = {
+        item,
+        index,
+        beforeId: queue[index + 1]?.id ?? null,
+        afterId: queue[index - 1]?.id ?? null,
+        ...(queuedBy !== undefined ? { queuedBy } : {}),
+        ...(queuedLanguage !== undefined ? { queuedLanguage } : {}),
+        ...(meta !== undefined ? { kettuMeta: meta } : {}),
+        releaseAttachments: false,
+        expiresAt: this.now() + HELD_UNQUEUED_TTL_MS,
+        timer: null,
+      }
+      let byItem = this.unqueuedEdits.get(sessionId)
+      if (!byItem) {
+        byItem = new Map()
+        this.unqueuedEdits.set(sessionId, byItem)
+      }
+      byItem.set(itemId, held)
+      this.armHeldEditTimer(sessionId, held, HELD_UNQUEUED_TTL_MS)
       return
     }
     meta?.onDropped?.()
@@ -32422,27 +32455,76 @@ export class SessionManager {
     held.timer = timer
   }
 
+  private armHeldEditTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
+    if (held.timer) clearTimeout(held.timer)
+    const timer = setTimeout(
+      () => {
+        if (held.timer === timer) held.timer = null
+        this.discardHeldEdit(sessionId, held.item.id)
+      },
+      Math.max(0, delayMs),
+    )
+    timer.unref?.()
+    held.timer = timer
+  }
+
+  private isHeldStillRegistered(
+    sessionId: string,
+    held: HeldUnqueuedPrompt,
+    source: 'undo' | 'edit',
+  ): boolean {
+    if (source === 'undo') return this.unqueuedUndo.get(sessionId) === held
+    return this.unqueuedEdits.get(sessionId)?.get(held.item.id) === held
+  }
+
+  private deleteRegisteredHold(
+    sessionId: string,
+    held: HeldUnqueuedPrompt,
+    source: 'undo' | 'edit',
+  ): void {
+    if (source === 'undo') {
+      if (this.unqueuedUndo.get(sessionId) === held) this.unqueuedUndo.delete(sessionId)
+      return
+    }
+    const byItem = this.unqueuedEdits.get(sessionId)
+    if (!byItem || byItem.get(held.item.id) !== held) return
+    byItem.delete(held.item.id)
+    if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
+  }
+
   /**
-   * Restores a recently removed queued prompt to its original position. If the active turn already
-   * finished during the undo window, the queue is kept paused so the message is not sent unasked.
+   * Restores a recently removed or edit-held queued prompt to its original position. If the active
+   * turn already finished while held, the queue is kept paused so the message is not sent unasked.
    */
   async restoreUnqueued(sessionId: string, itemId: string): Promise<{ restored: boolean }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
-    const held = this.unqueuedUndo.get(sessionId)
-    if (!held || held.item.id !== itemId || held.discarded) return { restored: false }
+    const undoHeld = this.unqueuedUndo.get(sessionId)
+    const editHeld = this.unqueuedEdits.get(sessionId)?.get(itemId)
+    const source: 'undo' | 'edit' | null =
+      undoHeld && undoHeld.item.id === itemId && !undoHeld.discarded
+        ? 'undo'
+        : editHeld && !editHeld.discarded
+          ? 'edit'
+          : null
+    const held = source === 'undo' ? undoHeld! : source === 'edit' ? editHeld! : null
+    if (!held || !source) return { restored: false }
     if (held.restoring) return held.restoring
+    const discard = async (): Promise<void> => {
+      if (source === 'undo') await this.discardHeldUnqueued(sessionId, itemId)
+      else this.discardHeldEdit(sessionId, itemId)
+    }
     if (this.now() >= held.expiresAt) {
-      await this.discardHeldUnqueued(sessionId, itemId)
+      await discard()
       return { restored: false }
     }
     if (held.kettuMeta?.due && !held.kettuMeta.due()) {
-      await this.discardHeldUnqueued(sessionId, itemId)
+      await discard()
       return { restored: false }
     }
     // Pause the expiry timer while revival runs, but keep the hold registered so a transient
-    // revival failure leaves it retryable within its remaining undo window.
+    // revival failure leaves it retryable within its remaining window.
     if (held.timer) {
       clearTimeout(held.timer)
       held.timer = null
@@ -32450,22 +32532,22 @@ export class SessionManager {
     const run = Promise.resolve().then(async (): Promise<{ restored: boolean }> => {
       let consumed = false
       try {
-        if (held.discarded || this.unqueuedUndo.get(sessionId) !== held) {
+        if (held.discarded || !this.isHeldStillRegistered(sessionId, held, source)) {
           return { restored: false }
         }
         const live = await this.revive(sessionId)
-        if (held.discarded || this.unqueuedUndo.get(sessionId) !== held) {
+        if (held.discarded || !this.isHeldStillRegistered(sessionId, held, source)) {
           return { restored: false }
         }
         if (held.kettuMeta?.due && !held.kettuMeta.due()) {
           consumed = true
-          await this.discardHeldUnqueued(sessionId, itemId)
+          await discard()
           return { restored: false }
         }
         const { status, queue, queuePaused } = live.thread.session
         if (queue.some((item) => item.id === held.item.id)) {
           consumed = true
-          this.unqueuedUndo.delete(sessionId)
+          this.deleteRegisteredHold(sessionId, held, source)
           return { restored: true }
         }
         if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
@@ -32485,18 +32567,19 @@ export class SessionManager {
           ...(pause ? { queuePaused: true } : {}),
         })
         consumed = true
-        this.unqueuedUndo.delete(sessionId)
+        this.deleteRegisteredHold(sessionId, held, source)
         this.persist(live)
         this.touch(live.id)
         return { restored: true }
       } finally {
         if (held.restoring === run) held.restoring = undefined
-        if (!consumed && !held.discarded && this.unqueuedUndo.get(sessionId) === held) {
+        if (!consumed && !held.discarded && this.isHeldStillRegistered(sessionId, held, source)) {
           const remaining = held.expiresAt - this.now()
           if (remaining > 0) {
-            this.armHeldUnqueuedTimer(sessionId, held, remaining)
+            if (source === 'undo') this.armHeldUnqueuedTimer(sessionId, held, remaining)
+            else this.armHeldEditTimer(sessionId, held, remaining)
           } else {
-            void this.discardHeldUnqueued(sessionId, held.item.id)
+            void discard()
           }
         }
       }
@@ -32505,9 +32588,10 @@ export class SessionManager {
     return run
   }
 
-  /** Finalizes a held queued removal once its undo window closes or another action supersedes it. */
+  /** Finalizes a held queued removal or edit once its window closes or draft write completes. */
   async discardUnqueued(sessionId: string, itemId: string): Promise<void> {
     await this.discardHeldUnqueued(sessionId, itemId)
+    this.discardHeldEdit(sessionId, itemId)
   }
 
   private async discardHeldUnqueued(sessionId: string, onlyItemId?: string): Promise<void> {
@@ -32522,7 +32606,34 @@ export class SessionManager {
     this.unqueuedUndo.delete(sessionId)
     const ids = promptAttachmentIds(held.item)
     held.kettuMeta?.onDropped?.()
-    if (ids.length > 0) await this.deps.attachments?.release(ids)
+    if (held.releaseAttachments && ids.length > 0) await this.deps.attachments?.release(ids)
+  }
+
+  private discardHeldEdit(sessionId: string, onlyItemId?: string): void {
+    const byItem = this.unqueuedEdits.get(sessionId)
+    if (!byItem) return
+    if (onlyItemId !== undefined) {
+      const held = byItem.get(onlyItemId)
+      if (!held) return
+      if (held.timer) {
+        clearTimeout(held.timer)
+        held.timer = null
+      }
+      held.discarded = true
+      byItem.delete(onlyItemId)
+      if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
+      held.kettuMeta?.onDropped?.()
+      return
+    }
+    this.unqueuedEdits.delete(sessionId)
+    for (const held of byItem.values()) {
+      if (held.timer) {
+        clearTimeout(held.timer)
+        held.timer = null
+      }
+      held.discarded = true
+      held.kettuMeta?.onDropped?.()
+    }
   }
 
   /**
@@ -48608,6 +48719,7 @@ export class SessionManager {
   private clearQueuedForStop(sessionId: string): number {
     this.dropContinue(sessionId)
     void this.discardHeldUnqueued(sessionId)
+    this.discardHeldEdit(sessionId)
     const live = this.live.get(sessionId)
     if (!live) {
       const stored = this.records.get(sessionId)
@@ -51059,6 +51171,7 @@ export class SessionManager {
   private forget(sessionId: string, portIds?: readonly string[]): void {
     this.endSide([sessionId], true)
     void this.discardHeldUnqueued(sessionId)
+    this.discardHeldEdit(sessionId)
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const hadPrefix =
       record?.promptPrefixRef !== undefined || record?.promptPrefixSnapshot !== undefined
@@ -52752,6 +52865,9 @@ export class SessionManager {
     this.continueRetries.clear()
     for (const sessionId of [...this.unqueuedUndo.keys()]) {
       void this.discardHeldUnqueued(sessionId)
+    }
+    for (const sessionId of [...this.unqueuedEdits.keys()]) {
+      this.discardHeldEdit(sessionId)
     }
     for (const run of this.sideRuns.values()) run.controller.abort()
     this.sideRuns.clear()

@@ -3532,8 +3532,32 @@ describe('worktree requests', () => {
       sessionId: 's',
       itemId: 'item-1',
     })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: true }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+      holdForEdit: true,
+    })
+    expect(
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: false }),
+    ).toEqual({
+      sessionId: 's',
+      itemId: 'item-1',
+    })
     rejects(() =>
       posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForUndo: 'yes' }),
+    )
+    rejects(() =>
+      posix['sessions.unqueue']({ sessionId: 's', itemId: 'item-1', holdForEdit: 'yes' }),
+    )
+    rejects(() =>
+      posix['sessions.unqueue']({
+        sessionId: 's',
+        itemId: 'item-1',
+        holdForUndo: true,
+        holdForEdit: true,
+      }),
     )
     expect(posix['sessions.restoreUnqueued']({ sessionId: 's', itemId: 'item-1' })).toEqual({
       sessionId: 's',
