@@ -30675,6 +30675,15 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       'claude-code': 'ready',
     }
     const disabledAgents = new Set<AgentId>()
+    const officialDisabledAgents = new Set<AgentId>()
+    const signInStates: Record<string, AgentStatus['signIn']> = {
+      antigravity: 'signed-in',
+      'antigravity~2': 'signed-in',
+      'antigravity~3': 'signed-in',
+      'claude-code': 'signed-in',
+    }
+    const credentialExpiredAgents = new Set<AgentId>()
+    const authRequiredCalls: { agentId: AgentId; credentialExpired?: boolean }[] = []
     let registeredAgents: AgentId[] = ['antigravity', 'antigravity~2']
 
     let msgSeq = 0
@@ -30810,8 +30819,10 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       registered: true,
       hidden: false,
       disabled: disabledAgents.has(agentId),
+      ...(officialDisabledAgents.has(agentId) ? { officialDisabled: true } : {}),
       state: agentStates[agentId] ?? 'ready',
-      signIn: 'signed-in' as const,
+      signIn: signInStates[agentId] ?? 'signed-in',
+      ...(credentialExpiredAgents.has(agentId) ? { credentialExpired: true } : {}),
       capabilities,
       account: { kind: 'account' as const, label: agentNames[agentId] ?? agentId },
       limits: agentLimits[agentId] ?? [],
@@ -30828,7 +30839,11 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
     }
 
     const makeManager = (
-      opts: { continueAfterLimit?: boolean; autoSwitchAccountOnLimit?: boolean } = {},
+      opts: {
+        continueAfterLimit?: boolean
+        autoSwitchAccountOnLimit?: boolean
+        concurrencyRetryBackoffMs?: number
+      } = {},
     ) => {
       syncOptionsStore()
       return manager(
@@ -30837,6 +30852,9 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
           now: () => clock,
           threads,
           options: optionsStore,
+          ...(opts.concurrencyRetryBackoffMs !== undefined
+            ? { timings: { concurrencyRetryBackoffMs: opts.concurrencyRetryBackoffMs } }
+            : {}),
           settings: {
             continueAfterLimit: opts.continueAfterLimit ?? true,
             autoSwitchAccountOnLimit: opts.autoSwitchAccountOnLimit ?? false,
@@ -30851,7 +30869,18 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
             status: statusOf,
             statuses: () => registeredAgents.map((id) => statusOf(id)),
             runtime: (id: AgentId) => getRuntime(id),
-            ensureReady: async (id: AgentId) => getRuntime(id),
+            ensureReady: async (id: AgentId) => {
+              if (disabledAgents.has(id)) throw new HostError('agent_unavailable', `${id} disabled`)
+              return getRuntime(id)
+            },
+            authRequired: (id: AgentId, details?: { credentialExpired?: boolean }) => {
+              signInStates[id] = 'required'
+              if (details?.credentialExpired) credentialExpiredAgents.add(id)
+              authRequiredCalls.push({
+                agentId: id,
+                ...(details?.credentialExpired ? { credentialExpired: true } : {}),
+              })
+            },
             refreshLimits: async (id: AgentId) => {
               refreshLimitCalls.push(id)
             },
@@ -30871,10 +30900,14 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       promptCalls,
       setConfigCalls,
       refreshLimitCalls,
+      authRequiredCalls,
       agentLimits,
       agentOptionsMap,
       agentStates,
       disabledAgents,
+      officialDisabledAgents,
+      signInStates,
+      credentialExpiredAgents,
       setRegisteredAgents: (next: AgentId[]) => {
         registeredAgents = next
       },
@@ -31080,16 +31113,6 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
 
     // 2) 开启开关：同 Harness + 同模型就绪备用号自动接力，并写入 info 透明提示与 takeover 分隔线。
     const hOn = createMultiAccountHarness(now)
-    hOn.agentLimits.antigravity = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      },
-    ]
     hOn.agentLimits['antigravity~2'] = [
       {
         window: 'five_hour',
@@ -31101,7 +31124,19 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       },
     ]
     hOn.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
-      if (agentId === 'antigravity') throw new AgentRequestError('agent_error', LIMIT_ERR)
+      if (agentId === 'antigravity') {
+        hOn.agentLimits.antigravity = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt,
+            state: 'reached',
+            observedAt: now,
+          },
+        ]
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      }
       hOn.emitReply(target, 'Relayed ok!')
       return { stopReason: 'end_turn', tokens: null }
     })
@@ -31188,18 +31223,19 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
 
     // 场景 B：A 撞限额切到 B 后，B 同样撞限额（且 A 缓存看似恢复），绝不反向回切 A 造成死循环。
     const hLoop = createMultiAccountHarness(now)
-    hLoop.agentLimits.antigravity = [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 100,
-        resetsAt,
-        state: 'reached',
-        observedAt: now,
-      },
-    ]
     hLoop.setPromptHandler(async (agentId) => {
-      if (agentId === 'antigravity~2') {
+      if (agentId === 'antigravity') {
+        hLoop.agentLimits.antigravity = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt,
+            state: 'reached',
+            observedAt: now,
+          },
+        ]
+      } else if (agentId === 'antigravity~2') {
         // 即使把 A 的限额读数人为清成 ok，也必须被防循环链拦截不再切回 A。
         hLoop.agentLimits.antigravity = [
           {
@@ -31448,6 +31484,716 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
       expect(enrichMgr.sessions.summary(created.id).lastTurn?.continuesAt).toBe(realReset)
     } finally {
       enrichMgr.sessions.shutdown()
+    }
+  })
+
+  it('pre-send auto-switches before executing when the current account is known exhausted, disabled, or credential-revoked (#7359)', async () => {
+    const repo = path.join(dir, 'repo-pre-send-auto-switch')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+
+    // Case 1: Known exhausted active limit window before sending on both create() and follow-up queue().
+    const hExhausted = createMultiAccountHarness(now)
+    hExhausted.agentLimits.antigravity = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      },
+    ]
+    hExhausted.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 12,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    const { sessions: exhaustedSessions } = hExhausted.makeManager({
+      autoSwitchAccountOnLimit: true,
+    })
+    try {
+      await exhaustedSessions.load()
+      const created = await exhaustedSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Pre-send create on exhausted account' }],
+      })
+      await vi.waitFor(() => {
+        expect(exhaustedSessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(exhaustedSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      // Never sends a wasted prompt to exhausted antigravity.
+      expect(hExhausted.promptCalls.map((c) => c.agentId)).toEqual(['antigravity~2'])
+      const createSnap = await exhaustedSessions.open(created.id)
+      const createInfo = createSnap.entries.filter(
+        (e) => e.kind === 'notice' && e.severity === 'info',
+      )
+      expect(createInfo).toHaveLength(1)
+      expect(createInfo[0]!.kind === 'notice' && createInfo[0]!.description).toContain(
+        'Antigravity',
+      )
+      expect(createInfo[0]!.kind === 'notice' && createInfo[0]!.description).toContain(
+        'Antigravity 2nd',
+      )
+
+      // Now antigravity~2 becomes exhausted while antigravity recovers -> follow-up queue() switches back pre-send.
+      hExhausted.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 5,
+          resetsAt,
+          state: 'ok',
+          observedAt: now,
+        },
+      ]
+      hExhausted.agentLimits['antigravity~2'] = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      await exhaustedSessions.queue(created.id, [
+        { type: 'text', text: 'Follow-up after account 2 exhausted' },
+      ])
+      await vi.waitFor(() => {
+        expect(exhaustedSessions.summary(created.id).agentId).toBe('antigravity')
+        expect(exhaustedSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hExhausted.promptCalls.map((c) => c.agentId)).toEqual(['antigravity~2', 'antigravity'])
+      const followSnap = await exhaustedSessions.open(created.id)
+      expect(
+        followSnap.entries.some((e) => e.kind === 'takeover' && e.agentId === 'antigravity'),
+      ).toBe(true)
+    } finally {
+      exhaustedSessions.shutdown()
+    }
+
+    // Case 2: Disabled account switches pre-send on create() and follow-up prompt()/queue(); fails when off or no backup.
+    const hDisabled = createMultiAccountHarness(now)
+    hDisabled.setRegisteredAgents(['antigravity', 'antigravity~2', 'antigravity~3'])
+    hDisabled.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hDisabled.agentLimits['antigravity~3'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 20,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hDisabled.disabledAgents.add('antigravity')
+    const { sessions: disabledSessions } = hDisabled.makeManager({
+      autoSwitchAccountOnLimit: true,
+    })
+    try {
+      await disabledSessions.load()
+      const created = await disabledSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Create on disabled account' }],
+      })
+      await vi.waitFor(() => {
+        expect(disabledSessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(disabledSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hDisabled.promptCalls.map((c) => c.agentId)).toEqual(['antigravity~2'])
+
+      // Disable antigravity~2 before follow-up queue() -> switches to antigravity~3 cleanly.
+      hDisabled.disabledAgents.add('antigravity~2')
+      await disabledSessions.queue(created.id, [
+        { type: 'text', text: 'Follow-up after account 2 disabled' },
+      ])
+      await vi.waitFor(() => {
+        expect(disabledSessions.summary(created.id).agentId).toBe('antigravity~3')
+        expect(disabledSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hDisabled.promptCalls.map((c) => c.agentId)).toEqual([
+        'antigravity~2',
+        'antigravity~3',
+      ])
+
+      // Disable all remaining accounts -> rejects with agent_unavailable (no silent bypass).
+      hDisabled.disabledAgents.add('antigravity~3')
+      await expect(
+        disabledSessions.queue(created.id, [{ type: 'text', text: 'All disabled' }]),
+      ).rejects.toMatchObject({ code: 'agent_unavailable' })
+    } finally {
+      disabledSessions.shutdown()
+    }
+
+    // Case 3: Revoked / expired credentials (credentialExpired + auth_required session) switch pre-send on queue() and retry().
+    const hRevoked = createMultiAccountHarness(now)
+    hRevoked.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 15,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    const { sessions: revokedSessions } = hRevoked.makeManager({
+      autoSwitchAccountOnLimit: true,
+    })
+    try {
+      await revokedSessions.load()
+      const created = await revokedSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Healthy first turn' }],
+      })
+      await vi.waitFor(() => {
+        expect(revokedSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+
+      // Mark antigravity credentials revoked/expired before sending next prompt.
+      hRevoked.signInStates.antigravity = 'required'
+      hRevoked.credentialExpiredAgents.add('antigravity')
+      await revokedSessions.prompt(created.id, [
+        { type: 'text', text: 'Prompt after credentials revoked' },
+      ])
+      await vi.waitFor(() => {
+        expect(revokedSessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(revokedSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hRevoked.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity~2'])
+      const snap = await revokedSessions.open(created.id)
+      const infoNotices = snap.entries.filter((e) => e.kind === 'notice' && e.severity === 'info')
+      expect(infoNotices).toHaveLength(1)
+      expect(infoNotices[0]!.kind === 'notice' && infoNotices[0]!.description).toContain(
+        'Antigravity 2nd',
+      )
+    } finally {
+      revokedSessions.shutdown()
+    }
+  })
+
+  it('guards against A -> B -> A loops across pre-send and post-turn failures and handles multi-hop revoked fallback (#7359)', async () => {
+    const repo = path.join(dir, 'repo-pre-send-anti-loop')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+
+    // Case 1: Pre-send switches exhausted A -> B, then B hits limit while A flips back to ok -> must NOT bounce back to A.
+    const hLoop = createMultiAccountHarness(now)
+    hLoop.agentLimits.antigravity = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      },
+    ]
+    hLoop.setPromptHandler(async (agentId) => {
+      if (agentId === 'antigravity~2') {
+        hLoop.agentLimits.antigravity = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 5,
+            resetsAt,
+            state: 'ok',
+            observedAt: now,
+          },
+        ]
+        hLoop.agentLimits['antigravity~2'] = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 100,
+            resetsAt,
+            state: 'reached',
+            observedAt: now,
+          },
+        ]
+      }
+      throw new AgentRequestError('agent_error', LIMIT_ERR)
+    })
+    const { sessions: loopSessions } = hLoop.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await loopSessions.load()
+      const created = await loopSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Pre-send anti-loop test' }],
+      })
+      await vi.waitFor(() => {
+        expect(loopSessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(loopSessions.summary(created.id).lastTurn?.reason).toBe('limit')
+      })
+      // A was skipped pre-send; B failed and did NOT bounce back to A despite A reading ok.
+      expect(hLoop.promptCalls.map((c) => c.agentId)).toEqual(['antigravity~2'])
+    } finally {
+      loopSessions.shutdown()
+    }
+
+    // Case 2: A (disabled) pre-send -> B (invalid_grant during turn) -> C (healthy), marking B authRequired.
+    const hChain = createMultiAccountHarness(now)
+    hChain.setRegisteredAgents(['antigravity', 'antigravity~2', 'antigravity~3'])
+    hChain.disabledAgents.add('antigravity')
+    hChain.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 5,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hChain.agentLimits['antigravity~3'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 30,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hChain.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity~2') {
+        throw new AgentRequestError(
+          'auth_required',
+          'oauth2: "invalid_grant" Token has been expired or revoked',
+        )
+      }
+      hChain.emitReply(target, `Completed on ${agentId}`)
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions: chainSessions } = hChain.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await chainSessions.load()
+      const created = await chainSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Multi-hop disabled -> revoked -> healthy' }],
+      })
+      await vi.waitFor(() => {
+        expect(chainSessions.summary(created.id).agentId).toBe('antigravity~3')
+        expect(chainSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hChain.promptCalls.map((c) => c.agentId)).toEqual(['antigravity~2', 'antigravity~3'])
+      expect(hChain.authRequiredCalls).toContainEqual({
+        agentId: 'antigravity~2',
+        credentialExpired: true,
+      })
+    } finally {
+      chainSessions.shutdown()
+    }
+  })
+
+  it('never switches accounts on content restrictions or concurrency/transient rate limits, and handles concurrency with a single cancellable retry on the original account (#7359)', async () => {
+    const repo = path.join(dir, 'repo-strict-no-switch')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+
+    // Case 1: Content restriction wrapped in HTTP 429 + RESOURCE_EXHAUSTED never switches accounts,
+    // emits clear content-restriction messaging with redacted secrets, and blocks delayed turnLimited.
+    const hContent = createMultiAccountHarness(now)
+    hContent.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hContent.setPromptHandler(async () => {
+      throw new AgentRequestError(
+        'agent_error',
+        'Error 429, Message: 请求内容命中上游限制规则，请调整后重试 (Bearer sk-secret-token-1234567890), Status: RESOURCE_EXHAUSTED, Details: []',
+      )
+    })
+    const { sessions: contentSessions } = hContent.makeManager({
+      autoSwitchAccountOnLimit: true,
+      concurrencyRetryBackoffMs: 10,
+    })
+    try {
+      await contentSessions.load()
+      const created = await contentSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Content restricted prompt' }],
+      })
+      await vi.waitFor(() => {
+        expect(contentSessions.summary(created.id).lastTurn?.reason).toBe('failed')
+      })
+      expect(contentSessions.summary(created.id).agentId).toBe('antigravity')
+      expect(hContent.promptCalls.map((c) => c.agentId)).toEqual(['antigravity'])
+
+      // Even if a delayed turnLimited arrives immediately after, it must NOT upgrade or switch.
+      const reached5h: PlanLimit = {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 100,
+        resetsAt,
+        state: 'reached',
+        observedAt: now,
+      }
+      contentSessions.turnLimited(created.id, hContent.statusOf('antigravity') as never, reached5h)
+      expect(contentSessions.summary(created.id).agentId).toBe('antigravity')
+      expect(contentSessions.summary(created.id).lastTurn?.reason).toBe('failed')
+
+      const snap = await contentSessions.open(created.id)
+      const errNotice = snap.entries.find((e) => e.kind === 'notice' && e.severity === 'error')
+      expect(errNotice?.kind).toBe('notice')
+      if (errNotice?.kind === 'notice') {
+        expect(errNotice.title).toMatch(/content restriction|内容限制/i)
+        expect(errNotice.description).toContain('Antigravity')
+        expect(errNotice.description).not.toContain('sk-secret-token-1234567890')
+      }
+    } finally {
+      contentSessions.shutdown()
+    }
+
+    // Case 2a: Concurrency 429 retries ONCE on the original account after backoff and succeeds without switching.
+    const hConcRecover = createMultiAccountHarness(now)
+    hConcRecover.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    let concAttempts = 0
+    hConcRecover.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      concAttempts += 1
+      if (concAttempts === 1) {
+        throw new AgentRequestError(
+          'agent_error',
+          'Error 429, Message: Too many concurrent requests from your IP (IP redacted) for this API key (limit: 2). Please retry later.',
+        )
+      }
+      hConcRecover.emitReply(target, 'Recovered on original account')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions: concRecoverSessions } = hConcRecover.makeManager({
+      autoSwitchAccountOnLimit: true,
+      concurrencyRetryBackoffMs: 10,
+    })
+    try {
+      await concRecoverSessions.load()
+      const created = await concRecoverSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Concurrency transient retry test' }],
+      })
+      await vi.waitFor(() => {
+        expect(concRecoverSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(concRecoverSessions.summary(created.id).agentId).toBe('antigravity')
+      expect(hConcRecover.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity'])
+    } finally {
+      concRecoverSessions.shutdown()
+    }
+
+    // Case 2b: Persistent concurrency 429 fails cleanly on the original account after 1 retry, NEVER switches.
+    const hConcFail = createMultiAccountHarness(now)
+    hConcFail.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hConcFail.setPromptHandler(async () => {
+      throw new AgentRequestError(
+        'agent_error',
+        'Error 429, Message: Too many concurrent requests from your IP (IP redacted) for this API key (limit: 2). Please retry later.',
+      )
+    })
+    const { sessions: concFailSessions } = hConcFail.makeManager({
+      autoSwitchAccountOnLimit: true,
+      concurrencyRetryBackoffMs: 10,
+    })
+    try {
+      await concFailSessions.load()
+      const created = await concFailSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Concurrency persistent failure test' }],
+      })
+      await vi.waitFor(() => {
+        expect(concFailSessions.summary(created.id).lastTurn?.reason).toBe('failed')
+      })
+      expect(concFailSessions.summary(created.id).agentId).toBe('antigravity')
+      expect(hConcFail.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity'])
+      const snap = await concFailSessions.open(created.id)
+      const errNotice = snap.entries.find((e) => e.kind === 'notice' && e.severity === 'error')
+      expect(errNotice?.kind).toBe('notice')
+      if (errNotice?.kind === 'notice') {
+        expect(errNotice.title).toMatch(/concurrent|并发/i)
+      }
+    } finally {
+      concFailSessions.shutdown()
+    }
+
+    // Case 2c: User cancels during concurrency backoff wait -> immediately cancels with no retry and no switch.
+    const hConcCancel = createMultiAccountHarness(now)
+    hConcCancel.setPromptHandler(async () => {
+      throw new AgentRequestError(
+        'agent_error',
+        'Error 429, Message: Too many concurrent requests for this API key (limit: 2). Please retry later.',
+      )
+    })
+    const { sessions: concCancelSessions } = hConcCancel.makeManager({
+      autoSwitchAccountOnLimit: true,
+      concurrencyRetryBackoffMs: 5_000,
+    })
+    try {
+      await concCancelSessions.load()
+      const created = await concCancelSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Cancel during concurrency backoff' }],
+      })
+      await vi.waitFor(() => {
+        expect(hConcCancel.promptCalls).toHaveLength(1)
+      })
+      await vi.waitFor(async () => {
+        const snap = await concCancelSessions.open(created.id)
+        expect(snap.session.modelWait?.attempt).toBe(1)
+      })
+      await concCancelSessions.cancel(created.id)
+      await vi.waitFor(() => {
+        expect(concCancelSessions.summary(created.id).lastTurn?.reason).toBe('cancelled')
+      })
+      expect(concCancelSessions.summary(created.id).agentId).toBe('antigravity')
+      expect(hConcCancel.promptCalls.map((c) => c.agentId)).toEqual(['antigravity'])
+    } finally {
+      concCancelSessions.shutdown()
+    }
+
+    // Case 3: Bare 429 + RESOURCE_EXHAUSTED without quota cue never switches accounts.
+    const hBare = createMultiAccountHarness(now)
+    hBare.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hBare.setPromptHandler(async () => {
+      throw new AgentRequestError(
+        'agent_error',
+        'Error 429, Status: RESOURCE_EXHAUSTED, Details: []',
+      )
+    })
+    const { sessions: bareSessions } = hBare.makeManager({
+      autoSwitchAccountOnLimit: true,
+      concurrencyRetryBackoffMs: 10,
+    })
+    try {
+      await bareSessions.load()
+      const created = await bareSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Bare 429 test' }],
+      })
+      await vi.waitFor(() => {
+        expect(bareSessions.summary(created.id).lastTurn?.reason).toBe('failed')
+      })
+      expect(bareSessions.summary(created.id).agentId).toBe('antigravity')
+      expect(hBare.promptCalls.map((c) => c.agentId)).toEqual(['antigravity'])
+    } finally {
+      bareSessions.shutdown()
+    }
+  })
+
+  it('handles pre-send switch on sessions.retry from auth_required, officialDisabled accounts, and queued prompts via drainQueue without mid-turn switching (#7359)', async () => {
+    const repo = path.join(dir, 'repo-pre-send-retry-queue')
+    await mkdir(repo, { recursive: true })
+    const now = 1_800_000_000_000
+    const resetsAt = now + 2 * 3_600_000
+
+    // Case 1: officialDisabled on current account triggers pre-send switch and excludes officialDisabled backups.
+    const hOfficial = createMultiAccountHarness(now)
+    hOfficial.setRegisteredAgents(['antigravity', 'antigravity~2', 'antigravity~3'])
+    hOfficial.officialDisabledAgents.add('antigravity')
+    hOfficial.officialDisabledAgents.add('antigravity~2')
+    hOfficial.agentLimits['antigravity~3'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 25,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    const { sessions: officialSessions } = hOfficial.makeManager({
+      autoSwitchAccountOnLimit: true,
+    })
+    try {
+      await officialSessions.load()
+      const created = await officialSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Skip officialDisabled accounts' }],
+      })
+      await vi.waitFor(() => {
+        expect(officialSessions.summary(created.id).agentId).toBe('antigravity~3')
+        expect(officialSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hOfficial.promptCalls.map((c) => c.agentId)).toEqual(['antigravity~3'])
+    } finally {
+      officialSessions.shutdown()
+    }
+
+    // Case 2: Queued prompt during a running turn NEVER switches mid-turn; once the running turn
+    // ends and the current account is exhausted, drainQueue pre-send switches before sending queued item.
+    const hQueue = createMultiAccountHarness(now)
+    hQueue.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    let finishTurn1: (() => void) | null = null
+    let turn1Started = false
+    hQueue.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity') {
+        turn1Started = true
+        await new Promise<void>((resolve) => {
+          finishTurn1 = resolve
+        })
+        hQueue.emitReply(target, 'Turn 1 finished on antigravity')
+        return { stopReason: 'end_turn', tokens: null }
+      }
+      hQueue.emitReply(target, 'Queued turn 2 ran on backup')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const { sessions: queueSessions } = hQueue.makeManager({ autoSwitchAccountOnLimit: true })
+    try {
+      await queueSessions.load()
+      const created = await queueSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Turn 1 running' }],
+      })
+      await vi.waitFor(() => {
+        expect(turn1Started).toBe(true)
+      })
+      // Exhaust antigravity mid-turn and queue a follow-up: must NOT mid-turn switch!
+      hQueue.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      const queued = await queueSessions.queue(created.id, [
+        { type: 'text', text: 'Queued turn 2' },
+      ])
+      expect(queued.itemId).not.toBeNull()
+      expect(queueSessions.summary(created.id).agentId).toBe('antigravity')
+
+      // Finish turn 1 -> drainQueue detects antigravity is exhausted and pre-send switches to antigravity~2.
+      finishTurn1!()
+      await vi.waitFor(() => {
+        expect(queueSessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(queueSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+        expect(hQueue.promptCalls).toHaveLength(2)
+      })
+      expect(hQueue.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity~2'])
+    } finally {
+      queueSessions.shutdown()
+    }
+
+    // Case 3: sessions.retry() on a session in auth_required switches pre-send to healthy backup and replays.
+    const hRetryReal = createMultiAccountHarness(now)
+    hRetryReal.agentLimits['antigravity~2'] = [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt,
+        state: 'ok',
+        observedAt: now,
+      },
+    ]
+    hRetryReal.setPromptHandler(async (agentId, _acpId, _blocks, target) => {
+      if (agentId === 'antigravity') {
+        throw new AgentRequestError(
+          'auth_required',
+          'oauth2: "invalid_grant" Token has been expired or revoked',
+        )
+      }
+      hRetryReal.emitReply(target, 'Retried on backup account')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    // Disable antigravity~2 initially so turn 1 settles in auth_required on antigravity, then re-enable antigravity~2 before retry().
+    hRetryReal.disabledAgents.add('antigravity~2')
+    const { sessions: retryAuthSessions } = hRetryReal.makeManager({
+      autoSwitchAccountOnLimit: true,
+    })
+    try {
+      await retryAuthSessions.load()
+      const created = await retryAuthSessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Prompt that lands in auth_required' }],
+      })
+      await vi.waitFor(() => {
+        expect(retryAuthSessions.summary(created.id).status).toBe('auth_required')
+      })
+      expect(retryAuthSessions.summary(created.id).agentId).toBe('antigravity')
+
+      // Backup becomes available -> sessions.retry() pre-send switches from auth_required and replays.
+      hRetryReal.disabledAgents.delete('antigravity~2')
+      await retryAuthSessions.retry(created.id)
+      await vi.waitFor(() => {
+        expect(retryAuthSessions.summary(created.id).agentId).toBe('antigravity~2')
+        expect(retryAuthSessions.summary(created.id).lastTurn?.reason).toBe('end_turn')
+      })
+      expect(hRetryReal.promptCalls.map((c) => c.agentId)).toEqual(['antigravity', 'antigravity~2'])
+    } finally {
+      retryAuthSessions.shutdown()
     }
   })
 })

@@ -5212,6 +5212,21 @@ describe('agentError quota/rate-limit downgrade (#6675)', () => {
       new AgentRequestError('auth_required', 'Failed to authenticate. API Error: 401'),
     )
     expect(genuineAuth.code).toBe('auth_required')
+
+    const contentRestricted = agentError(
+      new AgentRequestError('auth_required', 'HTTP 403 Forbidden', undefined, {
+        error: { code: 'content_policy_violation', message: 'Request blocked by content policy' },
+      }),
+    )
+    expect(contentRestricted.code).toBe('agent_error')
+
+    const concurrencyLimited = agentError(
+      new AgentRequestError(
+        'auth_required',
+        'HTTP 403: Too many concurrent requests for this API key (limit: 2)',
+      ),
+    )
+    expect(concurrencyLimited.code).toBe('agent_error')
   })
 })
 

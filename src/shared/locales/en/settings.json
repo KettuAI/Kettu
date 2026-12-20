@@ -342,8 +342,8 @@
     },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
-      "description": "Off by default. When a plan limit is reached, automatically hands off only to a ready account on the same harness with the same model ID and posts a notice in the thread.",
-      "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry"
+      "description": "Off by default. Before sending or when a plan limit is reached, automatically switches only to a ready account on the same harness with the same model ID if the current account is exhausted, disabled, or needs sign-in, and posts a notice in the thread.",
+      "keywords": "plan limit quota backup account auto switch handoff relay multi-account same model retry disabled revoked"
     },
     "autoArchiveFinishedBotWork": {
       "name": "Auto-archive finished Bot work sessions",

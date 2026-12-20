@@ -272,7 +272,25 @@
     "limitAutoSwitched": {
       "title": "已自动切换至 {{to}} 继续",
       "description": "{{from}} 触发{{limit}}限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
-      "descriptionNoLimit": "{{from}} 触发套餐限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。"
+      "descriptionNoLimit": "{{from}} 触发套餐限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
+      "descriptionPreSendLimit": "{{from}} 的{{limit}}限额已耗尽，发送前已自动切换至同模型可用账号 {{to}}（{{model}}）。",
+      "descriptionPreSendNoLimit": "{{from}} 的套餐限额已耗尽，发送前已自动切换至同模型可用账号 {{to}}（{{model}}）。",
+      "descriptionDisabled": "{{from}} 已停用，已自动切换至同模型可用账号 {{to}}（{{model}}）。",
+      "descriptionRevoked": "{{from}} 的登录凭据已失效或被撤销，已自动切换至同模型可用账号 {{to}}（{{model}}）。"
+    },
+    "accountAutoSwitchFailed": {
+      "title": "未能自动切换至备用账号 {{to}}",
+      "description": "从 {{from}} 切换至 {{to}} 失败：{{detail}}"
+    },
+    "contentRestricted": {
+      "title": "请求触发内容限制",
+      "description": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。\n{{detail}}",
+      "descriptionNoDetail": "当前请求命中上游内容、安全或版权限制规则，已保留在原账号 {{agent}}，未自动切换账号。请调整消息内容后重试。"
+    },
+    "concurrencyLimit": {
+      "title": "并发请求超限",
+      "description": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。\n{{detail}}",
+      "descriptionNoDetail": "{{agent}} 触发并发或瞬时频率限制，已保留在原账号，未自动切换账号。请等待其他进行中的请求完成后重试。"
     },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",

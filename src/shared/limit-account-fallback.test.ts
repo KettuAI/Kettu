@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanLimit } from './agent-host'
 import {
+  evaluatePreSendAccountSwitch,
   findMatchingModelChoice,
+  isCandidateAccountReady,
   normalizeCanonicalModelId,
   resolveSourceModelIdentity,
   selectLimitBackupAccount,
@@ -1210,5 +1212,166 @@ describe('selectLimitBackupAccount', () => {
     })
     expect(codexSparkSelected?.agentId).toBe('codex~started-spark')
     expect(codexSparkSelected?.remainingPercent).toBe(80)
+  })
+
+  it('excludes officialDisabled candidates from ready backup selection (#7359)', () => {
+    const models: NonNullable<ConfigOption['choices']> = [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },
+    ]
+    const officialOff = candidate({
+      id: 'antigravity~official-off',
+      name: 'Official Off',
+      officialDisabled: true,
+      config: [modelOption('gemini-4-neon', models)],
+    })
+    expect(isCandidateAccountReady(officialOff)).toBe(false)
+
+    const selected = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', models)],
+      now: NOW,
+      candidates: [
+        officialOff,
+        candidate({
+          id: 'antigravity~ready',
+          name: 'Ready Backup',
+          config: [modelOption('gemini-4-neon', models)],
+          limits: [
+            planLimit({
+              window: 'five_hour',
+              label: '5-hour',
+              usedPercent: 20,
+              resetsAt: NOW + HOUR,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(selected?.agentId).toBe('antigravity~ready')
+  })
+})
+
+describe('evaluatePreSendAccountSwitch (#7359)', () => {
+  const agyModels: NonNullable<ConfigOption['choices']> = [
+    { value: 'gemini-4-neon', name: 'Gemini 4 Neon', modelId: 'gemini-4-neon' },
+    { value: 'claude-opus-4-6', name: 'Claude Opus 4.6', modelId: 'claude-opus-4-6' },
+  ]
+
+  it('triggers on disabled, officialDisabled, revoked/expired credentials, auth_required session, or exhausted active limit windows', () => {
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        disabled: true,
+        status: { disabled: true, signIn: 'signed-in', limits: [] },
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'disabled', limit: null })
+
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        disabled: false,
+        status: { officialDisabled: true, signIn: 'signed-in', limits: [] },
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'disabled', limit: null })
+
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        status: { signIn: 'required', limits: [] },
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'revoked', limit: null })
+
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        status: { signIn: 'signed-in', credentialExpired: true, limits: [] },
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'revoked', limit: null })
+
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        status: { signIn: 'signed-in', limits: [] },
+        sessionStatus: 'auth_required',
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'revoked', limit: null })
+
+    const reached5h = planLimit({
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: NOW + 2 * HOUR,
+      models: ['Gemini 4 Neon'],
+    })
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        status: { signIn: 'signed-in', limits: [reached5h] },
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toEqual({ reason: 'limit', limit: reached5h })
+  })
+
+  it('ignores expired windows, extraUsage-covered windows, unrelated model pools, healthy accounts, and unregistered agents', () => {
+    const expired = planLimit({
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: NOW - 1_000,
+    })
+    const extraUsage = planLimit({
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: NOW + HOUR,
+      extraUsage: true,
+    })
+    const otherPool = planLimit({
+      window: 'five_hour_claude_models',
+      label: '5-hour · Claude Models',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: NOW + HOUR,
+      models: ['Claude Opus 4.6'],
+    })
+    const healthy = planLimit({
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      usedPercent: 45,
+      state: 'ok',
+      resetsAt: NOW + HOUR,
+      models: ['Gemini 4 Neon'],
+    })
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: true,
+        status: { signIn: 'signed-in', limits: [expired, extraUsage, otherPool, healthy] },
+        model: modelOption('gemini-4-neon', agyModels),
+        now: NOW,
+      }),
+    ).toBeNull()
+
+    expect(
+      evaluatePreSendAccountSwitch({
+        registered: false,
+        disabled: true,
+        status: null,
+        now: NOW,
+      }),
+    ).toBeNull()
   })
 })
