@@ -1,7 +1,7 @@
 // Bot avatar picker: twelve origami animals, installed Bot avatar packs (multi-pack stacking
 // with optional 5-state expressions), 1-2 character monogram in eight palettes, or uploaded image.
 
-import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
 import { ArrowRight01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -9,6 +9,7 @@ import {
   type AvatarPackAvatar,
   type InstalledAvatarPack,
 } from '@shared/avatar-packs'
+import { collectAvatarRigAssets } from '@shared/avatar-rig'
 import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_PALETTES,
@@ -27,6 +28,7 @@ import {
 } from '@renderer/stores/avatar-packs'
 import { openMarketplace } from '@renderer/stores/view'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
+import { BotRig } from './bot-rig'
 import './bot-editor.css'
 
 type Tab = 'preset' | 'monogram' | 'upload'
@@ -43,14 +45,108 @@ const SWATCH_COLOR: Record<BotAvatarPalette, CSSProperties> = {
 }
 
 const TINTED_TILE_STYLE: Record<BotAvatarPalette, CSSProperties> = {
-  fox: { backgroundColor: 'var(--bot-avatar-fox-bg)', color: 'var(--bot-avatar-fox-fg)' },
-  slate: { backgroundColor: 'var(--bot-avatar-slate-bg)', color: 'var(--bot-avatar-slate-fg)' },
-  sage: { backgroundColor: 'var(--bot-avatar-sage-bg)', color: 'var(--bot-avatar-sage-fg)' },
-  indigo: { backgroundColor: 'var(--bot-avatar-indigo-bg)', color: 'var(--bot-avatar-indigo-fg)' },
-  amber: { backgroundColor: 'var(--bot-avatar-amber-bg)', color: 'var(--bot-avatar-amber-fg)' },
-  rose: { backgroundColor: 'var(--bot-avatar-rose-bg)', color: 'var(--bot-avatar-rose-fg)' },
-  cyan: { backgroundColor: 'var(--bot-avatar-cyan-bg)', color: 'var(--bot-avatar-cyan-fg)' },
-  plum: { backgroundColor: 'var(--bot-avatar-plum-bg)', color: 'var(--bot-avatar-plum-fg)' },
+  fox: {
+    backgroundColor: 'var(--bot-avatar-fox-bg)',
+    color: 'var(--bot-avatar-fox-fg)',
+    '--c': 'var(--bot-avatar-fox-paper)',
+  } as CSSProperties,
+  slate: {
+    backgroundColor: 'var(--bot-avatar-slate-bg)',
+    color: 'var(--bot-avatar-slate-fg)',
+    '--c': 'var(--bot-avatar-slate-paper)',
+  } as CSSProperties,
+  sage: {
+    backgroundColor: 'var(--bot-avatar-sage-bg)',
+    color: 'var(--bot-avatar-sage-fg)',
+    '--c': 'var(--bot-avatar-sage-paper)',
+  } as CSSProperties,
+  indigo: {
+    backgroundColor: 'var(--bot-avatar-indigo-bg)',
+    color: 'var(--bot-avatar-indigo-fg)',
+    '--c': 'var(--bot-avatar-indigo-paper)',
+  } as CSSProperties,
+  amber: {
+    backgroundColor: 'var(--bot-avatar-amber-bg)',
+    color: 'var(--bot-avatar-amber-fg)',
+    '--c': 'var(--bot-avatar-amber-paper)',
+  } as CSSProperties,
+  rose: {
+    backgroundColor: 'var(--bot-avatar-rose-bg)',
+    color: 'var(--bot-avatar-rose-fg)',
+    '--c': 'var(--bot-avatar-rose-paper)',
+  } as CSSProperties,
+  cyan: {
+    backgroundColor: 'var(--bot-avatar-cyan-bg)',
+    color: 'var(--bot-avatar-cyan-fg)',
+    '--c': 'var(--bot-avatar-cyan-paper)',
+  } as CSSProperties,
+  plum: {
+    backgroundColor: 'var(--bot-avatar-plum-bg)',
+    color: 'var(--bot-avatar-plum-fg)',
+    '--c': 'var(--bot-avatar-plum-paper)',
+  } as CSSProperties,
+}
+
+function PickerPackTile({
+  pack,
+  avatar,
+  active,
+  palette,
+  hostId,
+  avName,
+}: {
+  pack: InstalledAvatarPack
+  avatar: AvatarPackAvatar
+  active: boolean
+  palette: BotAvatarPalette
+  hostId: string | null
+  avName: string
+}) {
+  const hKey = avatarPackHostKey(hostId)
+  const rigPaths = useMemo(
+    () => (active && avatar.rig ? collectAvatarRigAssets(avatar.rig) : []),
+    [active, avatar.rig],
+  )
+  const allAssets = useAvatarPacksStore((s) => (rigPaths.length > 0 ? s.assets : null))
+  const ensureAsset = useAvatarPacksStore((s) => s.ensureAsset)
+
+  useEffect(() => {
+    for (const rel of rigPaths) {
+      if (!allAssets?.[`${hKey}:${pack.id}:${rel}`]) {
+        void ensureAsset(pack.id, rel, hostId)
+      }
+    }
+  }, [rigPaths, allAssets, hKey, pack.id, hostId, ensureAsset])
+
+  const rigAssets = useMemo(() => {
+    if (rigPaths.length === 0 || !allAssets) return undefined
+    const map: Record<string, string> = {}
+    for (const rel of rigPaths) {
+      const url = allAssets[`${hKey}:${pack.id}:${rel}`]
+      if (url) map[rel] = url
+    }
+    return map
+  }, [rigPaths, allAssets, hKey, pack.id])
+  const rigReady =
+    active && Boolean(avatar.rig) && rigPaths.every((rel) => Boolean(rigAssets?.[rel]))
+
+  const previewUrl = pack.previews?.[avatar.id]
+  const tileStyle = avatar.mode === 'tinted' ? TINTED_TILE_STYLE[palette] : TINTED_TILE_STYLE.slate
+
+  return (
+    <span className="kbe-origami-btn__img overflow-hidden block" style={tileStyle}>
+      {rigReady && avatar.rig ? (
+        <BotRig rig={avatar.rig} state="idle" animate assets={rigAssets} />
+      ) : previewUrl ? (
+        <img
+          src={previewUrl}
+          alt={avName}
+          draggable={false}
+          className="h-full w-full object-cover"
+        />
+      ) : null}
+    </span>
+  )
 }
 
 export interface PendingAvatarUpload {
@@ -322,11 +418,6 @@ export function AvatarPicker({
                     const active =
                       value.kind === 'pack' && value.packId === pack.id && value.avatarId === av.id
                     const avName = resolveAvatarLocalizedName(av.name, av.locales, i18n.language)
-                    const previewUrl = pack.previews?.[av.id]
-                    const tileStyle =
-                      av.mode === 'tinted'
-                        ? TINTED_TILE_STYLE[currentPalette]
-                        : TINTED_TILE_STYLE.slate
                     return (
                       <button
                         key={av.id}
@@ -337,19 +428,14 @@ export function AvatarPicker({
                         onClick={() => pickPackCharacter(pack, av)}
                         className="kbe-origami-btn"
                       >
-                        <span
-                          className="kbe-origami-btn__img overflow-hidden block"
-                          style={tileStyle}
-                        >
-                          {previewUrl ? (
-                            <img
-                              src={previewUrl}
-                              alt={avName}
-                              draggable={false}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : null}
-                        </span>
+                        <PickerPackTile
+                          pack={pack}
+                          avatar={av}
+                          active={active}
+                          palette={currentPalette}
+                          hostId={hostId}
+                          avName={avName}
+                        />
                         <span className="kbe-origami-btn__name">{avName}</span>
                       </button>
                     )

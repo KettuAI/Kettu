@@ -3,6 +3,7 @@
 // (`idle`, `working`, `needs`, `paused`, `done`). Zero scripts, zero network access.
 
 import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from './bots'
+import { validateAvatarRig, type AvatarRig } from './avatar-rig'
 
 export const AVATAR_PACK_FORMAT = 1
 export const AVATAR_PACK_MANIFEST = 'avatars.json'
@@ -37,6 +38,8 @@ export interface AvatarPackAvatar {
   defaultPalette?: BotAvatarPalette
   /** Relative asset paths inside `assets/` keyed by Bot state (`idle` is always present). */
   states: { idle: string } & Partial<Record<AvatarPackState, string>>
+  /** Optional zero-script declarative motion rig for smooth 60fps continuous state transitions. */
+  rig?: AvatarRig
 }
 
 export interface AvatarPackManifest {
@@ -539,6 +542,19 @@ export function validateAvatarPackFiles(
       continue
     }
 
+    let rig: AvatarRig | undefined
+    if (entry.rig !== undefined && entry.rig !== null) {
+      const checkedRig = validateAvatarRig(entry.rig, { allowedPackAssets: byPath })
+      if (!checkedRig.ok) {
+        problems.push({
+          path: AVATAR_PACK_MANIFEST,
+          message: `${label}.rig: ${checkedRig.message}`,
+        })
+        continue
+      }
+      rig = checkedRig.rig
+    }
+
     avatars.push({
       id: avId,
       name: avName.text,
@@ -546,6 +562,7 @@ export function validateAvatarPackFiles(
       mode,
       ...(defaultPalette ? { defaultPalette } : {}),
       states: { ...states, idle: states.idle },
+      ...(rig ? { rig } : {}),
     })
   }
 

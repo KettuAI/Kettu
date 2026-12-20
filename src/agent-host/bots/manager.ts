@@ -8176,7 +8176,11 @@ export class BotManager {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
     if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
-    const saved = await this.storage.savePackAvatarFiles(botId, loaded.files)
+    const saved = await this.storage.savePackAvatarFiles(
+      botId,
+      loaded.files,
+      loaded.rig ? { rig: loaded.rig, assetFiles: loaded.rigAssetFiles } : undefined,
+    )
     const chosenPalette =
       loaded.avatar.mode === 'tinted'
         ? (palette ?? loaded.avatar.defaultPalette ?? 'fox')
@@ -8190,6 +8194,8 @@ export class BotManager {
         ...(chosenPalette ? { palette: chosenPalette } : {}),
         file: saved.file,
         stateFiles: saved.stateFiles,
+        ...(saved.rigFile ? { rigFile: saved.rigFile } : {}),
+        ...(saved.rigAssets ? { rigAssets: saved.rigAssets } : {}),
       },
     })
   }
@@ -8209,6 +8215,8 @@ export class BotManager {
         ...Object.values(bot.avatar.stateFiles ?? {}).filter(
           (f): f is string => typeof f === 'string',
         ),
+        ...(bot.avatar.rigFile ? [bot.avatar.rigFile] : []),
+        ...(bot.avatar.rigAssets ?? []),
       ])
       const target = requestedFile && allowed.has(requestedFile) ? requestedFile : bot.avatar.file
       const dataUrl = await this.storage.readAvatarDataUrl(botId, target)

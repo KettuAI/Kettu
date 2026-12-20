@@ -22,6 +22,7 @@ import {
   type AvatarPackImageMime,
   type AvatarPackState,
 } from '@shared/avatar-packs'
+import { AVATAR_RIG_MAX_BYTES, rewriteAvatarRigAssets, type AvatarRig } from '@shared/avatar-rig'
 import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_MIME_TYPES,
@@ -113,12 +114,13 @@ const PACK_AVATAR_EXT: Record<AvatarPackImageMime, string> = {
   'image/svg+xml': 'svg',
 }
 
-const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml'> = {
+const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml' | 'application/json'> = {
   '.webp': 'image/webp',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
+  '.json': 'application/json',
 }
 
 /** Bot limits schema 版本：v2 起四项防跑飞限额默认全为 null（无限制），按需开启。 */
@@ -2438,7 +2440,16 @@ export class BotStorage {
   async savePackAvatarFiles(
     botId: string,
     files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>,
-  ): Promise<{ file: string; stateFiles: Partial<Record<AvatarPackState, string>> }> {
+    rigBundle?: {
+      rig: AvatarRig
+      assetFiles?: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }>
+    },
+  ): Promise<{
+    file: string
+    stateFiles: Partial<Record<AvatarPackState, string>>
+    rigFile?: string
+    rigAssets?: string[]
+  }> {
     if (!files.idle || files.idle.bytes.byteLength === 0) {
       throw new Error('Avatar pack character is missing an idle image')
     }
@@ -2461,13 +2472,43 @@ export class BotStorage {
       written.add(fileName)
       stateFiles[st] = fileName
     }
+    let rigFile: string | undefined
+    const rigAssets: string[] = []
+    if (rigBundle?.rig) {
+      const assetMap: Record<string, string> = {}
+      let idx = 0
+      for (const [rel, entry] of Object.entries(rigBundle.assetFiles ?? {})) {
+        if (entry.bytes.byteLength === 0 || entry.bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) {
+          throw new Error(`Avatar rig sprite ${rel} exceeds the byte limit`)
+        }
+        const ext = PACK_AVATAR_EXT[entry.mime]
+        if (!ext) throw new Error(`Unsupported avatar rig sprite format: ${entry.mime}`)
+        const localName = `avatar-rig-${idx++}.${ext}`
+        await writeFile(path.join(dir, localName), entry.bytes)
+        written.add(localName)
+        assetMap[rel] = localName
+        rigAssets.push(localName)
+      }
+      const rewritten = rewriteAvatarRigAssets(rigBundle.rig, assetMap)
+      const rigJson = Buffer.from(JSON.stringify(rewritten), 'utf8')
+      if (rigJson.byteLength <= AVATAR_RIG_MAX_BYTES) {
+        rigFile = 'avatar-rig.json'
+        await writeFile(path.join(dir, rigFile), rigJson)
+        written.add(rigFile)
+      }
+    }
     const existing = await readdir(dir).catch(() => [])
     for (const name of existing) {
       if ((name.startsWith('avatar.') || name.startsWith('avatar-')) && !written.has(name)) {
         await rm(path.join(dir, name), { force: true }).catch(() => {})
       }
     }
-    return { file: stateFiles.idle!, stateFiles }
+    return {
+      file: stateFiles.idle!,
+      stateFiles,
+      ...(rigFile ? { rigFile } : {}),
+      ...(rigAssets.length > 0 ? { rigAssets } : {}),
+    }
   }
 
   /** Reads a local custom or copied pack avatar image as a data URL for renderer display. */

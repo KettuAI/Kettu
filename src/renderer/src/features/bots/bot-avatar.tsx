@@ -1,7 +1,8 @@
 // Kettu Bot avatar: one of twelve origami animals that acts the Bot's state, a monogram in one
 // of eight palettes, or an uploaded square image; a squircle (26% corner radius).
 
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { parseStoredAvatarRig, type AvatarRig } from '@shared/avatar-rig'
 import {
   botAvatarPreset,
   type BotAvatar as BotAvatarSpec,
@@ -12,6 +13,7 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, BotFigureMark, type FigureState } from './bot-figure'
+import { BotRig } from './bot-rig'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -136,6 +138,8 @@ export function BotAvatar({
   const packStateFile =
     avatar.kind === 'pack' ? (avatar.stateFiles?.[figureState] ?? avatar.file) : null
   const primaryFile = avatar.kind === 'image' || avatar.kind === 'pack' ? avatar.file : null
+  const rigFile = avatar.kind === 'pack' && avatar.rigFile ? avatar.rigFile : null
+  const rigAssetFiles = avatar.kind === 'pack' ? (avatar.rigAssets ?? undefined) : undefined
   const imageKey =
     botId && packStateFile
       ? `${botId}:${packStateFile}`
@@ -146,8 +150,13 @@ export function BotAvatar({
     botId && avatar.kind === 'pack' && primaryFile && packStateFile !== primaryFile
       ? `${botId}:${primaryFile}`
       : null
+  const rigKey = botId && rigFile ? `${botId}:${rigFile}` : null
   const cachedUrl = useBotsStore((s) => (imageKey ? s.avatars[imageKey] : undefined))
   const fallbackUrl = useBotsStore((s) => (fallbackKey ? s.avatars[fallbackKey] : undefined))
+  const cachedRigRaw = useBotsStore((s) => (rigKey ? s.avatars[rigKey] : undefined))
+  const allAvatars = useBotsStore((s) =>
+    rigAssetFiles && rigAssetFiles.length > 0 ? s.avatars : null,
+  )
   const ensureAvatarLoaded = useBotsStore((s) => s.ensureAvatarLoaded)
 
   useEffect(() => {
@@ -159,16 +168,46 @@ export function BotAvatar({
     if (fallbackKey && primaryFile && !fallbackUrl) {
       void ensureAvatarLoaded(botId, primaryFile)
     }
+    if (rigFile && !cachedRigRaw) {
+      void ensureAvatarLoaded(botId, rigFile)
+    }
+    if (rigAssetFiles) {
+      for (const file of rigAssetFiles) {
+        if (!allAvatars?.[`${botId}:${file}`]) {
+          void ensureAvatarLoaded(botId, file)
+        }
+      }
+    }
   }, [
     botId,
     packStateFile,
     primaryFile,
+    rigFile,
+    rigAssetFiles,
     imageDataUrl,
     cachedUrl,
     fallbackKey,
     fallbackUrl,
+    cachedRigRaw,
+    allAvatars,
     ensureAvatarLoaded,
   ])
+
+  const parsedRig: AvatarRig | null = useMemo(
+    () => (cachedRigRaw ? parseStoredAvatarRig(cachedRigRaw) : null),
+    [cachedRigRaw],
+  )
+  const rigAssetUrls = useMemo(() => {
+    if (!botId || !rigAssetFiles || rigAssetFiles.length === 0 || !allAvatars) return undefined
+    const map: Record<string, string> = {}
+    for (const file of rigAssetFiles) {
+      const url = allAvatars[`${botId}:${file}`]
+      if (url) map[file] = url
+    }
+    return map
+  }, [botId, rigAssetFiles, allAvatars])
+  const rigReady =
+    parsedRig !== null && (!rigAssetFiles || rigAssetFiles.every((f) => Boolean(rigAssetUrls?.[f])))
 
   const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? fallbackUrl ?? null
@@ -179,7 +218,7 @@ export function BotAvatar({
       ? PALETTE_STYLE.slate
       : avatar.kind === 'pack'
         ? avatar.mode === 'tinted'
-          ? (PALETTE_STYLE[avatar.palette ?? 'fox'] ?? PALETTE_STYLE.fox)
+          ? figureStyle(avatar.palette ?? 'fox')
           : PALETTE_STYLE.slate
         : preset
           ? figureStyle(avatar.palette)
@@ -187,9 +226,8 @@ export function BotAvatar({
   const fallbackInitial = [...(name.trim() || 'B')].slice(0, 1).join('').toUpperCase()
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
-  // Every running loop costs the renderer a style pass each frame, so below 40 px, where many
-  // avatars sit together in lists and threads, the animal acts each change of state only once.
-  const still = quiet || size < 40
+  // Resident motion runs on >= 32 px avatars (sidebar rows, headers, cards); <= 24 px stays still.
+  const animate = size >= 32
   // From 28 px up an animal or 5-state pack avatar names its state in its corner; smaller ones
   // and static kinds keep the badge, and the sidebar row needs neither.
   const isPack = avatar.kind === 'pack'
@@ -220,13 +258,38 @@ export function BotAvatar({
             size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`,
         }}
       >
-        {(avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
-          <span className="relative block h-full w-full">
+        {avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+          <span role="img" aria-label={name} className="relative block h-full w-full">
+            <BotRig
+              rig={parsedRig}
+              state={figureState}
+              animate={animate}
+              assets={rigAssetUrls}
+              className={cn(paused && marks && 'opacity-65')}
+            />
+            {marks && (
+              <span className="kbf" data-state={figureState} data-marks="">
+                <BotFigureMark state={figureState} />
+              </span>
+            )}
+          </span>
+        ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
+          <span
+            className={cn(
+              'relative block h-full w-full',
+              avatar.kind === 'pack' && 'kba-pack-live',
+            )}
+            data-state={avatar.kind === 'pack' ? figureState : undefined}
+            data-live={avatar.kind === 'pack' && animate ? '' : undefined}
+          >
             <img
               src={resolvedImage}
               alt={name}
               draggable={false}
-              className={cn('h-full w-full object-cover', paused && marks && 'opacity-65')}
+              className={cn(
+                avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
+                paused && marks && 'opacity-65',
+              )}
               style={
                 avatar.kind === 'image' && avatar.crop
                   ? {
@@ -248,7 +311,7 @@ export function BotAvatar({
               state={figureState}
               small={size <= 24}
               marks={marks}
-              quiet={still}
+              quiet={!animate}
             />
           </span>
         ) : (
