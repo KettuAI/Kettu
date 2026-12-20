@@ -479,9 +479,11 @@ function usePreprocessedMarkdown(
       !result.svg.active &&
       !result.math.active &&
       !result.bareMath.active &&
+      !result.tableMath.active &&
       !state.result.svg.active &&
       !state.result.math.active &&
-      !state.result.bareMath.active
+      !state.result.bareMath.active &&
+      !state.result.tableMath.active
         ? state.outputEpoch
         : state.outputEpoch + 1
     currentResult = result

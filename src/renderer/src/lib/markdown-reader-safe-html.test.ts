@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 import { describe, expect, it } from 'vitest'
+import { TABLE_MATH_PIPE_MASK } from '@shared/markdown-table-math'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
 import { previewImagePath, previewImageReadTargets } from '@renderer/features/files/file-refs'
 import {
@@ -908,5 +909,82 @@ describe('Markdown preview local image query and fragment handling (#7325)', () 
     const remoteBadges = root!.querySelectorAll('span[data-remote-image]')
     expect(remoteBadges).toHaveLength(1)
     expect(remoteBadges[0]!.title).toBe('https://example.com/badge.svg?label=ok#top')
+  })
+})
+
+function collectInlineMathLatex(node: JSONContent, out: string[] = []): string[] {
+  if (node.type === 'inlineMath' && typeof node.attrs?.latex === 'string') {
+    out.push(node.attrs.latex)
+  }
+  for (const child of node.content ?? []) collectInlineMathLatex(child, out)
+  return out
+}
+
+function containsMaskInDocJson(node: JSONContent): boolean {
+  if (typeof node.text === 'string' && node.text.includes(TABLE_MATH_PIPE_MASK)) return true
+  if (typeof node.attrs?.latex === 'string' && node.attrs.latex.includes(TABLE_MATH_PIPE_MASK)) {
+    return true
+  }
+  return (node.content ?? []).some(containsMaskInDocJson)
+}
+
+describe('DocumentCodec GFM tables with inline math pipes and HTML captions (#6470)', () => {
+  it('parses the #6470 comparison table with $|\\det A|=1$ and $|\\lambda|=1$ cleanly and round-trips losslessly', () => {
+    const md = [
+      '| \u5bf9\u6bd4 | \u6b63\u4ea4\u53d8\u6362 | \u9149\u53d8\u6362 |',
+      '|---|---|---|',
+      '| \u6240\u5728\u7a7a\u95f4 | \u6b27\u6c0f\u7a7a\u95f4\uff08\u5b9e\u6570\uff09 | \u9149\u7a7a\u95f4\uff08\u590d\u6570\uff09 |',
+      '| \u5b9a\u4e49 | $(T\\alpha,T\\beta)=(\\alpha,\\beta)$ | $(T\\alpha,T\\beta)=(\\alpha,\\beta)$ |',
+      '| \u77e9\u9635\u6761\u4ef6\uff08\u6807\u51c6\u6b63\u4ea4\u57fa\u4e0b\uff09 | $A^TA=I$ | $A^HA=I$ |',
+      '| \u9006\u77e9\u9635 | $A^{-1}=A^T$ | $A^{-1}=A^H$ |',
+      '| \u884c\u5217\u5f0f | $\\det A=\\pm1$ | $|\\det A|=1$ |',
+      '| \u7279\u5f81\u503c | $|\\lambda|=1$ | $|\\lambda|=1$ |',
+    ].join('\n')
+
+    const view = codec.readForView(md)
+    expect(containsMaskInDocJson(view.content)).toBe(false)
+    expect(view.content.content).toHaveLength(1)
+    const table = view.content.content![0]!
+    expect(table.type).toBe('table')
+    expect(table.content).toHaveLength(7)
+    for (const row of table.content ?? []) {
+      expect(row.content).toHaveLength(3)
+    }
+    expect(collectInlineMathLatex(table.content![5]!.content![1]!)).toEqual(['\\det A=\\pm1'])
+    expect(collectInlineMathLatex(table.content![5]!.content![2]!)).toEqual(['|\\det A|=1'])
+    expect(collectInlineMathLatex(table.content![6]!.content![1]!)).toEqual(['|\\lambda|=1'])
+    expect(collectInlineMathLatex(table.content![6]!.content![2]!)).toEqual(['|\\lambda|=1'])
+
+    const editRead = codec.read(md)
+    expect(editRead.content.content?.[0]?.type).toBe('table')
+    const doc = codec.schema.nodeFromJSON(editRead.content)
+    const base = codec.base(editRead, doc)
+    expect(codec.write(doc, base).text).toBe(md)
+  })
+
+  it('splits a closed HTML caption immediately preceding a GFM table with math and preserves byte-for-byte write', () => {
+    const md = [
+      '<p align="center">\u8868 2-1 \u5168\u8ba1\u7b97\u57df\u7f51\u683c\u5206\u533a\u603b\u8868</p>',
+      '| $|x|$ | \u9762\u79ef / $\\mathrm{m^2}$ | \u8fb9\u754c\u6761\u4ef6 |',
+      '| :---: | :---: | :--- |',
+      '| $|\\lambda|=1$ | 26.9676 | \u6052\u6e29 $760\\ \\mathrm{K}$ |',
+    ].join('\n')
+
+    const view = codec.readForView(md)
+    expect(containsMaskInDocJson(view.content)).toBe(false)
+    expect(view.content.content?.map((n) => n.type)).toEqual(['rawBlock', 'table'])
+    const table = view.content.content![1]!
+    expect(table.content).toHaveLength(2)
+    expect(collectInlineMathLatex(table)).toEqual([
+      '|x|',
+      '\\mathrm{m^2}',
+      '|\\lambda|=1',
+      '760\\ \\mathrm{K}',
+    ])
+
+    const editRead = codec.read(md)
+    const doc = codec.schema.nodeFromJSON(editRead.content)
+    const base = codec.base(editRead, doc)
+    expect(codec.write(doc, base).text).toBe(md)
   })
 })
