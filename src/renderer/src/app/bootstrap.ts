@@ -2,6 +2,7 @@ import type { HostEvent } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { FrontBotTracker, FrontSessionsTracker } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { consumePageRecoveryHash } from '@shared/page-recovery'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -621,11 +622,13 @@ export async function retryHostState(): Promise<void> {
 }
 
 let launched = false
+let recoveredFromPageCrash = false
 // The sessions of the panes a launch kept for hosts not listed yet.
 const waitingSessions = new Set<string>()
 
 /** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
 async function hydrateSavedLaunchSessions(): Promise<void> {
+  if (recoveredFromPageCrash) return
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
   if (!hostSupportsArchivedLazy(null)) return
   const { byId } = useSessionsStore.getState()
@@ -664,7 +667,8 @@ function finishLaunch(): void {
   const over = main.kind === 'artifact' && main.back.kind === 'launch' ? main : null
   const { byId } = useSessionsStore.getState()
   const target = launchTarget({
-    enabled: useSettingsStore.getState().settings.general.restoreLastSession,
+    enabled:
+      !recoveredFromPageCrash && useSettingsStore.getState().settings.general.restoreLastSession,
     layout: savedLayout,
     lastSessionId,
     main: over ? over.back : main,
@@ -830,6 +834,7 @@ let wasDisconnected = false
  * failed to load.
  */
 export function bootstrap(): Promise<unknown> {
+  recoveredFromPageCrash = consumePageRecoveryHash(window.location, window.history)
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
   syncPlatformStyles(platform)
