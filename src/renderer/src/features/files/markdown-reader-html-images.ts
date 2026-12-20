@@ -549,6 +549,25 @@ export function collectReaderImages(content: JSONContent, out: string[] = []): s
   return out
 }
 
+/**
+ * Replaces each Markdown `image` node's `src` with the granted media URL for its raw source, or
+ * `null` for any other URL, so an image never loads beside the page or directly from the network.
+ */
+export function withGrantedReaderImages(
+  content: JSONContent,
+  granted: ReadonlyMap<string, MediaGrant>,
+): JSONContent {
+  if (content.type === 'image') {
+    const src = typeof content.attrs?.src === 'string' ? content.attrs.src : ''
+    return { ...content, attrs: { ...content.attrs, src: granted.get(src)?.url ?? null } }
+  }
+  if (!content.content) return content
+  return {
+    ...content,
+    content: content.content.map((child) => withGrantedReaderImages(child, granted)),
+  }
+}
+
 function applyImageDimensions(
   img: HTMLImageElement,
   width: ImageDimension | null,
