@@ -4,6 +4,7 @@
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { SessionSummary } from '@shared/agent-host'
 import { botWorkExecutionLevel } from '@shared/bot-grants'
+import { formatBotMutationError, type BotMutationErrorDescriptor } from '@shared/bot-handle'
 import type { BotAvatar, BotRequest } from '@shared/bots'
 import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
@@ -17,6 +18,7 @@ import {
 import { isSelect } from '@renderer/features/session/composer/options'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { botHost, errorMessage, hasBotOnHost, learnBotHost } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import {
   agentKey,
   optionsLoaded,
@@ -264,6 +266,19 @@ export function findBotWorkRequest(
   const requestId = summary.bot?.requestId
   if (requestId && requestsById[requestId]) return requestsById[requestId]
   return Object.values(requestsById).find((item) => item.sessionId === summary.id)
+}
+
+/** Translates structured Bot mutation errors (e.g. duplicate `@handle`) into the active UI locale. */
+export function formatBotHostError(
+  error: unknown,
+  fallbackHandle?: string | null,
+): { message: string; descriptor: BotMutationErrorDescriptor | null } {
+  return formatBotMutationError(
+    error,
+    (key, params) => i18n.t(`bots:${key}`, params),
+    errorMessage,
+    { fallbackHandle },
+  )
 }
 
 export { botWorkExecutionLevel }

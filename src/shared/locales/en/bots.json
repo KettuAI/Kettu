@@ -769,6 +769,7 @@
     "namePlaceholder": "Name it",
     "nameLabel": "Name",
     "handleLabel": "Handle",
+    "handleHint": "Used to @mention this Bot; must be unique",
     "livesOn": "Lives on {{host}}",
     "chooseHome": "Home computer",
     "role": "Role",
@@ -1753,5 +1754,15 @@
     "diffReadOnly": "Read-only, changes in the Bot’s workspace",
     "remoteFileUnsupported": "Can’t open remote file {{path}} in a local app",
     "remoteFolderUnsupported": "Can’t reveal remote folder {{path}} in the local file manager"
+  },
+  "errors": {
+    "handleTaken": "Handle @{{handle}} is already taken. Change the @handle field to a unique one.",
+    "handleTakenUnnamed": "This @handle is already taken. Change the @handle field to a unique one.",
+    "invalidHandle": "Invalid @handle. Use lowercase letters, digits, - and _, starting with a letter or digit.",
+    "invalidName": "Bot name must be 1 to {{max}} characters.",
+    "agentUnusable": "This agent cannot run a Bot right now.",
+    "unsafeFolder": "One of the folders is a protected system or secret folder a Bot cannot use.",
+    "notFound": "This Bot no longer exists.",
+    "roleConflict": "ROLE.md was modified externally; reload and try again."
   }
 }

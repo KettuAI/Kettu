@@ -796,6 +796,34 @@ describe('BotManager & BotTools', () => {
     expect(settled.at(-1)).toMatchObject({ kind: 'failed', reason: 'handle_taken', handle: 'late' })
   })
 
+  it('rejects duplicate Bot handles on create and update with structured handle_taken metadata (#7380)', async () => {
+    const first = await manager.create({ name: 'First', handle: 'bot', agentId: 'claude-code' })
+    const second = await manager.create({ name: 'Second', handle: 'dev', agentId: 'claude-code' })
+
+    const createDup = await manager
+      .create({ name: 'Third', handle: 'BOT', agentId: 'claude-code' })
+      .catch((error: unknown) => error)
+    expect(createDup).toBeInstanceOf(HostError)
+    expect(createDup).toMatchObject({
+      code: 'conflict',
+      data: { reason: 'handle_taken', handle: 'bot' },
+    })
+
+    // Updating a Bot with its own handle (different case) succeeds.
+    const unchanged = await manager.update(first.id, { handle: 'BOT' })
+    expect(unchanged.handle).toBe('bot')
+
+    // Updating another Bot to a taken handle fails with structured handle_taken metadata.
+    const updateDup = await manager
+      .update(second.id, { handle: 'BOT' })
+      .catch((error: unknown) => error)
+    expect(updateDup).toBeInstanceOf(HostError)
+    expect(updateDup).toMatchObject({
+      code: 'conflict',
+      data: { reason: 'handle_taken', handle: 'bot' },
+    })
+  })
+
   it("reads and writes a Bot's memory layer, builds its index and undoes a save", async () => {
     const memory = new MemoryService({
       root: path.join(tmpDir, 'memory'),

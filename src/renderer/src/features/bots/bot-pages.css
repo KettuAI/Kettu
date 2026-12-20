@@ -115,7 +115,15 @@
     0 0 0 3px var(--accent-soft);
 }
 .kbn-ident__handle[data-bad] {
+  background: var(--danger-tint);
   color: var(--danger);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+}
+.kbn-ident__handle[data-bad]:focus-within {
+  background: var(--card);
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--danger),
+    0 0 0 3px var(--destructive-ring-color);
 }
 .kbn-ident__handle input {
   field-sizing: content;
@@ -125,6 +133,15 @@
   background: none;
   font: inherit;
   color: inherit;
+}
+.kbn-ident__hint {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.kbn-ident__hint[data-bad] {
+  color: var(--danger);
 }
 .kbn-ident__dot {
   color: var(--faint);
@@ -207,6 +224,9 @@
   font-size: var(--text-small);
   line-height: 16px;
   color: var(--text-tertiary);
+}
+.kbn__note[data-bad] {
+  color: var(--danger);
 }
 
 /* The role's file name after its heading */

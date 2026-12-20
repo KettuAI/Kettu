@@ -769,6 +769,7 @@
     "namePlaceholder": "给它起个名字",
     "nameLabel": "名字",
     "handleLabel": "代号",
+    "handleHint": "用于 @ 提及此 Bot，不可与其他 Bot 重复",
     "livesOn": "住在 {{host}}",
     "chooseHome": "主电脑",
     "role": "职责",
@@ -1753,5 +1754,15 @@
     "diffReadOnly": "只读，Bot 工作区里的改动",
     "remoteFileUnsupported": "无法在本地应用中打开远端文件 {{path}}",
     "remoteFolderUnsupported": "无法在本地文件管理器中显示远端目录 {{path}}"
+  },
+  "errors": {
+    "handleTaken": "代号 @{{handle}} 已被其他 Bot 占用，请修改 @代号 为其他名称。",
+    "handleTakenUnnamed": "这个 @代号 已被其他 Bot 占用，请修改 @代号 为其他名称。",
+    "invalidHandle": "@代号格式不正确，请使用小写字母、数字、- 和 _，且以字母或数字开头。",
+    "invalidName": "Bot 名称需为 1 到 {{max}} 个字符。",
+    "agentUnusable": "当前智能体暂时无法运行 Bot。",
+    "unsafeFolder": "所选文件夹包含系统或密钥目录，不能授权给 Bot。",
+    "notFound": "这个 Bot 已经不存在了。",
+    "roleConflict": "ROLE.md 已被外部修改，请刷新后重试。"
   }
 }
