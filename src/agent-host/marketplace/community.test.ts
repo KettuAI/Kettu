@@ -86,6 +86,7 @@ interface Fake {
   sent?: Record<string, string>
   mine?: MineListing[]
   directory?: MarketListing[]
+  directoryTotal?: number
   nextDirectoryPage?: MarketListing[]
 }
 
@@ -119,8 +120,16 @@ function service(
       switch (call.kind) {
         case 'directory':
           return call.cursor
-            ? { items: f.nextDirectoryPage ?? [], next: null }
-            : { items: f.directory ?? [], next: f.nextDirectoryPage ? 'page-2' : null }
+            ? {
+                items: f.nextDirectoryPage ?? [],
+                next: null,
+                ...(f.directoryTotal !== undefined ? { total: f.directoryTotal } : {}),
+              }
+            : {
+                items: f.directory ?? [],
+                next: f.nextDirectoryPage ? 'page-2' : null,
+                ...(f.directoryTotal !== undefined ? { total: f.directoryTotal } : {}),
+              }
         case 'mine':
           return { publisher: null, listings: f.mine ?? [], storage: { bytes: 0, limit: 1 } }
         case 'listing': {
@@ -363,10 +372,11 @@ describe('MarketCommunityService', () => {
   })
 
   it('allows reading public directory while signed out without fetching personal listings', async () => {
-    const f = fake({ directory: [listing({ visibility: 'public' })] })
+    const f = fake({ directory: [listing({ visibility: 'public' })], directoryTotal: 86 })
     const result = await service(f, { account: null }).directory({})
     expect(result.signedIn).toBe(false)
     expect(result.items).toHaveLength(1)
+    expect(result.total).toBe(86)
     expect(result.yours).toEqual([])
     expect(f.calls).toEqual([{ kind: 'directory' }])
   })

@@ -414,6 +414,18 @@
       "security": "Security"
     }
   },
+  "pagination": {
+    "nav": "Pagination",
+    "summary": "{{start}}–{{end}} of {{total}}",
+    "summaryOpen": "{{start}}–{{end}} of {{total}}+",
+    "total": "{{total}} items",
+    "totalOpen": "{{total}}+ items",
+    "pageLabel": "Page {{page}}",
+    "previous": "Previous page",
+    "next": "Next page",
+    "loadError": "Could not load this page.",
+    "retry": "Retry"
+  },
   "mcpPage": {
     "categoriesLabel": "Filter MCP servers by category",
     "categories": {

@@ -2,7 +2,7 @@
 // back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
 // chips, and the dashed "Make your own" card at the end.
 
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -37,6 +37,8 @@ import { GetPill } from './discover-views'
 import { useInstallsLabel } from './hooks'
 import { PublisherField } from './market-card'
 import { itemKey } from './model'
+import { MarketPagination } from './pagination'
+import { useMarketPagination } from './pagination-model'
 import { askAgent } from './published-model'
 import { SummaryContrastBadge } from './theme-cards'
 import { useMarketplaceThemeAction } from './theme-hooks'
@@ -381,8 +383,7 @@ function MakeYourOwnThemeCard() {
   )
 }
 
-const THEMES_GALLERY_INITIAL = 8
-const THEMES_GALLERY_STEP = 24
+const THEMES_PAGE_SIZE = 12
 
 const MODE_CHIPS: readonly { id: ThemeModeFilter; labelKey: string }[] = [
   { id: 'all', labelKey: 'page.tabs.all' },
@@ -407,11 +408,7 @@ export function ThemesGalleryView({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { useMarketplaceStore } = scope
-  const [visible, setVisible] = useState<{ key: string; count: number }>({
-    key: `${mode}|${sort}`,
-    count: THEMES_GALLERY_INITIAL,
-  })
+  const sectionRef = useRef<HTMLElement | null>(null)
 
   const model = useMemo(
     () =>
@@ -423,19 +420,38 @@ export function ThemesGalleryView({
     [src, mode, sort, scope.hostId, i18n.language],
   )
 
-  const scopeKey = `${mode}|${sort}`
-  const visibleCount = visible.key === scopeKey ? visible.count : THEMES_GALLERY_INITIAL
-  const shown = model.entries.slice(0, visibleCount)
-  const remaining = Math.max(0, model.entries.length - shown.length)
+  const pager = useMarketPagination({
+    scopeKey: `${mode}|${sort}`,
+    entries: model.entries,
+    totalCount: model.totalCount,
+    totalIsOpen: model.totalIsOpen,
+    hasMorePages: model.hasMorePages,
+    loadingMore: model.loadingMore,
+    moreError: model.moreError,
+    pageSize: THEMES_PAGE_SIZE,
+    localCount: model.localCount,
+    loadedCommunityCount: model.loadedCommunityCount,
+    communityScope: model.communityScope,
+    sectionRef,
+  })
+
   // Hide mode chips when every theme supports both light and dark (Light and dark just repeats All).
   const showModeChips = mode !== 'all' || model.modeCounts.light > 0 || model.modeCounts.dark > 0
+  const skeletonCount = model.pending ? 3 : pager.pendingSlots
+  const allOpen = mode === 'all' && model.totalIsOpen
 
   return (
-    <section className="mx-dsec" style={{ marginTop: showHeading ? 24 : 18 }}>
+    <section ref={sectionRef} className="mx-dsec" style={{ marginTop: showHeading ? 24 : 18 }}>
       {showHeading && (
         <div className="mx-sechead">
           <h2>{t('appearance.subThemes')}</h2>
-          {!model.pending && <span className="mx-sechead__n">{model.modeCounts.all}</span>}
+          {!model.pending && (
+            <span className="mx-sechead__n">
+              {allOpen
+                ? t('sections.countOpen', { count: model.modeCounts.all })
+                : model.modeCounts.all}
+            </span>
+          )}
         </div>
       )}
       {showModeChips && (
@@ -448,6 +464,7 @@ export function ThemesGalleryView({
           {MODE_CHIPS.map((chip) => {
             const count = model.modeCounts[chip.id]
             if (chip.id !== 'all' && count === 0 && mode !== chip.id) return null
+            const chipOpen = chip.id === 'all' ? allOpen : model.hasMorePages && count > 0
             return (
               <button
                 key={chip.id}
@@ -457,7 +474,7 @@ export function ThemesGalleryView({
                 onClick={() => onModeChange(chip.id)}
               >
                 <span>{t(chip.labelKey as 'page.tabs.all')}</span>
-                <small>{count}</small>
+                <small>{chipOpen ? t('sections.countOpen', { count }) : count}</small>
               </button>
             )
           })}
@@ -465,15 +482,15 @@ export function ThemesGalleryView({
       )}
 
       <div className="mk4-themes">
-        {shown.map((entry) =>
+        {pager.shown.map((entry) =>
           entry.kind === 'builtin' ? (
             <BuiltinThemeGalleryCard key={entry.key} />
           ) : (
             <MarketplaceThemeGalleryCard key={entry.key} item={entry.item} modes={entry.modes} />
           ),
         )}
-        {model.pending &&
-          Array.from({ length: 3 }, (_, idx) => (
+        {skeletonCount > 0 &&
+          Array.from({ length: skeletonCount }, (_, idx) => (
             <div key={`skel-${idx}`} className="mk4-tc mk4-tc--skeleton" aria-hidden="true">
               <Skeleton className="mk4-tc__pv" />
               <div className="mk4-tc__b">
@@ -484,26 +501,23 @@ export function ThemesGalleryView({
               </div>
             </div>
           ))}
-        <MakeYourOwnThemeCard />
+        {!model.pending && !pager.pageLoading && pager.isLastPage && <MakeYourOwnThemeCard />}
       </div>
 
-      {(remaining > 0 || model.hasMorePages) && (
-        <div className="mx-loadmore">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              if (remaining > 0) {
-                setVisible({ key: scopeKey, count: visibleCount + THEMES_GALLERY_STEP })
-              }
-              if (remaining <= THEMES_GALLERY_STEP && model.hasMorePages) {
-                void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-              }
-            }}
-          >
-            {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-          </Button>
-        </div>
+      {!model.pending && (
+        <MarketPagination
+          page={pager.page}
+          totalPages={pager.totalPages}
+          totalCount={pager.totalCount}
+          totalIsOpen={pager.totalIsOpen}
+          hasMorePages={pager.hasMorePages}
+          rangeStart={pager.rangeStart}
+          rangeEnd={pager.rangeEnd}
+          loading={pager.pageLoading}
+          error={pager.moreError}
+          onPageChange={pager.goToPage}
+          onRetry={pager.retryLoad}
+        />
       )}
     </section>
   )

@@ -384,15 +384,14 @@ function AppearanceKindPage({
   const [sort, setSort] = useState<CatalogSort>('popular')
   const [mode, setMode] = useState<ThemeModeFilter>('all')
 
-  const themesCount = useMemo(
-    () =>
-      buildThemesGalleryModel(
-        src,
-        { mode: 'all', sort, includeBuiltIn: scope.hostId === null },
-        i18n.language,
-      ).modeCounts.all,
-    [src, sort, scope.hostId, i18n.language],
-  )
+  const themesSummary = useMemo(() => {
+    const model = buildThemesGalleryModel(
+      src,
+      { mode: 'all', sort, includeBuiltIn: scope.hostId === null },
+      i18n.language,
+    )
+    return { count: model.modeCounts.all, isOpen: model.totalIsOpen }
+  }, [src, sort, scope.hostId, i18n.language])
 
   return (
     <>
@@ -406,7 +405,8 @@ function AppearanceKindPage({
         filter={filter}
         onFilterChange={setFilter}
         communityAvatarPacks={communityAvatarPacks}
-        themesCount={themesCount}
+        themesCount={themesSummary.count}
+        themesCountOpen={themesSummary.isOpen}
         themesContent={
           <ThemesGalleryView
             src={src}
