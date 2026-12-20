@@ -5,8 +5,16 @@ import {
   NESTED_STEP,
   nestedChildTreeLeft,
   resolveTreeLevel,
+  ROW_MASK_FADE,
   ROW_PAD,
+  ROW_TOOL_GAP,
+  ROW_TOOL_SIZE,
+  ROW_TOOLS_CLEARANCE,
+  ROW_TOOLS_RIGHT,
+  sidebarRowHasBadges,
   sidebarRowLayout,
+  sidebarRowToolCount,
+  sidebarRowToolsMetrics,
   TREE_LINE_OFFSET,
   TREE_TICK_END,
   usesInlineChildToggle,
@@ -127,5 +135,93 @@ describe('isLastSwarmMember', () => {
     expect(isLastSwarmMember(2, 3, true)).toBe(false)
     expect(isLastSwarmMember(0, 1, false)).toBe(true)
     expect(isLastSwarmMember(0, 1, true)).toBe(false)
+  })
+})
+
+describe('sidebar row hover tool reservation', () => {
+  it('computes 1, 2, or 3 hover tools from archive/pin capabilities and omits tools while renaming', () => {
+    expect(sidebarRowToolCount({ renaming: true, canArchive: true, canPin: true })).toBeUndefined()
+    expect(sidebarRowToolCount({ renaming: false, canArchive: false, canPin: false })).toBe(1)
+    expect(sidebarRowToolCount({ renaming: false, canArchive: true, canPin: false })).toBe(2)
+    expect(sidebarRowToolCount({ renaming: false, canArchive: false, canPin: true })).toBe(2)
+    expect(sidebarRowToolCount({ renaming: false, canArchive: true, canPin: true })).toBe(3)
+  })
+
+  it('reserves enough clipped right inset to clear 1-, 2-, and 3-button hover bars with breathing room', () => {
+    expect(sidebarRowToolsMetrics(1)).toEqual({
+      toolsWidth: 28,
+      bodyMarginRight: 26,
+      totalRightInset: 32,
+      maskFadeStart: 42,
+      maskFadeEnd: 26,
+    })
+    expect(sidebarRowToolsMetrics(2)).toEqual({
+      toolsWidth: 54,
+      bodyMarginRight: 52,
+      totalRightInset: 58,
+      maskFadeStart: 68,
+      maskFadeEnd: 52,
+    })
+    expect(sidebarRowToolsMetrics(3)).toEqual({
+      toolsWidth: 80,
+      bodyMarginRight: 78,
+      totalRightInset: 84,
+      maskFadeStart: 94,
+      maskFadeEnd: 78,
+    })
+
+    for (const count of [1, 2, 3] as const) {
+      const m = sidebarRowToolsMetrics(count)
+      expect(m.toolsWidth).toBe(
+        ROW_TOOLS_RIGHT + count * ROW_TOOL_SIZE + (count - 1) * ROW_TOOL_GAP,
+      )
+      expect(m.totalRightInset).toBe(ROW_PAD + m.bodyMarginRight)
+      expect(m.totalRightInset - m.toolsWidth).toBe(ROW_TOOLS_CLEARANCE)
+      expect(m.maskFadeEnd + ROW_PAD).toBeGreaterThan(m.toolsWidth)
+      expect(m.maskFadeStart - m.maskFadeEnd).toBe(ROW_MASK_FADE)
+    }
+  })
+
+  it('flags rows with AI subagent pills, worktree/PR badges, or inline fold toggles for tool-space reservation', () => {
+    expect(
+      sidebarRowHasBadges({
+        hasWorktreeBadge: false,
+        hasPrBadge: false,
+        hasSubagentBadge: true,
+        inlineChildToggle: false,
+      }),
+    ).toBe(true)
+    expect(
+      sidebarRowHasBadges({
+        hasWorktreeBadge: true,
+        hasPrBadge: false,
+        hasSubagentBadge: false,
+        inlineChildToggle: false,
+      }),
+    ).toBe(true)
+    expect(
+      sidebarRowHasBadges({
+        hasWorktreeBadge: false,
+        hasPrBadge: true,
+        hasSubagentBadge: false,
+        inlineChildToggle: false,
+      }),
+    ).toBe(true)
+    expect(
+      sidebarRowHasBadges({
+        hasWorktreeBadge: false,
+        hasPrBadge: false,
+        hasSubagentBadge: false,
+        inlineChildToggle: true,
+      }),
+    ).toBe(true)
+    expect(
+      sidebarRowHasBadges({
+        hasWorktreeBadge: false,
+        hasPrBadge: false,
+        hasSubagentBadge: false,
+        inlineChildToggle: false,
+      }),
+    ).toBe(false)
   })
 })
