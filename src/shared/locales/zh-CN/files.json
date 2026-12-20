@@ -507,6 +507,9 @@
     "selectHint": "点击左侧文件查看或编辑内容，点击文件夹进入下级目录。",
     "saved": "已保存文件",
     "copiedPath": "已复制路径",
-    "confirmDelete": "确定要删除“{{name}}”吗？"
+    "movedToTrash": "已把「{{name}}」移到 {{host}} 的废纸篓",
+    "deletePermanentTitle": "删除「{{name}}」？",
+    "deletePermanentDescription": "会从 {{host}} 上永久删除，不经过废纸篓。",
+    "deletePermanentAction": "永久删除"
   }
 }

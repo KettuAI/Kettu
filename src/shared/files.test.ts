@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+import enFiles from './locales/en/files.json'
+import zhFiles from './locales/zh-CN/files.json'
 import { createUnsavedGuardController } from './unsaved-guard'
 import {
   FILE_MATCH_CHARS,
   FILE_SEARCH_LIMIT,
   collectVisibleExternalSymlinks,
+  createHostBrowserDeleteRunner,
   createHostFileBrowserState,
   createHostFilePreviewState,
+  executeHostBrowserDelete,
   filePreviewHeaderNoteState,
   findDuplicateBatchMoveTarget,
   findSelfContainedBatchTarget,
@@ -29,6 +33,7 @@ import {
   shouldReloadHostBrowserDir,
   shouldRestoreCutClipboard,
   type FileContent,
+  type HostBrowserDeleteTarget,
   type HostFsEntry,
   type RootFileSearchState,
 } from './files'
@@ -1443,5 +1448,175 @@ describe('content search truncation and incomplete-scan view state (#7250)', () 
     expect(resolveFileSearchTruncationNotice({ kind: 'hint' })).toBeNull()
     expect(resolveFileSearchTruncationNotice({ kind: 'searching' })).toBeNull()
     expect(resolveFileSearchTruncationNotice({ kind: 'failed', error: 'boom' })).toBeNull()
+  })
+})
+
+describe('host file browser delete flow (#8026)', () => {
+  const sampleEntry: HostFsEntry = {
+    name: 'notes.md',
+    path: '/Users/demo/notes.md',
+    kind: 'file',
+    size: 42,
+    mtimeMs: 1_700_000_000_000,
+    hidden: false,
+    readable: true,
+    writable: true,
+  }
+
+  const target: HostBrowserDeleteTarget = {
+    hostId: 'host-mac',
+    hostName: 'Studio Mac',
+    dir: '/Users/demo',
+    entry: sampleEntry,
+  }
+
+  it('trashes immediately without prompting and notifies deletion', async () => {
+    const deletePath = vi.fn(async () => {})
+    const onDeleted = vi.fn()
+    const onNeedPermanentConfirm = vi.fn()
+    const onError = vi.fn()
+
+    const runner = createHostBrowserDeleteRunner({
+      deletePath,
+      errorCodeOf: () => undefined,
+      getContext: () => ({ open: true, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted,
+      onNeedPermanentConfirm,
+      onError,
+    })
+
+    const outcome = await runner.trash(target)
+    expect(outcome).toEqual({ kind: 'trashed' })
+    expect(deletePath).toHaveBeenCalledWith('host-mac', '/Users/demo/notes.md', false)
+    expect(onDeleted).toHaveBeenCalledWith(target, false)
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('falls back to permanent-delete confirmation only when Trash is unavailable', async () => {
+    const noTrashError = Object.assign(new Error('No Trash available'), { code: 'unavailable' })
+    const deletePath = vi.fn(
+      async (_hostId: string | null, _path: string, permanently: boolean) => {
+        if (!permanently) throw noTrashError
+      },
+    )
+    const onDeleted = vi.fn()
+    const onNeedPermanentConfirm = vi.fn()
+    const onError = vi.fn()
+
+    const runner = createHostBrowserDeleteRunner({
+      deletePath,
+      errorCodeOf: (err) => (err as { code?: string } | null)?.code,
+      getContext: () => ({ open: true, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted,
+      onNeedPermanentConfirm,
+      onError,
+    })
+
+    const first = await runner.trash(target)
+    expect(first).toEqual({ kind: 'needs-permanent-confirm' })
+    expect(onNeedPermanentConfirm).toHaveBeenCalledWith(target)
+    expect(onDeleted).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+
+    const second = await runner.deletePermanently(target)
+    expect(second).toEqual({ kind: 'deleted-permanently' })
+    expect(deletePath).toHaveBeenLastCalledWith('host-mac', '/Users/demo/notes.md', true)
+    expect(onDeleted).toHaveBeenCalledWith(target, true)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('toasts non-unavailable Trash errors and permanent-delete errors cleanly without re-prompting', async () => {
+    const offlineError = Object.assign(new Error('Host offline'), { code: 'host_offline' })
+    const unavailableError = Object.assign(new Error('No Trash'), { code: 'unavailable' })
+    const onNeedPermanentConfirm = vi.fn()
+    const onError = vi.fn()
+
+    const runner = createHostBrowserDeleteRunner({
+      deletePath: async (_hostId, _path, permanently) => {
+        throw permanently ? unavailableError : offlineError
+      },
+      errorCodeOf: (err) => (err as { code?: string } | null)?.code,
+      getContext: () => ({ open: true, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted: vi.fn(),
+      onNeedPermanentConfirm,
+      onError,
+    })
+
+    const trashOutcome = await runner.trash(target)
+    expect(trashOutcome).toEqual({ kind: 'error', error: offlineError })
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(offlineError)
+
+    const permOutcome = await runner.deletePermanently(target)
+    expect(permOutcome).toEqual({ kind: 'error', error: unavailableError })
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenLastCalledWith(unavailableError)
+  })
+
+  it('deduplicates concurrent deletes on the same path and suppresses stale permanent prompts', async () => {
+    let rejectTrash!: (err: unknown) => void
+    const deletePath = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectTrash = reject
+        }),
+    )
+    let open = true
+    const onNeedPermanentConfirm = vi.fn()
+    const runner = createHostBrowserDeleteRunner({
+      deletePath,
+      errorCodeOf: (err) => (err as { code?: string } | null)?.code,
+      getContext: () => ({ open, hostId: 'host-mac', currentPath: '/Users/demo' }),
+      onDeleted: vi.fn(),
+      onNeedPermanentConfirm,
+      onError: vi.fn(),
+    })
+
+    const first = runner.trash(target)
+    const duplicate = runner.trash(target)
+    expect(await duplicate).toBe('skipped')
+    expect(deletePath).toHaveBeenCalledTimes(1)
+
+    // Dialog closes before the no-trash response arrives -> do not open a stale AlertDialog.
+    open = false
+    rejectTrash(Object.assign(new Error('No Trash'), { code: 'unavailable' }))
+    expect(await first).toEqual({ kind: 'needs-permanent-confirm' })
+    expect(onNeedPermanentConfirm).not.toHaveBeenCalled()
+  })
+
+  it('classifies direct executeHostBrowserDelete outcomes accurately', async () => {
+    expect(
+      await executeHostBrowserDelete({
+        path: '/a',
+        permanently: false,
+        deletePath: async () => {},
+        errorCodeOf: () => undefined,
+      }),
+    ).toEqual({ kind: 'trashed' })
+
+    expect(
+      await executeHostBrowserDelete({
+        path: '/a',
+        permanently: true,
+        deletePath: async () => {},
+        errorCodeOf: () => undefined,
+      }),
+    ).toEqual({ kind: 'deleted-permanently' })
+  })
+
+  it('defines Trash toast and destructive permanent-delete copy in both locales without confirmDelete', () => {
+    expect(zhFiles.hostBrowser.movedToTrash).toBe('已把「{{name}}」移到 {{host}} 的废纸篓')
+    expect(enFiles.hostBrowser.movedToTrash).toBe('Moved “{{name}}” to the Trash on {{host}}')
+    expect(zhFiles.hostBrowser.deletePermanentTitle).toBe('删除「{{name}}」？')
+    expect(enFiles.hostBrowser.deletePermanentTitle).toBe('Delete “{{name}}”?')
+    expect(zhFiles.hostBrowser.deletePermanentDescription).toBe(
+      '会从 {{host}} 上永久删除，不经过废纸篓。',
+    )
+    expect(enFiles.hostBrowser.deletePermanentDescription).toContain('{{host}}')
+    expect(zhFiles.hostBrowser.deletePermanentAction).toBeTruthy()
+    expect(enFiles.hostBrowser.deletePermanentAction).toBeTruthy()
+    expect('confirmDelete' in zhFiles.hostBrowser).toBe(false)
+    expect('confirmDelete' in enFiles.hostBrowser).toBe(false)
   })
 })

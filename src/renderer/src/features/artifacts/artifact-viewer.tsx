@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -84,6 +92,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
+import { getUnsavedGuardSnapshot } from '@renderer/stores/unsaved-guard'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
   artifactPageShown,
@@ -124,7 +133,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
-import { mayLeave } from './unsaved'
+import { guardArtifactLeave, useArtifactTitle } from './unsaved'
 import { HeldCard } from './edit-panel'
 import { handOffPageErrors, handOffRepair } from './page-error-handoff'
 import { Waiting } from './page-frame'
@@ -229,6 +238,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const hostName = useArtifactHostName(id)
   const earlier = picked !== null && head !== null && picked < head ? picked : null
   const title = summary?.title ?? shown?.title ?? ''
+  useArtifactTitle(id, title)
   const kind = summary ? artifactKind(summary) : null
   // A web page: one page of its own, neither a canvas nor a typed document or deck.
   const webPage = !!shown && !shown.canvas && !summary?.type
@@ -824,14 +834,31 @@ export default function ArtifactViewer(place: ViewerPlace) {
     },
     [id, tools],
   )
-  // Read when called, from a key or the Outline opening in its place.
+  // Read when called, from a key, a card close button, or the Outline opening in its place.
   const rightNow = useRef(right)
-  useEffect(() => {
+  useLayoutEffect(() => {
     rightNow.current = right
   })
-  const closeRight = useCallback(() => {
-    if (mayLeave(id)) rightNow.current?.onClose()
-  }, [id])
+  const closeRight = useCallback(
+    (after?: () => void) => {
+      const key = rightNow.current?.key ?? null
+      if (key === null) {
+        after?.()
+        return
+      }
+      const finish = () => {
+        if (rightNow.current?.key === key) rightNow.current.onClose()
+        after?.()
+      }
+      if (key === 'tweaks' || key.startsWith('props:')) {
+        guardArtifactLeave(id, finish)
+      } else {
+        finish()
+      }
+    },
+    [id],
+  )
+  const shellRight: RightContent | null = right ? { ...right, onClose: () => closeRight() } : null
   const toggleHistory = () =>
     setViewerState(id, (s) =>
       s.right === 'history'
@@ -847,6 +874,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isEditable(event.target)) return
+      if (getUnsavedGuardSnapshot().pending !== null) return
       const root = frame.current
       const active = document.activeElement
       const mine =
@@ -1754,7 +1782,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
               open: rightKey !== null ? false : state.left,
               onOpenChange: (open: boolean) => {
                 // The Outline comes back in place of a right card at every width.
-                if (open && rightKey !== null) closeRight()
+                if (open && rightKey !== null) {
+                  closeRight(() => setViewerState(id, { left: true }))
+                  return
+                }
                 setViewerState(id, { left: open })
               },
             }
@@ -2096,7 +2127,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       layout={layout}
       ground={ground}
       left={leftCard}
-      right={right}
+      right={shellRight}
       expanded={maximized}
       corner={<ViewerCorner {...barProps} />}
       start={panel ? null : (chip ?? (page ? <PageCrumb page={page} /> : null))}

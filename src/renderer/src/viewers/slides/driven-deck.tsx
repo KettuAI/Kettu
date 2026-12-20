@@ -238,14 +238,24 @@ export function DrivenDeck({
   }, [])
 
   // A save asked for while one ran, once it is done.
-  const againRef = useRef<(options?: { urgent?: boolean; silent?: boolean }) => Promise<void>>(
-    async () => {},
-  )
+  const againRef = useRef<
+    (options?: { urgent?: boolean; silent?: boolean; retry?: boolean }) => Promise<void>
+  >(async () => {})
   const save = useCallback(
-    async (options: { urgent?: boolean; silent?: boolean } = {}): Promise<void> => {
+    async (
+      options: { urgent?: boolean; silent?: boolean; retry?: boolean } = {},
+    ): Promise<void> => {
       const now = run.current
       clearTimeout(now.timer)
-      if (now.pending.size === 0) return
+      if (now.pending.size === 0) {
+        if (
+          options.retry &&
+          (now.state === 'failed' || now.state === 'conflict' || now.state === 'refused')
+        ) {
+          tell(now.state)
+        }
+        return
+      }
       if (now.busy) {
         now.again = true
         return
@@ -507,7 +517,7 @@ export function DrivenDeck({
       else if (ask.do === 'edit') {
         // Only the latest version, in Edit, takes a change.
         if (mode === 'edit' && sourceRef.current.head === version) void onEdit(ask.edit)
-      } else void save()
+      } else void save({ retry: true })
     }
   }, [asksRef, undo, save, typed, onEdit, mode, version])
 

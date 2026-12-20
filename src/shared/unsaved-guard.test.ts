@@ -585,4 +585,76 @@ describe('createUnsavedGuardController', () => {
     expect(onProceedUnreg).not.toHaveBeenCalled()
     expect(onAbortUnreg).toHaveBeenCalledTimes(1)
   })
+
+  it('supports saveDisabled, deferred onDiscard, ignoreIfPending, and isolated artifact scopes (#8026)', async () => {
+    const ctrl = createUnsavedGuardController()
+    let saveDisabled = true
+    const saveA = vi.fn(() => true)
+    const discardA = vi.fn()
+    const discardB = vi.fn()
+
+    ctrl.register({
+      id: 'art-a',
+      scope: 'artifact:a',
+      isDirty: () => true,
+      getName: () => 'Quarterly Report',
+      saveDisabled: () => saveDisabled,
+      save: saveA,
+      onDiscard: discardA,
+    })
+    ctrl.register({
+      id: 'art-b',
+      scope: 'artifact:b',
+      isDirty: () => true,
+      getName: () => 'Product Deck',
+      save: () => true,
+      onDiscard: discardB,
+    })
+
+    // Artifact scopes stay isolated from global settings/main navigation dirtiness.
+    expect(ctrl.hasDirty()).toBe(false)
+    expect(ctrl.getSnapshot().dirtyNames).toEqual([])
+    expect(ctrl.hasDirty('artifact:a')).toBe(true)
+
+    // 1. saveDisabled blocks Save while keeping the prompt open, and ignoreIfPending suppresses duplicate prompts.
+    const proceed1 = vi.fn()
+    const abort2 = vi.fn()
+    expect(ctrl.guard(['artifact:a', 'artifact:b'], proceed1)).toBe(false)
+    expect(ctrl.getSnapshot().pending).toMatchObject({
+      guardId: 'art-a',
+      name: 'Quarterly Report',
+      saveDisabled: true,
+    })
+
+    expect(ctrl.guard('artifact:a', vi.fn(), { ignoreIfPending: true, onAbort: abort2 })).toBe(
+      false,
+    )
+    expect(abort2).toHaveBeenCalledTimes(1)
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('art-a')
+
+    await ctrl.answer('save')
+    expect(saveA).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('art-a')
+
+    // 2. Discarding the first scope then cancelling the second must NOT discard the first scope.
+    await ctrl.answer('discard')
+    expect(discardA).not.toHaveBeenCalled()
+    expect(ctrl.getSnapshot().pending?.guardId).toBe('art-b')
+
+    await ctrl.answer('cancel')
+    expect(discardA).not.toHaveBeenCalled()
+    expect(discardB).not.toHaveBeenCalled()
+    expect(proceed1).not.toHaveBeenCalled()
+
+    // 3. Completing both scopes invokes onDiscard for each discarded scope right before proceed.
+    saveDisabled = false
+    ctrl.notifyDirtyChange()
+    const proceed2 = vi.fn()
+    expect(ctrl.guard(['artifact:a', 'artifact:b'], proceed2)).toBe(false)
+    await ctrl.answer('discard')
+    await ctrl.answer('discard')
+    expect(discardA).toHaveBeenCalledTimes(1)
+    expect(discardB).toHaveBeenCalledTimes(1)
+    expect(proceed2).toHaveBeenCalledTimes(1)
+  })
 })

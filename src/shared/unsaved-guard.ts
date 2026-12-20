@@ -1,6 +1,6 @@
 // Pure navigation guard controller for editors with unsaved changes.
 
-export type UnsavedGuardScope = 'settings' | 'main'
+export type UnsavedGuardScope = 'settings' | 'main' | `artifact:${string}`
 
 export type UnsavedPromptAnswer = 'save' | 'discard' | 'cancel'
 
@@ -10,7 +10,11 @@ export interface UnsavedGuardRegistration {
   isDirty: () => boolean
   getName: () => string
   getValidationError?: () => string | null
+  /** Optional check that disables the Save action when changes cannot currently be saved. */
+  saveDisabled?: () => boolean
   save: () => Promise<boolean> | boolean
+  /** Optional cleanup invoked when the user discards this guard and navigation proceeds. */
+  onDiscard?: () => void
 }
 
 export interface UnsavedGuardPending {
@@ -18,6 +22,7 @@ export interface UnsavedGuardPending {
   scope: UnsavedGuardScope
   name: string
   validationError: string | null
+  saveDisabled: boolean
   saving: boolean
 }
 
@@ -29,6 +34,8 @@ export interface UnsavedGuardSnapshot {
 
 export interface UnsavedGuardOptions {
   force?: boolean
+  /** When true, ignore concurrent triggers while another prompt is already open. */
+  ignoreIfPending?: boolean
   onAbort?: () => void
 }
 
@@ -80,6 +87,7 @@ function toPublicPending(pending: InternalPending | null): UnsavedGuardPending |
     scope: pending.scope,
     name: pending.name,
     validationError: pending.validationError,
+    saveDisabled: pending.saveDisabled,
     saving: pending.saving,
   }
 }
@@ -174,6 +182,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         prev.pending.scope === nextPending.scope &&
         prev.pending.name === nextPending.name &&
         prev.pending.validationError === nextPending.validationError &&
+        prev.pending.saveDisabled === nextPending.saveDisabled &&
         prev.pending.saving === nextPending.saving)
     if (
       samePending &&
@@ -198,6 +207,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         scope: nextDirty.scope,
         name: nextDirty.getName(),
         validationError: nextDirty.getValidationError?.() ?? null,
+        saveDisabled: nextDirty.saveDisabled?.() === true,
         saving: false,
         scopes: current.scopes,
         clearedGuardIds,
@@ -208,6 +218,9 @@ export function createUnsavedGuardController(): UnsavedGuardController {
       return
     }
     pending = null
+    for (const guardId of clearedGuardIds) {
+      entries.get(guardId)?.onDiscard?.()
+    }
     emit()
     runBypassingGuards(clearedGuardIds, current.proceed)
   }
@@ -230,7 +243,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
       runWithoutGuard(proceed)
       return { proceeded: true, handle: NOOP_HANDLE }
     }
-    if (pending?.saving) {
+    if (pending?.saving || (options?.ignoreIfPending && pending !== null)) {
       options?.onAbort?.()
       return { proceeded: false, handle: NOOP_HANDLE }
     }
@@ -248,6 +261,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
       scope: dirtyEntry.scope,
       name: dirtyEntry.getName(),
       validationError: dirtyEntry.getValidationError?.() ?? null,
+      saveDisabled: dirtyEntry.saveDisabled?.() === true,
       saving: false,
       scopes: targetScopes,
       clearedGuardIds: new Set<string>(),
@@ -300,6 +314,7 @@ export function createUnsavedGuardController(): UnsavedGuardController {
             ...pending,
             name: entry.getName(),
             validationError: entry.getValidationError?.() ?? null,
+            saveDisabled: entry.saveDisabled?.() === true,
           }
         }
       }
@@ -364,8 +379,9 @@ export function createUnsavedGuardController(): UnsavedGuardController {
         return
       }
       const validationError = entry.getValidationError?.() ?? null
-      if (validationError) {
-        pending = { ...current, name: entry.getName(), validationError }
+      const saveDisabled = entry.saveDisabled?.() === true
+      if (validationError || saveDisabled) {
+        pending = { ...current, name: entry.getName(), validationError, saveDisabled }
         emit()
         return
       }

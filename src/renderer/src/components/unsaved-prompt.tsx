@@ -155,6 +155,7 @@ export function UnsavedGuardHost() {
     <UnsavedPrompt
       open={pending !== null}
       name={pending?.name ?? ''}
+      saveDisabled={pending?.saveDisabled ?? false}
       validationError={pending?.validationError ?? null}
       saving={pending?.saving ?? false}
       onAnswer={(choice) => void answerUnsavedGuard(choice)}

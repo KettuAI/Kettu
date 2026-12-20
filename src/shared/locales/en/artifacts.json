@@ -383,7 +383,6 @@
     "noFramesHint": "Ask {{agent}} to add the first screens.",
     "noFramesHintAny": "Ask an agent to add the first screens.",
     "keptUntilSaved": "Your change is kept here until it saves.",
-    "leaveUnsaved": "A change to this artifact wasn't saved. Leave anyway?",
     "showAll": "Show all",
     "pill": {
       "view": "Viewing",

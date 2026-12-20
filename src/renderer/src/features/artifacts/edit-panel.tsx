@@ -29,6 +29,7 @@ import { dropUnsaved, keepUnsaved, unsavedAt, unsavedSlot } from '@renderer/stor
 import { useEditorState, type ArtifactEditor, type Picked } from './editor'
 import { expectedDomText, isDomTextMismatch } from './edit-text'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
+import { useUnsaved } from './unsaved'
 import { useEditRun } from './use-edit-run'
 
 const WEIGHTS = [100, 200, 300, 400, 500, 600, 700, 800, 900] as const
@@ -423,19 +424,23 @@ export function EditPanel({
   })
 
   /** Writes what changed from `from` to `snapshot`, after any write already on its way. */
-  const save = (snapshot: Fields, from: Fields, to: Target) => {
-    if (sameFields(snapshot, queued.current)) return
+  const save = (snapshot: Fields, from: Fields, to: Target): Promise<boolean> => {
+    if (sameFields(snapshot, queued.current)) {
+      const existing = changes(from, snapshot)
+      return Promise.resolve(Object.keys(existing.style).length === 0 && existing.text === null)
+    }
     queued.current = snapshot
     const change = changes(from, snapshot)
     if (Object.keys(change.style).length === 0 && change.text === null) {
       run.settle()
-      return
+      return Promise.resolve(true)
     }
     run.pending()
     runStart.current ??= from
     setRan(true)
     resting.current = false
-    writing = writing.then(async () => {
+    let ok = false
+    const done = writing.then(async () => {
       const base = keptBase.current ?? Math.max(to.version, wrote.current)
       try {
         const { version: made } = await host('artifacts.editElement', {
@@ -452,6 +457,7 @@ export function EditPanel({
         dropUnsaved(id, slot)
         run.wrote(made, base)
         if (live.current) setWritten(snapshot)
+        ok = true
       } catch (reason) {
         // Nothing typed is lost: the fields keep it and the chip offers to try again.
         queued.current = from
@@ -474,8 +480,11 @@ export function EditPanel({
           resting.current = sameFields(snapshot, now.current.fields)
           run.failed(reason)
         }
+        ok = false
       }
     })
+    writing = done
+    return done.then(() => ok)
   }
 
   const dirty = !sameFields(fields, written)
@@ -515,11 +524,32 @@ export function EditPanel({
     dismiss()
   }, [dirty, failed, id, slot, dismiss])
 
-  const retry = () => {
+  const retry = (): Promise<boolean> => {
     const at = now.current
     queued.current = at.written
-    if (at.target) save(at.fields, at.written, at.target)
+    if (!at.target) return Promise.resolve(false)
+    return save(at.fields, at.written, at.target)
   }
+
+  const discard = () => {
+    const at = now.current
+    resting.current = false
+    keptBase.current = null
+    queued.current = at.written
+    now.current = { ...at, fields: at.written }
+    dropUnsaved(id, slot)
+    run.dismiss()
+    setKept(null)
+    setFields(at.written)
+    editor.resetPreview()
+  }
+
+  useUnsaved(id, failed, {
+    slot,
+    isDirty: run.isFailed,
+    save: retry,
+    discard,
+  })
   const undo = run.undo
     ? () => {
         const back = runStart.current
@@ -812,7 +842,7 @@ export function EditPanel({
         status={
           <SaveChip
             save={target || run.save?.state === 'undone' ? run.save : null}
-            onRetry={retry}
+            onRetry={() => void retry()}
           />
         }
       >

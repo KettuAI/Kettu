@@ -322,6 +322,14 @@ export function createSheetSaveController(
     const base = shownState
     if (!base) {
       scheduled = false
+      if (opts.force) {
+        reportSave(
+          saveState === 'conflict' || saveState === 'refused' ? saveState : 'failed',
+          null,
+          false,
+          pendingKept,
+        )
+      }
       return inFlight ?? Promise.resolve()
     }
     if (!scheduled && !opts.force && opts.explicitText === undefined) {
@@ -354,12 +362,27 @@ export function createSheetSaveController(
         ? { text: opts.explicitText, unchanged: sameText(base.text, opts.explicitText) }
         : readDirtySnapshot(base)
     scheduled = false
-    if (!snap) return Promise.resolve()
+    if (!snap) {
+      if (opts.force) {
+        reportSave(
+          saveState === 'conflict' || saveState === 'refused' ? saveState : 'failed',
+          null,
+          false,
+          pendingKept,
+        )
+      }
+      return Promise.resolve()
+    }
     if (snap.unchanged) {
       pendingText = null
       pendingKept = null
       if (saveState === 'editing') {
         reportSave(savedVersion ? 'saved' : 'editing', savedVersion, !!before, null)
+      } else if (
+        opts.force &&
+        (saveState === 'failed' || saveState === 'conflict' || saveState === 'refused')
+      ) {
+        reportSave('saved', savedVersion ?? base.version, !!before, null)
       }
       return Promise.resolve()
     }
