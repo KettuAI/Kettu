@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   AVATAR_PACK_MAX_BYTES,
+  resolveAvatarPackLocaleText,
+  validateAvatarAssetBytes,
   validateAvatarPackFiles,
   validateAvatarSvg,
   type AvatarPackFileEntry,
@@ -103,5 +105,38 @@ describe('avatar-packs shared validator', () => {
       { path: 'assets/a.png', bytes: new Uint8Array(AVATAR_PACK_MAX_BYTES + 1) },
     ])
     expect(tooBig.ok).toBe(false)
+  })
+
+  it('merges top-level locales and validates individual preview asset bytes', () => {
+    const manifest = {
+      format: 1,
+      id: 'clay-buddies',
+      version: '1.0.0',
+      name: 'Clay Buddies',
+      description: 'Soft studio companions.',
+      locales: {
+        'zh-CN': { name: '软陶伙伴', description: '温润柔和的桌面小伙伴。' },
+      },
+      avatars: [
+        { id: 'mochi', name: 'Mochi', mode: 'fullBleed', states: { idle: 'assets/mochi.svg' } },
+      ],
+    }
+    const res = validateAvatarPackFiles([
+      { path: 'avatars.json', bytes: enc(JSON.stringify(manifest)) },
+      { path: 'assets/mochi.svg', bytes: enc(SAFE_SVG) },
+    ])
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(resolveAvatarPackLocaleText(res.manifest, 'zh-CN')).toEqual({
+      name: '软陶伙伴',
+      description: '温润柔和的桌面小伙伴。',
+    })
+    expect(resolveAvatarPackLocaleText(res.manifest, 'en')).toEqual({
+      name: 'Clay Buddies',
+      description: 'Soft studio companions.',
+    })
+    expect(validateAvatarAssetBytes(enc(SAFE_SVG), 'image/svg+xml').ok).toBe(true)
+    expect(validateAvatarAssetBytes(fakePng(256, 256), 'image/png').ok).toBe(true)
+    expect(validateAvatarAssetBytes(fakePng(256, 256), 'image/webp').ok).toBe(false)
   })
 })

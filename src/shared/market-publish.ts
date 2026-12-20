@@ -218,6 +218,8 @@ export interface MineListing {
   icon?: MarketIcon | null
   /** Summary for theme listings so private cards render their preview image and colors. */
   theme?: MarketThemeSummary
+  /** Summary for Bot avatar pack listings so private cards render sample previews. */
+  avatarPack?: MarketAvatarPackSummary
   versions: MineVersion[]
   /** `days`: the last 30, oldest first. */
   installs: { total: number; week: number; days: number[] }
@@ -412,7 +414,7 @@ export type MarketCall =
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
   | { kind: 'file'; id: string; version: string; path: string }
-  | { kind: 'icon'; url: string; preview?: boolean }
+  | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | { kind: 'report'; id: string; message: string }
 

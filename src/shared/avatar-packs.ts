@@ -20,7 +20,12 @@ export type AvatarPackState = (typeof AVATAR_PACK_STATES)[number]
 export const AVATAR_PACK_MODES = ['tinted', 'fullBleed'] as const
 export type AvatarPackMode = (typeof AVATAR_PACK_MODES)[number]
 
-export type AvatarPackImageMime = 'image/png' | 'image/webp' | 'image/svg+xml'
+export const AVATAR_PACK_IMAGE_MIMES = ['image/png', 'image/webp', 'image/svg+xml'] as const
+export type AvatarPackImageMime = (typeof AVATAR_PACK_IMAGE_MIMES)[number]
+
+export function isAvatarPackImageMime(value: unknown): value is AvatarPackImageMime {
+  return (AVATAR_PACK_IMAGE_MIMES as readonly unknown[]).includes(value)
+}
 
 export type LocalizedString = string | Record<string, string>
 
@@ -239,31 +244,25 @@ export function validateAvatarSvg(bytes: Uint8Array): string | null {
   return null
 }
 
-function validateImageEntry(
-  file: AvatarPackFileEntry,
-): { ok: true; mime: AvatarPackImageMime } | { ok: false; message: string } {
-  const lower = file.path.toLowerCase()
-  if (lower.endsWith('.svg')) {
-    const err = validateAvatarSvg(file.bytes)
-    return err ? { ok: false, message: err } : { ok: true, mime: 'image/svg+xml' }
+/** Validates raw image bytes against the declared avatar-pack MIME type, size, and safety rules. */
+export function validateAvatarAssetBytes(
+  bytes: Uint8Array,
+  mime: AvatarPackImageMime,
+): { ok: true } | { ok: false; message: string } {
+  if (mime === 'image/svg+xml') {
+    const err = validateAvatarSvg(bytes)
+    return err ? { ok: false, message: err } : { ok: true }
   }
-  if (!lower.endsWith('.png') && !lower.endsWith('.webp')) {
-    return { ok: false, message: 'Avatar assets must be .png, .webp, or .svg files.' }
-  }
-  if (file.bytes.byteLength === 0) return { ok: false, message: 'Image file is empty.' }
-  if (file.bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) {
+  if (bytes.byteLength === 0) return { ok: false, message: 'Image file is empty.' }
+  if (bytes.byteLength > AVATAR_PACK_MAX_IMAGE_BYTES) {
     return {
       ok: false,
       message: `Image exceeds the ${AVATAR_PACK_MAX_IMAGE_BYTES / 1024} KB per-image limit.`,
     }
   }
-  const info = inspectAvatarBitmap(file.bytes)
-  if (!info) return { ok: false, message: 'Image bytes do not match a valid PNG or WebP header.' }
-  if (
-    (lower.endsWith('.png') && info.type !== 'image/png') ||
-    (lower.endsWith('.webp') && info.type !== 'image/webp')
-  ) {
-    return { ok: false, message: 'Image file extension does not match its actual image format.' }
+  const info = inspectAvatarBitmap(bytes)
+  if (!info || info.type !== mime) {
+    return { ok: false, message: 'Image bytes do not match its declared PNG or WebP format.' }
   }
   if (info.width !== info.height) {
     return { ok: false, message: `Avatar image must be square (got ${info.width}x${info.height}).` }
@@ -274,7 +273,25 @@ function validateImageEntry(
       message: `Avatar image dimensions must be between ${AVATAR_PACK_MIN_DIM} and ${AVATAR_PACK_MAX_DIM} px.`,
     }
   }
-  return { ok: true, mime: info.type }
+  return { ok: true }
+}
+
+function validateImageEntry(
+  file: AvatarPackFileEntry,
+): { ok: true; mime: AvatarPackImageMime } | { ok: false; message: string } {
+  const lower = file.path.toLowerCase()
+  const mime: AvatarPackImageMime | null = lower.endsWith('.svg')
+    ? 'image/svg+xml'
+    : lower.endsWith('.png')
+      ? 'image/png'
+      : lower.endsWith('.webp')
+        ? 'image/webp'
+        : null
+  if (!mime) {
+    return { ok: false, message: 'Avatar assets must be .png, .webp, or .svg files.' }
+  }
+  const checked = validateAvatarAssetBytes(file.bytes, mime)
+  return checked.ok ? { ok: true, mime } : checked
 }
 
 export function avatarPackSlug(name: string): string {
@@ -535,6 +552,19 @@ export function validateAvatarPackFiles(
   if (problems.length > 0) return { ok: false, problems }
 
   const locales: Record<string, { name?: string; description?: string }> = {}
+  if (isObject(raw.locales)) {
+    for (const [lang, entry] of Object.entries(raw.locales)) {
+      if (!isObject(entry)) continue
+      const n = cleanLine(entry.name, 80) ?? cleanLine(entry.title, 80)
+      const d = cleanLine(entry.description, 120)
+      if (n || d) {
+        locales[lang] = {
+          ...(n ? { name: n } : {}),
+          ...(d ? { description: d } : {}),
+        }
+      }
+    }
+  }
   for (const [lang, n] of Object.entries(nameRead.locales)) {
     locales[lang] = { ...(locales[lang] ?? {}), name: n }
   }
@@ -577,4 +607,37 @@ export function resolveAvatarLocalizedName(
     }
   }
   return locales.en ?? fallback
+}
+
+/** Resolves a pack's localized name and description for the current UI locale. */
+export function resolveAvatarPackLocaleText(
+  pack: Pick<InstalledAvatarPack, 'name' | 'description' | 'locales'>,
+  locale: string,
+): { name: string; description: string } {
+  const locales = pack.locales
+  if (!locales) return { name: pack.name, description: pack.description }
+  const normalized = locale.trim().replace(/_/g, '-')
+  const prefix = normalized.split('-')[0]?.toLowerCase()
+  let matched = locales[normalized]
+  if (!matched) {
+    const lower = normalized.toLowerCase()
+    for (const [k, v] of Object.entries(locales)) {
+      if (k.toLowerCase() === lower) {
+        matched = v
+        break
+      }
+    }
+  }
+  if (!matched && prefix) {
+    for (const [k, v] of Object.entries(locales)) {
+      if (k.split('-')[0]?.toLowerCase() === prefix) {
+        matched = v
+        break
+      }
+    }
+  }
+  return {
+    name: matched?.name || locales.en?.name || pack.name,
+    description: matched?.description || locales.en?.description || pack.description,
+  }
 }
