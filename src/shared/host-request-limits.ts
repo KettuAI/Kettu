@@ -344,6 +344,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'avatarPacks.installMarketplace': AGENT_MS,
   'avatarPacks.remove': HOST_MS,
   'avatarPacks.asset': HOST_MS,
+  'avatarPacks.readAvatar': HOST_MS,
   'avatarPacks.previewAsset': HOST_MS,
   'bots.listTargets': HOST_MS,
   'bots.checkFolder': HOST_MS,

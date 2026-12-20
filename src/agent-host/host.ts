@@ -11259,8 +11259,8 @@ export class AgentHost {
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
-      'bots.applyPackAvatar': ({ botId, packId, avatarId, palette }) =>
-        this.bots.applyPackAvatar(botId, packId, avatarId, palette),
+      'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>
+        this.bots.applyPackAvatar(botId, packId, avatarId, palette, bundle),
       'bots.readAvatar': ({ botId, file }) => this.bots.readAvatar(botId, file),
       'avatarPacks.list': async () => ({ packs: await this.bots.avatarPacks.list() }),
       'avatarPacks.installFolder': ({ path: folderPath }) =>
@@ -11291,6 +11291,10 @@ export class AgentHost {
       'avatarPacks.asset': async ({ packId, path: assetPath }) => {
         const dataUrl = await this.bots.avatarPacks.readAssetDataUrl(packId, assetPath)
         return dataUrl ? { dataUrl } : null
+      },
+      'avatarPacks.readAvatar': async ({ packId, avatarId }) => {
+        const bundle = await this.bots.avatarPacks.readAvatarBundle(packId, avatarId)
+        return bundle ? { bundle } : null
       },
       'avatarPacks.previewAsset': async ({ asset }) => {
         const dataUrl = await this.marketIcons.waitedAvatarAsset(asset)

@@ -43,7 +43,13 @@ import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { officeFileProblem } from '@shared/artifact-office-file'
-import { isAvatarPackImageMime } from '@shared/avatar-packs'
+import {
+  isAvatarPackImageMime,
+  isValidAvatarPackAvatarId,
+  isValidAvatarPackId,
+  validatePackAvatarBundle,
+  type PackAvatarBundle,
+} from '@shared/avatar-packs'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -5738,15 +5744,30 @@ export function createValidators(platform: Platform): Validators {
     },
     'bots.applyPackAvatar': (params) => {
       const o = fields(params)
+      const packId = string(o, 'packId', 64)
+      if (!isValidAvatarPackId(packId)) {
+        throw invalidParams('Invalid avatar pack id')
+      }
+      const avatarId = string(o, 'avatarId', 64)
+      if (!isValidAvatarPackAvatarId(avatarId)) {
+        throw invalidParams('Invalid avatar id')
+      }
       const palette = optionalString(o, 'palette', 32)
       if (palette !== undefined && !isBotAvatarPalette(palette)) {
         throw invalidParams('Invalid Bot avatar palette')
       }
+      let bundle: PackAvatarBundle | undefined
+      if (o.bundle !== undefined) {
+        const checked = validatePackAvatarBundle(o.bundle)
+        if (!checked.ok) throw invalidParams(checked.message)
+        bundle = checked.bundle
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
-        packId: string(o, 'packId', 64),
-        avatarId: string(o, 'avatarId', 64),
+        packId,
+        avatarId,
         ...(palette !== undefined ? { palette } : {}),
+        ...(bundle !== undefined ? { bundle } : {}),
       }
     },
     'bots.readAvatar': (params) => {
@@ -5781,6 +5802,18 @@ export function createValidators(platform: Platform): Validators {
         packId: string(o, 'packId', 64),
         path: string(o, 'path', 256),
       }
+    },
+    'avatarPacks.readAvatar': (params) => {
+      const o = fields(params)
+      const packId = string(o, 'packId', 64)
+      if (!isValidAvatarPackId(packId)) {
+        throw invalidParams('Invalid avatar pack id')
+      }
+      const avatarId = string(o, 'avatarId', 64)
+      if (!isValidAvatarPackAvatarId(avatarId)) {
+        throw invalidParams('Invalid avatar id')
+      }
+      return { packId, avatarId }
     },
     'avatarPacks.previewAsset': (params) => {
       const o = fields(params)

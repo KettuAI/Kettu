@@ -6625,4 +6625,119 @@ describe('static model provider requests', () => {
     rejects(() => windows['fs.rename']({ from: ' C:\\temp\\demo.txt', to: 'C:\\temp\\a.txt' }))
     rejects(() => posix['fs.stat']({ path: '/tmp/bad\0path' }))
   })
+
+  it('validates avatarPacks.readAvatar and cross-host bots.applyPackAvatar bundles (#8209)', () => {
+    const safeSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>',
+    ).toString('base64')
+    const spriteSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>',
+    ).toString('base64')
+
+    expect(
+      posix['avatarPacks.readAvatar']({ packId: 'micah', avatarId: 'bot_1', extra: 1 }),
+    ).toEqual({
+      packId: 'micah',
+      avatarId: 'bot_1',
+    })
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: '../etc', avatarId: 'a' }))
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: 'Micah', avatarId: 'a' }))
+    rejects(() => posix['avatarPacks.readAvatar']({ packId: 'micah', avatarId: '../a' }))
+
+    expect(
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'indigo',
+        extra: true,
+      }),
+    ).toEqual({
+      botId: 'bot-abc123',
+      packId: 'micah',
+      avatarId: 'hero',
+      palette: 'indigo',
+    })
+
+    const rig = {
+      v: 1 as const,
+      box: [0, 0, 128, 128] as [number, number, number, number],
+      body: {
+        o: [64, 64] as [number, number],
+        shapes: [{ k: 'sprite' as const, asset: 'assets/body.svg', x: 0, y: 0, w: 128, h: 128 }],
+      },
+    }
+    expect(
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          extraField: 'drop',
+          files: {
+            idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64, junk: 1 },
+          },
+          rig,
+          rigAssetFiles: {
+            'assets/body.svg': { mime: 'image/svg+xml', dataBase64: spriteSvgB64 },
+          },
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-abc123',
+      packId: 'micah',
+      avatarId: 'hero',
+      bundle: {
+        mode: 'fullBleed',
+        files: {
+          idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64 },
+        },
+        rig,
+        rigAssetFiles: {
+          'assets/body.svg': { mime: 'image/svg+xml', dataBase64: spriteSvgB64 },
+        },
+      },
+    })
+
+    rejects(() =>
+      posix['bots.applyPackAvatar']({ botId: 'bot-abc123', packId: '../micah', avatarId: 'hero' }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        palette: 'ultraviolet',
+      }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          files: {
+            idle: {
+              mime: 'image/svg+xml',
+              dataBase64: Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64'),
+            },
+          },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.applyPackAvatar']({
+        botId: 'bot-abc123',
+        packId: 'micah',
+        avatarId: 'hero',
+        bundle: {
+          mode: 'fullBleed',
+          files: { idle: { mime: 'image/svg+xml', dataBase64: safeSvgB64 } },
+          rig,
+        },
+      }),
+    )
+  })
 })

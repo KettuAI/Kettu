@@ -616,10 +616,16 @@ function ApplyAvatarToBotDialog({
   const { t, i18n } = useTranslation(['marketplace', 'common'])
   const botsById = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
-  const bots = useMemo(
-    () => Object.values(botsById).filter((b) => (homes[b.id] ?? null) === hostId),
-    [botsById, homes, hostId],
-  )
+  const bots = useMemo(() => {
+    const all = Object.values(botsById)
+    if (hostId !== null) return all.filter((b) => (homes[b.id] ?? null) === hostId)
+    // Packs installed on this computer can be transferred and applied to WSL2 / remote Bots too.
+    return all.sort((a, b) => {
+      const aLocal = (homes[a.id] ?? null) === null ? 0 : 1
+      const bLocal = (homes[b.id] ?? null) === null ? 0 : 1
+      return aLocal - bLocal
+    })
+  }, [botsById, homes, hostId])
   const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const [pickedBotId, setPickedBotId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -637,6 +643,7 @@ function ApplyAvatarToBotDialog({
         pack.id,
         avatar.id,
         avatar.mode === 'tinted' ? (avatar.defaultPalette ?? 'indigo') : undefined,
+        { sourceHostId: hostId },
       )
       toast(t('appearance.appliedToast', { avatar: avatarName, bot: pickedBot.name }))
       onOpenChange(false)

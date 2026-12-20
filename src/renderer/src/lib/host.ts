@@ -671,6 +671,7 @@ export function fromHost(
     learnBots(hostId, result)
     return result
   }
+  if (method.startsWith('avatarPacks.')) return result
   if (
     method === 'projects.list' ||
     method === 'projects.add' ||

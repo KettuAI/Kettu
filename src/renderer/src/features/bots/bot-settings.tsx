@@ -838,14 +838,17 @@ function BotIdentity({
                 value={bot.avatar}
                 name={bot.name}
                 botId={bot.id}
+                hostId={home}
                 pendingUpload={upload}
                 onChange={(avatar: BotAvatarSpec) => {
                   if (avatar.kind !== 'image' && avatar.kind !== 'pack') void save({ avatar })
                 }}
                 onPackSelect={(sel) => {
                   setUpload(null)
-                  applyPackAvatar(bot.id, sel.packId, sel.avatarId, sel.palette).catch(
-                    (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+                  applyPackAvatar(bot.id, sel.packId, sel.avatarId, sel.palette, {
+                    sourceHostId: sel.sourceHostId,
+                  }).catch((error: unknown) =>
+                    toast(errorMessage(error), undefined, { tone: 'warning' }),
                   )
                 }}
                 onUploadReady={(ready) => {

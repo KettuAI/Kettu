@@ -364,6 +364,7 @@ export default function NewBotPage({
           pendingPack.packId,
           pendingPack.avatarId,
           pendingPack.palette,
+          { sourceHostId: pendingPack.sourceHostId },
         ).catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
       }
       openBot(outcome.bot.id, { replace: true })
