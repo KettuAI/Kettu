@@ -11,6 +11,7 @@ import type { AgentId, ConfigOption } from './thread'
 
 const NOW = Date.UTC(2026, 11, 9, 12, 0, 0)
 const HOUR = 60 * 60_000
+const DAY = 24 * HOUR
 
 function modelOption(
   value: string,
@@ -361,5 +362,853 @@ describe('selectLimitBackupAccount', () => {
     })
 
     expect(selected).toBeNull()
+  })
+
+  it('prefers healthy accounts with an already-started weekly countdown over untouched 100% accounts', () => {
+    const selected = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity',
+          name: 'Antigravity 1st',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini models',
+              usedPercent: 100,
+              state: 'reached',
+            }),
+            planLimit({
+              window: 'seven_day_gemini_models',
+              label: 'Weekly · Gemini models',
+              usedPercent: 45,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted 100%',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini models',
+              usedPercent: 0,
+              resetsAt: null,
+            }),
+            planLimit({
+              window: 'seven_day_gemini_models',
+              label: 'Weekly · Gemini models',
+              usedPercent: 0,
+              resetsAt: null,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~started',
+          name: 'Started Healthy',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini models',
+              usedPercent: 15,
+              resetsAt: NOW + 3 * HOUR,
+            }),
+            planLimit({
+              window: 'seven_day_gemini_models',
+              label: 'Weekly · Gemini models',
+              usedPercent: 40,
+              resetsAt: NOW + 4 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+
+    expect(selected?.agentId).toBe('antigravity~started')
+    expect(selected?.remainingPercent).toBe(60)
+  })
+
+  it('does not treat another model pool weekly countdown as started for the active model', () => {
+    const selected = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~claude-only-started',
+          name: 'Claude Started Only',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day_claude_and_gpt_models',
+              label: 'Weekly · Claude and GPT models',
+              usedPercent: 35,
+              resetsAt: NOW + 2 * DAY,
+            }),
+            planLimit({
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini models',
+              usedPercent: 10,
+              resetsAt: NOW + 4 * HOUR,
+            }),
+            planLimit({
+              window: 'seven_day_gemini_models',
+              label: 'Weekly · Gemini models',
+              usedPercent: 0,
+              resetsAt: null,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~gemini-unstarted-full',
+          name: 'Gemini Full Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'five_hour_gemini_models',
+              label: '5-hour · Gemini models',
+              usedPercent: 0,
+              resetsAt: null,
+            }),
+            planLimit({
+              window: 'seven_day_gemini_models',
+              label: 'Weekly · Gemini models',
+              usedPercent: 0,
+              resetsAt: null,
+            }),
+          ],
+        }),
+      ],
+    })
+
+    expect(selected?.agentId).toBe('antigravity~gemini-unstarted-full')
+    expect(selected?.remainingPercent).toBe(100)
+  })
+
+  it('distinguishes ticking 0%-rounded weekly countdowns from full 7-day placeholder resets', () => {
+    // Full 7-day placeholder resets at 0% used stay in the unstarted tier behind started accounts.
+    const preferStartedOverPlaceholder = selectLimitBackupAccount({
+      currentAgentId: 'codex',
+      sourceConfig: [
+        modelOption('gpt-5.4', [{ value: 'gpt-5.4', name: 'GPT-5.4', modelId: 'gpt-5.4' }]),
+      ],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'codex~placeholder-live',
+          name: 'Codex Unstarted Placeholder',
+          config: [
+            modelOption('gpt-5.4', [{ value: 'gpt-5.4', name: 'GPT-5.4', modelId: 'gpt-5.4' }]),
+          ],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: NOW + 5 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 0,
+              resetsAt: NOW + 7 * DAY,
+              observedAt: NOW - 60_000,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'codex~placeholder-cached',
+          name: 'Codex Cached Unstarted Placeholder',
+          config: [
+            modelOption('gpt-5.4', [{ value: 'gpt-5.4', name: 'GPT-5.4', modelId: 'gpt-5.4' }]),
+          ],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 0,
+              observedAt: NOW - 3 * HOUR,
+              resetsAt: NOW - 3 * HOUR + 7 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'codex~started',
+          name: 'Codex Started',
+          config: [
+            modelOption('gpt-5.4', [{ value: 'gpt-5.4', name: 'GPT-5.4', modelId: 'gpt-5.4' }]),
+          ],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 20, resetsAt: NOW + 3 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 30,
+              resetsAt: NOW + 5 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(preferStartedOverPlaceholder?.agentId).toBe('codex~started')
+    expect(preferStartedOverPlaceholder?.remainingPercent).toBe(70)
+
+    // A ticking reset well below 7 days (even at 0% rounded used) counts as already started.
+    const tickingZeroPercent = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~ticking-zero',
+          name: 'Started Tiny Usage',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 10, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 0,
+              resetsAt: NOW + 4 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(tickingZeroPercent?.agentId).toBe('antigravity~ticking-zero')
+    expect(tickingZeroPercent?.remainingPercent).toBe(90)
+
+    // Positive weekly usage immediately counts as started even if reset is rounded up to 7 days.
+    const justStartedWithUsage = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~just-started',
+          name: 'Just Started',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 1,
+              resetsAt: NOW + 7 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(justStartedWithUsage?.agentId).toBe('antigravity~just-started')
+    expect(justStartedWithUsage?.remainingPercent).toBe(99)
+  })
+
+  it('requires both 5h and weekly remaining quota to be healthy (>= 15%) before preferring a started account', () => {
+    const low5hVsUnstarted = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~low-5h',
+          name: 'Low 5h',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 86, resetsAt: NOW + HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 20,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+      ],
+    })
+    expect(low5hVsUnstarted?.agentId).toBe('antigravity~unstarted')
+
+    const lowWeeklyVsUnstarted = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~low-weekly',
+          name: 'Low Weekly',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 10, resetsAt: NOW + 3 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 86,
+              resetsAt: NOW + 2 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+      ],
+    })
+    expect(lowWeeklyVsUnstarted?.agentId).toBe('antigravity~unstarted')
+
+    // Exact 15% remaining boundary on both windows still counts as healthy.
+    const exactBoundaryHealthy = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~boundary-15',
+          name: 'Boundary 15%',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 85, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 85,
+              resetsAt: NOW + 2 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(exactBoundaryHealthy?.agentId).toBe('antigravity~boundary-15')
+    expect(exactBoundaryHealthy?.remainingPercent).toBe(15)
+  })
+
+  it('handles missing weekly reset timestamps, extraUsage weekly limits, and unknown-utilization weekly windows cleanly', () => {
+    // Started weekly with usedPercent > 0 and missing resetsAt still outranks unstarted 100%.
+    const startedNoResetVsUnstarted = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~unstarted',
+          name: 'Unstarted',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~started-no-reset',
+          name: 'Started Missing Reset',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 20, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 25,
+              resetsAt: null,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(startedNoResetVsUnstarted?.agentId).toBe('antigravity~started-no-reset')
+    expect(startedNoResetVsUnstarted?.remainingPercent).toBe(75)
+
+    // Known active weekly reset beats missing weekly reset within the started tier.
+    const knownResetVsMissingReset = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~missing-reset',
+          name: 'Missing Reset Higher Rem',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 10, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~known-reset',
+          name: 'Known Reset',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 40,
+              resetsAt: NOW + 4 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(knownResetVsMissingReset?.agentId).toBe('antigravity~known-reset')
+
+    // Unknown weekly utilization (usedPercent: null) and paid extraUsage are not promoted into tier 0.
+    const unknownAndExtraUsageWeekly = selectLimitBackupAccount({
+      currentAgentId: 'claude-code',
+      sourceConfig: [
+        modelOption('claude-sonnet-4-6', [
+          { value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+        ]),
+      ],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'claude-code~unknown-weekly',
+          name: 'Unknown Weekly Usage',
+          config: [
+            modelOption('claude-sonnet-4-6', [
+              {
+                value: 'claude-sonnet-4-6',
+                name: 'Claude Sonnet 4.6',
+                modelId: 'claude-sonnet-4-6',
+              },
+            ]),
+          ],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 20, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: null,
+              resetsAt: NOW + 2 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'claude-code~extra-usage',
+          name: 'Extra Usage Weekly',
+          config: [
+            modelOption('claude-sonnet-4-6', [
+              {
+                value: 'claude-sonnet-4-6',
+                name: 'Claude Sonnet 4.6',
+                modelId: 'claude-sonnet-4-6',
+              },
+            ]),
+          ],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 10, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 100,
+              state: 'reached',
+              extraUsage: true,
+              resetsAt: NOW + 2 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'claude-code~unstarted',
+          name: 'Unstarted 100%',
+          config: [
+            modelOption('claude-sonnet-4-6', [
+              {
+                value: 'claude-sonnet-4-6',
+                name: 'Claude Sonnet 4.6',
+                modelId: 'claude-sonnet-4-6',
+              },
+            ]),
+          ],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+      ],
+    })
+    expect(unknownAndExtraUsageWeekly?.agentId).toBe('claude-code~unstarted')
+  })
+
+  it('applies deterministic tie-breaking across started weekly resets, remaining quota, and candidate order', () => {
+    // 1. Earlier weekly reset wins among healthy started accounts.
+    const earlierReset = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~later',
+          name: 'Later Reset Higher Rem',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 10, resetsAt: NOW + 4 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 15,
+              resetsAt: NOW + 5 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~earlier',
+          name: 'Earlier Reset Lower Rem',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 25, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 45,
+              resetsAt: NOW + 2 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(earlierReset?.agentId).toBe('antigravity~earlier')
+
+    // 2. Equal weekly reset breaks ties by highest remaining percentage.
+    const sameResetHigherRem = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~first-lower',
+          name: 'Same Reset Lower Rem',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 40, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 30,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~second-higher',
+          name: 'Same Reset Higher Rem',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'five_hour', usedPercent: 10, resetsAt: NOW + 2 * HOUR }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 20,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(sameResetHigherRem?.agentId).toBe('antigravity~second-higher')
+    expect(sameResetHigherRem?.remainingPercent).toBe(80)
+
+    // 3. Equal weekly reset and remaining percentage preserve candidate order.
+    const exactTie = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~tie-a',
+          name: 'Tie A',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 30,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~tie-b',
+          name: 'Tie B',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 30,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(exactTie?.agentId).toBe('antigravity~tie-a')
+
+    // 4. Both missing weekly reset timestamps break ties by higher remaining percentage.
+    const missingResetTie = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~no-reset-a',
+          name: 'No Reset A',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 35, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~no-reset-b',
+          name: 'No Reset B',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 15, resetsAt: null }),
+          ],
+        }),
+      ],
+    })
+    expect(missingResetTie?.agentId).toBe('antigravity~no-reset-b')
+    expect(missingResetTie?.remainingPercent).toBe(85)
+  })
+
+  it('falls back cleanly when all accounts are unstarted, low-remaining, or have unknown quota', () => {
+    // All unstarted 100%: preserves candidate order deterministically.
+    const allUnstarted = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~u1',
+          name: 'Unstarted 1',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~u2',
+          name: 'Unstarted 2',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+      ],
+    })
+    expect(allUnstarted?.agentId).toBe('antigravity~u1')
+
+    // Only low-remaining (< 15%) and unknown (null) accounts left: highest known remaining beats unknown.
+    const lowVsUnknown = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~unknown',
+          name: 'Unknown Quota',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [],
+        }),
+        candidate({
+          id: 'antigravity~low-8',
+          name: 'Low 8%',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 92,
+              resetsAt: NOW + DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~low-12',
+          name: 'Low 12%',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 88,
+              resetsAt: NOW + 4 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(lowVsUnknown?.agentId).toBe('antigravity~low-12')
+    expect(lowVsUnknown?.remainingPercent).toBe(12)
+
+    // Expired weekly windows do not count as started; active expired 5h does not block healthy started weekly.
+    const expiredWindows = selectLimitBackupAccount({
+      currentAgentId: 'antigravity',
+      sourceConfig: [modelOption('gemini-4-neon', agyModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'antigravity~expired-weekly',
+          name: 'Expired Weekly',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 70,
+              resetsAt: NOW - 1_000,
+            }),
+            planLimit({ window: 'five_hour', usedPercent: 0, resetsAt: null }),
+          ],
+        }),
+        candidate({
+          id: 'antigravity~started-after-5h-reset',
+          name: 'Started Weekly With Reset 5h',
+          config: [modelOption('gemini-4-neon', agyModels)],
+          limits: [
+            planLimit({
+              window: 'five_hour',
+              usedPercent: 100,
+              state: 'reached',
+              resetsAt: NOW - 1_000,
+            }),
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 35,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(expiredWindows?.agentId).toBe('antigravity~started-after-5h-reset')
+    expect(expiredWindows?.remainingPercent).toBe(65)
+  })
+
+  it('recognizes suffixed weekly pool ids and uses the earliest started reset across multiple weekly windows', () => {
+    const claudeOpusModels: NonNullable<ConfigOption['choices']> = [
+      { value: 'claude-opus-4-6', name: 'Claude Opus 4.6', modelId: 'claude-opus-4-6' },
+    ]
+    const claudeSelected = selectLimitBackupAccount({
+      currentAgentId: 'claude-code',
+      sourceConfig: [modelOption('claude-opus-4-6', claudeOpusModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'claude-code~single-later',
+          name: 'Single Later',
+          config: [modelOption('claude-opus-4-6', claudeOpusModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 20,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'claude-code~multi-earlier-opus',
+          name: 'Multi Weekly Earlier Opus',
+          config: [modelOption('claude-opus-4-6', claudeOpusModels)],
+          limits: [
+            planLimit({
+              window: 'seven_day',
+              label: 'Weekly',
+              usedPercent: 25,
+              resetsAt: NOW + 4 * DAY,
+            }),
+            planLimit({
+              window: 'seven_day_opus',
+              label: 'Weekly · Opus',
+              usedPercent: 30,
+              resetsAt: NOW + 2 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(claudeSelected?.agentId).toBe('claude-code~multi-earlier-opus')
+
+    const sparkModels: NonNullable<ConfigOption['choices']> = [
+      {
+        value: 'gpt-5.3-codex-spark',
+        name: 'GPT-5.3 Codex Spark',
+        modelId: 'gpt-5.3-codex-spark',
+      },
+    ]
+    const codexSparkSelected = selectLimitBackupAccount({
+      currentAgentId: 'codex',
+      sourceConfig: [modelOption('gpt-5.3-codex-spark', sparkModels)],
+      now: NOW,
+      candidates: [
+        candidate({
+          id: 'codex~unstarted',
+          name: 'Spark Unstarted',
+          config: [modelOption('gpt-5.3-codex-spark', sparkModels)],
+          limits: [
+            planLimit({
+              window: 'gpt_5_3_codex_spark_seven_day',
+              label: 'Weekly · GPT-5.3 Codex Spark',
+              usedPercent: 0,
+              resetsAt: null,
+            }),
+          ],
+        }),
+        candidate({
+          id: 'codex~started-spark',
+          name: 'Spark Started',
+          config: [modelOption('gpt-5.3-codex-spark', sparkModels)],
+          limits: [
+            planLimit({
+              window: 'gpt_5_3_codex_spark_seven_day',
+              label: 'Weekly · GPT-5.3 Codex Spark',
+              usedPercent: 20,
+              resetsAt: NOW + 3 * DAY,
+            }),
+          ],
+        }),
+      ],
+    })
+    expect(codexSparkSelected?.agentId).toBe('codex~started-spark')
+    expect(codexSparkSelected?.remainingPercent).toBe(80)
   })
 })
