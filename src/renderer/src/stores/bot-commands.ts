@@ -112,6 +112,27 @@ export function loadBotCommands(
   return read
 }
 
+/** Updates cached draft commands from a ready or updated Bot prepared session. */
+export function receiveBotPreparedCommands(
+  hostId: string | null,
+  botId: string,
+  agentId: AgentId,
+  commands: readonly SlashCommand[],
+): void {
+  const key = botCommandsKey(hostId, botId, agentId)
+  requestSeq.set(key, (requestSeq.get(key) ?? 0) + 1)
+  useBotCommandsStore.setState((s) => ({
+    byKey: {
+      ...s.byKey,
+      [key]: {
+        commands: [...commands],
+        loaded: true,
+        loading: false,
+      },
+    },
+  }))
+}
+
 /** Clears cached Bot draft commands for a disconnected or reset remote host. */
 export function forgetHostBotCommands(hostId: string): void {
   const prefix = `${hostId}\0`

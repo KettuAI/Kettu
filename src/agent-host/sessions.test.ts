@@ -33282,6 +33282,482 @@ describe('toolSkills and dsh slash commands', () => {
       { name: 'live-skill', description: 'Live Bot skill', kind: 'skill' },
     ])
   })
+
+  it('pre-warms Bot blank chats, adopts ready and in-flight sessions with overrides, enforces strict isolation, and cleans up on drop/idle/disconnect (#7744)', async () => {
+    const botAWorkspace = path.join(dir, 'bot-a-workspace-7744')
+    const botBWorkspace = path.join(dir, 'bot-b-workspace-7744')
+    const regularProject = path.join(dir, 'regular-project-7744')
+    await mkdir(botAWorkspace, { recursive: true })
+    await mkdir(botBWorkspace, { recursive: true })
+    await mkdir(regularProject, { recursive: true })
+
+    let seq = 0
+    let holdNextNewSession = false
+    let releaseNewSession: (() => void) | null = null
+    let enteredNewSession: (() => void) | null = null
+    const newSessionCalls: { cwd: string; options?: SessionOptions; acpId: string }[] = []
+    const removedHidden: string[] = []
+    const setOptionsCalls: { sessionId: string; optionId: string; value: string | boolean }[] = []
+    const liveTargets = new Map<string, SessionTarget>()
+
+    const makeConfig = (
+      model = 'gemini-4-neon',
+      effort = 'medium',
+      mode = 'auto',
+    ): ConfigOption[] => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: model,
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini Neon' },
+          { value: 'gemini-4-carbon', name: 'Gemini Carbon' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: effort,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: mode,
+        choices: [
+          { value: 'ask', name: 'Ask' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'always-approve', name: 'Full access' },
+        ],
+      },
+    ]
+    const sessionConfigs = new Map<string, ConfigOption[]>()
+
+    const connection = {
+      isClosed: false,
+      closed: new Promise<void>(() => {}),
+      hiddenSessions: true,
+      unpromptedSessions: true,
+      offersFullAccess: () => true,
+      newSession: async (cwd: string, options?: SessionOptions) => {
+        const acpId = `acp-7744-${++seq}`
+        newSessionCalls.push({ cwd, options, acpId })
+        if (holdNextNewSession) {
+          holdNextNewSession = false
+          enteredNewSession?.()
+          await new Promise<void>((resolve) => {
+            releaseNewSession = resolve
+          })
+        }
+        const config = makeConfig(
+          'gemini-4-neon',
+          'medium',
+          options?.fullAccess ? 'always-approve' : 'auto',
+        )
+        sessionConfigs.set(acpId, config)
+        return { sessionId: acpId, config }
+      },
+      resumeSession: async () => ({ config: [] }),
+      loadSession: async () => ({ config: [] }),
+      forkSession: async () => ({ sessionId: `fork-${++seq}`, config: [] }),
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      removeHidden: async (sessionId: string) => {
+        removedHidden.push(sessionId)
+      },
+      listSessions: async () => ({ sessions: [], nextCursor: null }),
+      register: (sessionId: string, target: SessionTarget) => {
+        liveTargets.set(sessionId, target)
+        target.apply({
+          patches: [
+            {
+              op: 'session.update',
+              changes: {
+                commands: [{ name: 'bot-warm-skill', description: 'Warm skill', kind: 'skill' }],
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+      unregister: (sessionId: string, target?: SessionTarget) => {
+        if (!target || liveTargets.get(sessionId) === target) liveTargets.delete(sessionId)
+      },
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+      collect: async () => [],
+      steer: async () => 'promptRequired' as const,
+      injectHistory: async () => false,
+      cancel: async () => {},
+      setMode: async () => {},
+      setConfigOption: async (sessionId: string, optionId: string, value: string | boolean) => {
+        setOptionsCalls.push({ sessionId, optionId, value })
+        const current = sessionConfigs.get(sessionId) ?? makeConfig()
+        const updated = current.map((o) => (o.id === optionId ? { ...o, value } : o))
+        sessionConfigs.set(sessionId, updated)
+        return updated
+      },
+      authenticate: async () => {},
+      logout: async () => {},
+      close: () => {},
+    } as unknown as AgentConnection
+
+    const runtime = {
+      agentId: 'antigravity' as const,
+      connection,
+      init: {
+        name: 'Antigravity',
+        version: '1.5.30',
+        capabilities: {
+          loadSession: true,
+          listSessions: false,
+          resumeSession: true,
+          closeSession: true,
+          deleteSession: false,
+          forkSession: false,
+          forkAtMessage: false,
+          ownTitles: null,
+          logout: false,
+          steering: false,
+          mcpHttp: true,
+          mcpSse: false,
+          mcpStdio: true,
+          prompt: { image: true, audio: false, embeddedContext: true },
+        },
+        authMethods: [],
+        raw: {},
+      },
+      kettu: true,
+    } as unknown as AgentRuntime
+
+    const { sessions } = manager(
+      {},
+      {
+        timings: { botPreparedIdleMs: 40 },
+        botMainContext: async (botId) => `<kettu-bot-context>bot=${botId}</kettu-bot-context>`,
+        agents: {
+          has: (id: AgentId) => id === 'antigravity',
+          ids: () => ['antigravity' as const],
+          ensureReady: async () => runtime,
+          start: async () => runtime,
+          runtime: () => runtime,
+          name: () => 'Antigravity',
+          signedIn: () => {},
+          offersFullAccess: () => true,
+          status: () => ({
+            disabled: false,
+            state: 'ready',
+            signIn: 'ok',
+            capabilities: runtime.init.capabilities,
+          }),
+        },
+      },
+    )
+    await sessions.load()
+
+    const makeBot = (
+      id: string,
+      overrides?: Partial<{ model: string | null; effort: string | null }>,
+    ) =>
+      ({
+        id,
+        name: `Bot ${id}`,
+        handle: id,
+        agentId: 'antigravity' as const,
+        model: overrides?.model ?? 'gemini-4-neon',
+        effort: overrides?.effort ?? 'medium',
+        description: '',
+        instructions: '',
+        grants: [],
+        limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+        paused: false,
+        mainSessionId: null,
+        createdAt: 1,
+        updatedAt: 1,
+      }) as never
+
+    // 1. Pre-warm Bot A, verify hidden from list/botRecords, then adopt on createBotMainSession with override.
+    const botA = makeBot('bot-a')
+    const prepA = await sessions.prepareBotMainSession(
+      {
+        bot: botA,
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-1',
+    )
+    expect(prepA.prepared).toBeDefined()
+    expect(newSessionCalls).toHaveLength(1)
+    expect(newSessionCalls[0]!.cwd).toBe(botAWorkspace)
+    expect(newSessionCalls[0]!.options?.botContext).toContain('bot=bot-a')
+    expect(sessions.list().some((s) => s.id === prepA.id)).toBe(false)
+    expect(sessions.botMainSessions('bot-a')).toEqual([])
+    expect(sessions.botChatState(prepA.id, 'bot-a')).toBe('missing')
+
+    // Re-preparing Bot A with a new model updates the warmed session in place (0 extra newSession).
+    const reusedA = await sessions.prepareBotMainSession(
+      {
+        bot: makeBot('bot-a', { model: 'gemini-4-carbon', effort: 'high' }),
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-1',
+    )
+    expect(reusedA.id).toBe(prepA.id)
+    expect(newSessionCalls).toHaveLength(1)
+    expect(setOptionsCalls).toContainEqual({
+      sessionId: 'acp-7744-1',
+      optionId: 'model',
+      value: 'gemini-4-carbon',
+    })
+    expect(setOptionsCalls).toContainEqual({
+      sessionId: 'acp-7744-1',
+      optionId: 'thought_level',
+      value: 'high',
+    })
+
+    // Adopting Bot A on send applies any further override without re-running cold newSession.
+    const adoptedA = await sessions.createBotMainSession({
+      bot: makeBot('bot-a', { model: 'gemini-4-neon', effort: 'low' }),
+      workspaceDir: botAWorkspace,
+      workspaceScoped: false,
+      title: 'Hello Bot A',
+      level: 'commands',
+      inheritAgentMode: true,
+      autoTitle: true,
+      portId: 'port-1',
+      preparedId: prepA.id,
+    })
+    expect(adoptedA.sessionId).toBe(prepA.id)
+    expect(newSessionCalls).toHaveLength(1)
+    expect(sessions.botChatState(adoptedA.sessionId, 'bot-a')).toBe('active')
+    expect(setOptionsCalls).toContainEqual({
+      sessionId: 'acp-7744-1',
+      optionId: 'model',
+      value: 'gemini-4-neon',
+    })
+    expect(setOptionsCalls).toContainEqual({
+      sessionId: 'acp-7744-1',
+      optionId: 'thought_level',
+      value: 'low',
+    })
+
+    // 2. In-flight adoption + shared listCommandsForFolder without duplicate subprocess spawn.
+    holdNextNewSession = true
+    const inFlightEntered = new Promise<void>((resolve) => {
+      enteredNewSession = resolve
+    })
+    const inFlightPrepare = sessions.prepareBotMainSession(
+      {
+        bot: botA,
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-1',
+    )
+    await inFlightEntered
+    expect(newSessionCalls).toHaveLength(2)
+
+    const concurrentCommands = sessions.listCommandsForFolder({
+      agentId: 'antigravity',
+      projectPath: botAWorkspace,
+    })
+    const inFlightAdopt = sessions.createBotMainSession({
+      bot: botA,
+      workspaceDir: botAWorkspace,
+      workspaceScoped: false,
+      title: 'Adopted while opening',
+      level: 'commands',
+      inheritAgentMode: true,
+      autoTitle: true,
+      portId: 'port-1',
+    })
+    // Wait until createBotMainSession finishes mkdir and registers its adopting lock before releasing newSession.
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    releaseNewSession!()
+    const [prepSummary, adoptedInFlight, listedCommands] = await Promise.all([
+      inFlightPrepare,
+      inFlightAdopt,
+      concurrentCommands,
+    ])
+    expect(prepSummary.prepared).toBeUndefined()
+    expect(adoptedInFlight.sessionId).toBe(prepSummary.id)
+    expect(newSessionCalls).toHaveLength(2)
+    expect(listedCommands).toEqual([
+      { name: 'bot-warm-skill', description: 'Warm skill', kind: 'skill' },
+    ])
+
+    // 3. Strict isolation: Bot A prepared session and regular New session prepared session coexist
+    // on the same port and NEVER adopt each other, nor can Bot B adopt Bot A's prepared session.
+    const regularPrep = await sessions.prepare(
+      { agentId: 'antigravity', projectPath: regularProject },
+      'port-iso',
+    )
+    const botAPrepIso = await sessions.prepareBotMainSession(
+      {
+        bot: botA,
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-iso',
+    )
+    expect(newSessionCalls).toHaveLength(4)
+
+    // Regular create with Bot A's preparedId MUST NOT adopt Bot A.
+    const regularCreated = await sessions.create(
+      { agentId: 'antigravity', projectPath: regularProject, preparedId: botAPrepIso.id },
+      'port-iso',
+    )
+    expect(regularCreated.id).not.toBe(botAPrepIso.id)
+    expect(newSessionCalls).toHaveLength(5)
+
+    // Bot A create with regular preparedId MUST NOT adopt the regular session.
+    const botAWithRegularId = await sessions.createBotMainSession({
+      bot: botA,
+      workspaceDir: botAWorkspace,
+      workspaceScoped: false,
+      title: 'Never adopt regular',
+      level: 'commands',
+      inheritAgentMode: true,
+      autoTitle: true,
+      portId: 'port-iso',
+      preparedId: regularPrep.id,
+    })
+    expect(botAWithRegularId.sessionId).not.toBe(regularPrep.id)
+    expect(newSessionCalls).toHaveLength(6)
+
+    // Bot B create MUST NOT adopt Bot A's prepared session (even with explicit preparedId).
+    const botAPrep2 = await sessions.prepareBotMainSession(
+      {
+        bot: botA,
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-cross',
+    )
+    const botB = makeBot('bot-b')
+    const botBCreated = await sessions.createBotMainSession({
+      bot: botB,
+      workspaceDir: botBWorkspace,
+      workspaceScoped: false,
+      title: 'Bot B isolated',
+      level: 'commands',
+      inheritAgentMode: true,
+      autoTitle: true,
+      portId: 'port-cross',
+      preparedId: botAPrep2.id,
+    })
+    expect(botBCreated.sessionId).not.toBe(botAPrep2.id)
+
+    // 4. Switching from Bot A to Bot B on the same port immediately drops Bot A's prepared session.
+    const removedBeforeSwitch = removedHidden.length
+    await sessions.prepareBotMainSession(
+      {
+        bot: botB,
+        workspaceDir: botBWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-cross',
+    )
+    await vi.waitFor(() => {
+      expect(removedHidden.length).toBeGreaterThan(removedBeforeSwitch)
+    })
+
+    // 5. Full-access mode mismatch rejects adoption and falls back cleanly while dropping stale draft.
+    const fullAccessFallback = await sessions.createBotMainSession({
+      bot: botB,
+      workspaceDir: botBWorkspace,
+      workspaceScoped: false,
+      title: 'Full access override',
+      level: 'commands',
+      inheritAgentMode: true,
+      mode: 'always-approve',
+      autoTitle: true,
+      portId: 'port-cross',
+    })
+    expect(newSessionCalls.at(-1)?.options?.fullAccess).toBe(true)
+    expect(fullAccessFallback.sessionId).toBeTruthy()
+
+    // 6. Idle expiry (`botPreparedIdleMs: 40`) drops unused Bot prepared session with zero leaks.
+    const removedBeforeIdle = removedHidden.length
+    await sessions.prepareBotMainSession(
+      {
+        bot: botB,
+        workspaceDir: botBWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-idle',
+    )
+    await vi.waitFor(() => {
+      expect(removedHidden.length).toBeGreaterThan(removedBeforeIdle)
+    })
+
+    // 7. portClosed and dropPreparedForBot clean up unused Bot prepared sessions cleanly.
+    const removedBeforeClose = removedHidden.length
+    await sessions.prepareBotMainSession(
+      {
+        bot: botA,
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-close',
+    )
+    sessions.portClosed('port-close')
+    await vi.waitFor(() => {
+      expect(removedHidden.length).toBeGreaterThan(removedBeforeClose)
+    })
+
+    const removedBeforeDrop = removedHidden.length
+    await sessions.prepareBotMainSession(
+      {
+        bot: botA,
+        workspaceDir: botAWorkspace,
+        workspaceScoped: false,
+        level: 'commands',
+        inheritAgentMode: true,
+        autoTitle: true,
+      },
+      'port-drop',
+    )
+    await sessions.dropPreparedForBot('bot-a')
+    expect(removedHidden.length).toBeGreaterThan(removedBeforeDrop)
+    sessions.shutdown()
+  })
 })
 
 describe('session.beforeSend slash command handling', () => {

@@ -311,6 +311,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.sendMain': AGENT_MS,
   'bots.resetMain': HOST_MS,
   'bots.newChat': HOST_MS,
+  'bots.prepareChat': AGENT_MS,
+  'bots.discardPrepared': HOST_MS,
   'bots.listCommands': AGENT_MS,
   'bots.sendChat': AGENT_MS,
   'bots.archiveChat': AGENT_MS,

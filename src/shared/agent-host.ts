@@ -2578,12 +2578,28 @@ export interface HostContract {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     }
     result: { sessionId: string; bot: BotView }
   }
   'bots.resetMain': { params: { botId: string }; result: BotView }
   /** Opens a new chat beside the main one, or the empty one already open. */
   'bots.newChat': { params: { botId: string }; result: { chatId: string; bot: BotView } }
+  /** Pre-warms a Bot blank chat session in its workspace so the first send adopts it immediately. */
+  'bots.prepareChat': {
+    params: {
+      botId: string
+      chatId?: string
+      start?: BotChatStart
+      replace?: boolean
+    }
+    result: { preparedId: string | null; commands?: SlashCommand[] }
+  }
+  /** Discards an un-adopted prepared session for a Bot blank chat on the calling port. */
+  'bots.discardPrepared': {
+    params: { botId: string; preparedId?: string }
+    result: void
+  }
   /** Lists agent slash commands and skills available to a blank Bot chat before its first turn. */
   'bots.listCommands': {
     params: { botId: string; agentId?: AgentId; model?: string | null }
@@ -2597,6 +2613,7 @@ export interface HostContract {
       text: string
       content?: UserContent[]
       start?: BotChatStart
+      preparedId?: string
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -4908,6 +4925,8 @@ export const HOST_METHODS = [
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
+  'bots.prepareChat',
+  'bots.discardPrepared',
   'bots.listCommands',
   'bots.sendChat',
   'bots.archiveChat',

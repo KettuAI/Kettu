@@ -5325,6 +5325,7 @@ export function createValidators(platform: Platform): Validators {
       if (content === undefined && text.trim() === '') {
         throw invalidParams(t('validate.promptEmpty'))
       }
+      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       return {
         botId: string(o, 'botId', ID_CHARS),
         text,
@@ -5338,10 +5339,32 @@ export function createValidators(platform: Platform): Validators {
               sourceHostId: o.sourceHostId === null ? null : string(o, 'sourceHostId', ID_CHARS),
             }),
         ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+        ...(preparedId === undefined ? {} : { preparedId }),
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.prepareChat': (params) => {
+      const o = fields(params)
+      const chatId = optionalString(o, 'chatId', ID_CHARS)
+      if (o.replace !== undefined && typeof o.replace !== 'boolean') {
+        throw invalidParams('replace must be a boolean')
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(chatId === undefined ? {} : { chatId }),
+        ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+        ...(o.replace === true ? { replace: true } : {}),
+      }
+    },
+    'bots.discardPrepared': (params) => {
+      const o = fields(params)
+      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(preparedId === undefined ? {} : { preparedId }),
+      }
+    },
     'bots.listCommands': (params) => {
       const o = fields(params)
       return {
@@ -5359,12 +5382,14 @@ export function createValidators(platform: Platform): Validators {
       if (content === undefined && text.trim() === '') {
         throw invalidParams(t('validate.promptEmpty'))
       }
+      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       return {
         botId: string(o, 'botId', ID_CHARS),
         chatId: string(o, 'chatId', ID_CHARS),
         text,
         ...(content === undefined ? {} : { content }),
         ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+        ...(preparedId === undefined ? {} : { preparedId }),
       }
     },
     'bots.archiveChat': (params) => {

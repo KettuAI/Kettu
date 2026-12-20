@@ -10802,6 +10802,219 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('Bot blank-chat prepared warm-up lifecycle (#7744)', () => {
+    it('deduplicates, reuses in place on model/chat change, discards on Bot/agent/host switch or leave/idle, isolates from New session, and degrades on older hosts', async () => {
+      const botPrepared = await import('@renderer/features/bots/bot-prepared')
+      const regularPrepared = await import('@renderer/features/session/new-session/prepared')
+      const { botCommandsKey, useBotCommandsStore } = await import('@renderer/stores/bot-commands')
+      const { useAgentOptionsStore } = await import('@renderer/stores/agent-options')
+
+      botPrepared.resetBotPreparedForTests()
+      useBotCommandsStore.setState({ byKey: {} })
+      useAgentOptionsStore.setState({ prepared: null })
+      hostAtMock.mockReset()
+      hostMock.mockReset()
+
+      let prepSeq = 0
+      const calls: Array<{ hostId: string | null; method: string; params: unknown }> = []
+      hostAtMock.mockImplementation(
+        async (targetHostId: string | null, method: string, params: unknown) => {
+          calls.push({ hostId: targetHostId, method, params })
+          if (method === 'bots.prepareChat') {
+            return {
+              preparedId: `bot-prep-${++prepSeq}`,
+              commands: [{ name: 'warm-skill', description: 'From prepared', kind: 'skill' }],
+            }
+          }
+          if (method === 'bots.listCommands') {
+            return {
+              commands: [{ name: 'fallback-skill', description: 'Fallback', kind: 'skill' }],
+            }
+          }
+          return undefined
+        },
+      )
+
+      const targetA = {
+        hostId: null,
+        botId: 'bot-a',
+        chatId: 'main',
+        agentId: 'antigravity' as const,
+        model: 'gemini-4-neon',
+        effort: 'medium',
+        mode: null,
+        level: 'commands' as const,
+      }
+
+      // 1. Mount + prepare Bot A, deduplicate identical calls, populate bot-commands store.
+      botPrepared.enterBotEmptyComposer()
+      botPrepared.prepareBotChatFor(targetA)
+      botPrepared.prepareBotChatFor({ ...targetA })
+      await vi.waitFor(() => {
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-1')
+      })
+      expect(calls.filter((c) => c.method === 'bots.prepareChat')).toHaveLength(1)
+      expect(
+        useBotCommandsStore.getState().byKey[botCommandsKey(null, 'bot-a', 'antigravity')]
+          ?.commands,
+      ).toEqual([{ name: 'warm-skill', description: 'From prepared', kind: 'skill' }])
+
+      // 2. Changing model or switching to sibling blank chat on same Bot & agent does NOT discard first.
+      botPrepared.prepareBotChatFor({ ...targetA, chatId: 'chat-2', model: 'gemini-4-carbon' })
+      await vi.waitFor(() => {
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-2')
+      })
+      expect(calls.filter((c) => c.method === 'bots.discardPrepared')).toHaveLength(0)
+
+      // 3. Switching to Bot B immediately discards Bot A before preparing Bot B.
+      botPrepared.prepareBotChatFor({ ...targetA, botId: 'bot-b' })
+      await vi.waitFor(() => {
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-3')
+      })
+      expect(calls).toContainEqual({
+        hostId: null,
+        method: 'bots.discardPrepared',
+        params: { botId: 'bot-a', preparedId: 'bot-prep-2' },
+      })
+
+      // 4. Isolation: receivePrepared (New session) ignores bot_main summaries.
+      useAgentOptionsStore.setState({
+        prepared: {
+          key: 'regular-key',
+          hostId: null,
+          agentId: 'antigravity',
+          parentId: null,
+          summary: null,
+          opening: true,
+          error: null,
+        },
+      })
+      regularPrepared.receivePrepared(
+        {
+          id: 'bot-prep-3',
+          agentId: 'antigravity',
+          projectPath: '/bot/b',
+          title: null,
+          status: 'ready',
+          origin: 'bot_main',
+          createdAt: 1,
+          updatedAt: 1,
+          lastViewedAt: 1,
+          parentId: null,
+          bot: { botId: 'bot-b', role: 'main', homeHostId: null, botName: 'B', botHandle: 'b' },
+          permissionCount: 0,
+          unread: false,
+          prepared: { config: [], commands: [], notices: [], openedAt: 1 },
+        } as unknown as SessionSummary,
+        null,
+      )
+      expect(useAgentOptionsStore.getState().prepared?.summary).toBeNull()
+
+      // 5. Claim for send releases renderer handle WITHOUT discarding; un-adopted fallback discards.
+      const discardsBeforeClaim = calls.filter((c) => c.method === 'bots.discardPrepared').length
+      const claimed = botPrepared.claimBotPreparedForSend(null, 'bot-b')
+      expect(claimed).toBe('bot-prep-3')
+      expect(botPrepared.useBotPreparedStore.getState().prepared).toBeNull()
+      expect(calls.filter((c) => c.method === 'bots.discardPrepared')).toHaveLength(
+        discardsBeforeClaim,
+      )
+
+      botPrepared.botChatSessionStarted(null, 'bot-b', 'fallback-session-id', claimed)
+      expect(calls).toContainEqual({
+        hostId: null,
+        method: 'bots.discardPrepared',
+        params: { botId: 'bot-b', preparedId: 'bot-prep-3' },
+      })
+
+      // 5b. Claiming an IN-FLIGHT prepare never races a premature discard against the active send,
+      // and only discards if the send later settles with a different sessionId.
+      let resolveInFlightPrep!: (res: { preparedId: string }) => void
+      hostAtMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInFlightPrep = resolve
+          }),
+      )
+      const inFlightPromise = botPrepared.prepareBotChat({ ...targetA, botId: 'bot-race' })
+      expect(botPrepared.useBotPreparedStore.getState().prepared?.opening).toBe(true)
+      expect(botPrepared.claimBotPreparedForSend(null, 'bot-race')).toBeNull()
+      const discardsBeforeRaceReply = calls.filter(
+        (c) => c.method === 'bots.discardPrepared',
+      ).length
+      resolveInFlightPrep({ preparedId: 'bot-prep-race' })
+      await inFlightPromise
+      expect(calls.filter((c) => c.method === 'bots.discardPrepared')).toHaveLength(
+        discardsBeforeRaceReply,
+      )
+
+      // 6. Leave / split-pane refcount & idle timers clean up prepared sessions automatically.
+      vi.useFakeTimers()
+      try {
+        botPrepared.enterBotEmptyComposer() // second split pane mounted (shownCount = 2)
+        await botPrepared.prepareBotChat(targetA)
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-4')
+
+        // Closing one pane keeps the prepared session alive because another pane is still open.
+        botPrepared.leaveBotEmptyComposer()
+        vi.advanceTimersByTime(65_000)
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-4')
+
+        // Closing the last pane discards after LEFT_MS (60s).
+        botPrepared.leaveBotEmptyComposer()
+        vi.advanceTimersByTime(60_000)
+        expect(botPrepared.useBotPreparedStore.getState().prepared).toBeNull()
+        expect(calls).toContainEqual({
+          hostId: null,
+          method: 'bots.discardPrepared',
+          params: { botId: 'bot-a', preparedId: 'bot-prep-4' },
+        })
+
+        // Idle timeout (30m) discards while in front; activity re-warms automatically.
+        botPrepared.enterBotEmptyComposer()
+        await botPrepared.prepareBotChat(targetA)
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-5')
+        vi.advanceTimersByTime(30 * 60_000)
+        expect(botPrepared.useBotPreparedStore.getState().prepared).toBeNull()
+        botPrepared.noteBotPreparedActivity()
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(botPrepared.useBotPreparedStore.getState().prepared?.preparedId).toBe('bot-prep-6')
+      } finally {
+        vi.useRealTimers()
+      }
+
+      // 7. Older remote host rejecting with unknown_method degrades cleanly to loadBotCommands.
+      const legacyHost = 'host-legacy'
+      hostAtMock.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('Unknown method: bots.prepareChat'), {
+          code: 'unknown_method',
+        })
+      })
+      const legacyTarget = {
+        ...targetA,
+        hostId: legacyHost,
+        botId: `kettu-host:${legacyHost}:bot-old`,
+      }
+      await botPrepared.prepareBotChat(legacyTarget)
+      await vi.waitFor(() => {
+        expect(
+          useBotCommandsStore.getState().byKey[
+            botCommandsKey(legacyHost, legacyTarget.botId, 'antigravity')
+          ]?.commands,
+        ).toEqual([{ name: 'fallback-skill', description: 'Fallback', kind: 'skill' }])
+      })
+      const prepCountBeforeRepeat = calls.filter(
+        (c) => c.hostId === legacyHost && c.method === 'bots.prepareChat',
+      ).length
+      await botPrepared.prepareBotChat(legacyTarget, true)
+      expect(
+        calls.filter((c) => c.hostId === legacyHost && c.method === 'bots.prepareChat'),
+      ).toHaveLength(prepCountBeforeRepeat)
+
+      botPrepared.resetBotPreparedForTests()
+    })
+  })
+
   describe('QueueStack editQueuedMessage artifact and browser annotation restore (#7717)', () => {
     const ART_DOC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
     const ART_SHEET = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'

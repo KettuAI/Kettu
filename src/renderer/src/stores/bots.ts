@@ -378,7 +378,7 @@ interface BotsStore {
     botId: string,
     chatId: string,
     text: string,
-    options?: { content?: UserContent[]; start?: BotChatStart },
+    options?: { content?: UserContent[]; start?: BotChatStart; preparedId?: string },
   ): Promise<{ sessionId: string; bot: BotView }>
   archiveChat(botId: string, chatId: string): Promise<BotView>
   restoreChat(botId: string, chatId: string): Promise<BotView>
@@ -394,6 +394,7 @@ interface BotsStore {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     },
   ): Promise<{ sessionId: string; bot: BotView }>
   dispatch(params: {
@@ -1240,6 +1241,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       return get().sendMain(botId, text, {
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
+        ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
       })
     }
     const startingFirst = !chat?.sessionId
@@ -1263,6 +1265,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         text,
         ...(options?.content ? { content: options.content } : {}),
         ...(options?.start ? { start: options.start } : {}),
+        ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
       })
       const scopedBot = scopeBotView(home, res.bot)
       get().receiveBot(scopedBot, home)
@@ -1401,6 +1404,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
               text,
               ...(options.content ? { content: options.content } : {}),
               start: options.start,
+              ...(options.preparedId ? { preparedId: options.preparedId } : {}),
             })
           : await hostAt(home, 'bots.sendMain', {
               botId,
@@ -1410,6 +1414,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
               ...(options?.sourceHostId !== undefined
                 ? { sourceHostId: options.sourceHostId }
                 : {}),
+              ...(options?.preparedId ? { preparedId: options.preparedId } : {}),
             })
       const scopedBot = scopeBotView(home, res.bot)
       get().receiveBot(scopedBot, home)
