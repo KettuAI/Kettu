@@ -54,6 +54,11 @@ export function AccountRow() {
 
   useEffect(() => {
     void checkAccount()
+    // While Settings › Account is open, refresh immediately on focus so billing or points changes
+    // completed in the external browser appear right away.
+    const onFocus = () => void checkAccount()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [])
 
   useLayoutEffect(() => {
