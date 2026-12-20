@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ConversationHit, Project, SessionSummary } from '@shared/agent-host'
@@ -6,10 +6,13 @@ import {
   botHandleTag,
   buildBotSearchHaystack,
   buildTaskSearchHaystack,
+  HostSearchController,
   isSessionSearchable,
   isTaskSearchable,
   matchesSearchWords,
   normalizeSearchSnippet,
+  projectHostSearchSnapshot,
+  type HostSearchFailure,
 } from '@shared/global-search'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
@@ -26,7 +29,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifacts'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
-import { artifactHost, hostAt, routineHost } from '@renderer/lib/host'
+import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/host'
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -108,11 +111,11 @@ function findable(
 /** Everything Search can find, across the window's stores. */
 export function useSearchEntries(options?: {
   includeArchived?: boolean
-  query?: string
+  lazyArchived?: readonly SessionSummary[]
 }): SearchEntry[] {
   const includeArchived = options?.includeArchived === true
-  const query = options?.query ?? ''
-  const sessions = useSessionEntries(includeArchived, query)
+  const lazyArchived = options?.lazyArchived ?? EMPTY_SUMMARIES
+  const sessions = useSessionEntries(includeArchived, lazyArchived)
   const bots = useBotEntries()
   const tasks = useTaskEntries()
   const workflows = useWorkflowEntries()
@@ -204,7 +207,19 @@ function useSessionLine(): (summary: SessionSummary) => {
 }
 
 const ARCHIVED_SEARCH_DEBOUNCE_MS = 120
+const ARCHIVED_SEARCH_SLOW_MS = 150
+const ARCHIVED_SEARCH_WAITING_MS = 1_500
 const ARCHIVED_SEARCH_LIMIT = 100
+const EMPTY_SUMMARIES: readonly SessionSummary[] = []
+
+export interface LazyArchivedSessions {
+  summaries: SessionSummary[]
+  loading: boolean
+  slow: boolean
+  waiting: (string | null)[]
+  failures: HostSearchFailure[]
+  retry: () => void
+}
 
 /** Reachable shown hosts that support capability-gated lazy archived session RPCs. */
 function useArchivedLazyHostIds(): (string | null)[] {
@@ -234,7 +249,10 @@ function hostScopedQuery(rawQuery: string, hostLabel: string | null): string | u
   return remaining.length > 0 ? remaining.join(' ') : undefined
 }
 
-function useLazyArchivedSessions(includeArchived: boolean, query: string): SessionSummary[] {
+export function useLazyArchivedSessions(
+  includeArchived: boolean,
+  query: string,
+): LazyArchivedSessions {
   const { t } = useTranslation('sidebar')
   const lazyHosts = useArchivedLazyHostIds()
   const others = useOtherHosts()
@@ -242,60 +260,84 @@ function useLazyArchivedSessions(includeArchived: boolean, query: string): Sessi
   const statsVersion = useArchivedStatsStore((s) => s.version)
   const thisComputer = t('hosts.thisComputer')
   const unknown = t('hosts.unknown')
-  const [state, setState] = useState<{ key: string; summaries: SessionSummary[] }>({
-    key: '',
-    summaries: [],
-  })
+  const [controller] = useState(
+    () =>
+      new HostSearchController<SessionSummary[]>({
+        slowMs: ARCHIVED_SEARCH_SLOW_MS,
+        waitingMs: ARCHIVED_SEARCH_WAITING_MS,
+      }),
+  )
+  const prevRef = useRef({ active: false, trimmed: '' })
   const hostsKey = lazyHosts.map((id) => id ?? '').join('\0')
   const versionKey = lazyHosts.map((id) => statsVersion[id ?? ''] ?? 0).join(',')
   const trimmed = query.trim()
-  const requestKey = `${hostsKey}\0${versionKey}\0${trimmed}`
+  const active = includeArchived && lazyHosts.length > 0
+  const contextKey = `${hostsKey}\0${versionKey}\0${trimmed}`
 
   useEffect(() => {
-    if (!includeArchived || lazyHosts.length === 0) return
-    let cancelled = false
-    const delay = trimmed === '' ? 0 : ARCHIVED_SEARCH_DEBOUNCE_MS
-    const timer = setTimeout(() => {
-      const mixedHosts = others.length > 0 && only === undefined
-      const labelFor = (hostId: string | null): string | null => {
-        if (!mixedHosts) return null
-        return hostId === null
-          ? thisComputer
-          : (others.find((host) => host.id === hostId)?.name ?? unknown)
-      }
-      void Promise.all(
-        lazyHosts.map((hostId) => {
-          const scopedQuery = hostScopedQuery(trimmed, labelFor(hostId))
-          return hostAt(hostId, 'sessions.listArchived', {
-            limit: ARCHIVED_SEARCH_LIMIT,
-            includeDescendants: true,
-            ...(scopedQuery ? { query: scopedQuery } : {}),
-          })
-            .then((page) => page.items.map((item) => item.summary))
-            .catch(() => [] as SessionSummary[])
-        }),
-      ).then((pages) => {
-        if (!cancelled) setState({ key: requestKey, summaries: pages.flat() })
-      })
-    }, delay)
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
+    const prev = prevRef.current
+    const debounceMs =
+      !active || trimmed === '' || !prev.active || prev.trimmed === trimmed
+        ? 0
+        : ARCHIVED_SEARCH_DEBOUNCE_MS
+    prevRef.current = { active, trimmed: active ? trimmed : '' }
+    const mixedHosts = others.length > 0 && only === undefined
+    const labelFor = (hostId: string | null): string | null => {
+      if (!mixedHosts) return null
+      return hostId === null
+        ? thisComputer
+        : (others.find((host) => host.id === hostId)?.name ?? unknown)
     }
+    const hostsSnapshot = [...lazyHosts]
+    controller.sync({
+      active,
+      contextKey,
+      debounceMs,
+      planHosts: () => ({ hosts: hostsSnapshot, away: [] }),
+      fetchHost: (hostId) => {
+        const scopedQuery = hostScopedQuery(trimmed, labelFor(hostId))
+        return hostAt(hostId, 'sessions.listArchived', {
+          limit: ARCHIVED_SEARCH_LIMIT,
+          includeDescendants: true,
+          ...(scopedQuery ? { query: scopedQuery } : {}),
+        }).then((page) => ({ result: page.items.map((item) => item.summary) }))
+      },
+      formatError: errorMessage,
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- hostsKey/versionKey track stable host lists and stats changes
   }, [
-    includeArchived,
+    controller,
+    active,
     trimmed,
     hostsKey,
     versionKey,
-    requestKey,
+    contextKey,
     others,
     only,
     thisComputer,
     unknown,
   ])
 
-  return includeArchived && lazyHosts.length > 0 ? state.summaries : []
+  useEffect(
+    () => () => {
+      prevRef.current = { active: false, trimmed: '' }
+      controller.stop()
+    },
+    [controller],
+  )
+
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+  const view = projectHostSearchSnapshot(snapshot, { active, contextKey })
+  const summaries = useMemo(() => view.results.flat(), [view.results])
+
+  return {
+    summaries: active ? summaries : [],
+    loading: view.searching,
+    slow: view.slow,
+    waiting: view.waiting,
+    failures: view.failures,
+    retry: controller.retry,
+  }
 }
 
 interface CachedSessionSearchEntry {
@@ -307,14 +349,16 @@ interface CachedSessionSearchEntry {
 
 const sessionEntryCache = new WeakMap<SessionSummary, CachedSessionSearchEntry>()
 
-function useSessionEntries(includeArchived: boolean, query: string): SearchEntry[] {
+function useSessionEntries(
+  includeArchived: boolean,
+  lazyArchived: readonly SessionSummary[],
+): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
   const botsById = useBotsStore((s) => s.byId)
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
   const shows = useShowsHost()
-  const lazyArchived = useLazyArchivedSessions(includeArchived, query)
 
   return useMemo(() => {
     const archivedTag = t('search.archivedTag')
