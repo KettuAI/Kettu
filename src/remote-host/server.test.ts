@@ -2684,6 +2684,69 @@ describe('control lane file.read and file.archive', () => {
     expect(afterRes.entryCount).toBe(1)
     await device.download(afterRes.bytes.$stream)
   })
+
+  it('preserves leading spaces in project-relative file.read and file.archive paths (#7228)', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+
+    const req = device.port.request.bind(device.port) as (m: string, p: unknown) => Promise<unknown>
+    const projectDir = await tempFolder('kettu-file-read-leading-space-')
+    const outsideDir = await tempFolder('kettu-file-read-space-outside-')
+    await writeFile(path.join(projectDir, ' note.txt'), 'selected', 'utf8')
+    await writeFile(path.join(projectDir, 'note.txt'), 'other', 'utf8')
+    await writeFile(path.join(projectDir, 'only-trimmed.txt'), 'trimmed', 'utf8')
+    await writeFile(path.join(outsideDir, 'secret.txt'), 'do-not-leak', 'utf8')
+    await symlink(outsideDir, path.join(projectDir, ' '))
+
+    // file.read reads " note.txt" verbatim rather than trimming to "note.txt".
+    const readSpaced = (await req('file.read', {
+      projectPath: projectDir,
+      path: ' note.txt',
+    })) as {
+      kind: 'granted'
+      name: string
+      bytes: { $stream: number }
+    }
+    expect(readSpaced.kind).toBe('granted')
+    expect(readSpaced.name).toBe(' note.txt')
+    expect(Buffer.from(await device.download(readSpaced.bytes.$stream)).toString('utf8')).toBe(
+      'selected',
+    )
+
+    // Missing leading-space file returns not_found instead of falling back to the trimmed name.
+    expect(
+      await req('file.read', {
+        projectPath: projectDir,
+        path: ' only-trimmed.txt',
+      }),
+    ).toEqual({ kind: 'not_found' })
+
+    // file.archive also archives " note.txt" verbatim.
+    const archiveSpaced = (await req('file.archive', {
+      projectPath: projectDir,
+      paths: [' note.txt'],
+    })) as {
+      kind: 'granted'
+      entryCount: number
+      bytes: { $stream: number }
+    }
+    expect(archiveSpaced.kind).toBe('granted')
+    expect(archiveSpaced.entryCount).toBe(1)
+    const zip = await JSZip.loadAsync(
+      Buffer.from(await device.download(archiveSpaced.bytes.$stream)),
+    )
+    expect(Object.keys(zip.files)).toEqual([' note.txt'])
+    expect(await zip.file(' note.txt')?.async('string')).toBe('selected')
+
+    // Leading-space path starting with " /" is still project-scoped and rejects symlink escapes.
+    await expect(
+      req('file.read', {
+        projectPath: projectDir,
+        path: ' /secret.txt',
+      }),
+    ).rejects.toThrow(/escapes/i)
+  })
 })
 
 describe('structured-diff hello negotiation', () => {

@@ -28,6 +28,7 @@ import { HostClient } from './client'
 import { DataLaneRouter } from './data-lane'
 import { DeviceStore } from './devices'
 import {
+  downloadPartPathFor,
   HostFileTransferService,
   isPullFileDirectoryError,
   probeRemoteFileTarget,
@@ -35,6 +36,7 @@ import {
   pullRemoteFileToPath,
   pushLocalFileToRemote,
   resolveHostPath,
+  verifyProjectScopedRealPath,
   writeAll,
   type HostFileTransferServiceOptions,
   type TransferWriteHandle,
@@ -2413,5 +2415,239 @@ describe('HostFileTransferService concurrent upload auto-numbering (#7222)', () 
     expect((await readdir(dupIdDir)).sort()).toEqual(['note (1).txt', 'note.txt'])
     await expect.poll(() => dupHarness.clientMux.activeCount).toBe(0)
     await expect.poll(() => dupHarness.hostMux.activeCount).toBe(0)
+  })
+})
+
+describe('HostFileTransferService leading-space paths (#7228) and long download names (#7232)', () => {
+  it('preserves leading and trailing spaces in resolveHostPath without bypassing project realpath checks (#7228)', async () => {
+    const project = path.resolve('/tmp/kettu-proj')
+    expect(resolveHostPath(' note.txt', project)).toBe(path.join(project, ' note.txt'))
+    expect(resolveHostPath(' docs', project)).toBe(path.join(project, ' docs'))
+    expect(resolveHostPath('sub/ note.txt', project)).toBe(path.join(project, 'sub', ' note.txt'))
+    expect(resolveHostPath('note.txt ', project)).toBe(path.join(project, 'note.txt '))
+    expect(resolveHostPath(' ', project)).toBe(path.join(project, ' '))
+    expect(resolveHostPath(' note.txt')).toBeNull()
+    expect(resolveHostPath('   ')).toBeNull()
+    expect(resolveHostPath('', project)).toBeNull()
+    expect(resolveHostPath(' note.txt\0', project)).toBeNull()
+    expect(resolveHostPath('~/ note.txt')).toBe(path.join(os.homedir(), ' note.txt'))
+
+    // A leading space before `/` or `~` is a relative project path, never an absolute/home path.
+    expect(resolveHostPath(' /etc/passwd', project)).toBe(path.join(project, ' /etc/passwd'))
+    expect(resolveHostPath(' ~/secret', project)).toBe(path.join(project, ' ~/secret'))
+    expect(resolveHostPath(' /etc/passwd')).toBeNull()
+    expect(resolveHostPath(' ~/secret')).toBeNull()
+
+    // Trailing space on projectPath itself is also preserved.
+    const spacedProject = `${project} `
+    expect(resolveHostPath('note.txt', spacedProject)).toBe(path.join(spacedProject, 'note.txt'))
+
+    // Security regression: leading-space paths like " /secret.txt" must still enforce realpath containment.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-space-realpath-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const projectRoot = path.join(dir, 'project')
+    const outsideDir = path.join(dir, 'outside')
+    await Promise.all([
+      mkdir(projectRoot, { recursive: true }),
+      mkdir(outsideDir, { recursive: true }),
+    ])
+    await writeFile(path.join(outsideDir, 'secret.txt'), 'secret', 'utf8')
+    await symlink(outsideDir, path.join(projectRoot, ' '))
+
+    const resolvedEscape = resolveHostPath(' /secret.txt', projectRoot)!
+    expect(resolvedEscape).toBe(path.join(projectRoot, ' ', 'secret.txt'))
+    await expect(
+      verifyProjectScopedRealPath(resolvedEscape, ' /secret.txt', projectRoot),
+    ).resolves.toEqual({ ok: false, reason: 'outside' })
+  })
+
+  it('downloads, archives, probes, and uploads leading-space project files and directories accurately (#7228)', async () => {
+    const env = await setupFileTransferEnv()
+    const projectRoot = path.join(env.remoteFilesDir, 'spaced-project')
+    const spacedDocsDir = path.join(projectRoot, ' docs')
+    const spaceOnlyDir = path.join(projectRoot, ' ')
+    await Promise.all([
+      mkdir(spacedDocsDir, { recursive: true }),
+      mkdir(spaceOnlyDir, { recursive: true }),
+    ])
+    await writeFile(path.join(projectRoot, ' note.txt'), 'selected', 'utf8')
+    await writeFile(path.join(projectRoot, 'note.txt'), 'other', 'utf8')
+    await writeFile(path.join(projectRoot, 'only-trimmed.txt'), 'trimmed-only', 'utf8')
+    await writeFile(path.join(projectRoot, 'docs'), 'regular-file-named-docs', 'utf8')
+
+    // 1. Downloading " note.txt" fetches "selected" instead of trimming to "note.txt" ("other").
+    const spacedDest = path.join(env.localOutDir, 'downloaded-spaced.txt')
+    const spacedRes = await pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: projectRoot,
+      path: ' note.txt',
+      destPath: spacedDest,
+    })
+    expect(spacedRes.filename).toBe(' note.txt')
+    expect(await readFile(spacedDest, 'utf8')).toBe('selected')
+
+    // Downloading "note.txt" still fetches "other".
+    const plainDest = path.join(env.localOutDir, 'downloaded-plain.txt')
+    await pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: projectRoot,
+      path: 'note.txt',
+      destPath: plainDest,
+    })
+    expect(await readFile(plainDest, 'utf8')).toBe('other')
+
+    // Requesting " only-trimmed.txt" rejects as not found instead of falling back to "only-trimmed.txt".
+    await expect(
+      pullRemoteFileToPath(env.openDataStream, env.knownHost.id, {
+        projectPath: projectRoot,
+        path: ' only-trimmed.txt',
+        destPath: path.join(env.localOutDir, 'should-fail.txt'),
+      }),
+    ).rejects.toThrow(/not found/i)
+
+    // 2. Probing " docs" identifies the leading-space directory even when a regular file "docs" exists.
+    expect(
+      await probeRemoteFileTarget(env.openDataStream, env.knownHost.id, {
+        projectPath: projectRoot,
+        path: ' docs',
+      }),
+    ).toBe('directory')
+    expect(
+      await probeRemoteFileTarget(env.openDataStream, env.knownHost.id, {
+        projectPath: projectRoot,
+        path: 'docs',
+      }),
+    ).toBe('file')
+
+    // 3. Archiving " note.txt" packages " note.txt" ("selected"), not "note.txt" ("other").
+    const spacedZipPath = path.join(env.localOutDir, 'spaced-note.zip')
+    await pullRemoteArchiveToPath(env.openDataStream, env.knownHost.id, {
+      projectPath: projectRoot,
+      paths: [' note.txt'],
+      destPath: spacedZipPath,
+    })
+    const spacedZip = await JSZip.loadAsync(await readFile(spacedZipPath))
+    expect(Object.keys(spacedZip.files)).toEqual([' note.txt'])
+    expect(await spacedZip.file(' note.txt')?.async('string')).toBe('selected')
+
+    // 4. Uploading demo.txt into targetDir " docs" writes into " docs/demo.txt" and leaves "docs" untouched.
+    const demoLocal = path.join(env.localOutDir, 'demo.txt')
+    await writeFile(demoLocal, 'uploaded-to-spaced-docs', 'utf8')
+    const uploaded = await pushLocalFileToRemote(env.openDataStream, env.knownHost.id, {
+      localPath: demoLocal,
+      projectPath: projectRoot,
+      targetDir: ' docs',
+    })
+    expect(uploaded.savedName).toBe('demo.txt')
+    expect(await readFile(path.join(spacedDocsDir, 'demo.txt'), 'utf8')).toBe(
+      'uploaded-to-spaced-docs',
+    )
+    expect(await readFile(path.join(projectRoot, 'docs'), 'utf8')).toBe('regular-file-named-docs')
+
+    // 5. Uploading into a space-only targetDir (" ") writes into " /demo.txt", not projectRoot/demo.txt.
+    const uploadedSpaceOnly = await pushLocalFileToRemote(env.openDataStream, env.knownHost.id, {
+      localPath: demoLocal,
+      projectPath: projectRoot,
+      targetDir: ' ',
+    })
+    expect(uploadedSpaceOnly.savedName).toBe('demo.txt')
+    expect(await readFile(path.join(spaceOnlyDir, 'demo.txt'), 'utf8')).toBe(
+      'uploaded-to-spaced-docs',
+    )
+    await expect(stat(path.join(projectRoot, 'demo.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('uses a short fixed-length same-directory temp filename for 205-255 char file and ZIP downloads (#7232)', async () => {
+    const env = await setupFileTransferEnv()
+    const payload = Buffer.from('long-filename-download-payload\n', 'utf8')
+    const srcPath = path.join(env.remoteFilesDir, 'small.txt')
+    await writeFile(srcPath, payload)
+
+    // 1. Unit assertions on downloadPartPathFor: same directory, short fixed length, unique.
+    const long205Name = `${'a'.repeat(201)}.txt`
+    const long255Name = `${'c'.repeat(251)}.txt`
+    const long205Dest = path.join(env.localOutDir, long205Name)
+    const partA = downloadPartPathFor(long205Dest)
+    const partB = downloadPartPathFor(path.join(env.localOutDir, long255Name))
+    expect(path.dirname(partA)).toBe(env.localOutDir)
+    expect(path.dirname(partB)).toBe(env.localOutDir)
+    expect(partA).not.toBe(partB)
+    expect(Buffer.byteLength(path.basename(partA), 'utf8')).toBeLessThan(64)
+    expect(Buffer.byteLength(path.basename(partB), 'utf8')).toBe(
+      Buffer.byteLength(path.basename(partA), 'utf8'),
+    )
+
+    // 2. File downloads with 205-char, 220-char, and 255-char basenames all succeed cleanly.
+    const observedFilePartPaths: string[] = []
+    for (const filename of [long205Name, `${'b'.repeat(216)}.txt`, long255Name]) {
+      const destPath = path.join(env.localOutDir, filename)
+      const res = await pullRemoteFileToPath(
+        env.openDataStream,
+        env.knownHost.id,
+        { path: srcPath, destPath },
+        {
+          wrapPartHandle: (handle, partPath) => {
+            observedFilePartPaths.push(partPath)
+            return handle
+          },
+        },
+      )
+      expect(res.bytesWritten).toBe(payload.length)
+      expect(res.sha256).toBe(sha256Hex(payload))
+      expect(await readFile(destPath)).toEqual(payload)
+    }
+    expect(observedFilePartPaths).toHaveLength(3)
+    for (const partPath of observedFilePartPaths) {
+      expect(path.dirname(partPath)).toBe(env.localOutDir)
+      expect(Buffer.byteLength(path.basename(partPath), 'utf8')).toBeLessThan(64)
+    }
+
+    // 3. Failed download to a pre-existing 205-char file preserves original content and removes temp file.
+    await writeFile(long205Dest, 'preserve-existing-205', 'utf8')
+    await expect(
+      pullRemoteFileToPath(
+        env.openDataStream,
+        env.knownHost.id,
+        { path: srcPath, destPath: long205Dest },
+        {
+          wrapPartHandle: (handle) => ({
+            write: async () => {
+              throw Object.assign(new Error('ENOSPC: simulated write failure'), { code: 'ENOSPC' })
+            },
+            sync: () => handle.sync(),
+            stat: () => handle.stat(),
+            close: () => handle.close(),
+          }),
+        },
+      ),
+    ).rejects.toThrow(/ENOSPC/)
+    expect(await readFile(long205Dest, 'utf8')).toBe('preserve-existing-205')
+
+    // 4. ZIP archive downloads with 205-char and 220-char basenames succeed with short same-dir `.part`.
+    const observedZipPartPaths: string[] = []
+    for (const zipName of [`${'z'.repeat(201)}.zip`, `${'y'.repeat(216)}.zip`]) {
+      const zipDest = path.join(env.localOutDir, zipName)
+      const zipRes = await pullRemoteArchiveToPath(
+        env.openDataStream,
+        env.knownHost.id,
+        { paths: [srcPath], destPath: zipDest },
+        {
+          wrapPartHandle: (handle, partPath) => {
+            observedZipPartPaths.push(partPath)
+            return handle
+          },
+        },
+      )
+      expect(zipRes.entryCount).toBe(1)
+      const parsed = await JSZip.loadAsync(await readFile(zipDest))
+      expect(await parsed.file('small.txt')?.async('string')).toBe(payload.toString('utf8'))
+    }
+    expect(observedZipPartPaths).toHaveLength(2)
+    for (const partPath of observedZipPartPaths) {
+      expect(path.dirname(partPath)).toBe(env.localOutDir)
+      expect(Buffer.byteLength(path.basename(partPath), 'utf8')).toBeLessThan(64)
+    }
+
+    // No `.part` leftovers remain in the destination directory.
+    const remaining = await readdir(env.localOutDir)
+    expect(remaining.some((name) => name.endsWith('.part'))).toBe(false)
   })
 })
