@@ -1,6 +1,6 @@
 // Overview View 2 · Panorama (1040px centered single column):
 // 1. Top 4 Pulse Cards (Needs review, Running in parallel, Computers/Local load via watchLoad, Plan quota ring)
-// 2. Live Work (direct flat list with type filters, shimmer status, live elapsed timer, Pause/Takeover/Stop/Open)
+// 2. Live Work (direct flat list with type filters, shimmer status, live elapsed timer, Cancel/Takeover/Stop/Resume/Open)
 // 3. Recent Delivery Wall (last 24h read-only: PRs & completed deliveries + recent Artifact paper thumbnails)
 // 4. Bots & Upcoming Routines (2-column footer; auto-hides empty column or whole section)
 
@@ -31,6 +31,7 @@ import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { sessionPullRequests } from '@renderer/features/sidebar/session-prs'
+import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { basename, clockTime, limitShort, longAgo, shortDuration } from '@renderer/lib/format'
 import { artifactHost, botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
@@ -115,6 +116,7 @@ export function PanoramaView({
   const [tickNow, setTickNow] = useState(() => Date.now())
   const [busyJobIds, setBusyJobIds] = useState<ReadonlySet<string>>(() => new Set())
   const [runningRoutineIds, setRunningRoutineIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [cancelTaskId, setCancelTaskId] = useState<string | null>(null)
   const busyJobIdsRef = useRef<Set<string>>(new Set())
   const runningRoutineIdsRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
@@ -443,12 +445,36 @@ export function PanoramaView({
     })
   }
 
-  const handleStopOrPauseJob = async (job: PanoramaLiveJob) => {
+  const cancelTargetTask = useMemo(() => {
+    if (loading || !cancelTaskId) return null
+    const liveJob = liveJobs.find(
+      (job) => job.kind === 'workflow' && job.taskId === cancelTaskId && job.canCancel,
+    )
+    if (!liveJob || busyJobIds.has(liveJob.id)) return null
+    const summary = tasksById[cancelTaskId]
+    if (!summary || summary.archivedAt !== null || summary.status !== 'running') return null
+    return summary
+  }, [loading, cancelTaskId, liveJobs, busyJobIds, tasksById])
+
+  // Dismiss stale confirmation state immediately when the workflow finishes, leaves running,
+  // disappears, or starts cancelling, so a later return to running never reopens an old dialog.
+  if (cancelTaskId !== null && cancelTargetTask === null) {
+    setCancelTaskId(null)
+  }
+
+  const handleRequestCancelWorkflow = (job: PanoramaLiveJob) => {
+    if (job.kind !== 'workflow' || !job.canCancel || !job.taskId) return
+    if (busyJobIdsRef.current.has(job.id)) return
+    const task = tasksById[job.taskId]
+    if (!task || task.archivedAt !== null || task.status !== 'running') return
+    setCancelTaskId(task.id)
+  }
+
+  const handleStopJob = async (job: PanoramaLiveJob) => {
+    if (job.kind === 'workflow') return
     if (!addBusyJob(job.id)) return
     try {
-      if (job.kind === 'workflow') {
-        await host('tasks.cancel', { taskId: job.targetId })
-      } else if (job.kind === 'routine' && job.runId) {
+      if (job.kind === 'routine' && job.runId) {
         await useRoutinesStore.getState().cancelRun(job.targetId, job.runId)
       } else if (job.sessionId) {
         await host('sessions.cancel', { sessionId: job.sessionId })
@@ -744,6 +770,12 @@ export function PanoramaView({
                 const elapsedMs = Math.max(0, tickNow - job.startedAt)
                 const remoteLabel = namesHosts && hostFilter === null ? hostName(job.hostId) : null
                 const rowBusy = busyJobIds.has(job.id)
+                const canCancelWorkflow =
+                  job.kind === 'workflow' &&
+                  job.canCancel &&
+                  task !== undefined &&
+                  task.archivedAt === null &&
+                  task.status === 'running'
 
                 return (
                   <div key={job.id} className="k-ov-live-row">
@@ -811,21 +843,24 @@ export function PanoramaView({
                           <Button variant="outline" size="xs" onClick={() => handleOpenJob(job)}>
                             {t('workbench.panorama.live.takeover')}
                           </Button>
-                        ) : job.canPause ? (
+                        ) : canCancelWorkflow ? (
                           <Button
-                            variant="outline"
+                            variant="destructive-tint"
                             size="xs"
                             disabled={rowBusy}
-                            onClick={() => void handleStopOrPauseJob(job)}
+                            aria-label={t('workbench.panorama.live.cancelWorkflowAria', {
+                              name: job.title,
+                            })}
+                            onClick={() => handleRequestCancelWorkflow(job)}
                           >
-                            {t('workbench.panorama.live.pause')}
+                            {t('workbench.panorama.live.cancel')}
                           </Button>
                         ) : job.canStop ? (
                           <Button
                             variant="destructive-tint"
                             size="xs"
                             disabled={rowBusy}
-                            onClick={() => void handleStopOrPauseJob(job)}
+                            onClick={() => void handleStopJob(job)}
                           >
                             {t('workbench.panorama.live.stop')}
                           </Button>
@@ -1156,6 +1191,20 @@ export function PanoramaView({
           </div>
         )}
       </div>
+      {cancelTargetTask && (
+        <CancelTaskDialog
+          task={cancelTargetTask}
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setCancelTaskId(null)
+          }}
+          onCancelStart={(task) => addBusyJob(`task:${task.id}`)}
+          onCancelled={(task) =>
+            toast(t('workbench.panorama.live.cancelledToast', { name: task.title }))
+          }
+          onCancelSettled={(task) => removeBusyJob(`task:${task.id}`)}
+        />
+      )}
     </div>
   )
 }

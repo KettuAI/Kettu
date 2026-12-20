@@ -194,12 +194,14 @@
         "empty": "No jobs running right now",
         "emptyFiltered": "No running jobs in this category",
         "newSession": "New session",
-        "pause": "Pause",
+        "cancel": "Cancel",
+        "cancelWorkflowAria": "Cancel workflow \"{{name}}\"",
         "stop": "Stop",
         "takeover": "Take over",
         "resume": "Resume",
         "open": "Open",
-        "stoppedToast": "Stopped \"{{name}}\""
+        "stoppedToast": "Stopped \"{{name}}\"",
+        "cancelledToast": "Cancelled \"{{name}}\""
       },
       "delivery": {
         "title": "Recent deliveries",

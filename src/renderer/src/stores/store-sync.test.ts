@@ -21374,7 +21374,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           startedAt: now - 5_000,
           state: 'running',
           canStop: true,
-          canPause: false,
+          canCancel: false,
           canResume: false,
         },
         {
@@ -21396,7 +21396,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           startedAt: now - 4_000,
           state: 'running',
           canStop: true,
-          canPause: false,
+          canCancel: false,
           canResume: false,
         },
         {
@@ -21418,7 +21418,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           startedAt: now - 3_000,
           state: 'paused',
           canStop: false,
-          canPause: false,
+          canCancel: false,
           canResume: true,
         },
       ]
@@ -21607,6 +21607,427 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(findRunNowButton('rt-idle-2').props.disabled).toBe(false)
       } finally {
         view.unmount()
+      }
+    })
+
+    it('renders destructive Cancel with confirmation dialog for Panorama workflows and auto-dismisses stale dialogs (#6463)', async () => {
+      installReactHarnessMocks()
+      Object.assign(window, {
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      })
+
+      const tasksMod = await import('./tasks')
+      const { usePanoramaLiveJobs } = await import('@renderer/features/overview/use-overview')
+      const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
+      const { CancelTaskDialog } = await import('@renderer/features/tasks/task-menu')
+      const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
+
+      const makeWorkflowTaskView = (
+        id: string,
+        title: string,
+        overrides: Partial<TaskView> = {},
+      ): TaskView => ({
+        id,
+        projectPath: '/work/repo',
+        title,
+        workflowId: 'wf-ship',
+        workflowName: 'Ship Fix',
+        status: 'running',
+        end: null,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Implement',
+            state: 'running',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: `sess-${id}`,
+            startedAt: 1_000,
+            endedAt: null,
+          },
+        ],
+        at: 0,
+        needsYou: false,
+        error: false,
+        running: true,
+        branch: null,
+        worktreePath: null,
+        agents: ['claude-code'],
+        pinnedAt: null,
+        archivedAt: null,
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        text: title,
+        workflow: {
+          format: 2,
+          name: 'Ship Fix',
+          description: 'Test workflow',
+          locales: {},
+          sendBackLimit: 2,
+          steps: [
+            {
+              id: 'step-1',
+              name: 'Implement',
+              prompt: 'Implement the fix',
+              by: 'agent',
+              handIn: 'note',
+              outcomes: [],
+              youReview: false,
+              hint: null,
+              reviewOf: [],
+              tools: { mcp: [], skills: [] },
+            },
+          ],
+        },
+        workflowHash: 'hash-wf',
+        pins: {},
+        notes: [],
+        rounds: [],
+        waiting: [],
+        arrows: [],
+        needs: [],
+        from: null,
+        ...overrides,
+      })
+
+      const wfRunning1 = makeWorkflowTaskView('wf-1', 'Ship Auth Fix', { branch: 'fix/auth' })
+      const wfRunning2 = makeWorkflowTaskView('wf-2', 'Refactor Router')
+      const wfNeedsYou = makeWorkflowTaskView('wf-wait', 'Review Design', {
+        needsYou: true,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Review',
+            state: 'needs_you',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: 'sess-wf-wait',
+            startedAt: 1_000,
+            endedAt: null,
+          },
+        ],
+      })
+      const wfErrored = makeWorkflowTaskView('wf-err', 'Run Migration', {
+        error: true,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Migrate',
+            state: 'error',
+            rounds: 1,
+            agentId: 'claude-code',
+            sessionId: 'sess-wf-err',
+            startedAt: 1_000,
+            endedAt: null,
+          },
+        ],
+      })
+
+      tasksMod.useTasksStore.getState().receive(wfRunning1, null)
+      tasksMod.useTasksStore.getState().receive(wfRunning2, null)
+      tasksMod.useTasksStore.getState().receive(wfNeedsYou, null)
+      tasksMod.useTasksStore.getState().receive(wfErrored, null)
+
+      const cancelWf1 = deferred<TaskView>()
+      const cancelWf2 = deferred<TaskView>()
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'tasks.cancel') {
+          const taskId = (params as { taskId?: string })?.taskId
+          if (taskId === 'wf-1') return cancelWf1.promise
+          if (taskId === 'wf-2') return cancelWf2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+        if (method === 'host.load.watch') {
+          return {
+            load: {
+              at: Date.now(),
+              cpu: { percent: 10 },
+              memory: { used: 100, total: 1000 },
+            },
+          }
+        }
+        if (method === 'artifacts.list' || method === 'artifacts.hidden') return []
+        return undefined
+      })
+
+      const mounted = mountComponent(() => {
+        const liveJobs = usePanoramaLiveJobs(null)
+        return {
+          liveJobs,
+          tree: PanoramaView({
+            hostFilter: null,
+            loading: false,
+            reviewCounts: { blocking: 0, delivery: 0, failure: 0, total: 0 },
+            liveJobs,
+            onGoToReview: () => {},
+          }),
+        }
+      })
+
+      const findWorkflowRow = (taskId: string): ReactEl => {
+        const rows = collectElements(
+          mounted.current.tree,
+          (el) =>
+            el.type === 'div' &&
+            el.props.className === 'k-ov-live-row' &&
+            el.key === `task:${taskId}`,
+        )
+        expect(rows).toHaveLength(1)
+        return rows[0]!
+      }
+
+      const findCancelDialog = (): ReactEl | null => {
+        const dialogs = collectElements(mounted.current.tree, (el) => el.type === CancelTaskDialog)
+        expect(dialogs.length).toBeLessThanOrEqual(1)
+        return dialogs[0] ?? null
+      }
+
+      try {
+        hostMock.mockClear()
+        toastMock.mockClear()
+
+        // 1. usePanoramaLiveJobs exposes canCancel only on running workflows and never canPause.
+        const byTask = new Map(mounted.current.liveJobs.map((j) => [j.targetId, j]))
+        expect(byTask.get('wf-1')).toMatchObject({
+          kind: 'workflow',
+          state: 'running',
+          canStop: false,
+          canCancel: true,
+          canResume: false,
+        })
+        expect('canPause' in byTask.get('wf-1')!).toBe(false)
+        expect(byTask.get('wf-wait')).toMatchObject({
+          kind: 'workflow',
+          state: 'needs-you',
+          canStop: false,
+          canCancel: false,
+          canResume: false,
+        })
+        expect(byTask.get('wf-err')).toMatchObject({
+          kind: 'workflow',
+          state: 'paused',
+          canStop: false,
+          canCancel: false,
+          canResume: false,
+        })
+
+        // 2. Running workflow renders destructive-tint Cancel with aria-label and never Pause/Stop.
+        const wf1Row = findWorkflowRow('wf-1')
+        const wf1CancelBtns = collectElements(
+          wf1Row,
+          (el) => el.props.children === 'workbench.panorama.live.cancel',
+        )
+        expect(wf1CancelBtns).toHaveLength(1)
+        expect(wf1CancelBtns[0]!.props.variant).toBe('destructive-tint')
+        expect(wf1CancelBtns[0]!.props['aria-label']).toBe(
+          'workbench.panorama.live.cancelWorkflowAria:{"name":"Ship Auth Fix"}',
+        )
+        expect(
+          collectElements(
+            wf1Row,
+            (el) =>
+              el.props.children === 'workbench.panorama.live.pause' ||
+              el.props.children === 'workbench.panorama.live.stop',
+          ),
+        ).toHaveLength(0)
+
+        // Needs-you and errored workflows render neither Cancel nor Pause.
+        for (const nonRunningId of ['wf-wait', 'wf-err']) {
+          const row = findWorkflowRow(nonRunningId)
+          expect(
+            collectElements(
+              row,
+              (el) =>
+                el.props.children === 'workbench.panorama.live.cancel' ||
+                el.props.children === 'workbench.panorama.live.pause' ||
+                el.props.children === 'workbench.panorama.live.stop',
+            ),
+          ).toHaveLength(0)
+        }
+
+        // 3. Clicking Cancel opens CancelTaskDialog without invoking tasks.cancel immediately.
+        ;(wf1CancelBtns[0]!.props.onClick as () => void)()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(0)
+
+        const openedDialog = findCancelDialog()
+        expect(openedDialog).not.toBeNull()
+        expect(openedDialog!.props.open).toBe(true)
+        expect((openedDialog!.props.task as TaskView).id).toBe('wf-1')
+
+        // 4. Inspect rendered CancelTaskDialog: branch copy, dismiss button, destructive confirm.
+        const dialogMount = mountComponent(() =>
+          CancelTaskDialog(openedDialog!.props as Parameters<typeof CancelTaskDialog>[0]),
+        )
+        try {
+          const desc = collectElements(
+            dialogMount.current,
+            (el) => el.type === alertDialogMod.AlertDialogDescription,
+          )
+          expect(desc[0]?.props.children).toBe('menu.cancelBodyBranch')
+
+          const dismissBtns = collectElements(
+            dialogMount.current,
+            (el) => el.type === alertDialogMod.AlertDialogCancel,
+          )
+          expect(dismissBtns).toHaveLength(1)
+
+          const confirmBtns = collectElements(
+            dialogMount.current,
+            (el) => el.type === alertDialogMod.AlertDialogAction,
+          )
+          expect(confirmBtns).toHaveLength(1)
+          expect(confirmBtns[0]!.props.variant).toBe('destructive')
+
+          // Dismissing closes the dialog without cancelling the workflow.
+          ;(openedDialog!.props.onOpenChange as (open: boolean) => void)(false)
+          expect(findCancelDialog()).toBeNull()
+          expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(0)
+        } finally {
+          dialogMount.unmount()
+        }
+
+        // 5. Re-open for wf-1 and confirm; only wf-1 becomes busy while wf-2 stays actionable.
+        const wf1BtnAgain = collectElements(
+          findWorkflowRow('wf-1'),
+          (el) => el.props.children === 'workbench.panorama.live.cancel',
+        )[0]!
+        ;(wf1BtnAgain.props.onClick as () => void)()
+        const confirmDialog1 = findCancelDialog()
+        expect(confirmDialog1).not.toBeNull()
+
+        const dialogMount1 = mountComponent(() =>
+          CancelTaskDialog(confirmDialog1!.props as Parameters<typeof CancelTaskDialog>[0]),
+        )
+        try {
+          const confirmBtn1 = collectElements(
+            dialogMount1.current,
+            (el) => el.type === alertDialogMod.AlertDialogAction,
+          )[0]!
+          ;(confirmBtn1.props.onClick as () => void)()
+        } finally {
+          dialogMount1.unmount()
+        }
+
+        expect(findCancelDialog()).toBeNull()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toEqual([
+          ['tasks.cancel', { taskId: 'wf-1' }],
+        ])
+        expect(
+          collectElements(
+            findWorkflowRow('wf-1'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.disabled,
+        ).toBe(true)
+        expect(
+          collectElements(
+            findWorkflowRow('wf-2'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.disabled,
+        ).toBe(false)
+
+        // Clicking busy wf-1 again does not reopen dialog or dispatch a duplicate tasks.cancel.
+        ;(
+          collectElements(
+            findWorkflowRow('wf-1'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.onClick as () => void
+        )()
+        expect(findCancelDialog()).toBeNull()
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toHaveLength(1)
+
+        // 6. While wf-1 is in flight, wf-2 opens its own confirmation dialog (non-branch copy).
+        const wf2Btn = collectElements(
+          findWorkflowRow('wf-2'),
+          (el) => el.props.children === 'workbench.panorama.live.cancel',
+        )[0]!
+        ;(wf2Btn.props.onClick as () => void)()
+        const confirmDialog2 = findCancelDialog()
+        expect((confirmDialog2?.props.task as TaskView | undefined)?.id).toBe('wf-2')
+
+        // Stale dialog auto-dismissal: transitioning wf-2 to needs-you dismisses the dialog.
+        tasksMod.useTasksStore.getState().receive(
+          {
+            ...wfRunning2,
+            needsYou: true,
+            updatedAt: 3_000,
+          },
+          null,
+        )
+        expect(findCancelDialog()).toBeNull()
+
+        // Even when wf-2 returns to running, the dismissed stale dialog does NOT reopen.
+        tasksMod.useTasksStore.getState().receive(
+          {
+            ...wfRunning2,
+            needsYou: false,
+            updatedAt: 4_000,
+          },
+          null,
+        )
+        expect(findCancelDialog()).toBeNull()
+
+        // Confirming wf-2 now cancels wf-2 independently and updates store + toast on resolve.
+        ;(
+          collectElements(
+            findWorkflowRow('wf-2'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.onClick as () => void
+        )()
+        const confirmDialog2Again = findCancelDialog()
+        expect((confirmDialog2Again?.props.task as TaskView | undefined)?.id).toBe('wf-2')
+        const dialogMount2 = mountComponent(() =>
+          CancelTaskDialog(confirmDialog2Again!.props as Parameters<typeof CancelTaskDialog>[0]),
+        )
+        try {
+          const desc2 = collectElements(
+            dialogMount2.current,
+            (el) => el.type === alertDialogMod.AlertDialogDescription,
+          )
+          expect(desc2[0]?.props.children).toBe('menu.cancelBody')
+          const confirmBtn2 = collectElements(
+            dialogMount2.current,
+            (el) => el.type === alertDialogMod.AlertDialogAction,
+          )[0]!
+          ;(confirmBtn2.props.onClick as () => void)()
+        } finally {
+          dialogMount2.unmount()
+        }
+
+        expect(hostMock.mock.calls.filter((call) => call[0] === 'tasks.cancel')).toEqual([
+          ['tasks.cancel', { taskId: 'wf-1' }],
+          ['tasks.cancel', { taskId: 'wf-2' }],
+        ])
+
+        // Rejecting wf-1 surfaces error toast and releases wf-1 busy state for retry.
+        cancelWf1.reject(new Error('Cancel failed'))
+        await flushMicrotasks()
+        expect(toastMock).toHaveBeenCalledWith('Cancel failed')
+        expect(
+          collectElements(
+            findWorkflowRow('wf-1'),
+            (el) => el.props.children === 'workbench.panorama.live.cancel',
+          )[0]!.props.disabled,
+        ).toBe(false)
+
+        // Resolving wf-2 marks it cancelled in store, removes it from live rows, and toasts.
+        cancelWf2.resolve({
+          ...wfRunning2,
+          status: 'cancelled',
+          running: false,
+          updatedAt: 5_000,
+        })
+        await flushMicrotasks()
+        expect(tasksMod.useTasksStore.getState().summaries['wf-2']?.status).toBe('cancelled')
+        expect(toastMock).toHaveBeenCalledWith(
+          'workbench.panorama.live.cancelledToast:{"name":"Refactor Router"}',
+        )
+        expect(mounted.current.liveJobs.some((j) => j.targetId === 'wf-2')).toBe(false)
+      } finally {
+        mounted.unmount()
       }
     })
 
