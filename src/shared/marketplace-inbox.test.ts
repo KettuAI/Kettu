@@ -2,15 +2,18 @@ import { describe, expect, it } from 'vitest'
 import type { ComputerFacts } from './marketplace-computers'
 import {
   categoryOfAttention,
+  clearToastSuppressions,
   computeSnoozeEntry,
   countByCategory,
   detectResolvedThings,
+  findNewlyAppearedThings,
   groupInboxByComputer,
   INBOX_HANDLED_RETENTION_MS,
   INBOX_SNOOZE_HOUR_MS,
   INBOX_TOAST_COOLDOWN_MS,
   inboxIssueId,
   isSnoozeActive,
+  isToastSuppressed,
   mergeInboxThings,
   nextSnoozeWakeMs,
   partitionSnoozed,
@@ -18,7 +21,9 @@ import {
   pruneHandled,
   pruneSnoozed,
   pruneToastedAt,
+  pruneToastSuppressions,
   recordHandled,
+  recordToastSuppressions,
   severityOfCategory,
   type HandledEntry,
   type InboxOccurrence,
@@ -445,6 +450,289 @@ describe('marketplace-inbox 24-hour once-only blocking toast rule', () => {
       t0,
     )
     expect(pruned).toEqual({ fresh: t0 - 1_000 })
+  })
+
+  it('suppresses immediately after manual unsnooze and allows toasting again after 24 hours', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const active = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    // Manual unsnooze records a timestamped suppression at t0.
+    const suppressedAt = recordToastSuppressions({}, [linearId], t0)
+    expect(isToastSuppressed(suppressedAt, linearId, t0)).toBe(true)
+    expect(findNewlyAppearedThings(active, new Set(), suppressedAt, t0)).toEqual([])
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: t0,
+      }),
+    ).toBeNull()
+
+    // Still suppressed 1 ms before the 24-hour cooldown expires.
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: t0 + INBOX_TOAST_COOLDOWN_MS - 1,
+      }),
+    ).toBeNull()
+
+    // Eligible again once 24 hours have elapsed and pruned from memory.
+    const afterCooldown = t0 + INBOX_TOAST_COOLDOWN_MS
+    expect(isToastSuppressed(suppressedAt, linearId, afterCooldown)).toBe(false)
+    expect(pruneToastSuppressions(suppressedAt, afterCooldown)).toEqual({})
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: afterCooldown,
+      })?.id,
+    ).toBe(linearId)
+  })
+
+  it('expires suppression after timed and next-check snooze wake-ups once 24 hours pass', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const figmaId = inboxIssueId('mcp:figma', 'not-installed')
+    const things = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+      makeOccurrence({
+        thingKey: 'mcp:figma',
+        name: 'Figma',
+        why: 'failed',
+        notInstalled: true,
+      }),
+    ])
+
+    let snoozed: Record<string, SnoozeEntry> = {
+      [linearId]: computeSnoozeEntry('1h', t0, 0),
+      [figmaId]: computeSnoozeEntry('next-check', t0, 0),
+    }
+    let suppressedAt: Record<string, number> = {}
+
+    // 1 hour later: Linear's timed snooze expires without an immediate toast.
+    const tWakeLinear = t0 + INBOX_SNOOZE_HOUR_MS
+    const prunedHour = pruneSnoozed(snoozed, tWakeLinear, 0)
+    snoozed = prunedHour.next
+    expect(prunedHour.expiredIds).toEqual([linearId])
+    suppressedAt = recordToastSuppressions(suppressedAt, prunedHour.expiredIds, tWakeLinear)
+
+    const activeAfterHour = partitionSnoozed(things, snoozed, tWakeLinear, 0).active
+    expect(findNewlyAppearedThings(activeAfterHour, new Set(), suppressedAt, tWakeLinear)).toEqual(
+      [],
+    )
+    expect(
+      pickBlockingToast(activeAfterHour, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tWakeLinear,
+      }),
+    ).toBeNull()
+
+    // 2 hours after t0: an update check wakes Figma's next-check snooze without an immediate toast.
+    const tWakeFigma = t0 + 2 * INBOX_SNOOZE_HOUR_MS
+    const prunedCheck = pruneSnoozed(snoozed, tWakeFigma, 1)
+    snoozed = prunedCheck.next
+    expect(prunedCheck.expiredIds).toEqual([figmaId])
+    suppressedAt = recordToastSuppressions(suppressedAt, prunedCheck.expiredIds, tWakeFigma)
+
+    const activeAfterCheck = partitionSnoozed(things, snoozed, tWakeFigma, 1).active
+    expect(
+      pickBlockingToast(activeAfterCheck, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tWakeFigma,
+      }),
+    ).toBeNull()
+
+    // 24 hours after Linear woke (before Figma's 24h): only Linear is eligible.
+    const tLinearEligible = tWakeLinear + INBOX_TOAST_COOLDOWN_MS
+    expect(
+      pickBlockingToast(activeAfterCheck, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tLinearEligible,
+      })?.id,
+    ).toBe(linearId)
+
+    // After Linear toasts and Figma crosses 24 hours since its wake-up, Figma becomes eligible.
+    const tFigmaEligible = tWakeFigma + INBOX_TOAST_COOLDOWN_MS
+    expect(
+      pickBlockingToast(activeAfterCheck, {
+        inboxOpen: false,
+        toastedAt: { [linearId]: tLinearEligible },
+        suppressedAt,
+        now: tFigmaEligible,
+      })?.id,
+    ).toBe(figmaId)
+  })
+
+  it('suppresses items appearing while inbox is open across close, then allows toasting after 24 hours', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const active = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    // Appears while inbox is open -> newly appeared, suppressed, no toast.
+    let suppressedAt: Record<string, number> = {}
+    const newlyAppeared = findNewlyAppearedThings(active, new Set(), suppressedAt, t0)
+    expect(newlyAppeared.map((item) => item.id)).toEqual([linearId])
+    suppressedAt = recordToastSuppressions(
+      suppressedAt,
+      newlyAppeared.map((item) => item.id),
+      t0,
+    )
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: true,
+        toastedAt: {},
+        suppressedAt,
+        now: t0,
+      }),
+    ).toBeNull()
+
+    // Closing the inbox shortly afterwards must not immediately toast the item the user just saw.
+    const tClose = t0 + 30_000
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tClose,
+      }),
+    ).toBeNull()
+
+    // Still unresolved 24 hours later with inbox closed -> eligible to toast again.
+    const tAfterCooldown = t0 + INBOX_TOAST_COOLDOWN_MS
+    expect(
+      pickBlockingToast(active, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tAfterCooldown,
+      })?.id,
+    ).toBe(linearId)
+  })
+
+  it('clears suppression on resolution so a reappearing issue with the same id is newly appeared and toasts immediately', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const initial = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+
+    // Issue was suppressed (e.g. unsnoozed or appeared while inbox was open).
+    let suppressedAt = recordToastSuppressions({}, [linearId], t0)
+    expect(
+      pickBlockingToast(initial, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: t0 + 60_000,
+      }),
+    ).toBeNull()
+
+    // Issue resolves on an online host -> suppression entry is cleared.
+    const tResolved = t0 + 5 * 60_000
+    const resolved = detectResolvedThings(initial, [], new Set([null]), new Set())
+    expect(resolved.map((item) => item.id)).toEqual([linearId])
+    suppressedAt = clearToastSuppressions(
+      suppressedAt,
+      resolved.map((item) => item.id),
+      tResolved,
+    )
+    expect(suppressedAt).toEqual({})
+
+    // Later, the same deterministic `thingKey|category` issue reappears.
+    const tReappear = t0 + 10 * 60_000
+    const reappeared = mergeInboxThings([
+      makeOccurrence({ thingKey: 'mcp:linear', name: 'Linear', why: 'sign-in' }),
+    ])
+    expect(reappeared[0]!.id).toBe(linearId)
+
+    // Treated as newly appeared again (not silently ignored).
+    expect(findNewlyAppearedThings(reappeared, new Set(), suppressedAt, tReappear)).toHaveLength(1)
+
+    // When inbox is closed, it can toast immediately.
+    expect(
+      pickBlockingToast(reappeared, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt,
+        now: tReappear,
+      })?.id,
+    ).toBe(linearId)
+
+    // When inbox is open on reappear, no toast fires and it can be suppressed freshly.
+    expect(
+      pickBlockingToast(reappeared, {
+        inboxOpen: true,
+        toastedAt: {},
+        suppressedAt,
+        now: tReappear,
+      }),
+    ).toBeNull()
+    const freshSuppression = recordToastSuppressions(suppressedAt, [linearId], tReappear)
+    expect(
+      pickBlockingToast(reappeared, {
+        inboxOpen: false,
+        toastedAt: {},
+        suppressedAt: freshSuppression,
+        now: tReappear + 1_000,
+      }),
+    ).toBeNull()
+  })
+
+  it('prunes disappeared and expired suppression entries while preserving entries when scope is incomplete', () => {
+    const t0 = 1_700_000_000_000
+    const linearId = inboxIssueId('mcp:linear', 'sign-in')
+    const figmaId = inboxIssueId('mcp:figma', 'not-installed')
+    const staleId = inboxIssueId('mcp:sentry', 'not-installed')
+
+    const suppressedAt: Record<string, number> = {
+      [linearId]: t0 - 1_000,
+      [figmaId]: t0 - 1_000,
+      [staleId]: t0 - INBOX_TOAST_COOLDOWN_MS,
+      'mcp:bad|sign-in': Number.NaN,
+    }
+
+    // Without activeIds (e.g. a remote host is offline or view is pinned), only expired/invalid
+    // entries are evicted so active suppressions on offline hosts are not lost.
+    expect(pruneToastSuppressions(suppressedAt, t0)).toEqual({
+      [linearId]: t0 - 1_000,
+      [figmaId]: t0 - 1_000,
+    })
+
+    // With activeIds (full online scope), entries no longer active (such as a snooze that expired
+    // after the issue already disappeared) are also evicted.
+    expect(pruneToastSuppressions(suppressedAt, t0, new Set([linearId]))).toEqual({
+      [linearId]: t0 - 1_000,
+    })
+
+    // Recording or clearing suppressions also evicts expired entries so memory stays bounded.
+    const afterRecord = recordToastSuppressions(
+      { [staleId]: t0 - INBOX_TOAST_COOLDOWN_MS },
+      [linearId],
+      t0,
+    )
+    expect(afterRecord).toEqual({ [linearId]: t0 })
+
+    const afterClear = clearToastSuppressions(
+      { [linearId]: t0 - 1_000, [staleId]: t0 - INBOX_TOAST_COOLDOWN_MS },
+      [linearId],
+      t0,
+    )
+    expect(afterClear).toEqual({})
   })
 })
 
