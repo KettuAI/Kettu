@@ -173,39 +173,138 @@ export function useModelRequests(sessionId: string): ModelRequestsState & {
   return { ...state, loadOlder, retry: () => setAttempt((n) => n + 1) }
 }
 
-/**
- * A request's records as the agent wrote them, read when it opens; whole once asked. Its user is
- * keyed by `raw`, so it never moves to another request.
- */
-export function useRequestRaw(
-  sessionId: string,
-  raw: string | null,
-): {
+export interface RequestRawState {
   value: ModelRequestRaw | null
   error: string | null
+  fullError: string | null
+  loadingFull: boolean
   full: () => Promise<ModelRequestRaw>
   showFull: () => void
-} {
-  const [value, setValue] = useState<ModelRequestRaw | null>(null)
-  const [error, setError] = useState<string | null>(null)
+}
+
+interface RawEntryState {
+  key: string | null
+  value: ModelRequestRaw | null
+  error: string | null
+  fullError: string | null
+  loadingFull: boolean
+}
+
+const EMPTY_RAW: RawEntryState = {
+  key: null,
+  value: null,
+  error: null,
+  fullError: null,
+  loadingFull: false,
+}
+
+/**
+ * A request's records as the agent wrote them, read when it opens; whole once asked. Initial
+ * preview reads and full-text expansion keep separate error states so a failed expansion never
+ * discards an already loaded preview.
+ */
+export function useRequestRaw(sessionId: string, raw: string | null): RequestRawState {
+  const activeKey = raw === null ? null : `${sessionId}\0${raw}`
+  const [state, setState] = useState<RawEntryState>(EMPTY_RAW)
+  const epochRef = useRef(0)
+  const fullInFlightRef = useRef(false)
+
   useEffect(() => {
-    if (raw === null) return
-    let live = true
-    host('sessions.modelRequestRaw', { sessionId, raw })
-      .then((result) => live && setValue(result))
-      .catch((e: unknown) => live && setError(errorMessage(e)))
-    return () => {
-      live = false
+    epochRef.current += 1
+    fullInFlightRef.current = false
+    if (raw === null || activeKey === null) {
+      return () => {
+        epochRef.current += 1
+        fullInFlightRef.current = false
+        setState(EMPTY_RAW)
+      }
     }
-  }, [sessionId, raw])
+    const requestEpoch = epochRef.current
+    const requestKey = activeKey
+    host('sessions.modelRequestRaw', { sessionId, raw })
+      .then((result) => {
+        if (epochRef.current !== requestEpoch) return
+        setState((prev) => {
+          if (prev.key === requestKey && prev.value !== null && !prev.value.folded) {
+            return prev
+          }
+          return {
+            key: requestKey,
+            value: result,
+            error: null,
+            fullError: prev.key === requestKey ? prev.fullError : null,
+            loadingFull: prev.key === requestKey ? prev.loadingFull : false,
+          }
+        })
+      })
+      .catch((e: unknown) => {
+        if (epochRef.current !== requestEpoch) return
+        const message = errorMessage(e)
+        setState((prev) => {
+          if (prev.key === requestKey && prev.value !== null) return prev
+          return {
+            key: requestKey,
+            value: null,
+            error: message,
+            fullError: null,
+            loadingFull: false,
+          }
+        })
+      })
+    return () => {
+      epochRef.current += 1
+      fullInFlightRef.current = false
+      setState(EMPTY_RAW)
+    }
+  }, [activeKey, sessionId, raw])
+
   const full = useCallback(
     () => host('sessions.modelRequestRaw', { sessionId, raw: raw ?? '', full: true }),
     [sessionId, raw],
   )
+
   const showFull = useCallback(() => {
+    if (raw === null || activeKey === null || fullInFlightRef.current) return
+    const requestEpoch = epochRef.current
+    const requestKey = activeKey
+    fullInFlightRef.current = true
+    setState((prev) => ({
+      ...(prev.key === requestKey ? prev : { ...EMPTY_RAW, key: requestKey }),
+      fullError: null,
+      loadingFull: true,
+    }))
     full()
-      .then(setValue)
-      .catch((e: unknown) => setError(errorMessage(e)))
-  }, [full])
-  return { value, error, full, showFull }
+      .then((result) => {
+        if (epochRef.current !== requestEpoch) return
+        setState((prev) => ({
+          ...(prev.key === requestKey ? prev : { ...EMPTY_RAW, key: requestKey }),
+          value: result,
+          error: null,
+          fullError: null,
+          loadingFull: false,
+        }))
+      })
+      .catch((e: unknown) => {
+        if (epochRef.current !== requestEpoch) return
+        const message = errorMessage(e)
+        setState((prev) => ({
+          ...(prev.key === requestKey ? prev : { ...EMPTY_RAW, key: requestKey }),
+          fullError: message,
+          loadingFull: false,
+        }))
+      })
+      .finally(() => {
+        if (epochRef.current === requestEpoch) fullInFlightRef.current = false
+      })
+  }, [activeKey, raw, full])
+
+  const current = activeKey !== null && state.key === activeKey ? state : EMPTY_RAW
+  return {
+    value: current.value,
+    error: current.error,
+    fullError: current.fullError,
+    loadingFull: current.loadingFull,
+    full,
+    showFull,
+  }
 }

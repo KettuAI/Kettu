@@ -74,6 +74,7 @@
     "records_one": "{{source}}里的 {{count}} 条",
     "records_other": "{{source}}里的 {{count}} 条",
     "showFull": "显示全文",
+    "showFullFailed": "加载全文失败：{{error}}",
     "copy": "复制 JSON",
     "copied": "已复制",
     "reading": "正在读取…",

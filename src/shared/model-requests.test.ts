@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { requestsSummaryMetric, type RequestTokens } from './model-requests'
+import enRequests from './locales/en/requests.json'
+import zhRequests from './locales/zh-CN/requests.json'
+import {
+  RAW_FOLDED,
+  requestsSummaryMetric,
+  resolveRequestRawView,
+  type ModelRequestRaw,
+  type RequestTokens,
+} from './model-requests'
 
 function makeTokens(overrides: Partial<RequestTokens> = {}): RequestTokens {
   return {
@@ -104,5 +112,117 @@ describe('requestsSummaryMetric', () => {
         tokens: makeTokens({ reasoning: 850 }),
       }),
     ).toEqual({ kind: 'reasoning', tokens: 850 })
+  })
+})
+
+describe('resolveRequestRawView (#7094)', () => {
+  const foldedPreview: ModelRequestRaw = {
+    records: [{ content: { [RAW_FOLDED]: 8192 } }],
+    folded: true,
+  }
+  const fullPayload: ModelRequestRaw = {
+    records: [{ content: 'full expanded content' }],
+    folded: false,
+  }
+
+  it('returns loading before preview or error arrives and error on initial read failure', () => {
+    expect(
+      resolveRequestRawView({
+        value: null,
+        error: null,
+        fullError: null,
+        loadingFull: false,
+      }),
+    ).toEqual({ kind: 'loading' })
+
+    expect(
+      resolveRequestRawView({
+        value: null,
+        error: 'Session file missing',
+        fullError: null,
+        loadingFull: false,
+      }),
+    ).toEqual({ kind: 'error', error: 'Session file missing' })
+  })
+
+  it('keeps the folded preview visible and switches the expand action to retry on full-load failure', () => {
+    expect(
+      resolveRequestRawView({
+        value: foldedPreview,
+        error: null,
+        fullError: null,
+        loadingFull: false,
+      }),
+    ).toEqual({
+      kind: 'preview',
+      value: foldedPreview,
+      fullAction: 'show',
+      fullError: null,
+    })
+
+    expect(
+      resolveRequestRawView({
+        value: foldedPreview,
+        error: null,
+        fullError: null,
+        loadingFull: true,
+      }),
+    ).toEqual({
+      kind: 'preview',
+      value: foldedPreview,
+      fullAction: 'loading',
+      fullError: null,
+    })
+
+    expect(
+      resolveRequestRawView({
+        value: foldedPreview,
+        error: null,
+        fullError: 'These records are too large to show',
+        loadingFull: false,
+      }),
+    ).toEqual({
+      kind: 'preview',
+      value: foldedPreview,
+      fullAction: 'retry',
+      fullError: 'These records are too large to show',
+    })
+  })
+
+  it('hides the expand action and any fullError once the full payload is loaded', () => {
+    expect(
+      resolveRequestRawView({
+        value: fullPayload,
+        error: null,
+        fullError: null,
+        loadingFull: false,
+      }),
+    ).toEqual({
+      kind: 'preview',
+      value: fullPayload,
+      fullAction: null,
+      fullError: null,
+    })
+
+    expect(
+      resolveRequestRawView({
+        value: fullPayload,
+        error: null,
+        fullError: 'stale error',
+        loadingFull: false,
+      }),
+    ).toEqual({
+      kind: 'preview',
+      value: fullPayload,
+      fullAction: null,
+      fullError: null,
+    })
+  })
+
+  it('defines matching showFull failure copy in English and Simplified Chinese locales', () => {
+    expect(enRequests.detail.showFullFailed).toContain('{{error}}')
+    expect(zhRequests.detail.showFullFailed).toContain('{{error}}')
+    expect(enRequests.error.retry).toBeTruthy()
+    expect(zhRequests.error.retry).toBeTruthy()
   })
 })
