@@ -105,6 +105,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/remote-host/start.test.ts',
   'src/renderer/src/app/host-sessions.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
+  'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',

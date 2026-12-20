@@ -57,16 +57,18 @@ export const MODE_ICON = {
 export function OptionMenu({
   option,
   onSelect,
+  scopeKey,
   side = 'top',
   align = 'start',
 }: {
   option: SelectOption
   onSelect: Select
+  scopeKey?: string
   side?: 'top' | 'bottom'
   align?: 'start' | 'end'
 }) {
   const { t } = useTranslation('composer')
-  const [value, pick] = useSelectPick(option, onSelect)
+  const [value, pick] = useSelectPick(option, onSelect, { scopeKey })
   const [open, setOpen] = useState(false)
   const optionTitle = t('controls.optionValue', {
     name: option.name,
