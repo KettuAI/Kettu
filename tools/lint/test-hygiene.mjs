@@ -39,6 +39,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
+  'src/agent-host/model-requests/acp-messages.test.ts',
   'src/agent-host/model-requests/pages.test.ts',
   'src/agent-host/vendor-usage/kilo.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
