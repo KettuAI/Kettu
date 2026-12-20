@@ -55,6 +55,7 @@ import {
 import { MarketPageHead, MarketRailToggleButton } from './market-rail'
 import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
+import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { MarketAway } from './parts'
 import { openPublishFolder } from './publish-flow'
 import { QuietNote, SkeletonSection } from './rows'
@@ -321,6 +322,7 @@ export function Directory({
   const latestCheckedAt = isMultiHost ? multiUpdateCheck.latestCheckedAt : singleLatestCheckedAt
 
   const handleCheckAllUpdates = () => {
+    notifyMarketUpdateCheckCompleted()
     if (isMultiHost) {
       multiUpdateCheck.checkAllOnline()
       return

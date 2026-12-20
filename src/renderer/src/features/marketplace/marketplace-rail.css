@@ -294,6 +294,51 @@
   color: var(--attention);
 }
 
+.mk4-badge[data-tone='muted'] {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 0.5px var(--border-default);
+}
+
+.mk4-rail__split {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.k-mkt-shell .mk4-rail .mk4-rail__split-main {
+  padding-right: 36px;
+}
+
+.mk4-badge--btn {
+  position: absolute;
+  z-index: 2;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  transition: box-shadow var(--duration-xs) ease;
+}
+
+.mk4-badge--btn[data-tone='attention']:hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--attention-dot) 24%, transparent);
+}
+
+.mk4-badge--btn[data-tone='muted']:hover {
+  box-shadow:
+    inset 0 0 0 0.5px var(--border-strong),
+    0 0 0 3px color-mix(in srgb, var(--fill-ink) 8%, transparent);
+}
+
+.mk4-badge--btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 /* ── Compact icon rail (900 px .. 1319 px) ────────────────────────────── */
 .mk4-rail[data-compact] {
   width: 56px;

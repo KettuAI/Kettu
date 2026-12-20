@@ -4137,5 +4137,111 @@
     "usedAt": "于{{when}}使用过",
     "todayLower": "今天",
     "yesterdayLower": "昨天"
+  },
+  "inbox": {
+    "title": "待处理",
+    "viewLabel": "分组方式",
+    "justNow": "刚刚",
+    "onlyHost": "只看 {{host}}",
+    "computersCount_one": "{{count}} 台",
+    "computersCount_other": "{{count}} 台",
+    "itemsCount_one": "{{count}} 件",
+    "itemsCount_other": "{{count}} 件",
+    "hostsAndMore": "{{hosts}} 等",
+    "showMore": "再显示 {{count}} 件",
+    "moreOnOthers_one": "别的电脑上还有 {{count}} 件 · 看全部",
+    "moreOnOthers_other": "别的电脑上还有 {{count}} 件 · 看全部",
+    "moreComputers_one": "还有 {{count}} 台电脑",
+    "moreComputers_other": "还有 {{count}} 台电脑",
+    "emptyTitle": "都处理完了",
+    "emptyHostTitle": "{{host}} 上都处理完了",
+    "emptyBodyMany": "{{count}} 台电脑上没有等你的事。有新的会出现在这里；让智能体用不了的，屏幕下方还会提醒你一次。",
+    "emptyBodyOne": "没有等你的事。有新的会出现在这里；让智能体用不了的，屏幕下方还会提醒你一次。",
+    "mode": {
+      "byThing": "按事情",
+      "byComputer": "按电脑"
+    },
+    "filter": {
+      "all": "全部",
+      "sign-in": "登录",
+      "not-installed": "没装好",
+      "review": "查看",
+      "setup": "设置"
+    },
+    "group": {
+      "blocking": "智能体现在用不了",
+      "waiting": "等你决定"
+    },
+    "action": {
+      "signInEach": "逐台登录",
+      "goThrough": "逐个处理",
+      "reviewAll": "全部查看"
+    },
+    "sub": {
+      "fromToast": "从提示条打开，停在刚出的那一件",
+      "onlyComputer": "只看 {{host}}",
+      "byComputer": "{{items}}分在 {{computers}}电脑上 · 件多的电脑排前面",
+      "byThingMany": "{{computers}} 台电脑 · 影响智能体的排前面 · 处理完的自动移走",
+      "byThingOne": "影响智能体的排前面 · 处理完的自动移走"
+    },
+    "foot": {
+      "onlyComputer": "点筛选条上的 × 看所有电脑的。",
+      "byComputer": "“逐个处理”在一个面板里把那台电脑的事一件接一件过完。",
+      "byThingMany": "同一件事在几台电脑上只算一件。登录、令牌在每台电脑上各自处理。",
+      "byThingOne": "处理完的会自动移走，并在“已处理”里保留 7 天。"
+    },
+    "hover": {
+      "blocking_one": "{{count}} 件让智能体用不了：",
+      "blocking_other": "{{count}} 件让智能体用不了：",
+      "waiting_one": "{{count}} 件等你决定：",
+      "waiting_other": "{{count}} 件等你决定：",
+      "more": "等 {{count}} 件",
+      "clickToSeeAll": "点开看全部"
+    },
+    "later": {
+      "button": "稍后提醒",
+      "buttonNamed": "稍后提醒 {{name}}",
+      "title": "稍后提醒 {{name}}",
+      "inOneHour": "1 小时后",
+      "tomorrowMorning": "明天早上",
+      "nextCheck": "下次检查更新时"
+    },
+    "snooze": {
+      "inMinutes_one": "{{count}} 分钟后回来",
+      "inMinutes_other": "{{count}} 分钟后回来",
+      "untilTomorrow": "明天 {{time}} 回来",
+      "untilNextCheck": "下次检查更新时回来"
+    },
+    "snoozed": {
+      "heading": "稍后提醒",
+      "bringBack": "恢复"
+    },
+    "handled": {
+      "heading": "已处理 · 近 7 天"
+    },
+    "toast": {
+      "goToIt": "去处理",
+      "signInMany": "{{name}} 在 {{count}} 台电脑上登录过期了",
+      "signInOneHost": "{{name}} 在 {{host}} 上登录过期了",
+      "signInOne": "{{name}} 登录过期了",
+      "installFailedMany": "{{name}} 在 {{count}} 台电脑上没装好",
+      "installFailedOneHost": "{{name}} 在 {{host}} 上没装好",
+      "installFailedOne": "{{name}} 没装好",
+      "cantConnectMany": "{{name}} 在 {{count}} 台电脑上连不上",
+      "cantConnectOneHost": "{{name}} 在 {{host}} 上连不上",
+      "cantConnectOne": "{{name}} 连不上",
+      "agentsCantUseMany": "那几台的智能体暂时用不了它",
+      "agentsCantUseHost": "那台电脑的智能体暂时用不了它",
+      "agentsCantUse": "智能体暂时用不了它"
+    },
+    "step": {
+      "signInEachTitle": "登录 {{name}}",
+      "progress": "第 {{current}} / {{total}} 件 · 已处理 {{done}} 件",
+      "skip": "跳过",
+      "openPage": "查看详情",
+      "resolvedItem": "{{name}} 已处理",
+      "finishedTitle": "这一批已过完",
+      "finishedBody": "共 {{total}} 件，已处理 {{done}} 件。"
+    }
   }
 }

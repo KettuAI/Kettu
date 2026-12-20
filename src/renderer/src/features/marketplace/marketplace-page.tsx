@@ -56,6 +56,9 @@ import {
   useResolvedMarketplaceScope,
 } from './multi-host'
 import { useNativePlugins } from './native-plugin-hooks'
+import { NeedsInboxDrawer } from './needs-inbox'
+import { useMarketInboxData } from './needs-inbox-data'
+import { closeMarketInbox, openMarketInbox } from './needs-inbox-store'
 import { useInstalledPlugins } from './plugin-hooks'
 import { openPublishSheet } from './publish-flow'
 import { PublishSheetHost } from './publish-sheet-host'
@@ -70,6 +73,7 @@ import './marketplace-item.css'
 import './marketplace-installed.css'
 import './marketplace-computers.css'
 import './marketplace-rail.css'
+import './marketplace-inbox.css'
 
 const loadListingPage = () => import('./listing')
 const loadYourListings = () => import('./your-listings')
@@ -257,6 +261,7 @@ function MarketplaceShell({
   // Rail badge counts for Installed and Updates.
   const singleSummary = useAttentionSummary()
   const computerSummary = useComputerSummary(scopeInfo.isMultiHost)
+  const inboxData = useMarketInboxData(true)
 
   const installedPlugins = useInstalledPlugins()
   const keptSkills = useSettingsStore((s) => s.settings.marketplace.skills)
@@ -295,9 +300,8 @@ function MarketplaceShell({
     ],
   )
 
-  const installedNeeds = scopeInfo.isMultiHost
-    ? computerSummary.needsAttention
-    : singleSummary.needsAttention
+  const installedNeeds = inboxData.activeCount
+  const installedNeedsBlocking = inboxData.blockingCount
   const installedCount = scopeInfo.isMultiHost
     ? computerSummary.installedCount
     : singleInstalledCount
@@ -316,10 +320,18 @@ function MarketplaceShell({
       if (useMarketplaceStore.getState().query) {
         useMarketplaceStore.setState({ query: '' })
       }
+      if (nextTab !== 'installed') closeMarketInbox()
       setMarketplaceTab(nextTab, nextTab === 'installed' ? 'overview' : undefined)
     },
     [useMarketplaceStore],
   )
+
+  const handleOpenInstalledInbox = useCallback(() => {
+    if (useMarketplaceStore.getState().query) {
+      useMarketplaceStore.setState({ query: '' })
+    }
+    openMarketInbox({ source: 'rail' })
+  }, [useMarketplaceStore])
 
   const handleSearchChange = useCallback(
     (next: string) => {
@@ -461,6 +473,13 @@ function MarketplaceShell({
     view.scrollTo({ top: 0 })
   }, [item, scope, tab, searching])
 
+  // Close the inbox when opening an item detail page or starting a search.
+  useEffect(() => {
+    if (item !== null || searching) {
+      closeMarketInbox()
+    }
+  }, [item, searching])
+
   const isListWidth =
     !item &&
     !searching &&
@@ -477,9 +496,11 @@ function MarketplaceShell({
     disabled: singleHostAway,
     importCount: addController.importCount,
     installedNeeds,
+    installedNeedsBlocking,
     installedCount,
     updatesReady,
     listingsNeeds: signedIn ? listingsNeeds : 0,
+    onOpenInstalledInbox: handleOpenInstalledInbox,
     onAddGithub: addController.openAddGithub,
     onAddLocal: addController.openAddLocal,
     onAddMcp: () => addController.openAddMcp(''),
@@ -565,6 +586,7 @@ function MarketplaceShell({
           </div>
           <QuickAgentsHost />
           <PublishSheetHost />
+          <NeedsInboxDrawer />
           {addController.dialogs}
         </div>
       </div>

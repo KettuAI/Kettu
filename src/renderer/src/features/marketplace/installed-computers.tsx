@@ -17,40 +17,30 @@ import { create } from 'zustand'
 import {
   MATRIX_KINDS,
   buildMatrix,
-  collectNeedsYou,
   countMatrix,
   countUpdates,
   pickSetUpGap,
-  type AttentionFailure,
   type ComputerFacts,
   type ComputerThing,
   type MatrixCell,
   type MatrixKind,
   type MatrixRow,
-  type NeedsYouItem,
 } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { mediumAgo } from '@renderer/lib/format'
 import { failureId, useInstallFailures, type InstallFailure } from './computer-failures'
-import { describeAttention } from './computer-attention'
-import {
-  kindLabel,
-  openThing,
-  sourceRead,
-  useComputerThings,
-  type ThingRead,
-} from './computer-things'
+import { kindLabel, openThing, sourceRead, useComputerThings } from './computer-things'
 import { useRouteText } from './computer-text'
 import { HostTile } from './computers'
 import { GetPill } from './discover-views'
-import { cardKeyDown, subtabToFilter } from './installed-common'
+import { subtabToFilter } from './installed-common'
 import { runUpdates, useComputerUpdates } from './installed-updates'
 import type { InstalledViewProps } from './installed'
 import { MarketPageHead } from './market-rail'
 import { matchesText } from './model'
+import { NeedsYouHeadButton } from './needs-inbox'
 import { SetUpLikeSheet } from './setup-like'
 import { ThingTile } from './thing-parts'
 import { useThingInstaller } from './thing-install'
@@ -78,57 +68,6 @@ function useColumnText(): (computer: ComputerFacts) => string {
       return route(computer)
     },
     [route, t],
-  )
-}
-
-function NeedsYouCard({
-  item,
-  read,
-  computer,
-  failure,
-}: {
-  item: NeedsYouItem
-  read: ThingRead | null
-  computer: ComputerFacts
-  failure: InstallFailure | undefined
-}) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const { marker, note, action } = describeAttention(t, item, read, computer, failure)
-  const open = read ? () => openThing(read) : undefined
-  return (
-    <div
-      className="mx-ic"
-      data-state="warn"
-      role={open ? 'link' : undefined}
-      tabIndex={open ? 0 : undefined}
-      onClick={open}
-      onKeyDown={open ? cardKeyDown(open) : undefined}
-    >
-      <ThingTile read={read} />
-      <div className="mx-ic__t">
-        <div className="mx-ic__n">{item.name}</div>
-        <div className="mx-ic__s mx-ic__s--on">
-          <span className="mx-oncomp">
-            <HostIcon platform={computer.platform} />
-            {computer.name}
-          </span>
-          <span className="mx-ic__warn">
-            <Icon icon={Alert02Icon} size={13} />
-            <span>{marker}</span>
-          </span>
-          <span className="mx-ic__why">{note}</span>
-        </div>
-      </div>
-      {action && (
-        <div
-          className="mx-ic__e"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          {action}
-        </div>
-      )}
-    </div>
   )
 }
 
@@ -296,22 +235,6 @@ export function InstalledComputersView({
     () => new Map(computers.map((computer) => [computer.id, computer])),
     [computers],
   )
-  const attention = useMemo(() => {
-    if (filter === 'themes') return []
-    const kept: AttentionFailure[] = Object.values(failures).map((failure) => ({
-      hostId: failure.hostId,
-      key: failure.key,
-      kind: failure.kind,
-      name: failure.name,
-      meta: failure.meta,
-      reason: failure.reason,
-    }))
-    return collectNeedsYou(computers, things, kept).filter(
-      (item) =>
-        (filter === 'all' || item.kind === filter) &&
-        (!q || matchesText([item.name, item.meta, computerById.get(item.hostId)?.name], q)),
-    )
-  }, [computers, computerById, failures, filter, q, things])
 
   const gap = useMemo(() => pickSetUpGap(computers, things), [computers, things])
   const gapId = gap
@@ -400,6 +323,7 @@ export function InstalledComputersView({
         showScope
         end={
           <>
+            <NeedsYouHeadButton />
             {onCheckAllUpdates && (
               <button
                 type="button"
@@ -442,34 +366,6 @@ export function InstalledComputersView({
             <Icon icon={Cancel01Icon} size={12} />
           </button>
         </div>
-      )}
-
-      {attention.length > 0 && (
-        <section className="mx-igroup">
-          <div className="mx-igroup__head">
-            <h2>{t('marketplace:installedView.needsYou')}</h2>
-            <span className="mx-igroup__n">{attention.length}</span>
-          </div>
-          <div className="mx-icgrid">
-            {attention.map((item) => {
-              const computer = computerById.get(item.hostId)
-              if (!computer) return null
-              const read =
-                reads.get(item.hostId)?.find((candidate) => candidate.thing.key === item.key) ??
-                refs.get(item.key) ??
-                null
-              return (
-                <NeedsYouCard
-                  key={item.id}
-                  item={item}
-                  read={read}
-                  computer={computer}
-                  failure={failures[failureId(item.hostId, item.key)]}
-                />
-              )
-            })}
-          </div>
-        </section>
       )}
 
       {showBanner && gap && (
