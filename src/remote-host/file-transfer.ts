@@ -21,11 +21,13 @@ import type { LogFn } from '../agent-host/storage'
 import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from './data-lane'
 import {
   ZipArchiveError,
+  buildZipInputTargets,
   collectZipEntries,
+  isZipLimitError,
   isZipPermissionError,
   streamZipEntries,
+  type ArchiveTargetSource,
   type ResolvedZipEntry,
-  type ZipInputTarget,
 } from './zip-stream'
 
 const CHUNK_BYTES = 64 * 1024
@@ -371,7 +373,7 @@ export class HostFileTransferService {
       return
     }
     const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
-    const targets: ZipInputTarget[] = []
+    const targetSources: ArchiveTargetSource[] = []
     for (const raw of meta.paths) {
       if (typeof raw !== 'string') {
         request.reject({ code: 'invalid_params', message: 'Every path must be a string' })
@@ -390,8 +392,9 @@ export class HostFileTransferService {
         }
         continue
       }
-      targets.push({ fsPath: scoped.fsPath, archiveName: path.basename(resolved) })
+      targetSources.push({ fsPath: scoped.fsPath, resolvedPath: resolved })
     }
+    const targets = buildZipInputTargets(targetSources)
 
     const abort = new AbortController()
     let entries: ResolvedZipEntry[]
@@ -400,7 +403,11 @@ export class HostFileTransferService {
     } catch (error) {
       if (error instanceof ZipArchiveError) {
         request.reject({
-          code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+          code: isZipPermissionError(error)
+            ? 'forbidden'
+            : isZipLimitError(error)
+              ? 'invalid_params'
+              : 'internal',
           message: error.message,
           data: { archivePath: error.archivePath, errno: error.code },
         })
@@ -450,7 +457,11 @@ export class HostFileTransferService {
         const portError: PortError =
           error instanceof ZipArchiveError
             ? {
-                code: isZipPermissionError(error) ? 'forbidden' : 'internal',
+                code: isZipPermissionError(error)
+                  ? 'forbidden'
+                  : isZipLimitError(error)
+                    ? 'invalid_params'
+                    : 'internal',
                 message: error.message,
                 data: { archivePath: error.archivePath, errno: error.code },
               }
