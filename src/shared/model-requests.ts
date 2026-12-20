@@ -172,6 +172,26 @@ export function inputTotal(tokens: RequestTokens): number | null {
   return (tokens.input ?? 0) + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0)
 }
 
+export type RequestsSummaryMetric =
+  { kind: 'reasoning'; tokens: number | null } | { kind: 'cost'; costUsd: number | null }
+
+/**
+ * Selects the 5th summary metric in the Requests pane totals bar.
+ * Codex always shows reasoning tokens; other sources prefer reported API cost and fall back to
+ * reasoning tokens (e.g. Antigravity) when cost is unavailable.
+ */
+export function requestsSummaryMetric(input: {
+  source: RequestsSource
+  costUsd: number | null
+  tokens: RequestTokens | null
+}): RequestsSummaryMetric {
+  const reasoning = input.tokens?.reasoning ?? null
+  if (input.source === 'codex' || (input.costUsd === null && reasoning !== null)) {
+    return { kind: 'reasoning', tokens: reasoning }
+  }
+  return { kind: 'cost', costUsd: input.costUsd }
+}
+
 /** A copy of a record with every string over `limit` characters replaced by a folded stand-in. */
 export function foldLongStrings(
   value: unknown,

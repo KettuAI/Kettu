@@ -27,9 +27,9 @@ import {
   buildAgyPlaceholderModelMap,
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
-  isAgyPlaceholderModel,
   matchAgyStepGenMetadata,
   resolveAgyModelName,
+  resolveAgyResponseModel,
   type AgyProtoGenMetadata,
   type AgyProtoRetryInfo,
 } from '../acp/agy-proto'
@@ -258,7 +258,7 @@ function receivedPartsOf(record: Rec): {
 }
 
 function isResolvedRequestModel(model: string | null): model is string {
-  return Boolean(model && !isAgyPlaceholderModel(model))
+  return resolveAgyResponseModel(model) !== null
 }
 
 function inferMissingRequestModels(turns: readonly RequestTurn[]): void {
@@ -494,11 +494,11 @@ async function enrichTurnsFromDb(
   const dbFile = agyConversationDbFile(sessionId, baseHome, appDataDir)
   if (!dbFile) return
 
-  const byStep = new Map<number, ModelRequest>()
+  const byStep = new Map<number, { req: ModelRequest; turn: RequestTurn }>()
   for (const turn of turns) {
     for (const req of turn.requests) {
       const m = /^step-(\d+)$/.exec(req.id)
-      if (m?.[1]) byStep.set(Number(m[1]), req)
+      if (m?.[1]) byStep.set(Number(m[1]), { req, turn })
     }
   }
   if (byStep.size === 0) return
@@ -553,7 +553,7 @@ async function enrichTurnsFromDb(
         return placeholderMap
       }
 
-      for (const [idx, req] of byStep) {
+      for (const [idx, { req, turn }] of byStep) {
         const meta = stepMetas.get(idx)
         if (!meta) continue
         const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMetas.get(genIdx))
@@ -565,12 +565,26 @@ async function enrichTurnsFromDb(
         const requestId = meta.modelUsage?.requestId ?? gen?.usage?.requestId ?? null
         if (requestId && !req.requestId) req.requestId = requestId
 
+        // Calibrate sentAt from SQLite createdAtMs when transcript flush timestamps are missing or later.
+        const createdAt =
+          meta.createdAtMs !== null && Number.isFinite(meta.createdAtMs) && meta.createdAtMs > 0
+            ? meta.createdAtMs
+            : null
+        if (createdAt !== null && (req.sentAt === null || createdAt < req.sentAt)) {
+          req.sentAt = createdAt
+          if (turn.startedAt !== null && createdAt < turn.startedAt) {
+            turn.startedAt = createdAt
+          }
+        }
         const ended = meta.finishedGeneratingAtMs ?? meta.completedAtMs
         if (ended !== null && (req.sentAt === null || ended >= req.sentAt)) {
           req.endedAt = ended
         }
 
-        if (!isResolvedRequestModel(req.model)) {
+        const responseModel = resolveAgyResponseModel(gen?.responseModel)
+        if (responseModel) {
+          req.model = responseModel
+        } else if (!isResolvedRequestModel(req.model)) {
           const resolveModel = (map: ReadonlyMap<string, string>) =>
             resolveAgyModelName({
               responseModel: gen?.responseModel,

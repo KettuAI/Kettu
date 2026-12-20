@@ -13,7 +13,7 @@ import { addSpeedSample, agentTimedRequest, latestTime, timeRequest } from '@sha
 import { patchTurnCache } from '@shared/prompt-cache'
 import type { SessionTarget } from '../connection'
 import { scanBackwards } from '../prompt-cache'
-import { isAgyPlaceholderModel, resolveAgyModelName } from './agy-proto'
+import { resolveAgyModelName, resolveAgyResponseModel } from './agy-proto'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
   readAgyDbStepSupplementFromDb,
@@ -181,7 +181,7 @@ export function parseAgyPlannerStep(json: string): AgyStepUsage | null {
   })
   return {
     stepIndex,
-    model: rawModel && !isAgyPlaceholderModel(rawModel) ? rawModel : null,
+    model: resolveAgyResponseModel(rawModel),
     createdAt: parseIsoTime(record.created_at),
     input: input ?? 0,
     cacheRead: cacheRead ?? 0,
@@ -253,11 +253,12 @@ export function agyStepReader(
       () => null,
     )
     if (!sup) return step
-    const stepModel = step.model && !isAgyPlaceholderModel(step.model) ? step.model : null
-    const supModel = sup.model && !isAgyPlaceholderModel(sup.model) ? sup.model : null
+    const supResponseModel = resolveAgyResponseModel(sup.responseModel)
+    const stepModel = resolveAgyResponseModel(step.model)
+    const supModel = resolveAgyResponseModel(sup.model)
     return {
       ...step,
-      model: stepModel ?? supModel,
+      model: supResponseModel ?? stepModel ?? supModel,
       ...(sup.thinking !== null ? { thinking: sup.thinking } : {}),
       ...(sup.ttftMs !== null ? { ttftMs: sup.ttftMs } : {}),
       ...(sup.streamingMs !== null ? { streamingMs: sup.streamingMs } : {}),
