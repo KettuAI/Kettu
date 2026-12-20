@@ -3164,12 +3164,16 @@ export class ClaudeConnection implements AgentConnection {
       typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
     if (wantedModel !== null) {
       const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
+      const resolvedModel = modelOption?.choices?.some((choice) => choice.value === wantedModel)
+        ? wantedModel
+        : (resolveListedModel(session.models, wantedModel, { allowDefault: true })?.value ?? null)
       if (
         modelOption &&
-        wantedModel !== modelOption.value &&
-        modelOption.choices?.some((choice) => choice.value === wantedModel)
+        resolvedModel !== null &&
+        resolvedModel !== modelOption.value &&
+        modelOption.choices?.some((choice) => choice.value === resolvedModel)
       ) {
-        await this.applyOption(session, OPTION_IDS.model, wantedModel)
+        await this.applyOption(session, OPTION_IDS.model, resolvedModel)
       }
     }
     signal.throwIfAborted()

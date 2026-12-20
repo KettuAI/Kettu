@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -29,6 +30,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { resolveSideChatEffort } from '@shared/agent-providers'
 import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, sentBytes } from '@shared/attachments'
 import type {
   AgentId,
@@ -281,6 +283,43 @@ const SideChat = memo(function SideChat({
   const name = agentName(agentId, hostId)
   const targetAgent = override.agentId ?? (route === 'none' ? answerAgent : agentId)
   const targetAgentName = targetAgent ? agentName(targetAgent, hostId) : name
+  const isOwnTarget =
+    route !== 'none' && (override.agentId === null || override.agentId === agentId)
+  const targetCachedOptions = useAgentOptionsStore((s) =>
+    targetAgent ? optionsOn(s, hostId)[targetAgent] : undefined,
+  )
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const effectiveEffortOverride = useMemo(() => {
+    if (override.effort === null) return null
+    return resolveSideChatEffort({
+      targetAgentId: targetAgent,
+      isOwnAgent: isOwnTarget,
+      modelOverride: override.model,
+      effortOverride: override.effort,
+      sessionConfig,
+      sessionProvider,
+      targetCached: targetCachedOptions,
+      targetProviderConfig: targetAgent ? hostProviderConfigs[targetAgent] : undefined,
+      providers: hostProviders,
+    }).effectiveOverride
+  }, [
+    override.effort,
+    override.model,
+    targetAgent,
+    isOwnTarget,
+    sessionConfig,
+    sessionProvider,
+    targetCachedOptions,
+    hostProviderConfigs,
+    hostProviders,
+  ])
+  const effectiveOverride = useMemo(
+    () =>
+      effectiveEffortOverride === override.effort
+        ? override
+        : { ...override, effort: effectiveEffortOverride },
+    [override, effectiveEffortOverride],
+  )
   const takesImages = useAgentsStore((s) =>
     targetAgent
       ? (agentsOn(s, hostId).byId[targetAgent]?.capabilities.prompt?.image ?? null)
@@ -345,11 +384,13 @@ const SideChat = memo(function SideChat({
     const effectiveAgentId =
       override.agentId ?? (route === 'none' ? (answerAgent ?? undefined) : undefined)
     const askOverrides =
-      override.model !== null || override.effort !== null || override.fast !== null
+      effectiveOverride.model !== null ||
+      effectiveOverride.effort !== null ||
+      effectiveOverride.fast !== null
         ? {
-            ...(override.model !== null ? { model: override.model } : {}),
-            ...(override.effort !== null ? { effort: override.effort } : {}),
-            ...(override.fast !== null ? { fast: override.fast } : {}),
+            ...(effectiveOverride.model !== null ? { model: effectiveOverride.model } : {}),
+            ...(effectiveOverride.effort !== null ? { effort: effectiveOverride.effort } : {}),
+            ...(effectiveOverride.fast !== null ? { fast: effectiveOverride.fast } : {}),
           }
         : undefined
     setSending(true)
@@ -595,7 +636,7 @@ const SideChat = memo(function SideChat({
   const claudeForked =
     !isCrossAgent &&
     route === 'claude' &&
-    sideOverridesDifferFromSession(sessionConfig, override, sessionProvider)
+    sideOverridesDifferFromSession(sessionConfig, effectiveOverride, sessionProvider)
   const note = isCrossAgent
     ? t('sideChat.note.other', { agent: agentName(override.agentId!, hostId) })
     : route === 'none'
