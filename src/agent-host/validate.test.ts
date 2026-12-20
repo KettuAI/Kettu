@@ -1784,6 +1784,17 @@ describe('createValidators', () => {
     rejects(() => rename({ projectPath: '/p', from: 'a\0', to: 'b' }))
     rejects(() => rename({ projectPath: '/p', from: 'a' }))
 
+    const move = posix['files.move']
+    expect(move({ projectPath: '/p', paths: ['a', 'b/c'], folder: '' })).toEqual({
+      projectPath: '/p',
+      paths: ['a', 'b/c'],
+      folder: '',
+    })
+    rejects(() => move({ projectPath: '/p', paths: [], folder: '' }))
+    rejects(() => move({ projectPath: '/p', paths: ['/a'], folder: '' }))
+    rejects(() => move({ projectPath: '/p', paths: ['a'], folder: '/tmp' }))
+    rejects(() => move({ projectPath: '/p', paths: 'a', folder: '' }))
+
     const copy = posix['files.copy']
     expect(copy({ projectPath: '/p', paths: ['a', 'b/c'], folder: '' })).toEqual({
       projectPath: '/p',

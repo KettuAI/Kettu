@@ -5,6 +5,8 @@ import {
   createHostFileBrowserState,
   createHostFilePreviewState,
   filePreviewHeaderNoteState,
+  findDuplicateBatchMoveTarget,
+  findSelfContainedBatchTarget,
   folderEntryCount,
   formatExternalSymlinkPreview,
   getHostFileSaveTarget,
@@ -15,8 +17,10 @@ import {
   isMarkdownPath,
   isMarkdownRendered,
   nextFilesDrawerOpenOnWidthChange,
+  resolveMovedPairs,
   resolveOpenFileTarget,
   shouldReloadHostBrowserDir,
+  shouldRestoreCutClipboard,
   type FileContent,
   type HostFsEntry,
 } from './files'
@@ -916,5 +920,44 @@ describe('resolveOpenFileTarget (#7326)', () => {
       path: 'C:\\Users\\dev\\.claude\\plans\\plan.md',
       isAgent: true,
     })
+  })
+})
+
+describe('batch copy/move target validation helpers (#7267)', () => {
+  it('detects when a batch target folder is equal to or inside any source path', () => {
+    expect(findSelfContainedBatchTarget(['left', 'z'], 'z/inside')).toBe('z')
+    expect(findSelfContainedBatchTarget(['left', 'z'], 'z')).toBe('z')
+    expect(findSelfContainedBatchTarget(['./left/', './z/'], './z/inside/')).toBe('./z/')
+    expect(findSelfContainedBatchTarget(['left', 'z'], 'z2/inside')).toBeNull()
+    expect(findSelfContainedBatchTarget(['left', 'z'], '')).toBeNull()
+    expect(findSelfContainedBatchTarget(['left', 'z'], '.')).toBeNull()
+  })
+
+  it('detects colliding destination basenames in batch moves while ignoring identical duplicates', () => {
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'b/same.txt'], 'dest')).toBe('dest/same.txt')
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'b/same.txt'], 'a')).toBe('a/same.txt')
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'b/same.txt'], '')).toBe('same.txt')
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'a/same.txt'], 'dest')).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['left', 'z'], 'dest')).toBeNull()
+  })
+
+  it('pairs moved source paths with arrived destinations and omits no-ops', () => {
+    expect(
+      resolveMovedPairs(['dest/stay.txt', 'left', 'z'], 'dest', ['dest/left', 'dest/z']),
+    ).toEqual([
+      { from: 'left', to: 'dest/left' },
+      { from: 'z', to: 'dest/z' },
+    ])
+    expect(resolveMovedPairs(['a/x.txt'], '', ['x.txt'])).toEqual([
+      { from: 'a/x.txt', to: 'x.txt' },
+    ])
+    expect(resolveMovedPairs(['left'], 'dest', [])).toEqual([])
+  })
+
+  it('restores a cut clipboard only when a move failed with zero relocated paths', () => {
+    expect(shouldRestoreCutClipboard({ moved: [], failed: true })).toBe(true)
+    expect(shouldRestoreCutClipboard({ moved: ['dest/left'], failed: true })).toBe(false)
+    expect(shouldRestoreCutClipboard({ moved: [], failed: false })).toBe(false)
+    expect(shouldRestoreCutClipboard({ moved: ['dest/left'], failed: false })).toBe(false)
   })
 })

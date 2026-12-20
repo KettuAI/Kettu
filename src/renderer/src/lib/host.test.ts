@@ -1029,6 +1029,9 @@ describe('remote Bot memory and workspace routing', () => {
       expect(routeOf('files.rename', { projectPath: target, from: 'a.md', to: 'b.md' })).toBe(
         HOST_B,
       )
+      expect(routeOf('files.move', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
+        HOST_B,
+      )
       expect(routeOf('files.copy', { projectPath: target, paths: ['a.md'], folder: 'sub' })).toBe(
         HOST_B,
       )

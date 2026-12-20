@@ -5,6 +5,8 @@ import { execFile, type ExecFileException } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import {
+  access,
+  chmod,
   copyFile,
   cp,
   lstat,
@@ -1283,13 +1285,24 @@ export class FilesService {
     const source = this.editable(from)
     const target = this.editable(to)
     if (source === target) return
+    const top = await this.realRoot(root)
     const real = await this.entry(root, source)
     const info = await this.entryStat(real, source)
-    if (info.isDirectory() && target.startsWith(`${source}/`)) {
-      throw invalidParams(t('files.moveIntoItself', { path: source }))
+    let realDir: string | null = null
+    if (info.isDirectory()) {
+      if (target.startsWith(`${source}/`)) {
+        throw invalidParams(t('files.moveIntoItself', { path: source }))
+      }
+      realDir = await realpath(real).catch((error: unknown) => {
+        throw this.fsError(error, source)
+      })
+      if (!this.within(top, realDir)) {
+        throw invalidParams(t('files.outsideProject', { path: source }))
+      }
     }
+    await this.precheckParentFolders(top, folderOf(target), realDir, source)
     const parent = await this.makeFolders(root, folderOf(target))
-    if (info.isDirectory() && this.within(real, parent)) {
+    if (realDir !== null && this.within(realDir, parent)) {
       throw invalidParams(t('files.moveIntoItself', { path: source }))
     }
     const destination = this.paths.join(parent, nameOf(target))
@@ -1312,31 +1325,266 @@ export class FilesService {
   }
 
   /**
+   * Moves each of `relativePaths` into `folder` ('' for the project's own), keeping each entry's
+   * name. Links are moved themselves, never what they point to. Entries already directly inside
+   * `folder` are left in place and omitted from the result. All sources and destinations are
+   * validated before any filesystem mutation so an invalid batch target leaves zero partial moves.
+   */
+  async move(root: string, relativePaths: string[], folder: string): Promise<string[]> {
+    const into = this.normalizeFolder(folder)
+    if (into.split('/').includes('.git')) throw invalidParams(t('files.insideGit', { path: into }))
+    const top = await this.realRoot(root)
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const initialParent = await this.folder(root, into)
+      const parentLock = this.lockKey(initialParent)
+      const lockKeys = [parentLock]
+      for (const relativePath of relativePaths) {
+        const source = this.editable(relativePath)
+        const real = await this.entry(root, source)
+        lockKeys.push(
+          this.lockKey(real),
+          this.lockKey(this.paths.join(initialParent, nameOf(source))),
+        )
+      }
+      const lockKeySet = new Set(lockKeys)
+
+      const result = await this.locks.run(lockKeys, async () => {
+        const parent = await this.folder(root, into)
+        if (this.lockKey(parent) !== parentLock) return null
+        const parentKey = pathKey(parent, this.deps.platform)
+
+        // Pass 1: validate every source (syntax, confinement, existence, self/descendant containment).
+        const validated: Array<{
+          source: string
+          real: string
+          sourceParent: string
+          destination: string
+          target: string
+          isDirectory: boolean
+          realDir: string | null
+          noOp: boolean
+        }> = []
+
+        for (const relativePath of relativePaths) {
+          const source = this.editable(relativePath)
+          const real = await this.entry(root, source)
+          const info = await this.entryStat(real, source)
+          const isDirectory = info.isDirectory()
+          const name = nameOf(source)
+          const target = into === '' ? name : `${into}/${name}`
+          const destination = this.paths.join(parent, name)
+          if (!lockKeySet.has(this.lockKey(real)) || !lockKeySet.has(this.lockKey(destination))) {
+            return null
+          }
+          let realDir: string | null = null
+          if (isDirectory) {
+            realDir = await realpath(real).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+            if (!this.within(top, realDir)) {
+              throw invalidParams(t('files.outsideProject', { path: source }))
+            }
+            if (target.startsWith(`${source}/`) || this.within(realDir, parent)) {
+              throw invalidParams(t('files.moveIntoItself', { path: source }))
+            }
+          }
+          const sourceParent = this.paths.dirname(real)
+          const noOp = pathKey(sourceParent, this.deps.platform) === parentKey
+          validated.push({
+            source,
+            real,
+            sourceParent,
+            destination,
+            target,
+            isDirectory,
+            realDir,
+            noOp,
+          })
+        }
+
+        // Pass 2: check overlapping sources, destination conflicts, and POSIX permissions.
+        const seenSources = new Set<string>()
+        const seenDestinations = new Set<string>()
+        const movedDirs: string[] = []
+        const plan: typeof validated = []
+        for (const item of validated) {
+          if (item.noOp) continue
+          const sourceKey = this.lockKey(item.real)
+          if (seenSources.has(sourceKey)) continue
+          seenSources.add(sourceKey)
+
+          if (movedDirs.some((dir) => this.within(dir, item.real))) {
+            throw invalidParams(t('files.moveIntoItself', { path: item.source }))
+          }
+
+          const destinationKey = this.lockKey(item.destination)
+          if (seenDestinations.has(destinationKey)) {
+            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+          }
+          seenDestinations.add(destinationKey)
+
+          const there = await lstat(item.destination).catch((error: unknown) => {
+            if (isGone(error)) return null
+            throw this.fsError(error, item.target)
+          })
+          if (there !== null) {
+            throw new HostError('conflict', t('files.alreadyExists', { path: item.target }))
+          }
+
+          if (item.isDirectory && item.realDir !== null) movedDirs.push(item.realDir)
+          plan.push(item)
+        }
+
+        if (plan.length === 0) return []
+
+        if (this.deps.platform !== 'win32') {
+          await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+            throw this.fsError(error, into || root)
+          })
+          const checkedParents = new Set<string>()
+          for (const item of plan) {
+            const srcParentKey = this.lockKey(item.sourceParent)
+            if (!checkedParents.has(srcParentKey)) {
+              checkedParents.add(srcParentKey)
+              await access(item.sourceParent, constants.W_OK | constants.X_OK).catch(
+                (error: unknown) => {
+                  throw this.fsError(error, folderOf(item.source) || root)
+                },
+              )
+            }
+            if (item.isDirectory) {
+              await access(item.real, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+                throw this.fsError(error, item.source)
+              })
+            }
+          }
+        }
+
+        // Pass 3: execute renames and roll back in reverse order on unexpected I/O failure.
+        const moved: Array<{ from: string; to: string; target: string }> = []
+        try {
+          for (const item of plan) {
+            await rename(item.real, item.destination)
+            moved.push({ from: item.real, to: item.destination, target: item.target })
+          }
+        } catch (error) {
+          for (let i = moved.length - 1; i >= 0; i--) {
+            const done = moved[i]!
+            await rename(done.to, done.from).catch(() => {})
+          }
+          throw error
+        }
+        return moved.map((m) => m.target)
+      })
+      if (result !== null) return result
+    }
+    throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
+  }
+
+  /**
    * Copies each of `relativePaths` into `folder` ('' for the project's own), naming a copy whose
-   * name is taken there `name copy.ext`. Links are copied as links. The copies' paths, in order.
+   * name is taken there `name copy.ext`. Links are copied as links. All sources and destinations
+   * are validated before any filesystem mutation so an invalid batch target leaves zero partial
+   * copies on disk.
    */
   async copy(root: string, relativePaths: string[], folder: string): Promise<string[]> {
     const into = this.normalizeFolder(folder)
     if (into.split('/').includes('.git')) throw invalidParams(t('files.insideGit', { path: into }))
-    const parent = await this.folder(root, into)
-    const copies: string[] = []
-    for (const relativePath of relativePaths) {
-      const source = this.editable(relativePath)
-      const real = await this.entry(root, source)
-      const info = await this.entryStat(real, source)
-      if (info.isDirectory() && this.within(real, parent)) {
-        throw invalidParams(t('files.copyIntoItself', { path: source }))
-      }
-      const name = await this.freeName(parent, nameOf(source), info.isDirectory())
-      await cp(real, this.paths.join(parent, name), {
-        recursive: true,
-        errorOnExist: true,
-        force: false,
-        verbatimSymlinks: true,
+    const top = await this.realRoot(root)
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const initialParent = await this.folder(root, into)
+      const parentLock = this.lockKey(initialParent)
+      const result = await this.locks.run([parentLock], async () => {
+        const parent = await this.folder(root, into)
+        if (this.lockKey(parent) !== parentLock) return null
+
+        // Pass 1: validate every source before allocating names or mutating the filesystem.
+        const sources: Array<{ source: string; real: string; isDirectory: boolean }> = []
+        for (const relativePath of relativePaths) {
+          const source = this.editable(relativePath)
+          const real = await this.entry(root, source)
+          const info = await this.entryStat(real, source)
+          const isDirectory = info.isDirectory()
+          const isLink = info.isSymbolicLink()
+          if (!isDirectory && !isLink && !info.isFile()) {
+            throw invalidParams(t('files.notFileOrFolder', { path: source }))
+          }
+          if (isDirectory) {
+            const realDir = await realpath(real).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+            if (!this.within(top, realDir)) {
+              throw invalidParams(t('files.outsideProject', { path: source }))
+            }
+            if (this.within(realDir, parent)) {
+              throw invalidParams(t('files.copyIntoItself', { path: source }))
+            }
+          }
+          if (isLink) {
+            await readlink(real).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+          } else if (this.deps.platform !== 'win32') {
+            const mode = isDirectory ? constants.R_OK | constants.X_OK : constants.R_OK
+            await access(real, mode).catch((error: unknown) => {
+              throw this.fsError(error, source)
+            })
+          }
+          sources.push({ source, real, isDirectory })
+        }
+
+        if (sources.length === 0) return []
+
+        if (this.deps.platform !== 'win32') {
+          await access(parent, constants.W_OK | constants.X_OK).catch((error: unknown) => {
+            throw this.fsError(error, into || root)
+          })
+        }
+
+        // Pass 2: reserve free destination names for the entire batch before writing anything.
+        const reserved = new Set<string>()
+        const plan: Array<{ real: string; name: string }> = []
+        for (const item of sources) {
+          const name = await this.freeName(parent, nameOf(item.source), item.isDirectory, reserved)
+          plan.push({ real: item.real, name })
+        }
+
+        // Pass 3: execute copies and roll back newly created targets on unexpected I/O failure.
+        const copies: string[] = []
+        const created: string[] = []
+        try {
+          for (const item of plan) {
+            const dest = this.paths.join(parent, item.name)
+            try {
+              await cp(item.real, dest, {
+                recursive: true,
+                errorOnExist: true,
+                force: false,
+                verbatimSymlinks: true,
+              })
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException | undefined)?.code
+              if (code !== 'EEXIST' && code !== 'ERR_FS_CP_EEXIST') {
+                await this.removeCreated(dest)
+              }
+              throw error
+            }
+            created.push(dest)
+            copies.push(into === '' ? item.name : `${into}/${item.name}`)
+          }
+        } catch (error) {
+          for (let i = created.length - 1; i >= 0; i--) {
+            await this.removeCreated(created[i]!)
+          }
+          throw error
+        }
+        return copies
       })
-      copies.push(into === '' ? name : `${into}/${name}`)
+      if (result !== null) return result
     }
-    return copies
+    throw new HostError('conflict', t('files.changedSinceRead', { path: into || '.' }))
   }
 
   /**
@@ -1925,6 +2173,61 @@ export class FilesService {
     }
   }
 
+  /**
+   * Verifies any already-existing prefix of `relative` before `makeFolders` creates missing
+   * directories, preventing `rename` from creating nested folders inside `forbiddenDir` via symlinks.
+   */
+  private async precheckParentFolders(
+    top: string,
+    relative: string,
+    forbiddenDir: string | null,
+    forbiddenSource: string,
+  ): Promise<void> {
+    let current = top
+    for (const segment of relative === '' ? [] : relative.split('/')) {
+      const next = this.paths.join(current, segment)
+      let resolved: string
+      try {
+        resolved = await realpath(next)
+      } catch (error) {
+        if (isGone(error)) return
+        throw error
+      }
+      if (!this.within(top, resolved)) {
+        throw invalidParams(t('files.outsideProject', { path: relative }))
+      }
+      if (!(await stat(resolved)).isDirectory()) {
+        throw invalidParams(t('files.notFolder', { path: relative }))
+      }
+      if (forbiddenDir !== null && this.within(forbiddenDir, resolved)) {
+        throw invalidParams(t('files.moveIntoItself', { path: forbiddenSource }))
+      }
+      current = resolved
+    }
+  }
+
+  /** Removes a path created during an aborted copy, relaxing copied read-only directories on POSIX. */
+  private async removeCreated(target: string): Promise<void> {
+    try {
+      await rm(target, { recursive: true, force: true })
+    } catch {
+      if (this.deps.platform === 'win32') return
+      await this.makeWritableTree(target).catch(() => {})
+      await rm(target, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  private async makeWritableTree(target: string): Promise<void> {
+    const info = await lstat(target)
+    if (!info.isDirectory()) return
+    await chmod(target, (info.mode & 0o7777) | 0o700).catch(() => {})
+    for (const entry of await readdir(target, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await this.makeWritableTree(this.paths.join(target, entry.name)).catch(() => {})
+      }
+    }
+  }
+
   /** The real path of `relative`, a folder of the project, making the folders that are missing. */
   private async makeFolders(root: string, relative: string): Promise<string> {
     const top = await this.realRoot(root)
@@ -1946,14 +2249,25 @@ export class FilesService {
     return real
   }
 
-  /** `name`, or the first of its copy names that nothing in `folder` has. */
-  private async freeName(folder: string, name: string, isFolder: boolean): Promise<string> {
+  /** `name`, or the first of its copy names that nothing in `folder` has (and not in `reserved`). */
+  private async freeName(
+    folder: string,
+    name: string,
+    isFolder: boolean,
+    reserved?: Set<string>,
+  ): Promise<string> {
     for (let n = 0; n <= COPY_NAMES; n++) {
       const candidate = n === 0 ? name : copyName(name, n, isFolder)
+      const full = this.paths.join(folder, candidate)
+      const key = this.lockKey(full)
+      if (reserved?.has(key)) continue
       try {
-        await lstat(this.paths.join(folder, candidate))
+        await lstat(full)
       } catch (error) {
-        if (isGone(error)) return candidate
+        if (isGone(error)) {
+          reserved?.add(key)
+          return candidate
+        }
         throw error
       }
     }

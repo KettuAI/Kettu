@@ -2266,3 +2266,217 @@ describe.skipIf(process.platform !== 'darwin')(
     })
   },
 )
+
+describe('FilesService atomic batch copy, move, and rename validation (#7267)', () => {
+  const canEnforcePosixPermissions =
+    process.platform !== 'win32' && (typeof process.getuid !== 'function' || process.getuid() !== 0)
+
+  it('pre-validates all copy sources before mutating disk when target is inside a later directory', async () => {
+    const { root, files } = await setup()
+    await mkdir(path.join(root, 'left'))
+    await writeFile(path.join(root, 'left/a.txt'), 'a')
+    await mkdir(path.join(root, 'z/inside'), { recursive: true })
+    await writeFile(path.join(root, 'z/inside/sub.txt'), 'sub')
+
+    await rejectsWith(files.copy(root, ['left', 'z'], 'z/inside'), 'invalid_params')
+    expect(await exists(path.join(root, 'z/inside/left'))).toBe(false)
+    expect(await readdir(path.join(root, 'z/inside'))).toEqual(['sub.txt'])
+
+    // Retrying the same invalid paste must still leave zero partial or duplicate copies.
+    await rejectsWith(files.copy(root, ['left', 'z'], 'z/inside'), 'invalid_params')
+    expect(await exists(path.join(root, 'z/inside/left'))).toBe(false)
+    expect(await exists(path.join(root, 'z/inside/left copy'))).toBe(false)
+    expect(await readdir(path.join(root, 'z/inside'))).toEqual(['sub.txt'])
+
+    // Copying the same selection into an independent empty directory succeeds cleanly.
+    await mkdir(path.join(root, 'dest'))
+    expect(await files.copy(root, ['left', 'z'], 'dest')).toEqual(['dest/left', 'dest/z'])
+    expect(await readFile(path.join(root, 'dest/left/a.txt'), 'utf8')).toBe('a')
+    expect(await readFile(path.join(root, 'dest/z/inside/sub.txt'), 'utf8')).toBe('sub')
+  })
+
+  it('rejects batch copy atomically for symlink self-containment, missing paths, .git, and escaping symlinks', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, 'left'))
+    await writeFile(path.join(root, 'left/a.txt'), 'a')
+    await mkdir(path.join(root, 'z/inside'), { recursive: true })
+    await mkdir(path.join(root, 'dest'))
+    await mkdir(path.join(root, '.git'))
+    await writeFile(path.join(root, '.git/HEAD'), 'ref: refs/heads/main\n')
+    await writeFile(path.join(outside, 'secret.txt'), 'secret')
+    await symlink(path.join(root, 'z'), path.join(root, 'alias'))
+    await symlink(outside, path.join(root, 'away'))
+
+    await rejectsWith(files.copy(root, ['left', 'z'], 'alias/inside'), 'invalid_params')
+    expect(await exists(path.join(root, 'z/inside/left'))).toBe(false)
+
+    await rejectsWith(files.copy(root, ['left', 'missing'], 'dest'), 'not_found')
+    await rejectsWith(files.copy(root, ['left', '.git/HEAD'], 'dest'), 'invalid_params')
+    await rejectsWith(files.copy(root, ['left', '../outside'], 'dest'), 'invalid_params')
+    await rejectsWith(files.copy(root, ['left', 'away/secret.txt'], 'dest'), 'invalid_params')
+    await rejectsWith(files.copy(root, ['left', 'left/a.txt/child'], 'dest'), 'invalid_params')
+    expect(await readdir(path.join(root, 'dest'))).toEqual([])
+  })
+
+  it.runIf(process.platform === 'darwin')(
+    'rejects batch copy atomically across case-variant directory names on macOS',
+    async () => {
+      const { root, files } = await setup()
+      await mkdir(path.join(root, 'left'))
+      await writeFile(path.join(root, 'left/a.txt'), 'a')
+      await mkdir(path.join(root, 'z/inside'), { recursive: true })
+
+      // Verify the temp volume is case-insensitive before asserting case-variant detection.
+      const caseInsensitive = await exists(path.join(root, 'Z'))
+      if (!caseInsensitive) return
+
+      await rejectsWith(files.copy(root, ['left', 'Z'], 'z/inside'), 'invalid_params')
+      expect(await exists(path.join(root, 'z/inside/left'))).toBe(false)
+    },
+  )
+
+  it('reserves unique names for duplicate basenames and copies dangling symlinks verbatim in a batch', async () => {
+    const { root, files } = await setup()
+    await mkdir(path.join(root, 'a'))
+    await mkdir(path.join(root, 'b'))
+    await mkdir(path.join(root, 'dest'))
+    await writeFile(path.join(root, 'a/same.txt'), 'one')
+    await writeFile(path.join(root, 'b/same.txt'), 'two')
+    await symlink('nowhere.txt', path.join(root, 'dangling'))
+
+    expect(await files.copy(root, ['a/same.txt', 'b/same.txt', 'dangling'], 'dest')).toEqual([
+      'dest/same.txt',
+      'dest/same copy.txt',
+      'dest/dangling',
+    ])
+    expect(await readFile(path.join(root, 'dest/same.txt'), 'utf8')).toBe('one')
+    expect(await readFile(path.join(root, 'dest/same copy.txt'), 'utf8')).toBe('two')
+    expect(await readlink(path.join(root, 'dest/dangling'))).toBe('nowhere.txt')
+  })
+
+  it.runIf(canEnforcePosixPermissions)(
+    'pre-checks POSIX permissions and rolls back partial copies on mid-batch I/O failure',
+    async () => {
+      const { root, files } = await setup()
+      await mkdir(path.join(root, 'left'))
+      await writeFile(path.join(root, 'left/a.txt'), 'a')
+      await writeFile(path.join(root, 'unreadable.txt'), 'secret')
+      await mkdir(path.join(root, 'dest'))
+      await mkdir(path.join(root, 'ro-dest'))
+      await mkdir(path.join(root, 'ro-src'))
+      await writeFile(path.join(root, 'ro-src/file.txt'), 'ro')
+      await mkdir(path.join(root, 'nested/sub'), { recursive: true })
+      await writeFile(path.join(root, 'nested/sub/blocked.txt'), 'blocked')
+
+      await chmod(path.join(root, 'unreadable.txt'), 0o000)
+      await chmod(path.join(root, 'ro-dest'), 0o555)
+      await chmod(path.join(root, 'ro-src'), 0o555)
+      await chmod(path.join(root, 'nested/sub/blocked.txt'), 0o000)
+      try {
+        await expect(files.copy(root, ['left', 'unreadable.txt'], 'dest')).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+        expect(await readdir(path.join(root, 'dest'))).toEqual([])
+
+        await expect(files.copy(root, ['left'], 'ro-dest')).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+
+        // Mid-copy EACCES on nested/sub/blocked.txt must roll back copied read-only ro-src too.
+        await expect(files.copy(root, ['ro-src', 'nested'], 'dest')).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+        expect(await readdir(path.join(root, 'dest'))).toEqual([])
+      } finally {
+        await chmod(path.join(root, 'unreadable.txt'), 0o644).catch(() => {})
+        await chmod(path.join(root, 'ro-dest'), 0o755).catch(() => {})
+        await chmod(path.join(root, 'ro-src'), 0o755).catch(() => {})
+        await chmod(path.join(root, 'nested/sub/blocked.txt'), 0o644).catch(() => {})
+      }
+    },
+  )
+
+  it('pre-validates all batch move items atomically before renaming anything on disk', async () => {
+    const { root, outside, files } = await setup()
+    await mkdir(path.join(root, 'left'))
+    await writeFile(path.join(root, 'left/a.txt'), 'a')
+    await mkdir(path.join(root, 'z/inside'), { recursive: true })
+    await writeFile(path.join(root, 'z/inside/sub.txt'), 'sub')
+    await mkdir(path.join(root, 'dest'))
+    await mkdir(path.join(root, 'dir1'))
+    await mkdir(path.join(root, 'dir2'))
+    await writeFile(path.join(root, 'dir1/dup.txt'), '1')
+    await writeFile(path.join(root, 'dir2/dup.txt'), '2')
+    await mkdir(path.join(root, '.git'))
+    await symlink(path.join(root, 'z'), path.join(root, 'alias'))
+    await symlink(outside, path.join(root, 'away'))
+
+    // Direct and symlink self-containment reject with zero moves.
+    await rejectsWith(files.move(root, ['left', 'z'], 'z/inside'), 'invalid_params')
+    await rejectsWith(files.move(root, ['left', 'z'], 'alias/inside'), 'invalid_params')
+    expect(await exists(path.join(root, 'left/a.txt'))).toBe(true)
+    expect(await exists(path.join(root, 'z/inside/left'))).toBe(false)
+
+    // Missing, .git, escaping symlink, duplicate basenames, and ancestor+descendant overlap fail atomically.
+    await rejectsWith(files.move(root, ['left', 'missing'], 'dest'), 'not_found')
+    await rejectsWith(files.move(root, ['left', '.git'], 'dest'), 'invalid_params')
+    await rejectsWith(files.move(root, ['left', 'away/x'], 'dest'), 'invalid_params')
+    await rejectsWith(files.move(root, ['dir1/dup.txt', 'dir2/dup.txt'], 'dest'), 'conflict')
+    await rejectsWith(files.move(root, ['left', 'left/a.txt'], 'dest'), 'invalid_params')
+    expect(await exists(path.join(root, 'left/a.txt'))).toBe(true)
+    expect(await exists(path.join(root, 'dir1/dup.txt'))).toBe(true)
+    expect(await readdir(path.join(root, 'dest'))).toEqual([])
+
+    // Existing destination conflict on a later item leaves earlier items untouched.
+    await writeFile(path.join(root, 'dest/z'), 'taken')
+    await rejectsWith(files.move(root, ['left', 'z'], 'dest'), 'conflict')
+    expect(await exists(path.join(root, 'left/a.txt'))).toBe(true)
+    expect(await exists(path.join(root, 'dest/left'))).toBe(false)
+    await unlink(path.join(root, 'dest/z'))
+
+    // Moving an item already in dest is a no-op while other valid items move, links move as links.
+    await writeFile(path.join(root, 'dest/stay.txt'), 'stay')
+    await symlink('nowhere.txt', path.join(root, 'dangling'))
+    expect(await files.move(root, ['dest/stay.txt', 'left', 'dangling'], 'dest')).toEqual([
+      'dest/left',
+      'dest/dangling',
+    ])
+    expect(await exists(path.join(root, 'left'))).toBe(false)
+    expect(await readFile(path.join(root, 'dest/left/a.txt'), 'utf8')).toBe('a')
+    expect(await readFile(path.join(root, 'dest/stay.txt'), 'utf8')).toBe('stay')
+    expect(await readlink(path.join(root, 'dest/dangling'))).toBe('nowhere.txt')
+
+    // Pure no-op batch returns an empty list without mutating anything.
+    expect(await files.move(root, ['dest/stay.txt'], 'dest')).toEqual([])
+  })
+
+  it.runIf(canEnforcePosixPermissions)(
+    'pre-checks POSIX permissions before mutating any item in batch move',
+    async () => {
+      const { root, files } = await setup()
+      await mkdir(path.join(root, 'left'))
+      await writeFile(path.join(root, 'left/a.txt'), 'a')
+      await mkdir(path.join(root, 'ro-dir'))
+      await mkdir(path.join(root, 'dest'))
+      await chmod(path.join(root, 'ro-dir'), 0o555)
+      try {
+        await expect(files.move(root, ['left', 'ro-dir'], 'dest')).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+        expect(await exists(path.join(root, 'left/a.txt'))).toBe(true)
+        expect(await readdir(path.join(root, 'dest'))).toEqual([])
+      } finally {
+        await chmod(path.join(root, 'ro-dir'), 0o755).catch(() => {})
+      }
+    },
+  )
+
+  it('rejects rename into a symlinked self-descendant before creating intermediate folders', async () => {
+    const { root, files } = await setup()
+    await mkdir(path.join(root, 'z'))
+    await symlink(path.join(root, 'z'), path.join(root, 'alias'))
+
+    await rejectsWith(files.rename(root, 'z', 'alias/newsub/z'), 'invalid_params')
+    expect(await exists(path.join(root, 'z/newsub'))).toBe(false)
+  })
+})

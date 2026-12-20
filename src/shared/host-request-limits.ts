@@ -507,6 +507,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'files.write': AGENT_MS,
   'files.create': AGENT_MS,
   'files.rename': AGENT_MS,
+  'files.move': NONE,
   'files.copy': NONE,
   'files.upload': NONE,
   'files.delete': NONE,

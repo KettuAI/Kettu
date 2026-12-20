@@ -1,6 +1,12 @@
 // What the Files tree does to the project's files and folders through its host: new, rename,
 // move, copy and delete, with the open tabs following and the list read again after.
 
+import {
+  findDuplicateBatchMoveTarget,
+  findSelfContainedBatchTarget,
+  resolveMovedPairs,
+  shouldRestoreCutClipboard,
+} from '@shared/files'
 import { toast } from '@renderer/components/ui/toast'
 import { emitAppEvent } from '@renderer/app/events'
 import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
@@ -66,18 +72,44 @@ export async function renameEntry(projectPath: string, from: string, to: string)
   return true
 }
 
-/**
- * Moves files and folders into `folder`, keeping their names; what is there already stays, and
- * the first failure is told. The paths they moved to.
- */
-export async function moveEntries(
+async function runMoveEntries(
   projectPath: string,
   paths: readonly string[],
   folder: string,
-): Promise<string[]> {
+): Promise<{ moved: string[]; failed: boolean }> {
+  const outer = outermost(paths)
+  if (outer.length === 0) return { moved: [], failed: false }
+  const selfContained = findSelfContainedBatchTarget(outer, folder)
+  if (selfContained !== null) {
+    toast(
+      i18n.t('files:tree.failed', {
+        message: i18n.t('files:tree.moveIntoItself', { path: selfContained }),
+      }),
+    )
+    return { moved: [], failed: true }
+  }
+  try {
+    const arrived = await host('files.move', { projectPath, paths: outer, folder })
+    const moves = resolveMovedPairs(outer, folder, arrived)
+    followMoves(projectPath, moves)
+    if (moves.length > 0) await loadFiles(projectPath, { queue: true })
+    return { moved: arrived, failed: false }
+  } catch (error) {
+    if (errorCode(error) !== 'unknown_method') {
+      failed(error)
+      await loadFiles(projectPath, { queue: true })
+      return { moved: [], failed: true }
+    }
+  }
+  // Older paired remote hosts predate atomic `files.move`; pre-check duplicate destination names
+  // before falling back to per-entry `files.rename`.
+  if (findDuplicateBatchMoveTarget(outer, folder) !== null) {
+    toast(i18n.t('files:tree.taken'))
+    return { moved: [], failed: true }
+  }
   const moves: { from: string; to: string }[] = []
   let failure: unknown = null
-  for (const from of outermost(paths)) {
+  for (const from of outer) {
     const to = joinPath(folder, nameOf(from))
     if (to === from) continue
     try {
@@ -90,7 +122,19 @@ export async function moveEntries(
   if (failure !== null) failed(failure)
   followMoves(projectPath, moves)
   if (moves.length > 0 || failure !== null) await loadFiles(projectPath, { queue: true })
-  return moves.map(({ to }) => to)
+  return { moved: moves.map(({ to }) => to), failed: failure !== null }
+}
+
+/**
+ * Moves files and folders into `folder`, keeping their names; invalid batch targets fail before
+ * mutating the filesystem. Returns the paths they moved to.
+ */
+export async function moveEntries(
+  projectPath: string,
+  paths: readonly string[],
+  folder: string,
+): Promise<string[]> {
+  return (await runMoveEntries(projectPath, paths, folder)).moved
 }
 
 /** Copies files and folders into `folder`, a taken name getting a copy's name. The copies. */
@@ -99,8 +143,19 @@ export async function copyEntries(
   paths: readonly string[],
   folder: string,
 ): Promise<string[]> {
+  const outer = outermost(paths)
+  if (outer.length === 0) return []
+  const selfContained = findSelfContainedBatchTarget(outer, folder)
+  if (selfContained !== null) {
+    toast(
+      i18n.t('files:tree.failed', {
+        message: i18n.t('files:tree.copyIntoItself', { path: selfContained }),
+      }),
+    )
+    return []
+  }
   try {
-    const copies = await host('files.copy', { projectPath, paths: outermost(paths), folder })
+    const copies = await host('files.copy', { projectPath, paths: outer, folder })
     await loadFiles(projectPath, { queue: true })
     return copies
   } catch (error) {
@@ -206,7 +261,11 @@ export async function pasteInto(
   if (!clipboardMatchesProject(clipboard, projectPath, hostId)) return []
   if (!clipboard.cut) return copyEntries(projectPath, clipboard.paths, folder)
   useFilesStore.setState({ clipboard: null })
-  return moveEntries(projectPath, clipboard.paths, folder)
+  const result = await runMoveEntries(projectPath, clipboard.paths, folder)
+  if (shouldRestoreCutClipboard(result) && useFilesStore.getState().clipboard === null) {
+    useFilesStore.setState({ clipboard })
+  }
+  return result.moved
 }
 
 /**
