@@ -32,6 +32,7 @@ import { CodexConnection } from './codex/connection'
 import { DshConnection } from './dsh/connection'
 import {
   AgentRequestError,
+  RewindPointMissingError,
   type AgentConnection,
   type OwnTitles,
   type PromptBlock,
@@ -42414,6 +42415,8 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       branches?: boolean
       rewind?: boolean
       rewindFiles?: boolean
+      rewindsOpen?: boolean
+      resumeSession?: (acpId: string, cwd: string, options?: SessionOptions) => Promise<void>
       forkSession?: boolean
       forkAtMessage?: boolean
       steering?: boolean
@@ -42459,6 +42462,7 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       closed: new Promise<void>(() => {}),
       close: () => {},
       reopen: () => {},
+      ...(options.rewindsOpen ? { rewindsOpen: true } : {}),
       register: (id: string, target: SessionTarget) => {
         targets.set(id, target)
       },
@@ -42466,7 +42470,10 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
         targets.delete(id)
       },
       newSession: async () => ({ sessionId: `${agentId}-s-${++sessionSeq}`, config: [] }),
-      resumeSession: async () => ({ config: [] }),
+      resumeSession: async (acpId: string, cwd: string, attach?: SessionOptions) => {
+        await options.resumeSession?.(acpId, cwd, attach)
+        return { config: [] }
+      },
       loadSession: async () => ({ config: [] }),
       closeSession: async (acpId: string) => {
         closedSessions.push(acpId)
@@ -42938,6 +42945,305 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     } finally {
       db.close()
     }
+  })
+
+  it('hides session.rewound while sending/running, preserves putBack on transient failure, and clears on complete (#7356)', async () => {
+    const repo = path.join(dir, 'repo-rewind-7356-send')
+    await mkdir(repo, { recursive: true })
+    let rewindGate = deferred()
+    let rewindEntered = false
+    let failRewind = false
+    let rewindCalls = 0
+    const harness = makeFakeLifecycleHarness({
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      rewind: true,
+      rewindSession: async (acpId) => {
+        rewindCalls++
+        rewindEntered = true
+        await rewindGate.promise
+        if (failRewind) throw new Error('temporary rewind failure')
+        return { sessionId: `${acpId}-cut-${rewindCalls}` }
+      },
+    })
+    const { sessions, file } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const created = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    await sessions.queue(created.id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    await sessions.queue(created.id, [{ type: 'text', text: 'Second' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+    const secondId = (await sessions.snapshot(created.id)).entries.filter(
+      (e) => e.kind === 'user',
+    )[1]!.id
+
+    // 1) Normal rewind -> putBack before sending restores turns and draft cleanly.
+    await sessions.rewind(created.id, secondId, [{ type: 'text', text: 'Saved draft' }])
+    expect((await sessions.snapshot(created.id)).session.rewound).toEqual({ turns: 1 })
+    expect(await sessions.putBack(created.id)).toEqual({
+      draft: [{ type: 'text', text: 'Saved draft' }],
+    })
+    expect((await sessions.snapshot(created.id)).session.rewound).toBeNull()
+    expect(
+      (await sessions.snapshot(created.id)).entries
+        .filter((e) => e.kind === 'user')
+        .map((e) => e.content.map((c) => (c.type === 'text' ? c.text : '')).join('')),
+    ).toEqual(['First', 'Second'])
+
+    // 2) Rewind -> Send -> transient applyRewind failure: hidden while running, restored when idle for putBack.
+    await sessions.rewind(created.id, secondId, [{ type: 'text', text: 'Before fail' }])
+    expect((await sessions.snapshot(created.id)).session.rewound).toEqual({ turns: 1 })
+
+    failRewind = true
+    rewindGate = deferred()
+    rewindEntered = false
+    await sessions.queue(created.id, [{ type: 'text', text: 'Second edited (fails rewind)' }])
+    await vi.waitFor(() => expect(rewindEntered).toBe(true))
+    // Immediately hidden while running and awaiting applyRewind.
+    const duringFail = await sessions.snapshot(created.id)
+    expect(duringFail.session.status).toBe('running')
+    expect(duringFail.session.rewound).toBeNull()
+
+    rewindGate.resolve()
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    // Preserved pending rewind re-appears once applyRewind failed cleanly so putBack still works.
+    expect((await sessions.snapshot(created.id)).session.rewound).toEqual({ turns: 1 })
+    expect(await sessions.putBack(created.id)).toEqual({
+      draft: [{ type: 'text', text: 'Before fail' }],
+    })
+    expect((await sessions.snapshot(created.id)).session.rewound).toBeNull()
+
+    // 3) Rewind -> Send -> complete: hidden while running and cleared cleanly on completion.
+    // After putBack, the thread holds ['First', 'Second', 'Second edited (fails rewind)'], so
+    // rewinding from 'Second' sets aside 2 turns.
+    const latestSecondId = (await sessions.snapshot(created.id)).entries.filter(
+      (e) => e.kind === 'user',
+    )[1]!.id
+    await sessions.rewind(created.id, latestSecondId, [])
+    expect((await sessions.snapshot(created.id)).session.rewound).toEqual({ turns: 2 })
+
+    failRewind = false
+    rewindGate = deferred()
+    rewindEntered = false
+    await sessions.queue(created.id, [{ type: 'text', text: 'Second edited (succeeds)' }])
+    await vi.waitFor(() => expect(rewindEntered).toBe(true))
+    const duringOk = await sessions.snapshot(created.id)
+    expect(duringOk.session.status).toBe('running')
+    expect(duringOk.session.rewound).toBeNull()
+
+    rewindGate.resolve()
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect((await sessions.snapshot(created.id)).session.rewound).toBeNull()
+    await file.flush()
+    expect((await file.load()).sessions.find((s) => s.id === created.id)?.rewound).toBeUndefined()
+    expect(harness.prompts).toEqual(['First', 'Second', 'Second edited (succeeds)'])
+
+    await sessions.shutdown()
+  })
+
+  it('commits pending rewind without leaving stale rewound state when cancelled before or during applyRewind (#7356)', async () => {
+    const repo = path.join(dir, 'repo-rewind-7356-cancel')
+    await mkdir(repo, { recursive: true })
+    let rewindGate = deferred()
+    let rewindEntered = false
+    let rewindCalls = 0
+    let cancelOnRunning = false
+    let targetId = ''
+
+    const harness = makeFakeLifecycleHarness({
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      rewind: true,
+      rewindSession: async (acpId) => {
+        rewindCalls++
+        rewindEntered = true
+        await rewindGate.promise
+        return { sessionId: `${acpId}-cut-${rewindCalls}` }
+      },
+    })
+    const { sessions, file } = manager(
+      {},
+      {
+        agents: harness.agents,
+        events: {
+          summary: (summary) => {
+            if (cancelOnRunning && summary.id === targetId && summary.status === 'running') {
+              // Cancel synchronously during openTurn's touch(), before runTurn reaches applyRewind().
+              cancelOnRunning = false
+              void sessions.cancel(targetId)
+            }
+          },
+        },
+      },
+    )
+    await sessions.load()
+    const created = await sessions.create({ agentId: 'claude-code', projectPath: repo })
+    targetId = created.id
+    await sessions.queue(created.id, [{ type: 'text', text: 'One' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    await sessions.queue(created.id, [{ type: 'text', text: 'Two' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+
+    // Case 1: Cancelled synchronously before runTurn reaches applyRewind() (`cancelledBeforePrompt`).
+    const twoId = (await sessions.snapshot(created.id)).entries.filter((e) => e.kind === 'user')[1]!
+      .id
+    await sessions.rewind(created.id, twoId, [{ type: 'text', text: 'Draft 1' }])
+    expect((await sessions.snapshot(created.id)).session.rewound).toEqual({ turns: 1 })
+
+    rewindGate = deferred()
+    rewindEntered = false
+    cancelOnRunning = true
+    await sessions.queue(created.id, [{ type: 'text', text: 'Two cancelled before applyRewind' }])
+    await vi.waitFor(() => expect(rewindEntered).toBe(true))
+    // Turn already ended cancelled while applyRewind is finishing; view stays hidden (never flashes back).
+    expect((await sessions.snapshot(created.id)).session.rewound).toBeNull()
+
+    rewindGate.resolve()
+    await vi.waitFor(async () => {
+      await file.flush()
+      expect((await file.load()).sessions.find((s) => s.id === created.id)?.rewound).toBeUndefined()
+    })
+    const afterEarlyCancel = await sessions.snapshot(created.id)
+    expect(afterEarlyCancel.session.rewound).toBeNull()
+    expect(afterEarlyCancel.session.status).toBe('closed')
+    expect(
+      afterEarlyCancel.entries.some((e) => e.kind === 'turn_end' && e.stopReason === 'cancelled'),
+    ).toBe(true)
+    // Prompt was never dispatched to the agent.
+    expect(harness.prompts).toEqual(['One', 'Two'])
+    await expect(sessions.putBack(created.id)).rejects.toMatchObject({ code: 'restricted' })
+
+    // Case 2: Cancelled while applyRewind() is already in flight.
+    await sessions.queue(created.id, [{ type: 'text', text: 'Three' }])
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    const threeId = (await sessions.snapshot(created.id)).entries
+      .filter((e) => e.kind === 'user')
+      .at(-1)!.id
+    await sessions.rewind(created.id, threeId, [])
+    expect((await sessions.snapshot(created.id)).session.rewound).toEqual({ turns: 1 })
+
+    rewindGate = deferred()
+    rewindEntered = false
+    await sessions.queue(created.id, [{ type: 'text', text: 'Three cancelled during applyRewind' }])
+    await vi.waitFor(() => expect(rewindEntered).toBe(true))
+    await sessions.cancel(created.id)
+    // Even right after cancel while applyRewind is still running, session.rewound stays null.
+    expect((await sessions.snapshot(created.id)).session.rewound).toBeNull()
+
+    rewindGate.resolve()
+    await vi.waitFor(async () => {
+      await file.flush()
+      expect((await file.load()).sessions.find((s) => s.id === created.id)?.rewound).toBeUndefined()
+    })
+    expect((await sessions.snapshot(created.id)).session.rewound).toBeNull()
+    expect(harness.prompts).toEqual(['One', 'Two', 'Three'])
+
+    await sessions.shutdown()
+  })
+
+  it('resets first-turn missing rewind point and preserves rewindsOpen connect when cancelled early (#7356)', async () => {
+    const repo = path.join(dir, 'repo-rewind-7356-edges')
+    await mkdir(repo, { recursive: true })
+
+    // Subcase A: First turn with partial output gets rewound, re-sent, and cancelled early while
+    // rewindSession reports RewindPointMissingError -> cutPos still identifies zero prior turns
+    // so acpSessionId resets to '' and record.rewound clears cleanly.
+    const missingRewindGate = deferred()
+    let missingRewindEntered = false
+    const firstHarness = makeFakeLifecycleHarness({
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      rewind: true,
+      rewindSession: async () => {
+        missingRewindEntered = true
+        await missingRewindGate.promise
+        throw new RewindPointMissingError('missing first turn transcript')
+      },
+    })
+    const firstDataDir = path.join(dir, 'data-7356-first')
+    await mkdir(firstDataDir, { recursive: true })
+    const { sessions: firstSessions, file: firstFile } = manager(
+      {},
+      { dataDir: firstDataDir, agents: firstHarness.agents },
+    )
+    await firstSessions.load()
+    const s1 = await firstSessions.create({ agentId: 'claude-code', projectPath: repo })
+    await firstSessions.queue(s1.id, [{ type: 'text', text: 'Only first prompt' }])
+    await vi.waitFor(() => expect(firstSessions.summary(s1.id).status).toBe('ready'))
+
+    const firstUserId = (await firstSessions.snapshot(s1.id)).entries.find(
+      (e) => e.kind === 'user',
+    )!.id
+    await firstSessions.rewind(s1.id, firstUserId, [])
+    await firstSessions.queue(s1.id, [{ type: 'text', text: 'First edited then stopped' }])
+    await vi.waitFor(() => expect(missingRewindEntered).toBe(true))
+    await firstSessions.cancel(s1.id)
+    expect((await firstSessions.snapshot(s1.id)).session.rewound).toBeNull()
+
+    missingRewindGate.resolve()
+    await vi.waitFor(async () => {
+      await firstFile.flush()
+      expect((await firstFile.load()).sessions.find((s) => s.id === s1.id)?.rewound).toBeUndefined()
+    })
+    const s1Snap = await firstSessions.snapshot(s1.id)
+    expect(s1Snap.session.rewound).toBeNull()
+    expect(s1Snap.session.acpSessionId).toBeNull()
+    await firstSessions.shutdown()
+
+    // Subcase B: rewindsOpen agent (e.g. Codex) cancelled while cutAgentSession is awaiting
+    // connect/resumeSession -> cancel() does not abort the rewind connect, so rewindSession still
+    // finishes and clears record.rewound cleanly.
+    const resumeGate = deferred()
+    let resumeEntered = false
+    let resumeSignalAborted = false
+    let openRewindCalls = 0
+    const openHarness = makeFakeLifecycleHarness({
+      agentId: 'codex',
+      agentName: 'Codex',
+      rewind: true,
+      rewindsOpen: true,
+      resumeSession: async (_acpId, _cwd, attach) => {
+        resumeEntered = true
+        await resumeGate.promise
+        if (attach?.signal?.aborted) {
+          resumeSignalAborted = true
+          throw new Error('Cancelled')
+        }
+      },
+      rewindSession: async (acpId) => {
+        openRewindCalls++
+        return { sessionId: acpId }
+      },
+    })
+    const openDataDir = path.join(dir, 'data-7356-open')
+    await mkdir(openDataDir, { recursive: true })
+    const { sessions: openSessions, file: openFile } = manager(
+      {},
+      { dataDir: openDataDir, agents: openHarness.agents },
+    )
+    await openSessions.load()
+    const s2 = await openSessions.create({ agentId: 'codex', projectPath: repo })
+    await openSessions.queue(s2.id, [{ type: 'text', text: 'First codex turn' }])
+    await vi.waitFor(() => expect(openSessions.summary(s2.id).status).toBe('ready'))
+    const s2UserId = (await openSessions.snapshot(s2.id)).entries.find((e) => e.kind === 'user')!.id
+    await openSessions.rewind(s2.id, s2UserId, [])
+
+    await openSessions.queue(s2.id, [{ type: 'text', text: 'Edited codex turn' }])
+    await vi.waitFor(() => expect(resumeEntered).toBe(true))
+    await openSessions.cancel(s2.id)
+    expect((await openSessions.snapshot(s2.id)).session.rewound).toBeNull()
+
+    resumeGate.resolve()
+    await vi.waitFor(async () => {
+      expect(openRewindCalls).toBe(1)
+      await openFile.flush()
+      expect((await openFile.load()).sessions.find((s) => s.id === s2.id)?.rewound).toBeUndefined()
+    })
+    expect(resumeSignalAborted).toBe(false)
+    expect((await openSessions.snapshot(s2.id)).session.rewound).toBeNull()
+    expect(openHarness.prompts).toEqual(['First codex turn'])
+    await openSessions.shutdown()
   })
 
   it('blocks prompt and defers queue/inter-session dispatch across switchBranch replay before draining once (#6332)', async () => {
