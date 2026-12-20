@@ -985,6 +985,7 @@ function HostInstalledView({
         nativePlugins: [],
         search: null,
         communityPages,
+        catalogOff,
       },
       i18n.language,
     )
@@ -1007,6 +1008,7 @@ function HostInstalledView({
     allWorkflows,
     workflowsLoaded,
     communityPages,
+    catalogOff,
     i18n.language,
   ])
 

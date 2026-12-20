@@ -93,8 +93,11 @@ function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   return kind ? { kind } : {}
 }
 
+const EMPTY_COMMUNITY_PAGES: DiscoverSources['communityPages'] = {}
+
 function useDiscoverSources(): DiscoverSources {
   const { hostId, useMarketplaceStore } = useHostScope()
+  const catalogOff = useMarketplaceCatalogOffHere()
   const catalog = useMarketplaceStore((s) => s.catalog)
   const catalogPending = useMarketplaceStore((s) => !s.catalog && !s.catalogError)
   const skills = useMarketplaceStore((s) => s.skills)
@@ -111,7 +114,8 @@ function useDiscoverSources(): DiscoverSources {
         : [],
     [hostId, nativeAll.plugins],
   )
-  const communityPages = useMarketplaceStore((s) => s.communityPages)
+  const rawCommunityPages = useMarketplaceStore((s) => s.communityPages)
+  const communityPages = catalogOff ? EMPTY_COMMUNITY_PAGES : rawCommunityPages
 
   return useMemo(
     () => ({
@@ -124,6 +128,7 @@ function useDiscoverSources(): DiscoverSources {
       nativePlugins,
       search,
       communityPages,
+      catalogOff,
     }),
     [
       catalog,
@@ -135,6 +140,7 @@ function useDiscoverSources(): DiscoverSources {
       nativePlugins,
       search,
       communityPages,
+      catalogOff,
     ],
   )
 }
@@ -217,46 +223,57 @@ export function Directory({
     void store.find(registry)
   }, [registry, useMarketplaceStore])
 
+  // Refresh community pages when account sign-in, cloud mode, or Local-mode catalog switch changes.
+  const accountState = useAccountStore((s) => s.status?.state ?? null)
+  const cloudOff = useCloudOffHere()
+  const catalogOff = useMarketplaceCatalogOffHere()
+
   const communityKey = !isInstalledView
     ? communityScopeKey(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
     : null
   useEffect(() => {
     const store = useMarketplaceStore.getState()
     if (!activeSearchQuery) store.clearCommunitySearch()
+    if (catalogOff) {
+      if (Object.keys(store.communityPages).length > 0) {
+        useMarketplaceStore.setState({ communityPages: {} })
+      }
+      return
+    }
     if (communityKey !== null) {
       store.ensureCommunity(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
     }
     // communityKey tracks tab and activeSearchQuery together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [communityKey, useMarketplaceStore])
+  }, [communityKey, catalogOff, useMarketplaceStore])
 
-  // Refresh community pages when account sign-in, cloud mode, or Local-mode catalog switch changes.
-  const accountState = useAccountStore((s) => s.status?.state ?? null)
-  const cloudOff = useCloudOffHere()
-  const catalogOff = useMarketplaceCatalogOffHere()
   const prevCatalogOff = useRef(catalogOff)
   useEffect(() => {
     const catalogToggled = prevCatalogOff.current !== catalogOff
     prevCatalogOff.current = catalogOff
-    if (catalogToggled) {
-      const store = useMarketplaceStore.getState()
-      useMarketplaceStore.setState({ communityPages: {} })
-      if (!catalogOff) {
-        void store.loadCommunity({}, true)
-        if (communityKey !== null && communityKey !== communityScopeKey({})) {
-          void store.loadCommunity(
-            communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
-            true,
-          )
-        }
-        if (tab === 'themes') {
-          void store.loadCommunity({ kind: 'avatar-pack' }, true)
-        }
-        void store.loadCommunityInstalled(true)
+    if (catalogOff) {
+      if (Object.keys(useMarketplaceStore.getState().communityPages).length > 0) {
+        useMarketplaceStore.setState({ communityPages: {} })
       }
       return
     }
-    if (scope.hostId !== null || accountState === null || catalogOff) return
+    if (catalogToggled) {
+      const store = useMarketplaceStore.getState()
+      useMarketplaceStore.setState({ communityPages: {} })
+      void store.loadCommunity({}, true)
+      if (communityKey !== null && communityKey !== communityScopeKey({})) {
+        void store.loadCommunity(
+          communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
+          true,
+        )
+      }
+      if (tab === 'themes') {
+        void store.loadCommunity({ kind: 'avatar-pack' }, true)
+      }
+      void store.loadCommunityInstalled(true)
+      return
+    }
+    if (scope.hostId !== null || accountState === null) return
     const expected = accountState === 'signed-in' && !cloudOff
     const store = useMarketplaceStore.getState()
     const stale = Object.values(store.communityPages).some(

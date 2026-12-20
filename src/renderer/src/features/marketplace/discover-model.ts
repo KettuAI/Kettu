@@ -121,6 +121,8 @@ export interface DiscoverSources {
   nativePlugins: NativePluginRecord[]
   search: MarketSearchState | null
   communityPages: Record<string, CommunityPages>
+  /** True while Kettu's public Marketplace catalog is off in Local mode. */
+  catalogOff?: boolean
 }
 
 export interface DiscoverSectionModel {
@@ -518,14 +520,16 @@ export function buildDiscoverAllSections(
   locale: string = currentLocale(),
   options?: { omitFeatured?: boolean },
 ): DiscoverSectionModel[] {
-  const omitFeatured = options?.omitFeatured === true
+  const omitFeatured = options?.omitFeatured === true || src.catalogOff === true
   const installedWorkflows = installedWorkflowByListing(src.workflows)
-  const allCommunityPage = src.communityPages[communityScopeKey({})]
+  const allCommunityPage = src.catalogOff ? undefined : src.communityPages[communityScopeKey({})]
   const allCommunityItems = (allCommunityPage?.items ?? [])
     .filter((item) => item.kind !== 'plugin' && item.kind !== 'avatar-pack')
     .map((item) => withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)))
   const communityPending =
-    !omitFeatured && (!allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading))
+    !omitFeatured &&
+    !src.catalogOff &&
+    (!allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading))
 
   const featured = omitFeatured ? [] : buildFeatured(src, locale, installedWorkflows)
   const featuredKeys = new Set(featured.map((entry) => entry.key))
@@ -656,8 +660,8 @@ export function buildMcpPageModel(
   locale: string = currentLocale(),
 ): McpPageModel {
   const scope = { kind: 'mcp-server' as const }
-  const pages = src.communityPages[communityScopeKey(scope)]
-  const pending = !src.catalog && src.catalogPending && (!pages || pages.loading)
+  const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const pending = !src.catalog && src.catalogPending && (src.catalogOff || !pages || pages.loading)
 
   interface RankedMcp {
     entry: DiscoverEntry
@@ -749,9 +753,10 @@ export function buildPluginsPageModel(
   locale: string = currentLocale(),
 ): SimpleKindPageModel {
   const scope = { kind: 'agent-plugin' as const }
-  const pages = src.communityPages[communityScopeKey(scope)]
+  const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
-  const pending = (!pages || (pages.at === 0 && pages.loading)) && nativeEntries.length === 0
+  const pending =
+    !src.catalogOff && (!pages || (pages.at === 0 && pages.loading)) && nativeEntries.length === 0
 
   interface RankedItem {
     entry: DiscoverEntry
@@ -787,10 +792,11 @@ export function buildWorkflowsPageModel(
   locale: string = currentLocale(),
 ): SimpleKindPageModel {
   const scope = { kind: 'workflow' as const }
-  const pages = src.communityPages[communityScopeKey(scope)]
+  const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const addedCommunity = src.workflows.filter((entry) => workflowGroup(entry) === 'community')
   const installedByListing = installedWorkflowByListing(addedCommunity)
-  const pending = (!pages || (pages.at === 0 && pages.loading)) && addedCommunity.length === 0
+  const pending =
+    !src.catalogOff && (!pages || (pages.at === 0 && pages.loading)) && addedCommunity.length === 0
 
   interface RankedItem {
     entry: DiscoverEntry
@@ -860,8 +866,8 @@ export function buildThemesGalleryModel(
   locale: string = currentLocale(),
 ): ThemesGalleryModel {
   const scope = { kind: 'theme' as const }
-  const pages = src.communityPages[communityScopeKey(scope)]
-  const pending = !pages || (pages.at === 0 && pages.loading)
+  const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const pending = !src.catalogOff && (!pages || (pages.at === 0 && pages.loading))
 
   interface RankedTheme {
     entry: ThemeGalleryEntry
@@ -947,8 +953,8 @@ export function buildSkillsPageModel(
   locale: string = currentLocale(),
 ): SkillsPageModel {
   const scope = { kind: 'skill' as const }
-  const pages = src.communityPages[communityScopeKey(scope)]
-  const pending = !src.skills && src.skillsPending && (!pages || pages.loading)
+  const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
+  const pending = !src.skills && src.skillsPending && (src.catalogOff || !pages || pages.loading)
 
   interface RankedSkill {
     entry: DiscoverEntry
@@ -1139,12 +1145,16 @@ export function buildSearchBuckets(
   const installedWorkflows = installedWorkflowByListing(src.workflows)
   const enrich = (item: CommunityItem) =>
     withInstalledWorkflowLocales(item, installedWorkflows.get(item.id))
-  const allCommunitySearch = src.communityPages[communityScopeKey({ q: query.slice(0, 100) })]
-  const allCommunityItems = allCommunitySearch
-    ? [...allCommunitySearch.yours, ...allCommunitySearch.items].map(enrich)
-    : (src.communityPages[communityScopeKey({})]?.items ?? [])
-        .map(enrich)
-        .filter((item) => communityMatches(item, query, locale))
+  const allCommunitySearch = src.catalogOff
+    ? undefined
+    : src.communityPages[communityScopeKey({ q: query.slice(0, 100) })]
+  const allCommunityItems = src.catalogOff
+    ? []
+    : allCommunitySearch
+      ? [...allCommunitySearch.yours, ...allCommunitySearch.items].map(enrich)
+      : (src.communityPages[communityScopeKey({})]?.items ?? [])
+          .map(enrich)
+          .filter((item) => communityMatches(item, query, locale))
 
   const seenPlugin = new Set<string>()
   const rawPlugins: DiscoverEntry[] = []

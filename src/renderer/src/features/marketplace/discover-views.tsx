@@ -1919,7 +1919,11 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.plugins')}
         subtitle={t('kindIntro.plugins')}
         showScope
-        end={<SortDropdown sort={sort} onChange={selectSort} />}
+        end={
+          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
+            <SortDropdown sort={sort} onChange={selectSort} />
+          )
+        }
       />
 
       {!model.pending && model.entries.length === 0 ? (
@@ -1986,7 +1990,11 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.workflow')}
         subtitle={t('redesign.workflows.intro')}
         showScope
-        end={<SortDropdown sort={sort} onChange={selectSort} />}
+        end={
+          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
+            <SortDropdown sort={sort} onChange={selectSort} />
+          )
+        }
       />
 
       {!model.pending && model.entries.length === 0 ? (
@@ -1998,27 +2006,30 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
           </div>
         )
       ) : (
-        <section className="mx-dsec" style={{ marginTop: 22 }}>
-          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="workflow" />
-          {(remaining > 0 || model.hasMorePages) && (
-            <div className="mx-loadmore">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  if (remaining > 0) {
-                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
-                  }
-                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
-                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-                  }
-                }}
-              >
-                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-              </Button>
-            </div>
-          )}
-        </section>
+        <>
+          {catalogOff && <LocalCatalogOffCard />}
+          <section className="mx-dsec" style={{ marginTop: 22 }}>
+            <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="workflow" />
+            {(remaining > 0 || model.hasMorePages) && (
+              <div className="mx-loadmore">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    if (remaining > 0) {
+                      setVisibleCount((prev) => prev + KIND_PAGE_STEP)
+                    }
+                    if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
+                      void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                    }
+                  }}
+                >
+                  {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+                </Button>
+              </div>
+            )}
+          </section>
+        </>
       )}
     </>
   )
