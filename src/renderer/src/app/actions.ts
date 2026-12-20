@@ -180,6 +180,7 @@ import {
   closeLayoutSession,
   closeSplitPane,
   expandPinnedGroup,
+  handDraftBoardPanel,
   handDraftBrowserPanel,
   newSessionAt,
   newSessionNoProjectPanel,
@@ -584,6 +585,9 @@ export async function createSession(
     } else {
       if (transferredBrowser && draftBrowserPanel !== null) {
         handDraftBrowserPanel(draftBrowserPanel, summary.id)
+      }
+      if (draftBrowserPanel !== null) {
+        handDraftBoardPanel(draftBrowserPanel, summary.id)
       }
       if (!parentId) {
         clearSubmittedNewSessionDraft({

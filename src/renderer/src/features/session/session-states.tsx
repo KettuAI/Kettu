@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import {
   AlertCircleIcon,
   Archive01Icon,
@@ -291,11 +291,13 @@ export function FirstMessage({
  * keeping the exact column width and scrollbar gutter of the live session composer.
  */
 export function StartingComposer({
+  ref,
   agentId,
   hostId,
   error = false,
   gutter,
 }: {
+  ref?: Ref<HTMLDivElement>
   agentId: AgentId
   hostId: string | null
   error?: boolean
@@ -309,9 +311,16 @@ export function StartingComposer({
     ? t('pending.notRunning', { agent: name })
     : startLine(t, state, sdk, agentId, hostId)
   return (
-    <div style={{ paddingRight: gutter }}>
-      <div className="px-8 pb-6">
-        <div data-thread-column="" className="mx-auto w-full max-w-(--thread-column)">
+    <div
+      ref={ref}
+      className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
+      style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
+    >
+      <div className="ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6">
+        <div
+          data-thread-column=""
+          className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col"
+        >
           <InputGroup variant="composer" data-disabled>
             <InputGroupTextarea
               rows={1}

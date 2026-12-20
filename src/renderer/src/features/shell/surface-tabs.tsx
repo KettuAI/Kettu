@@ -820,7 +820,7 @@ export function SurfaceTabs({
   const isBotMain = useSessionsStore((s) =>
     sessionId ? s.byId[sessionId]?.origin === 'bot_main' : false,
   )
-  // Bot main chats and New session views always keep Board docked in the side panel tab strip.
+  // Bot main chats always keep Board docked in the side panel tab strip.
   const boardFloating = useViewStore((s) => !isBotMain && isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
   const items = useSurfaceItems(
