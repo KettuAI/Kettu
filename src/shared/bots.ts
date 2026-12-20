@@ -2634,6 +2634,7 @@ export interface BotWorkSessionState {
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   workPending: boolean
   archivedAt?: number | null
+  pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
 }
 
