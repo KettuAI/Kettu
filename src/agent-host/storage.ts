@@ -1004,8 +1004,8 @@ export interface RunningSessionsFile {
 /** Agent processes, and what they left behind, not yet seen gone; the next host stops them. */
 export interface AgentProcessesFile {
   version: 1
-  /** `seenAt`: when each was last known to run. */
-  processes: { pid: number; startedAt: number; seenAt?: number }[]
+  /** `seenAt`: when each was last known to run; `pgid`: POSIX process group when noted. */
+  processes: { pid: number; startedAt: number; seenAt?: number; pgid?: number }[]
 }
 
 /**
@@ -2269,12 +2269,18 @@ export function parseAgentProcessesFile(
   for (const entry of data.processes.slice(0, MAX_AGENT_PROCESSES)) {
     if (!isRecord(entry) || !Number.isSafeInteger(entry.pid) || (entry.pid as number) <= 1) continue
     if (typeof entry.startedAt !== 'number' || !Number.isFinite(entry.startedAt)) continue
-    const { pid, startedAt, seenAt } = entry as { pid: number; startedAt: number; seenAt?: unknown }
-    processes.push(
-      typeof seenAt === 'number' && Number.isFinite(seenAt)
-        ? { pid, startedAt, seenAt }
-        : { pid, startedAt },
-    )
+    const { pid, startedAt, seenAt, pgid } = entry as {
+      pid: number
+      startedAt: number
+      seenAt?: unknown
+      pgid?: unknown
+    }
+    processes.push({
+      pid,
+      startedAt,
+      ...(typeof seenAt === 'number' && Number.isFinite(seenAt) ? { seenAt } : {}),
+      ...(Number.isSafeInteger(pgid) && (pgid as number) > 0 ? { pgid: pgid as number } : {}),
+    })
   }
   return { version: 1, processes }
 }

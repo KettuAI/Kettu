@@ -2074,7 +2074,7 @@ export class AgentHost {
     // They ran until the host died a moment ago.
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS).then(
+    stopTrees(processControl(process.platform), trees, GRACE_MS, { excludeDetached: true }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },

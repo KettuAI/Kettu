@@ -18,6 +18,7 @@ import {
   JsonFile,
   migrate,
   observeStorageWrites,
+  parseAgentProcessesFile,
   parseAgentsFile,
   parseAgentUpdatesFile,
   parseProjectsFile,
@@ -2799,5 +2800,27 @@ describe('the host files', () => {
       expect(parsed.sessions).toHaveLength(1)
       expect(parsed.sessions[0]?.agentId).toBe('harn')
     }
+  })
+
+  it('parses agent-processes.json with optional POSIX pgid while preserving legacy entries', () => {
+    const parsed = parseAgentProcessesFile({
+      version: 1,
+      processes: [
+        { pid: 100, startedAt: 1_000, seenAt: 2_000 },
+        { pid: 101, startedAt: 1_100, seenAt: 2_000, pgid: 100 },
+        { pid: 102, startedAt: 1_200, pgid: 0 },
+        { pid: 103, startedAt: 1_300, pgid: -5 },
+        { pid: 1, startedAt: 1_400, pgid: 1 },
+      ],
+    })
+    expect(parsed).toEqual({
+      version: 1,
+      processes: [
+        { pid: 100, startedAt: 1_000, seenAt: 2_000 },
+        { pid: 101, startedAt: 1_100, seenAt: 2_000, pgid: 100 },
+        { pid: 102, startedAt: 1_200 },
+        { pid: 103, startedAt: 1_300 },
+      ],
+    })
   })
 })

@@ -32,6 +32,20 @@ export interface TreeRoot extends ProcessId {
    * it, an exited root's group and children are not followed.
    */
   seenAt?: number
+  /**
+   * POSIX process group this entry belonged to when noted. Used with `excludeDetached` so a
+   * recorded descendant that later detached into its own group or session is not reaped.
+   */
+  pgid?: number
+}
+
+export interface TreeOptions {
+  /**
+   * On POSIX, exempt descendants that explicitly detached into another process group or session
+   * (e.g. via `setsid` / `{ detached: true }` or `setpgid`), along with their subtrees.
+   * Ignored on Windows, where `pgid` is synthetic (`pgid === pid`).
+   */
+  excludeDetached?: boolean
 }
 
 /** How far two readings of one process's start time may differ: `ps` reports whole seconds. */
@@ -394,15 +408,30 @@ async function listWithCommandWith(
   return parseCimWithCommand(text)
 }
 
+// On POSIX, every process group belongs to exactly one session, so leaving the root's session
+// (`setsid` / `{ detached: true }`) or process group (`setpgid`) always changes `pgid`. Checking
+// `pgid !== rootPgid` therefore catches both independent process groups and independent sessions
+// uniformly across macOS (where `ps` has no numeric `sid` column) and Linux.
+function isDetachedFromGroup(row: ProcessRow, rootPgid: number): boolean {
+  return row.pgid > 0 && rootPgid > 0 && row.pgid !== rootPgid
+}
+
 /**
  * The processes in the tree of `root`, the root included while it runs. On macOS and Linux that
  * is its process group, whose members keep it after the root exits, and everything descended
- * from the group. On Windows, which reparents nothing, it is everything descended from the root,
- * whose children keep its pid as their parent after it exits. Start times tell a reused pid
- * apart: a child never starts before its parent, and after the root exits only what started
- * while it ran (`seenAt`) is followed.
+ * from the group (omitting descendants in another process group or session when `excludeDetached`
+ * is set). On Windows, which reparents nothing, it is everything descended from the root, whose
+ * children keep its pid as their parent after it exits. Start times tell a reused pid apart: a
+ * child never starts before its parent, and after the root exits only what started while it ran
+ * (`seenAt`) is followed.
  */
-export function treeOf(rows: ProcessRow[], root: TreeRoot, platform: Platform): ProcessRow[] {
+export function treeOf(
+  rows: ProcessRow[],
+  root: TreeRoot,
+  platform: Platform,
+  options?: TreeOptions,
+): ProcessRow[] {
+  const excludeDetached = options?.excludeDetached === true && platform !== 'win32'
   const children = new Map<number, ProcessRow[]>()
   for (const row of rows) {
     const list = children.get(row.ppid)
@@ -411,6 +440,18 @@ export function treeOf(rows: ProcessRow[], root: TreeRoot, platform: Platform): 
   }
   const holder = rows.find((row) => row.pid === root.pid)
   const rootRuns = holder !== undefined && isProcess(holder, root)
+  // A recorded non-root member carries the group it belonged to when noted; if it has since
+  // detached into a different process group or session, exempt it and its entire subtree.
+  if (
+    excludeDetached &&
+    rootRuns &&
+    root.pgid !== undefined &&
+    isDetachedFromGroup(holder, root.pgid)
+  ) {
+    return []
+  }
+  const rootPgid =
+    platform !== 'win32' ? (rootRuns ? holder.pgid : (root.pgid ?? root.pid)) : root.pid
   const earliest = root.startedAt - START_SLACK_MS
   const latest = rootRuns ? Infinity : (root.seenAt ?? -Infinity) + START_SLACK_MS
   const ran = (row: ProcessRow): boolean => row.startedAt >= earliest && row.startedAt <= latest
@@ -423,7 +464,14 @@ export function treeOf(rows: ProcessRow[], root: TreeRoot, platform: Platform): 
   }
   if (rootRuns) add(holder)
   // Once another process holds the root's pid, the group id may be that process's.
-  if (platform !== 'win32' && (rootRuns || holder === undefined)) {
+  // When `excludeDetached` is enabled and `root` did not lead its own group (e.g. a recorded
+  // non-root member), skip scanning `pgid === root.pid` so processes spawned after it detached
+  // are never swept up.
+  if (
+    platform !== 'win32' &&
+    (rootRuns || holder === undefined) &&
+    (!excludeDetached || rootPgid === root.pid)
+  ) {
     for (const row of rows) if (row.pgid === root.pid && ran(row)) add(row)
   }
   if (platform === 'win32' && !rootRuns) {
@@ -434,7 +482,9 @@ export function treeOf(rows: ProcessRow[], root: TreeRoot, platform: Platform): 
   for (let i = 0; i < queue.length; i++) {
     const parent = queue[i]!
     for (const child of children.get(parent.pid) ?? []) {
-      if (child.startedAt >= parent.startedAt - START_SLACK_MS) add(child)
+      if (child.startedAt < parent.startedAt - START_SLACK_MS) continue
+      if (excludeDetached && isDetachedFromGroup(child, rootPgid)) continue
+      add(child)
     }
   }
   return [...members.values()]
@@ -513,13 +563,19 @@ export async function terminateTrees(
   control: ProcessControl,
   roots: TreeRoot[],
   tools?: ToolOptions,
+  options?: TreeOptions,
 ): Promise<Terminated> {
   const rows = await control.list(tools)
+  const excludeDetached = options?.excludeDetached === true && control.platform !== 'win32'
   const members = new Map<number, ProcessRow>()
+  const leaders = new Set<number>()
   for (const root of roots) {
-    for (const row of treeOf(rows, root, control.platform)) members.set(row.pid, row)
+    for (const row of treeOf(rows, root, control.platform, options)) members.set(row.pid, row)
+    if (!excludeDetached || root.pgid === undefined || root.pgid === root.pid) {
+      leaders.add(root.pid)
+    }
   }
-  const leaders = new Set([...roots.map((root) => root.pid), ...members.keys()])
+  for (const pid of members.keys()) leaders.add(pid)
   const terminated: Terminated = { members: [...members.values()], leaders, failures: [] }
   if (members.size === 0) return terminated
   if (control.platform === 'win32') await control.taskkill([...members.keys()], tools)
@@ -552,8 +608,9 @@ export async function stopTrees(
   control: ProcessControl,
   roots: TreeRoot[],
   graceMs: number,
+  options?: TreeOptions,
 ): Promise<Terminated> {
-  const terminated = await terminateTrees(control, roots)
+  const terminated = await terminateTrees(control, roots, undefined, options)
   if (control.platform === 'win32' || terminated.members.length === 0) return terminated
   await control.delay(graceMs)
   terminated.failures.push(...killSurvivors(control, terminated))

@@ -156,12 +156,12 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
       return
     }
     options.onEvent?.('SIGTERM')
-    terminated = await terminateTrees(control, [{ pid, startedAt }], tools).catch(
-      (error: unknown) => {
-        options.onEvent?.('process listing failed', (error as Error).message)
-        return null
-      },
-    )
+    terminated = await terminateTrees(control, [{ pid, startedAt }], tools, {
+      excludeDetached: true,
+    }).catch((error: unknown) => {
+      options.onEvent?.('process listing failed', (error as Error).message)
+      return null
+    })
     // Without a listing, its own process group still goes.
     if (!terminated) signalGroup(control, pid, 'SIGTERM')
     if (await waitForExit(exited, timings.termMs)) return
