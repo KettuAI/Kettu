@@ -13217,6 +13217,15 @@ export class AgentManager {
             },
           }
         : {}),
+      ...(slot.def.harnessNote &&
+      (!slot.def.harnessNote.platforms || slot.def.harnessNote.platforms.includes(platform))
+        ? {
+            harnessNote: {
+              title: t(slot.def.harnessNote.title),
+              body: t(slot.def.harnessNote.body),
+            },
+          }
+        : {}),
       limits: officialDisabled ? [] : [...slot.limits.values()],
       ...(!officialDisabled && slot.limitsError ? { limitsError: slot.limitsError } : {}),
       ...(!officialDisabled && slot.limitsError && slot.limitsErrorAction

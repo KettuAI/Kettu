@@ -595,6 +595,13 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
         )}
 
         {status.movedAccounts && <MovedAccountsNotice status={status} />}
+        {status.harnessNote && (
+          <Notice variant="warning" title={status.harnessNote.title}>
+            <span data-selectable="">
+              <WithCode text={status.harnessNote.body} />
+            </span>
+          </Notice>
+        )}
         {status.failedVersion && <FailedVersionNotice status={status} />}
         {status.versionWarning && <VersionWarningNotice status={status} />}
         <TaskNotice status={status} installed={installed} />

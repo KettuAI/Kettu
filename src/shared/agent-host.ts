@@ -974,6 +974,8 @@ export interface AgentStatus {
    * whether the agent refused its signed-in account as one of them (Gemini CLI to Antigravity).
    */
   movedAccounts?: { to: HarnessId; audience: string; refused: boolean }
+  /** A known platform-specific caveat shown on the harness's page in Settings > Harnesses. */
+  harnessNote?: { title: string; body: string } | null
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
   /** Structured recovery action paired with `limitsError`, such as vendor account verification. */

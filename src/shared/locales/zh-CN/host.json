@@ -664,7 +664,11 @@
       "terminal": "在终端里登录"
     },
     "sessionFolderMissing": "会话的文件夹 {{folder}} 不存在",
-    "noSessionFlag": "这个智能体没有用来启动会话的参数"
+    "noSessionFlag": "这个智能体没有用来启动会话的参数",
+    "crowMcpMissingModule": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 启动失败（crow-cli mcp 报 ModuleNotFoundError: No module named 'crow_cli.mcp.execute'）。这是 crow-cli macOS 构建版的已知打包问题。在官方发布修复版本前，可在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp（会话将正常运行，但暂不含 crow-cli 内置工具）。",
+    "crowMcpBinaryNotOnPath": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 启动失败，因为在 PATH 中找不到 \"crow-cli\"。请将 crow-cli 所在目录加入 PATH 并在设置中重新加载环境，或在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp。",
+    "crowMcpConnectFailedMacos": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 连接失败。crow-cli 的 macOS 构建版存在已知问题，会导致 \"crow-cli mcp\" 启动失败。在官方发布修复版本前，可在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp（会话将正常运行，但暂不含 crow-cli 内置工具）。",
+    "crowMcpConnectFailed": "{{agent}} 默认的 MCP 服务器 \"crow-mcp\" 连接失败。请检查 \"crow-cli mcp\" 能否正常运行，或在 ~/.agents/crow/config.yaml 中设置 \"mcpServers: {}\" 以禁用 crow-mcp。"
   },
   "detect": {
     "noVersion": "没有适合这台电脑的 {{agent}} 版本，所以无法安装。",
@@ -686,6 +690,8 @@
     "opencodeInstallNotice": "Kettu 运行的是 OpenCode 2。OpenCode 1 用同一个命令，所以安装前请先卸载用 Homebrew 或 npm 装的 OpenCode 1；用安装脚本装会直接替换它。",
     "geminiAudience": "Gemini CLI 供 Gemini Code Assist Standard 和 Enterprise、Code Assist for GitHub 以及付费的 Gemini API 或 Vertex AI key 使用。自 2026 年 6 月 18 日起，Google 把个人 Google 账号（免费版和 Google AI Pro、Ultra）转到了 Google Antigravity。",
     "hermesInstallNotice": "官方安装程序会修改你的 Shell 配置文件，将 ~/.local/bin 加入 PATH。安装包含 ACP，会跳过浏览器和 computer-use 组件。",
+    "crowMacosMcpNoteTitle": "macOS 已知问题：默认 crow-mcp 服务器启动失败",
+    "crowMacosMcpNoteBody": "crow-cli 的 macOS 构建版自带的 `crow-cli mcp` 子命令缺少 `crow_cli.mcp.execute` 模块，会导致使用默认 `crow-mcp` 配置时无法启动会话。在官方发布修复版本前，可在 `~/.agents/crow/config.yaml` 中设置 `mcpServers: {}` 以正常启动会话（暂不含内置工具）。",
     "hint": {
       "node": "请从 nodejs.org 安装 Node.js，然后在设置中点击「重新加载环境」。",
       "uv": "请从 docs.astral.sh/uv 安装 uv，然后在设置中点击「重新加载环境」。",

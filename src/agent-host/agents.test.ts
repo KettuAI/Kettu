@@ -27,6 +27,7 @@ import { CLAUDE_CODE } from './agents/claude-code'
 import { CLINE } from './agents/cline'
 import { CODEBUDDY } from './agents/codebuddy'
 import { CODEX } from './agents/codex'
+import { CROW_CLI } from './agents/crow-cli'
 import { CURSOR } from './agents/cursor'
 import { DEVIN } from './agents/devin'
 import { GEMINI } from './agents/gemini'
@@ -6461,6 +6462,72 @@ describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', (
     } finally {
       homedirSpy.mockRestore()
       await agents.stopAll()
+    }
+  })
+
+  it('populates crow-cli harnessNote on macOS and omits it on non-macOS platforms', async () => {
+    const makeManager = async (platform: 'darwin' | 'linux') => {
+      const root = await tempFolder(`kettu-crow-note-${platform}-`)
+      const nodeRuntime = { command: process.execPath, env: {} }
+      const env = new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '/usr/bin', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: process.version,
+          npmPath: null,
+          nodePath: process.execPath,
+        }),
+      })
+      return new AgentManager({
+        catalog: [CROW_CLI],
+        platform,
+        nodeRuntime,
+        appVersion: '0.0.0-test',
+        env,
+        diagnostics: new Diagnostics(),
+        launcher: {
+          launch: () => {
+            throw new Error('not launched in this test')
+          },
+        },
+        settings: () => makeSettings({ agents: { 'crow-cli': { enabled: true } } }),
+        reportsDir: path.join(root, 'reports'),
+        adaptersDir: root,
+        detect: async () => ({
+          state: 'not-installed',
+          detail: 'missing',
+          reason: { kind: 'not-installed' },
+        }),
+        status: () => {},
+        processes: () => {},
+        authCommands: () => {},
+      })
+    }
+
+    setLocale('en')
+    const mac = await makeManager('darwin')
+    const linux = await makeManager('linux')
+    try {
+      await mac.list()
+      await linux.list()
+      const macNote = mac.status('crow-cli').harnessNote
+      expect(macNote).toBeDefined()
+      expect(macNote?.title).toContain('crow-mcp')
+      expect(macNote?.body).toContain('crow_cli.mcp.execute')
+      expect(macNote?.body).toContain('mcpServers: {}')
+      expect(linux.status('crow-cli').harnessNote).toBeUndefined()
+    } finally {
+      setLocale('en')
+      await mac.stopAll()
+      await linux.stopAll()
     }
   })
 })

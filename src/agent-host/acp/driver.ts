@@ -15,6 +15,7 @@ import { FolderConnections, type ProviderProcessLaunch } from '../folder-connect
 import { stopHermesGateway, type ProviderDaemon } from '../providers/hermes-gateway'
 import { createPrivateRun, type PrivateRun } from '../providers/private-run'
 import type { AcpHooks } from './connection'
+import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
 
@@ -34,7 +35,7 @@ function mergeEnv(
 function connect(
   transport: AgentTransport,
   context: DriverContext,
-  extraHooks?: Pick<AcpHooks, 'agyGeminiDir'>,
+  extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
   return DualAcpConnection.connect(transport, {
@@ -433,7 +434,11 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
       const base = context.spec.env
         ? mergeEnv(options.env, context.spec.env, platform)
         : options.env
-      const launchEnv = options.overrides ? mergeEnv(base, options.overrides, platform) : base
+      const mergedEnv = options.overrides ? mergeEnv(base, options.overrides, platform) : base
+      const isCrow = harnessOf(context.def.id) === 'crow-cli'
+      const launchEnv = isCrow
+        ? ensureBinaryDirOnPath(mergedEnv, context.spec.command, platform)
+        : mergedEnv
       const child = context.spawn({
         command: context.spec.command,
         args,
@@ -442,7 +447,10 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
         ...(options.signal ? { signal: options.signal } : {}),
       })
       options.onSpawn?.(child)
-      return connect(
+      const stderr = isCrow
+        ? createAcpStderrTracker(child.stderr, { platform, env: launchEnv })
+        : undefined
+      const connection = connect(
         { kind: 'stdio', stdin: child.stdin!, stdout: child.stdout! },
         {
           ...context,
@@ -450,8 +458,21 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
           env: launchEnv,
           ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
         },
-        options.agyGeminiDir ? { agyGeminiDir: options.agyGeminiDir } : undefined,
+        options.agyGeminiDir || stderr
+          ? {
+              ...(options.agyGeminiDir ? { agyGeminiDir: options.agyGeminiDir } : {}),
+              ...(stderr ? { stderr } : {}),
+            }
+          : undefined,
       )
+      if (stderr) {
+        const scheduleDispose = (): void => {
+          const timer = setTimeout(() => stderr.dispose(), 250)
+          timer.unref?.()
+        }
+        void connection.closed.then(scheduleDispose, scheduleDispose)
+      }
+      return connection
     }
     return new FolderConnections({
       shared: true,
