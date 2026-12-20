@@ -107,6 +107,8 @@ async function createHarness(options?: {
   providers?: ModelProvider[]
   initialModel?: string
   modelChoices?: { value: string; name: string }[]
+  initialEffort?: string
+  effortChoices?: { value: string; name: string }[]
   setConfigShouldFail?: (optionId: string, value: string | boolean) => Error | null
 }) {
   const dir = await makeTempDir('kettu-queued-model-')
@@ -175,6 +177,8 @@ async function createHarness(options?: {
     { value: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
   ]
   let currentModel = options?.initialModel ?? choices[0]!.value
+  const effortChoices = options?.effortChoices
+  let currentEffort = options?.initialEffort ?? effortChoices?.[0]?.value
   const makeConfig = (): ConfigOption[] => [
     {
       id: 'model',
@@ -184,6 +188,18 @@ async function createHarness(options?: {
       value: currentModel,
       choices,
     },
+    ...(effortChoices && currentEffort !== undefined
+      ? [
+          {
+            id: 'effort',
+            name: 'Effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: currentEffort,
+            choices: effortChoices,
+          },
+        ]
+      : []),
     {
       id: 'mode',
       name: 'Mode',
@@ -238,6 +254,7 @@ async function createHarness(options?: {
       const err = options?.setConfigShouldFail?.(optionId, value)
       if (err) throw err
       if (optionId === 'model' && typeof value === 'string') currentModel = value
+      if (optionId === 'effort' && typeof value === 'string') currentEffort = value
       return makeConfig()
     },
     prompt: async (acpId, blocks: readonly PromptBlock[]) => {
@@ -1078,5 +1095,184 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     expect(
       snap.session.config.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value),
     ).toEqual(['low', 'medium', 'high', 'xhigh'])
+  })
+
+  it('clears companion pending native model and effort switch when OpenCode cancels deferred switch back to native (#7104)', async () => {
+    const h = await createHarness({
+      agentId: 'opencode',
+      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      modelChoices: [
+        { value: 'openai/gpt-5', name: 'openai/GPT-5' },
+        { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },
+      ],
+      initialEffort: 'high',
+      effortChoices: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'default', name: 'Default' },
+      ],
+    })
+    const originalProvider = {
+      providerId: 'provider-a',
+      protocol: 'anthropic' as const,
+      model: 'claude-opus-5-5',
+    }
+    const sessionId = await h.startSession(originalProvider)
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+
+    // Queue switching back to OpenCode native source + native model B (plus effort) while running.
+    const queued = await h.sessions.setProvider(sessionId, null, true)
+    expect(queued.pending).toBe(true)
+    await h.sessions.setConfigOption(sessionId, 'model', 'openai/gpt-5')
+    await h.sessions.setConfigOption(sessionId, 'effort', 'low')
+
+    let snap = await h.sessions.open(sessionId)
+    expect(snap.session.pendingProvider).toEqual({ provider: null, sameProtocol: true })
+    expect(snap.session.config.find((o) => o.category === 'model')?.pending).toEqual({
+      value: 'openai/gpt-5',
+      wait: 'turn',
+    })
+    expect(snap.session.config.find((o) => o.category === 'thought_level')?.value).toBe('low')
+
+    // Undo / revert back to the active third-party provider before the turn ends.
+    const cancelled = await h.sessions.setProvider(sessionId, originalProvider, false)
+    expect(cancelled).toEqual({
+      applied: 'in-place',
+      provider: originalProvider,
+      pending: false,
+    })
+
+    snap = await h.sessions.open(sessionId)
+    expect(snap.session.provider).toEqual(originalProvider)
+    expect(snap.session.pendingProvider).toBeNull()
+    expect(snap.session.config.find((o) => o.category === 'model')?.pending).toBeUndefined()
+    expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe(
+      'kettu_provider-a/claude-opus-5-5',
+    )
+    expect(snap.session.config.find((o) => o.category === 'thought_level')?.value).toBe('high')
+
+    // Queue next turn and end turn 1: must NOT write native model B or detach the live connection.
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-2' }], 'win-1')
+    h.finishPrompt(0, 'end_turn')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+
+    expect(h.setConfigCalls).toEqual([])
+    expect(h.closeCalls).toEqual([])
+    expect(h.promptCalls[1]!.modelAtCall).toBe('kettu_provider-a/claude-opus-5-5')
+    snap = await h.sessions.open(sessionId)
+    expect(snap.session.provider).toEqual(originalProvider)
+    expect(snap.session.pendingProvider).toBeNull()
+    expect(snap.session.config.find((o) => o.category === 'model')?.pending).toBeUndefined()
+  })
+
+  it('drains in-flight native model config queue before OpenCode undo clears pending switch (#7104)', async () => {
+    const h = await createHarness({
+      agentId: 'opencode',
+      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      modelChoices: [
+        { value: 'openai/gpt-5', name: 'openai/GPT-5' },
+        { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },
+      ],
+    })
+    const originalProvider = {
+      providerId: 'provider-a',
+      protocol: 'anthropic' as const,
+      model: 'claude-opus-5-5',
+    }
+    const sessionId = await h.startSession(originalProvider)
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+
+    await h.sessions.setProvider(sessionId, null, true)
+    // Fire setConfigOption and undo back-to-back without awaiting the first call.
+    const modelSwitch = h.sessions.setConfigOption(sessionId, 'model', 'openai/gpt-5')
+    const undoSwitch = h.sessions.setProvider(sessionId, originalProvider, false)
+    const [, undoResult] = await Promise.all([modelSwitch, undoSwitch])
+    expect(undoResult.pending).toBe(false)
+
+    let snap = await h.sessions.open(sessionId)
+    expect(snap.session.pendingProvider).toBeNull()
+    expect(snap.session.config.find((o) => o.category === 'model')?.pending).toBeUndefined()
+
+    h.finishPrompt(0, 'end_turn')
+    await vi.waitFor(async () => {
+      const current = await h.sessions.open(sessionId)
+      expect(current.session.status).toBe('ready')
+    })
+
+    expect(h.setConfigCalls).toEqual([])
+    expect(h.closeCalls).toEqual([])
+    snap = await h.sessions.open(sessionId)
+    expect(snap.session.provider).toEqual(originalProvider)
+  })
+
+  it('still applies deferred OpenCode switch back to native model when not cancelled (#7104)', async () => {
+    const h = await createHarness({
+      agentId: 'opencode',
+      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      modelChoices: [
+        { value: 'openai/gpt-5', name: 'openai/GPT-5' },
+        { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },
+      ],
+    })
+    const originalProvider = {
+      providerId: 'provider-a',
+      protocol: 'anthropic' as const,
+      model: 'claude-opus-5-5',
+    }
+    const sessionId = await h.startSession(originalProvider)
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+
+    await h.sessions.setProvider(sessionId, null, true)
+    await h.sessions.setConfigOption(sessionId, 'model', 'openai/gpt-5')
+
+    h.finishPrompt(0, 'end_turn')
+    await vi.waitFor(async () => {
+      const current = await h.sessions.open(sessionId)
+      expect(current.session.provider).toBeNull()
+      expect(current.session.pendingProvider).toBeNull()
+      expect(current.session.config.find((o) => o.category === 'model')?.value).toBe('openai/gpt-5')
+      expect(current.session.config.find((o) => o.category === 'model')?.pending).toBeUndefined()
+    })
+    expect(h.closeCalls).toEqual(['acp-1'])
+  })
+
+  it('preserves pending official model switch on redundant setProvider(null) when already official', async () => {
+    const h = await createHarness({
+      agentId: 'opencode',
+      initialModel: 'openai/gpt-5',
+      modelChoices: [
+        { value: 'openai/gpt-5', name: 'openai/GPT-5' },
+        { value: 'anthropic/claude-sonnet-4', name: 'anthropic/Claude Sonnet 4' },
+      ],
+    })
+    const sessionId = await h.startSession()
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+
+    await h.sessions.setConfigOption(sessionId, 'model', 'anthropic/claude-sonnet-4')
+    const res = await h.sessions.setProvider(sessionId, null, false)
+    expect(res.pending).toBe(false)
+
+    let snap = await h.sessions.open(sessionId)
+    expect(snap.session.config.find((o) => o.category === 'model')?.pending).toEqual({
+      value: 'anthropic/claude-sonnet-4',
+      wait: 'turn',
+    })
+
+    h.finishPrompt(0, 'end_turn')
+    await vi.waitFor(() =>
+      expect(h.setConfigCalls).toEqual([{ optionId: 'model', value: 'anthropic/claude-sonnet-4' }]),
+    )
+    snap = await h.sessions.open(sessionId)
+    expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe(
+      'anthropic/claude-sonnet-4',
+    )
   })
 })

@@ -30692,6 +30692,8 @@ export class SessionManager {
     provider: SessionProviderView | null,
     sameProtocol = false,
   ): Promise<SessionProviderSwitchResult> {
+    const pendingConfig = this.configQueues.get(sessionId)
+    if (pendingConfig) await pendingConfig
     const live = await this.revive(sessionId)
     if (live.applyingPendingSwitch) {
       await live.applyingPendingSwitch.catch(() => {})
@@ -30711,7 +30713,17 @@ export class SessionManager {
       const prev = live.record.provider ?? null
       // 切回当前会话原本生效的服务商与模型时，取消运行中预约态。
       if (sameSessionProvider(prev, provider)) {
+        const hadPendingProvider =
+          live.pendingProviderSwitch !== null || Boolean(live.thread.session.pendingProvider)
         live.pendingProviderSwitch = null
+        // Canceling a deferred switch back to a third-party provider (or undoing a pending
+        // provider switch) must also clear any companion pending native model/effort switch so
+        // turn-end does not write it onto the live session.
+        if ((provider !== null || hadPendingProvider) && live.pendingModelSwitch !== null) {
+          const baseThought = live.pendingModelSwitch.baseThoughtLevel
+          live.pendingModelSwitch = null
+          this.syncPendingModelView(live, baseThought)
+        }
         if (live.thread.session.pendingProvider) {
           this.update(live, { pendingProvider: null })
         }
