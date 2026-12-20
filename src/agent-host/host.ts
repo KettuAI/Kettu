@@ -5070,6 +5070,7 @@ export class AgentHost {
     host.sendFolders()
     const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
+    host.externalQuotas.start()
     if (pendingFileAccessReopen && fileAccessReopenGranted) {
       setTimeout(() => {
         void host.sessions
@@ -9748,6 +9749,7 @@ export class AgentHost {
       this.stopBotWorkRetentionMaintenance()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
+      this.externalQuotas.dispose()
       this.providerLibrary.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
