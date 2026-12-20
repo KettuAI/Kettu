@@ -4383,10 +4383,21 @@ export class CodexConnection implements AgentConnection {
       throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     const command = options?.interSession ? null : parseCommand(prompt)
-    if (command) return this.runCommand(record, command)
+    if (command) return this.runCommand(record, command, prompt, sent, options)
+    return this.promptTurn(record, prompt, sent, options)
+  }
+
+  private promptTurn(
+    record: ThreadRecord,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+    options?: PromptOptions,
+    beforeTurn?: (models: readonly Model[]) => void,
+  ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
-      await this.listModels()
+      const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
+      beforeTurn?.(models)
       const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
       const turnSandbox = record.followConfigPolicy
         ? (record.nativePolicy?.sandbox.type ?? mode.sandbox.type)
@@ -4764,11 +4775,17 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private runCommand(record: ThreadRecord, { name, rest }: ParsedCommand): Promise<PromptResult> {
+  private runCommand(
+    record: ThreadRecord,
+    { name, rest }: ParsedCommand,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
     const usage = async () => usageMessage(name)
     switch (name) {
       case 'plan':
-        return rest ? this.answer(record, usage) : this.togglePlan(record)
+        return this.planCommand(record, rest, prompt, sent, options)
       case 'fast':
         return this.answer(record, () => this.speedAnswer(record, 'fast', rest))
       case 'ultrafast':
@@ -4927,13 +4944,51 @@ export class CodexConnection implements AgentConnection {
     })
   }
 
-  /** `/plan` turns plan mode on, and off again. */
-  private async togglePlan(record: ThreadRecord): Promise<PromptResult> {
-    await this.setCollaboration(
-      record,
-      record.settings.collaboration === 'plan' ? 'default' : 'plan',
+  /**
+   * `/plan`: toggles plan mode when used alone, sets it explicitly on `on`/`off`, or switches into
+   * plan mode and runs the accompanying prompt (and any attachments) in the same turn.
+   */
+  private planCommand(
+    record: ThreadRecord,
+    rest: string,
+    prompt: readonly PromptBlock[],
+    sent?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
+    const trailing = prompt.slice(1)
+    const hasTrailingContent = trailing.some(
+      (block) => block.type !== 'text' || block.text.trim() !== '',
     )
-    return stopped('end_turn')
+    if (!hasTrailingContent) {
+      if (!rest) return this.togglePlan(record)
+      const lowered = rest.toLowerCase()
+      if (lowered === 'on' || lowered === 'off') {
+        return this.setPlan(record, lowered === 'on' ? 'plan' : 'default')
+      }
+    }
+    const turnPrompt: PromptBlock[] = rest
+      ? [{ type: 'text', text: rest }, ...trailing]
+      : [...trailing]
+    return this.promptTurn(record, turnPrompt, sent, options, (models) => {
+      record.settings = applyOption(record.settings, models, COLLABORATION_ID, 'plan')
+      this.publishConfig(record, models)
+    })
+  }
+
+  /** `/plan` turns plan mode on, and off again. */
+  private togglePlan(record: ThreadRecord): Promise<PromptResult> {
+    return this.setPlan(record, record.settings.collaboration === 'plan' ? 'default' : 'plan')
+  }
+
+  /** Sets plan collaboration mode for subsequent turns without starting a model turn. */
+  private setPlan(record: ThreadRecord, value: 'default' | 'plan'): Promise<PromptResult> {
+    return this.answer(record, async (signal) => {
+      const models = await this.listModels()
+      if (signal.aborted) return null
+      record.settings = applyOption(record.settings, models, COLLABORATION_ID, value)
+      this.publishConfig(record, models)
+      return null
+    })
   }
 
   /** `/fast` or `/ultrafast [on|off|status]`: toggles or inspects a speed tier for the current model. */

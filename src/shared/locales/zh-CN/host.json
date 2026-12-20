@@ -1232,7 +1232,8 @@
     },
     "command": {
       "plan": {
-        "description": "打开计划模式。"
+        "description": "切换计划模式，或携带任务描述直接以计划模式处理。",
+        "hint": "可选的任务描述"
       },
       "fast": {
         "description": "切换当前会话的快速模式。",
