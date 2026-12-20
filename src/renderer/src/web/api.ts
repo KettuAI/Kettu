@@ -53,6 +53,7 @@ import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
   type DiagnosticsStatus,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -301,7 +302,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
-    ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+    ...params: HostAdminArgs<M>
   ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
   const adminEvent = <T extends HostAdminEvent['type']>(
     type: T,

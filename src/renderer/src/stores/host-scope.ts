@@ -21,9 +21,9 @@ import {
   withHostSettings,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
-  type HostAdminParams,
   type HostAdminResult,
   type HostInfo,
   type HostSettingsPart,
@@ -70,7 +70,7 @@ import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
-import { receiveThemes, useThemesStore } from './themes'
+import { loadLocalThemes, receiveThemes, useThemesStore } from './themes'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -245,7 +245,11 @@ interface OtherScope {
   info: UseBoundStore<StoreApi<{ info: HostInfo | null }>>
   diagnostics: UseBoundStore<StoreApi<DiagnosticsStore>>
   themes: UseBoundStore<StoreApi<HostThemesState>>
-  themesLoading: { active: boolean }
+  themesLoading: {
+    promise: Promise<void> | null
+    force: boolean
+    pendingForce: Promise<void> | null
+  }
   adminListeners: Set<(event: HostAdminEvent) => void>
 }
 
@@ -329,24 +333,57 @@ export function subscribeHostThemes(hostId: string | null, listener: () => void)
 export async function loadHostThemes(hostId: string | null, force = false): Promise<void> {
   if (hostId === null) {
     try {
-      receiveThemes(await window.kettu.themes.get())
+      await loadLocalThemes({ force })
     } catch {
       // Local themes are already bootstrapped at startup.
     }
     return
   }
   const other = ensureScope(hostId)
-  if (other.themesLoading.active) return
   if (!force && other.themes.getState().loaded) return
-  other.themesLoading.active = true
-  try {
-    const res = await adminCall(hostId)('themes.get')
-    other.themes.setState({ installed: res.installed, loaded: true })
-  } catch {
-    // Older hosts or transient disconnects leave cached themes intact.
-  } finally {
-    other.themesLoading.active = false
+  const runRemote = (forced: boolean): Promise<void> => {
+    const run = adminCall(hostId)('themes.get', forced ? { force: true } : undefined)
+      .then((res) => {
+        other.themes.setState({ installed: res.installed, loaded: true })
+      })
+      .catch(() => {
+        // Older hosts or transient disconnects leave cached themes intact.
+      })
+      .finally(() => {
+        if (other.themesLoading.promise === run) {
+          other.themesLoading.promise = null
+          other.themesLoading.force = false
+        }
+      })
+    other.themesLoading.promise = run
+    other.themesLoading.force = forced
+    return run
   }
+  if (other.themesLoading.promise) {
+    if (!force || other.themesLoading.force) {
+      await other.themesLoading.promise
+      return
+    }
+    if (!other.themesLoading.pendingForce) {
+      const waitFor = other.themesLoading.promise
+      const followUp = waitFor
+        .catch(() => undefined)
+        .then(() => {
+          if (other.themesLoading.pendingForce === followUp) {
+            other.themesLoading.pendingForce = null
+          }
+          return runRemote(true)
+        })
+      other.themesLoading.pendingForce = followUp
+    }
+    await other.themesLoading.pendingForce
+    return
+  }
+  if (other.themesLoading.pendingForce) {
+    await other.themesLoading.pendingForce
+    return
+  }
+  await runRemote(force)
 }
 
 /** Installs or updates a Marketplace theme listing on `hostId` (local or paired remote host). */
@@ -614,7 +651,7 @@ async function load(other: OtherScope): Promise<void> {
 
 type AdminCall = <M extends HostAdminMethod>(
   method: M,
-  ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+  ...params: HostAdminArgs<M>
 ) => Promise<HostAdminResult<M>>
 
 function adminCall(hostId: string): AdminCall {
@@ -677,7 +714,11 @@ function createScope(hostId: string): OtherScope {
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
   const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
   const themes = create<HostThemesState>()(() => ({ installed: [], loaded: false }))
-  const themesLoading = { active: false }
+  const themesLoading: OtherScope['themesLoading'] = {
+    promise: null,
+    force: false,
+    pendingForce: null,
+  }
   const adminListeners = new Set<(event: HostAdminEvent) => void>()
   const listen = <T extends HostAdminEvent['type']>(
     type: T,

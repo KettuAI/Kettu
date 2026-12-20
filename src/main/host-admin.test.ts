@@ -461,6 +461,10 @@ describe('host-admin-remote', () => {
       marketKeys?: {
         setAgentEnv: (agentId: string, variable: string, value: string | null) => Promise<void>
       }
+      themes?: {
+        refresh: (options?: { force?: boolean; rescan?: boolean }) => Promise<unknown>
+        hostThemes: () => unknown
+      }
     } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
@@ -584,7 +588,7 @@ describe('host-admin-remote', () => {
       restart: vi.fn(),
       sharing: null,
       updates: options.updates ?? null,
-      themes: {} as never,
+      themes: (options.themes ?? {}) as never,
       marketKeys: (options.marketKeys ?? {}) as never,
       avatars: options.avatars ?? null,
       storage: options.storage ?? null,
@@ -1881,6 +1885,24 @@ describe('host-admin-remote', () => {
       })
       expect(rejected).toMatchObject({ error: { code: 'invalid_params' } })
       expect(settings.get().agents.harn).toBeUndefined()
+    })
+
+    it('forwards themes.get passive vs force refresh and rescan on refreshThemes (#7278)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const refresh = vi.fn(async () => ({ installed: [], chosen: 'kettu', failed: null }))
+      const hostThemes = vi.fn(() => ({ installed: [], failed: [] }))
+      const { admin } = createAdmin(settings, {}, { themes: { refresh, hostThemes } })
+
+      const passive = await admin.answer(CALLER_ID, 'themes.get', undefined)
+      expect(passive).toEqual({ result: { installed: [], failed: [] } })
+      expect(refresh).toHaveBeenNthCalledWith(1, undefined)
+
+      const forced = await admin.answer(CALLER_ID, 'themes.get', { force: true })
+      expect(forced).toEqual({ result: { installed: [], failed: [] } })
+      expect(refresh).toHaveBeenNthCalledWith(2, { force: true })
+
+      admin.refreshThemes()
+      expect(refresh).toHaveBeenNthCalledWith(3, { rescan: true })
     })
   })
 })

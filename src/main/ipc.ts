@@ -1031,6 +1031,7 @@ export function registerIpcHandlers({
   handle('login-item:status', 0, () => loginItemStatus())
 
   handle('themes:get', 0, () => themes.refresh())
+  handle('themes:refresh', 0, () => themes.refresh({ force: true }))
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
   handle('themes:install-folder', 0, ({ window }) => installThemeFolder(themes, window))
   handle('themes:replace', 1, (_, token) => themes.replace(token))

@@ -1507,7 +1507,7 @@ async function start(): Promise<void> {
       ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
-      void themes.refresh().catch((error: unknown) => {
+      void themes.refresh({ rescan: true }).catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
     onPluginStateChanged: () => {

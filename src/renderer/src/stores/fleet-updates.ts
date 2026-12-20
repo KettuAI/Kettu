@@ -56,9 +56,9 @@ import {
 } from '@shared/ssh-auto-update'
 import {
   isHostAdminEvent,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
-  type HostAdminParams,
   type HostAdminResult,
   type HostInfo,
 } from '@shared/remote/host-admin'
@@ -656,7 +656,7 @@ function hostKey(hostId: string | null): string {
 function adminCall<M extends HostAdminMethod>(
   hostId: string,
   method: M,
-  ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+  ...params: HostAdminArgs<M>
 ): Promise<HostAdminResult<M>> {
   return window.kettu.hosts.request(hostId, method, params[0]) as Promise<HostAdminResult<M>>
 }

@@ -15,7 +15,7 @@ import {
 import { mediumAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { loadHostThemes, useHostScope } from '@renderer/stores/host-scope'
 import {
   SEARCH_MAX,
   SEARCH_MIN,
@@ -326,6 +326,7 @@ export function Directory({
       return
     }
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
+    void loadHostThemes(scope.hostId, true)
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
       checkNative: localDesktop ? () => useNativePluginsStore.getState().checkUpdates() : undefined,

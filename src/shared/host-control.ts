@@ -453,7 +453,7 @@ export interface HostThemeInstallFile {
 }
 
 export type ThemeCall =
-  | { kind: 'list' }
+  | { kind: 'list'; force?: boolean }
   | { kind: 'installMarketplace'; listingId: string; use: boolean }
   | {
       kind: 'installGithub'
@@ -462,7 +462,7 @@ export type ThemeCall =
       use: boolean
     }
   | { kind: 'installLocal'; path: string; use: boolean }
-  | { kind: 'path'; id: string }
+  | { kind: 'path'; id: string; force?: boolean }
   | { kind: 'remove'; id: string }
 
 export type ThemeCallResult =

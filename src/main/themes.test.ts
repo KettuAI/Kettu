@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_THEMES_VERSION } from '@shared/plugin-themes'
 import type { MarketCall, MarketListing } from '@shared/market-publish'
 import { BUILTIN_THEME_ID, THEME_MAX_BYTES, THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import { answerThemeCall } from './theme-call'
 import {
   checkThemeZipBytes,
   readCapped,
@@ -17,9 +18,11 @@ import {
   readThemeFolder,
   readThemePackageFolder,
   readThemeSources,
+  readThemeTweaksFolder,
   ThemeStore,
   type CappedReadHandle,
   type ThemeMarketClient,
+  type ThemeRefreshStats,
 } from './themes'
 
 const PNG_BYTES = Buffer.from([
@@ -804,5 +807,576 @@ describe('ThemeStore and theme package installation', () => {
     await rm(path.join(pkgDir, 'assets', 'lens.svg'))
     await symlink(outsideSvg, path.join(pkgDir, 'assets', 'lens.svg'))
     expect(await store.readPackageCss('liquid-glass')).toBeNull()
+  })
+})
+
+describe('ThemeStore refresh caching, single-flight coalescing, and invalidation (#7278)', () => {
+  const roots: string[] = []
+
+  afterEach(async () => {
+    while (roots.length > 0) {
+      await rm(roots.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  async function writePackage(
+    dir: string,
+    id: string,
+    name: string,
+    version = '2.0.0',
+  ): Promise<string> {
+    const pkgDir = path.join(dir, id)
+    await mkdir(path.join(pkgDir, 'assets'), { recursive: true })
+    const manifest = `${JSON.stringify(
+      {
+        kettuTheme: 2,
+        name,
+        version,
+        fonts: {
+          ui: 'Pack Font',
+          faces: [{ family: 'Pack Font', src: 'assets/font.woff2' }],
+        },
+        backgrounds: {
+          window: { src: 'assets/bg.png', fit: 'cover' },
+        },
+        dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+      },
+      null,
+      2,
+    )}\n`
+    await writeFile(path.join(pkgDir, 'theme.json'), manifest, 'utf8')
+    await writeFile(path.join(pkgDir, 'theme.css'), V2_CSS, 'utf8')
+    await writeFile(path.join(pkgDir, 'assets', 'bg.png'), PNG_BYTES)
+    await writeFile(path.join(pkgDir, 'assets', 'font.woff2'), WOFF2_BYTES)
+    return pkgDir
+  }
+
+  async function setupPackFixture(options?: {
+    onStart?: (forced: boolean) => void | Promise<void>
+    withPlugin?: boolean
+    withTweak?: boolean
+  }) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-themes-cache-'))
+    roots.push(root)
+    const dir = path.join(root, 'themes')
+    const tweaksDir = path.join(root, 'theme-tweaks')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const pluginFile = path.join(root, 'plugin-themes.json')
+
+    await writePackage(dir, 'alpha-pack', 'Alpha Pack')
+    await writePackage(dir, 'beta-pack', 'Beta Pack')
+    await writePackage(dir, 'gamma-pack', 'Gamma Pack')
+
+    const pluginId = 'p0123456789ab'
+    let pluginThemeDir: string | null = null
+    if (options?.withPlugin) {
+      pluginThemeDir = await writePackage(path.join(root, 'plugin-src'), 'nebula', 'Nebula Pack')
+      await writeFile(
+        pluginFile,
+        JSON.stringify({
+          version: PLUGIN_THEMES_VERSION,
+          themes: [
+            {
+              id: `${pluginId}--nebula`,
+              pluginId,
+              plugin: 'Studio Pack',
+              file: path.join(pluginThemeDir, 'theme.json'),
+            },
+          ],
+        }),
+        'utf8',
+      )
+    }
+
+    if (options?.withTweak) {
+      const alphaTweakDir = path.join(tweaksDir, 'alpha-pack')
+      await mkdir(alphaTweakDir, { recursive: true })
+      await writeFile(
+        path.join(alphaTweakDir, 'tweak.json'),
+        JSON.stringify({ version: 1, dark: { colors: { 'bg-app': '#151820' } } }),
+        'utf8',
+      )
+      await writeFile(path.join(alphaTweakDir, 'theme.css'), V2_CSS, 'utf8')
+    }
+
+    const [folder, sources, plugin] = await Promise.all([
+      readThemeFolder(dir),
+      readThemeSources(sourcesFile),
+      readPluginThemes(pluginFile),
+    ])
+    const initialTweaks = await readThemeTweaksFolder(
+      tweaksDir,
+      (id) =>
+        folder.installed.find((item) => item.id === id) ??
+        plugin.installed.find((item) => item.id === id) ??
+        null,
+      (id) => folder.packageRoots?.get(id) ?? plugin.packageRoots?.get(id) ?? null,
+    )
+
+    const statsLog: ThemeRefreshStats[] = []
+    let publishCount = 0
+    const store = new ThemeStore(folder, sources, plugin, BUILTIN_THEME_ID, {
+      dir,
+      tweaksDir,
+      initialTweaks,
+      sourcesFile,
+      pluginFile,
+      select: (id) => store.choose(id),
+      changed: () => {
+        publishCount += 1
+      },
+      onRefreshScan: async (event) => {
+        if (event.phase === 'start') {
+          await options?.onStart?.(event.forced)
+        } else {
+          statsLog.push(event.stats)
+        }
+      },
+    })
+
+    return {
+      root,
+      dir,
+      tweaksDir,
+      sourcesFile,
+      pluginFile,
+      pluginId,
+      pluginThemeDir,
+      store,
+      statsLog,
+      getPublishCount: () => publishCount,
+    }
+  }
+
+  it('reuses validated fingerprints with zero file reads across repeated refresh and theme-call list/path reads', async () => {
+    const fx = await setupPackFixture({ withPlugin: true, withTweak: true })
+
+    await fx.store.refresh()
+    const list1 = await answerThemeCall({ kind: 'list' }, { themes: fx.store })
+    const list2 = await answerThemeCall({ kind: 'list' }, { themes: fx.store })
+    const pathRes = await answerThemeCall({ kind: 'path', id: 'alpha-pack' }, { themes: fx.store })
+
+    expect('result' in list1 && list1.result.kind === 'list').toBe(true)
+    expect('result' in list2 && list2.result.kind === 'list').toBe(true)
+    if ('result' in list1 && list1.result.kind === 'list') {
+      expect(list1.result.themes.map((t) => t.id)).toEqual([
+        BUILTIN_THEME_ID,
+        'alpha-pack',
+        'beta-pack',
+        'gamma-pack',
+        `${fx.pluginId}--nebula`,
+      ])
+    }
+    expect(pathRes).toEqual({
+      result: { kind: 'path', path: path.join(fx.dir, 'alpha-pack') },
+    })
+
+    expect(fx.statsLog).toHaveLength(4)
+    for (const stats of fx.statsLog) {
+      expect(stats).toEqual({
+        forced: false,
+        filesOpened: 0,
+        userThemesRead: 0,
+        userThemesCached: 3,
+        pluginThemesRead: 0,
+        pluginThemesCached: 1,
+        tweaksRead: 0,
+        tweaksCached: 1,
+      })
+    }
+    expect(fx.getPublishCount()).toBe(0)
+  })
+
+  it('coalesces concurrent refresh and theme-call requests into a single in-flight scan', async () => {
+    let starts = 0
+    let releaseScan!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseScan = resolve
+    })
+    const fx = await setupPackFixture({
+      onStart: async () => {
+        starts += 1
+        await gate
+      },
+    })
+
+    const calls = [
+      fx.store.refresh(),
+      fx.store.refresh(),
+      fx.store.refresh(),
+      answerThemeCall({ kind: 'list' }, { themes: fx.store }),
+      answerThemeCall({ kind: 'list' }, { themes: fx.store }),
+      answerThemeCall({ kind: 'path', id: 'beta-pack' }, { themes: fx.store }),
+    ] as const
+
+    // Wait a tick to ensure all concurrent callers entered refresh().
+    await Promise.resolve()
+    expect(starts).toBe(1)
+
+    releaseScan()
+    const [r1, r2, r3, list1, list2, pathRes] = await Promise.all(calls)
+
+    expect(starts).toBe(1)
+    expect(fx.statsLog).toHaveLength(1)
+    expect(fx.statsLog[0]?.filesOpened).toBe(0)
+    expect(r1.installed.map((t) => t.id)).toEqual(['alpha-pack', 'beta-pack', 'gamma-pack'])
+    expect(r2.installed.map((t) => t.id)).toEqual(r1.installed.map((t) => t.id))
+    expect(r3.installed.map((t) => t.id)).toEqual(r1.installed.map((t) => t.id))
+    expect('result' in list1 && list1.result.kind === 'list').toBe(true)
+    expect('result' in list2 && list2.result.kind === 'list').toBe(true)
+    expect(pathRes).toEqual({
+      result: { kind: 'path', path: path.join(fx.dir, 'beta-pack') },
+    })
+  })
+
+  it('re-validates only the single modified or broken package while keeping untouched packages cached and retrying failures', async () => {
+    const fx = await setupPackFixture()
+
+    // 1. Modify only beta-pack/theme.json -> only beta-pack is re-read.
+    await writeFile(
+      path.join(fx.dir, 'beta-pack', 'theme.json'),
+      `${JSON.stringify(
+        {
+          kettuTheme: 2,
+          name: 'Beta Pack Updated',
+          version: '2.1.0',
+          fonts: {
+            ui: 'Pack Font',
+            faces: [{ family: 'Pack Font', src: 'assets/font.woff2' }],
+          },
+          backgrounds: {
+            window: { src: 'assets/bg.png', fit: 'cover' },
+          },
+          dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    const updated = await fx.store.refresh()
+    expect(updated.installed.find((t) => t.id === 'beta-pack')?.theme.name).toBe(
+      'Beta Pack Updated',
+    )
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      forced: false,
+      userThemesRead: 1,
+      userThemesCached: 2,
+    })
+    expect(fx.getPublishCount()).toBe(1)
+
+    // Subsequent passive read is fully cached again.
+    await fx.store.refresh()
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      filesOpened: 0,
+      userThemesRead: 0,
+      userThemesCached: 3,
+    })
+
+    // 2. Corrupt only gamma-pack/assets/bg.png -> detected immediately without re-reading alpha/beta.
+    await writeFile(path.join(fx.dir, 'gamma-pack', 'assets', 'bg.png'), Buffer.from('not-a-png'))
+    const listAfterCorrupt = await answerThemeCall({ kind: 'list' }, { themes: fx.store })
+    expect('result' in listAfterCorrupt && listAfterCorrupt.result.kind === 'list').toBe(true)
+    if ('result' in listAfterCorrupt && listAfterCorrupt.result.kind === 'list') {
+      expect(listAfterCorrupt.result.themes.map((t) => t.id)).toEqual([
+        BUILTIN_THEME_ID,
+        'alpha-pack',
+        'beta-pack',
+      ])
+    }
+    expect(fx.store.failedThemeIds()).toEqual(['gamma-pack'])
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      userThemesRead: 1,
+      userThemesCached: 2,
+    })
+
+    // 3. Failed packages are never cached as valid -> retried automatically, and recover once fixed.
+    await fx.store.refresh()
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      userThemesRead: 1,
+      userThemesCached: 2,
+    })
+    await writeFile(path.join(fx.dir, 'gamma-pack', 'assets', 'bg.png'), PNG_BYTES)
+    const recovered = await fx.store.refresh()
+    expect(recovered.installed.map((t) => t.id)).toContain('gamma-pack')
+    expect(fx.store.failedThemeIds()).toEqual([])
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      userThemesRead: 1,
+      userThemesCached: 2,
+    })
+
+    // 4. External file add & delete only read what changed.
+    const deltaPath = path.join(fx.dir, 'delta.json')
+    await writeFile(deltaPath, V1_MANIFEST('Delta'), 'utf8')
+    const withDelta = await fx.store.refresh()
+    expect(withDelta.installed.map((t) => t.id)).toContain('delta')
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      userThemesRead: 1,
+      userThemesCached: 3,
+    })
+
+    await rm(deltaPath)
+    const withoutDelta = await fx.store.refresh()
+    expect(withoutDelta.installed.map((t) => t.id)).not.toContain('delta')
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      filesOpened: 0,
+      userThemesRead: 0,
+      userThemesCached: 3,
+    })
+  })
+
+  it('immediately reflects mutations and invalidates dependent tweaks when base themes change', async () => {
+    const fx = await setupPackFixture({ withTweak: true })
+
+    // Installing a new theme immediately reflects in state and keeps subsequent reads at 0 file reads.
+    const filePath = path.join(fx.root, 'solar.json')
+    await writeFile(filePath, V1_MANIFEST('Solar'), 'utf8')
+    const addRes = await fx.store.add('solar.json', await readThemeFile(filePath))
+    expect(addRes.status).toBe('installed')
+    expect(fx.store.state().installed.map((t) => t.id)).toContain('solar')
+
+    await fx.store.refresh()
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      filesOpened: 0,
+      userThemesRead: 0,
+      userThemesCached: 4,
+      tweaksRead: 0,
+      tweaksCached: 1,
+    })
+
+    // Saving a tweak keeps subsequent passive refreshes cached.
+    const tweakRes = await fx.store.setTweak('alpha-pack', {
+      tweak: { version: 1, dark: { colors: { 'bg-app': '#1b1f29' } } },
+    })
+    expect(tweakRes.ok).toBe(true)
+    await fx.store.refresh()
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      filesOpened: 0,
+      userThemesRead: 0,
+      userThemesCached: 4,
+      tweaksRead: 0,
+      tweaksCached: 1,
+    })
+
+    // Modifying alpha-pack on disk invalidates alpha-pack's tweak cache so tweaks re-validate against the new base.
+    await writeFile(
+      path.join(fx.dir, 'alpha-pack', 'theme.json'),
+      `${JSON.stringify(
+        {
+          kettuTheme: 2,
+          name: 'Alpha Pack v2',
+          version: '2.2.0',
+          fonts: {
+            ui: 'Pack Font',
+            faces: [{ family: 'Pack Font', src: 'assets/font.woff2' }],
+          },
+          backgrounds: {
+            window: { src: 'assets/bg.png', fit: 'cover' },
+          },
+          dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    await fx.store.refresh()
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      userThemesRead: 1,
+      userThemesCached: 3,
+      tweaksRead: 1,
+      tweaksCached: 0,
+    })
+
+    // Removing a theme immediately drops it without re-reading surviving themes on next refresh.
+    await fx.store.remove('solar')
+    expect(fx.store.state().installed.map((t) => t.id)).not.toContain('solar')
+    await fx.store.refresh()
+    expect(fx.statsLog.at(-1)).toMatchObject({
+      filesOpened: 0,
+      userThemesRead: 0,
+      userThemesCached: 3,
+      tweaksRead: 0,
+      tweaksCached: 1,
+    })
+  })
+
+  it('queues a single non-overlapping forced refresh when force: true arrives mid-scan', async () => {
+    const startLog: boolean[] = []
+    let activeScans = 0
+    let maxConcurrentScans = 0
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+
+    const fx = await setupPackFixture({
+      onStart: async (forced) => {
+        startLog.push(forced)
+        activeScans += 1
+        maxConcurrentScans = Math.max(maxConcurrentScans, activeScans)
+        if (startLog.length === 1) {
+          await firstGate
+        }
+        activeScans -= 1
+      },
+    })
+
+    const passive = fx.store.refresh()
+    await Promise.resolve()
+    expect(startLog).toEqual([false])
+
+    // Multiple forced callers arriving mid-scan coalesce into one follow-up forced scan.
+    const forced1 = fx.store.refresh({ force: true })
+    const forced2 = fx.store.refresh({ force: true })
+    const forcedList = answerThemeCall({ kind: 'list', force: true }, { themes: fx.store })
+
+    await Promise.resolve()
+    expect(startLog).toEqual([false])
+
+    releaseFirst()
+    await Promise.all([passive, forced1, forced2, forcedList])
+
+    expect(maxConcurrentScans).toBe(1)
+    expect(startLog).toEqual([false, true])
+    expect(fx.statsLog).toHaveLength(2)
+    expect(fx.statsLog[0]).toMatchObject({
+      forced: false,
+      filesOpened: 0,
+      userThemesRead: 0,
+      userThemesCached: 3,
+    })
+    expect(fx.statsLog[1]).toMatchObject({
+      forced: true,
+      userThemesRead: 3,
+      userThemesCached: 0,
+    })
+    expect(fx.statsLog[1]!.filesOpened).toBeGreaterThan(0)
+  })
+
+  it('never lets an older in-flight refresh clobber a concurrent mutation', async () => {
+    let releaseScan!: () => void
+    let paused = false
+    const gate = new Promise<void>((resolve) => {
+      releaseScan = resolve
+    })
+
+    const fx = await setupPackFixture({
+      onStart: async () => {
+        if (!paused) {
+          paused = true
+          await gate
+        }
+      },
+    })
+
+    const scanPromise = fx.store.refresh()
+    await Promise.resolve()
+
+    const lateFile = path.join(fx.root, 'late-comer.json')
+    await writeFile(lateFile, V1_MANIFEST('Late Comer'), 'utf8')
+    const added = await fx.store.add('late-comer.json', await readThemeFile(lateFile))
+    expect(added.status).toBe('installed')
+    expect(fx.store.state().installed.map((t) => t.id)).toContain('late-comer')
+
+    releaseScan()
+    const refreshed = await scanPromise
+    expect(refreshed.installed.map((t) => t.id)).toContain('late-comer')
+    expect(fx.store.state().installed.map((t) => t.id)).toContain('late-comer')
+  })
+
+  it('queues an incremental follow-up scan when rescan: true arrives mid-scan without re-reading user themes', async () => {
+    let starts = 0
+    let firstScanReadDone!: () => void
+    const readDoneGate = new Promise<void>((resolve) => {
+      firstScanReadDone = resolve
+    })
+    let releaseFirstEnd!: () => void
+    const firstEndGate = new Promise<void>((resolve) => {
+      releaseFirstEnd = resolve
+    })
+
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-themes-rescan-'))
+    roots.push(root)
+    const dir = path.join(root, 'themes')
+    const tweaksDir = path.join(root, 'theme-tweaks')
+    const sourcesFile = path.join(root, 'theme-sources.json')
+    const pluginFile = path.join(root, 'plugin-themes.json')
+    const pluginId = 'p0123456789ab'
+
+    await writePackage(dir, 'alpha-pack', 'Alpha Pack')
+    await writePackage(dir, 'beta-pack', 'Beta Pack')
+    await writePackage(dir, 'gamma-pack', 'Gamma Pack')
+
+    const [folder, sources, plugin] = await Promise.all([
+      readThemeFolder(dir),
+      readThemeSources(sourcesFile),
+      readPluginThemes(pluginFile),
+    ])
+    const statsLog: ThemeRefreshStats[] = []
+    const store = new ThemeStore(folder, sources, plugin, BUILTIN_THEME_ID, {
+      dir,
+      tweaksDir,
+      sourcesFile,
+      pluginFile,
+      select: (id) => store.choose(id),
+      changed: () => {},
+      onRefreshScan: async (event) => {
+        if (event.phase === 'start') {
+          starts += 1
+          return
+        }
+        statsLog.push(event.stats)
+        if (statsLog.length === 1) {
+          firstScanReadDone()
+          await firstEndGate
+        }
+      },
+    })
+
+    const first = store.refresh()
+    await readDoneGate
+    expect(starts).toBe(1)
+
+    // Plugin writes plugin-themes.json AFTER scan #1 already read the old (empty) plugin index.
+    const pluginThemeDir = await writePackage(path.join(root, 'plugin-new'), 'prism', 'Prism Pack')
+    await writeFile(
+      pluginFile,
+      JSON.stringify({
+        version: PLUGIN_THEMES_VERSION,
+        themes: [
+          {
+            id: `${pluginId}--prism`,
+            pluginId,
+            plugin: 'Prism Plugin',
+            file: path.join(pluginThemeDir, 'theme.json'),
+          },
+        ],
+      }),
+      'utf8',
+    )
+
+    const followUp = store.refresh({ rescan: true })
+    releaseFirstEnd()
+    const firstState = await first
+    const finalState = await followUp
+
+    expect(starts).toBe(2)
+    expect(firstState.installed.map((t) => t.id)).not.toContain(`${pluginId}--prism`)
+    expect(finalState.installed.map((t) => t.id)).toContain(`${pluginId}--prism`)
+    expect(statsLog[0]).toMatchObject({
+      forced: false,
+      userThemesRead: 0,
+      userThemesCached: 3,
+      pluginThemesRead: 0,
+      pluginThemesCached: 0,
+    })
+    expect(statsLog[1]).toMatchObject({
+      forced: false,
+      userThemesRead: 0,
+      userThemesCached: 3,
+      pluginThemesRead: 1,
+      pluginThemesCached: 0,
+    })
   })
 })

@@ -4,8 +4,8 @@
 import { safeName } from '@shared/file-name'
 import type { KettuApi } from '@shared/ipc'
 import type {
+  HostAdminArgs,
   HostAdminMethod,
-  HostAdminParams,
   HostAdminResult,
   HostThemes,
 } from '@shared/remote/host-admin'
@@ -34,7 +34,7 @@ const UTF8 = new TextDecoder('utf-8', { fatal: true })
 
 export type AdminCall = <M extends HostAdminMethod>(
   method: M,
-  ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+  ...params: HostAdminArgs<M>
 ) => Promise<HostAdminResult<M>>
 
 export interface WebThemesDeps {
@@ -162,8 +162,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
     }
     publish()
   }
-  const read = async (): Promise<ThemesState> => {
-    take(await deps.admin('themes.get'))
+  const read = async (force = false): Promise<ThemesState> => {
+    take(await deps.admin('themes.get', force ? { force: true } : undefined))
     return state()
   }
   deps.onHostChanged(take)
@@ -186,7 +186,8 @@ export function webThemes(deps: WebThemesDeps): KettuApi['themes'] {
 
   return {
     // The list kept from last time answers at once; the host's comes through `onChanged`.
-    get: async () => {
+    get: async (options?: { force?: boolean }) => {
+      if (options?.force) return read(true)
       if (!fresh) read().catch(() => {})
       return state()
     },

@@ -20,6 +20,7 @@ import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import {
   cachedHostScopeOf,
   getInstalledThemesForHost,
+  loadHostThemes,
   LOCAL_SCOPE,
   scopeOfHost,
   subscribeHostThemes,
@@ -656,12 +657,15 @@ export function useMultiHostUpdateCheck() {
         const scope = scopeOfHost(host.id)
         const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
         const isLocalDesktop = host.id === null && !isWeb
-        return scope.useMarketplaceStore.getState().checkAllUpdates({
-          hasSkills,
-          checkNative: isLocalDesktop
-            ? () => useNativePluginsStore.getState().checkUpdates()
-            : undefined,
-        })
+        return Promise.allSettled([
+          loadHostThemes(host.id, true),
+          scope.useMarketplaceStore.getState().checkAllUpdates({
+            hasSkills,
+            checkNative: isLocalDesktop
+              ? () => useNativePluginsStore.getState().checkUpdates()
+              : undefined,
+          }),
+        ])
       }),
     )
   }, [targetHosts])
