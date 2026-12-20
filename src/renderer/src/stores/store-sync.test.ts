@@ -4,6 +4,7 @@ import type {
   AgentStatus,
   ArchivedSessionItem,
   ArchivedSessionsPage,
+  ArchivedSessionsStats,
   HostParams,
   Project,
   SessionSummary,
@@ -5867,6 +5868,376 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         dataPageKey: host2Key,
         items: [itemHost2],
       })
+    })
+  })
+
+  describe('archived stats refresh coalescing and host forget races (#7466)', () => {
+    function makeStats(total: number): ArchivedSessionsStats {
+      return {
+        total,
+        topLevel: total,
+        lastUserStartedAt: null,
+        byProject: {},
+        byProjectTopLevel: {},
+        byBot: {},
+      }
+    }
+
+    function seedLazyRemoteHost(
+      hostsMod: typeof import('./hosts'),
+      hostId: string,
+      online = true,
+    ): void {
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: hostId,
+              name: `Host ${hostId}`,
+              platform: 'linux',
+              connection: online
+                ? { state: 'online', relay: 'self', features: ['archived-sessions-lazy'] }
+                : { state: 'offline' },
+            },
+          ],
+        } as never,
+      })
+    }
+
+    it('coalesces multiple scheduled mutations during a slow in-flight stats refresh into one follow-up fetch', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const req1 = deferred<ArchivedSessionsStats>()
+      const req2 = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.archivedStats') return Promise.resolve(undefined)
+        calls++
+        if (calls === 1) return req1.promise
+        if (calls === 2) return req2.promise
+        return Promise.resolve(makeStats(99))
+      })
+
+      const firstPromise = archivedMod.refreshArchivedStats(null)
+      expect(calls).toBe(1)
+
+      // Multiple archive/unarchive mutations occur while the initial stats RPC is still in flight.
+      archivedMod.scheduleArchivedStatsRefresh(null)
+      vi.advanceTimersByTime(40)
+      archivedMod.scheduleArchivedStatsRefresh(null)
+      vi.advanceTimersByTime(40)
+      archivedMod.scheduleArchivedStatsRefresh(null)
+
+      // The 150ms debounce fires while request 1 is still pending; no concurrent RPC starts yet.
+      vi.advanceTimersByTime(210)
+      await flushMicrotasks()
+      expect(calls).toBe(1)
+
+      // Request 1 finishes with stale count 1 -> triggers exactly one coalesced follow-up fetch.
+      req1.resolve(makeStats(1))
+      expect(await firstPromise).toEqual(makeStats(1))
+      await flushMicrotasks()
+      expect(calls).toBe(2)
+
+      req2.resolve(makeStats(2))
+      await flushMicrotasks()
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(2)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost['']?.total).toBe(2)
+    })
+
+    it('deduplicates clean direct refreshes and chains dirty direct refreshes onto one follow-up promise', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const req1 = deferred<ArchivedSessionsStats>()
+      const req2 = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.archivedStats') return Promise.resolve(undefined)
+        calls++
+        return calls === 1 ? req1.promise : req2.promise
+      })
+
+      const cleanA = archivedMod.refreshArchivedStats(null)
+      const cleanB = archivedMod.refreshArchivedStats(null)
+      expect(calls).toBe(1)
+      expect(cleanB).toBe(cleanA)
+
+      // After a mutation, direct refreshes share one follow-up fetch instead of returning stale req1.
+      archivedMod.scheduleArchivedStatsRefresh(null)
+      const dirtyA = archivedMod.refreshArchivedStats(null)
+      const dirtyB = archivedMod.refreshArchivedStats(null)
+      expect(calls).toBe(1)
+      expect(dirtyB).toBe(dirtyA)
+
+      req1.resolve(makeStats(1))
+      expect(await cleanA).toEqual(makeStats(1))
+      await flushMicrotasks()
+      expect(calls).toBe(2)
+
+      req2.resolve(makeStats(2))
+      expect(await dirtyA).toEqual(makeStats(2))
+      expect(await dirtyB).toEqual(makeStats(2))
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(2)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost['']?.total).toBe(2)
+    })
+
+    it('keeps cache empty and suppresses follow-up fetches when a host is forgotten mid-flight', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const hostId = 'host-forget-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const staleReq = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.archivedStats') {
+          calls++
+          return staleReq.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const firstPromise = archivedMod.refreshArchivedStats(hostId)
+      archivedMod.scheduleArchivedStatsRefresh(hostId)
+      vi.advanceTimersByTime(210)
+      archivedMod.scheduleArchivedStatsRefresh(hostId)
+      expect(calls).toBe(1)
+
+      archivedMod.forgetArchivedHost(hostId)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+
+      // Late resolution of the pre-forget request must neither populate cache nor start a follow-up.
+      staleReq.resolve(makeStats(1))
+      expect(await firstPromise).toBeNull()
+      await flushMicrotasks()
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(1)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+      expect(archivedMod.useArchivedStatsStore.getState().version[hostId]).toBeUndefined()
+    })
+
+    it('prevents a late pre-forget stats response from overwriting reconnected host stats', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const hostId = 'host-reconnect-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const reqEpoch0 = deferred<ArchivedSessionsStats>()
+      const reqEpoch1 = deferred<ArchivedSessionsStats>()
+      const reqEpoch2 = deferred<ArchivedSessionsStats>()
+      let calls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.archivedStats') {
+          calls++
+          if (calls === 1) return reqEpoch0.promise
+          if (calls === 2) return reqEpoch1.promise
+          return reqEpoch2.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Epoch 0 starts a slow stats fetch (1) and records a dirty mutation.
+      const p0 = archivedMod.refreshArchivedStats(hostId)
+      archivedMod.scheduleArchivedStatsRefresh(hostId)
+      vi.advanceTimersByTime(210)
+      expect(calls).toBe(1)
+
+      // Host is forgotten and then reconnects with the same hostId.
+      archivedMod.forgetArchivedHost(hostId)
+      const p1 = archivedMod.refreshArchivedStats(hostId)
+      expect(calls).toBe(2)
+
+      // New request resolves fast with 5 before the old request finishes.
+      reqEpoch1.resolve(makeStats(5))
+      expect(await p1).toEqual(makeStats(5))
+      await flushMicrotasks()
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+      const versionAfterReconnect = archivedMod.useArchivedStatsStore.getState().version[hostId]
+
+      // Old request resolves late with 1: cache must remain 5 with no version bump or follow-up.
+      reqEpoch0.resolve(makeStats(1))
+      await p0
+      await flushMicrotasks()
+      vi.advanceTimersByTime(500)
+      await flushMicrotasks()
+
+      expect(calls).toBe(2)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+      expect(archivedMod.useArchivedStatsStore.getState().version[hostId]).toBe(
+        versionAfterReconnect,
+      )
+
+      // Also verify late pre-forget resolution arriving BEFORE the reconnected request settles.
+      const p1Slow = archivedMod.refreshArchivedStats(hostId)
+      expect(calls).toBe(3)
+      archivedMod.forgetArchivedHost(hostId)
+      const reqEpoch3 = deferred<ArchivedSessionsStats>()
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost === hostId && method === 'sessions.archivedStats') {
+          calls++
+          return reqEpoch3.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      const p3 = archivedMod.refreshArchivedStats(hostId)
+      expect(calls).toBe(4)
+
+      reqEpoch2.resolve(makeStats(2))
+      await p1Slow
+      await flushMicrotasks()
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+
+      reqEpoch3.resolve(makeStats(7))
+      expect(await p3).toEqual(makeStats(7))
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(7)
+    })
+
+    it('discards stale hydration, host-session refresh, and lazy pagination responses after forgetArchivedHost', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const hostId = 'host-siblings-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const staleSummaryReq = deferred<{ summary: SessionSummary | null }>()
+      const freshSummaryReq = deferred<{ summary: SessionSummary | null }>()
+      const staleListReq = deferred<SessionSummary[]>()
+      const staleStatsReq = deferred<ArchivedSessionsStats>()
+      const stalePageReq = deferred<ArchivedSessionsPage>()
+      let summaryCalls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost !== hostId) return Promise.resolve(undefined)
+        if (method === 'sessions.summary') {
+          summaryCalls++
+          return summaryCalls === 1 ? staleSummaryReq.promise : freshSummaryReq.promise
+        }
+        if (method === 'sessions.list') return staleListReq.promise
+        if (method === 'sessions.archivedStats') return staleStatsReq.promise
+        if (method === 'sessions.listArchived') return stalePageReq.promise
+        return Promise.resolve(undefined)
+      })
+
+      const staleSummary: SessionSummary = {
+        id: 'stale-hydrated-1',
+        agentId: 'claude-code',
+        projectPath: `kettu-host:${hostId}:/repo`,
+        scratch: false,
+        title: 'Stale hydrated',
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: 200,
+        acpSessionId: null,
+      }
+      const freshSummary: SessionSummary = { ...staleSummary, title: 'Fresh hydrated' }
+
+      const hydratePromise = archivedMod.hydrateSessionSummaryResult(staleSummary.id, hostId)
+      const refreshPromise = archivedMod.refreshHostSessions(hostId)
+      const pagination = archivedMod.createLazyArchivedPagination(hostId)
+      const pageKey = archivedMod.buildLazyArchivedPageKey(hostId, null, null, '', 0)
+      pagination.loadPage({
+        hostId,
+        pageKey,
+        params: archivedMod.buildLazyArchivedPageParams(null, null, '', '__no_project__', 50),
+      })
+
+      archivedMod.forgetArchivedHost(hostId)
+
+      // Late responses from before forget must not repopulate sessions, stats, or pagination.
+      staleSummaryReq.resolve({ summary: staleSummary })
+      staleListReq.resolve([{ ...staleSummary, id: 'stale-active-1', archivedAt: null }])
+      staleStatsReq.resolve(makeStats(4))
+      stalePageReq.resolve({
+        items: [{ summary: staleSummary, parentTitle: null, subSessionCount: 0 }],
+        nextCursor: null,
+        total: 1,
+        totalArchived: 1,
+        projectFacets: [],
+        agentFacets: [],
+      })
+
+      expect((await hydratePromise).status).toBe('error')
+      expect(await refreshPromise).toEqual([])
+      await flushMicrotasks()
+
+      expect(sessionsMod.useSessionsStore.getState().byId[staleSummary.id]).toBeUndefined()
+      expect(sessionsMod.useSessionsStore.getState().byId['stale-active-1']).toBeUndefined()
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]).toBeUndefined()
+      expect(pagination.getState()).toMatchObject({
+        hostId,
+        items: [],
+        loaded: false,
+        loadingPage: false,
+      })
+
+      // Reconnecting issues a fresh hydration request rather than reusing the pre-forget flight.
+      const reconnectedHydrate = archivedMod.hydrateSessionSummaryResult(staleSummary.id, hostId)
+      expect(summaryCalls).toBe(2)
+      freshSummaryReq.resolve({ summary: freshSummary })
+      expect(await reconnectedHydrate).toEqual({ status: 'found', summary: freshSummary })
+      expect(sessionsMod.useSessionsStore.getState().byId[staleSummary.id]?.title).toBe(
+        'Fresh hydrated',
+      )
+    })
+
+    it('prevents an older stats refresh from overwriting a newer host snapshot commit', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const hostsMod = await import('./hosts')
+      const hostId = 'host-snapshot-order-7466'
+      seedLazyRemoteHost(hostsMod, hostId)
+
+      const slowRefreshStats = deferred<ArchivedSessionsStats>()
+      const fastSnapshotStats = deferred<ArchivedSessionsStats>()
+      let statsCalls = 0
+
+      hostAtMock.mockImplementation((targetHost: string | null, method: string) => {
+        if (targetHost !== hostId) return Promise.resolve(undefined)
+        if (method === 'sessions.list') return Promise.resolve([])
+        if (method === 'sessions.archivedStats') {
+          statsCalls++
+          return statsCalls === 1 ? slowRefreshStats.promise : fastSnapshotStats.promise
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const slowRefresh = archivedMod.refreshArchivedStats(hostId)
+      const snapshotFetch = archivedMod.fetchHostSessions(hostId)
+
+      fastSnapshotStats.resolve(makeStats(5))
+      const snapshot = await snapshotFetch
+      expect(snapshot).not.toBeNull()
+      archivedMod.applyHostSessionsSnapshot(hostId, snapshot!)
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
+
+      slowRefreshStats.resolve(makeStats(1))
+      await slowRefresh
+      await flushMicrotasks()
+
+      expect(archivedMod.useArchivedStatsStore.getState().byHost[hostId]?.total).toBe(5)
     })
   })
 
