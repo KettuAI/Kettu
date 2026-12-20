@@ -6,13 +6,19 @@ import type { HostParams, SessionSummary } from '@shared/agent-host'
 import {
   appendTaskStepDraftAttachments,
   clearTaskDrafts,
+  clearTaskDraftVersions,
   clearTaskStepDraft,
+  getTaskStepDraft,
+  getTaskStepDraftVersion,
+  mergeTaskStepDraftAttachments,
   removeTaskStepDraftAttachment,
   setTaskStepDraftAttachments,
   setTaskStepDraftError,
   setTaskStepDraftText,
+  setTaskStepDraftVersion,
   type ClearTaskStepDraftOptions,
   type TaskStepDraftMap,
+  type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import type { StepAttachmentDraft as SharedStepAttachmentDraft } from '@shared/workflow-step-attachments'
@@ -30,6 +36,8 @@ interface TasksStore {
   hosts: Record<string, string | null>
   /** Unsent step composer drafts keyed by `(taskId, stepId)`. */
   stepDrafts: TaskStepDraftMap<TaskStepAttachmentDraft>
+  /** Monotonic per-`(taskId, stepId)` text edit versions for in-flight send/retrigger guards. */
+  stepDraftVersions: TaskStepDraftVersionMap
   /** This computer's list was read. */
   loaded: boolean
   /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
@@ -48,6 +56,11 @@ interface TasksStore {
     taskId: string,
     stepId: string,
     attachments: readonly TaskStepAttachmentDraft[],
+  ): void
+  mergeStepDraftAttachments(
+    taskId: string,
+    stepId: string,
+    updated: readonly TaskStepAttachmentDraft[],
   ): void
   appendStepDraftAttachments(
     taskId: string,
@@ -117,11 +130,14 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
   return true
 }
 
+let nextStepDraftTextVersion = 1
+
 export const useTasksStore = create<TasksStore>()((set, get) => ({
   summaries: {},
   views: {},
   hosts: {},
   stepDrafts: {},
+  stepDraftVersions: {},
   loaded: false,
   remoteSettled: {},
   error: null,
@@ -190,7 +206,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       delete views[taskId]
       delete hosts[taskId]
       const stepDrafts = clearTaskDrafts(state.stepDrafts, taskId)
-      return { summaries, views, hosts, stepDrafts }
+      const stepDraftVersions = clearTaskDraftVersions(state.stepDraftVersions, taskId)
+      return { summaries, views, hosts, stepDrafts, stepDraftVersions }
     })
   },
   async start(params, hostId) {
@@ -202,12 +219,25 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   setStepDraftText(taskId, stepId, text) {
     set((state) => {
       const stepDrafts = setTaskStepDraftText(state.stepDrafts, taskId, stepId, text)
-      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+      if (stepDrafts === state.stepDrafts) return state
+      const stepDraftVersions = setTaskStepDraftVersion(
+        state.stepDraftVersions,
+        taskId,
+        stepId,
+        nextStepDraftTextVersion++,
+      )
+      return { stepDrafts, stepDraftVersions }
     })
   },
   setStepDraftAttachments(taskId, stepId, attachments) {
     set((state) => {
       const stepDrafts = setTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, attachments)
+      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+    })
+  },
+  mergeStepDraftAttachments(taskId, stepId, updated) {
+    set((state) => {
+      const stepDrafts = mergeTaskStepDraftAttachments(state.stepDrafts, taskId, stepId, updated)
       return stepDrafts === state.stepDrafts ? state : { stepDrafts }
     })
   },
@@ -245,8 +275,23 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   },
   clearStepDraft(taskId, stepId, options) {
     set((state) => {
-      const stepDrafts = clearTaskStepDraft(state.stepDrafts, taskId, stepId, options)
-      return stepDrafts === state.stepDrafts ? state : { stepDrafts }
+      const currentTextVersion = getTaskStepDraftVersion(state.stepDraftVersions, taskId, stepId)
+      const resolvedOptions: ClearTaskStepDraftOptions | undefined =
+        options && options.onlyIfTextVersion !== undefined
+          ? { ...options, currentTextVersion }
+          : options
+      const prevText = getTaskStepDraft(state.stepDrafts, taskId, stepId).text
+      const stepDrafts = clearTaskStepDraft(state.stepDrafts, taskId, stepId, resolvedOptions)
+      if (stepDrafts === state.stepDrafts) return state
+      const nextText = getTaskStepDraft(stepDrafts, taskId, stepId).text
+      if (nextText === prevText) return { stepDrafts }
+      const stepDraftVersions = setTaskStepDraftVersion(
+        state.stepDraftVersions,
+        taskId,
+        stepId,
+        nextStepDraftTextVersion++,
+      )
+      return { stepDrafts, stepDraftVersions }
     })
   },
 }))

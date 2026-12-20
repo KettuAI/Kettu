@@ -24,6 +24,7 @@ import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
+  getTaskStepDraftVersion,
   resolveTaskComposerStepId,
   resolveTaskWorkbenchLayout,
   TASK_INSPECTOR_DEFAULT_SIZE,
@@ -868,8 +869,16 @@ function StepActionComposer({
     const targetStepLabel = stepLabel
     const targetIsRunningLocal = isSelectedRunningLocal
     const targetSessionId = round?.sessionId
-    const sentText = text
+    const liveState = useTasksStore.getState()
+    const liveDraft = getTaskStepDraft(liveState.stepDrafts, targetTaskId, targetStepId)
+    const sentText = liveDraft.text
+    const sentTextVersion = getTaskStepDraftVersion(
+      liveState.stepDraftVersions,
+      targetTaskId,
+      targetStepId,
+    )
     const trimmed = sentText.trim()
+    if (targetIsRunningLocal ? !trimmed : !trimmed && liveDraft.attachments.length === 0) return
     setSendingByKey((prev) => ({ ...prev, [targetKey]: true }))
     useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, null)
     try {
@@ -882,13 +891,10 @@ function StepActionComposer({
         useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
           mode: 'text-only',
           onlyIfTextEquals: sentText,
+          onlyIfTextVersion: sentTextVersion,
         })
       } else {
-        const currentDrafts = getTaskStepDraft(
-          useTasksStore.getState().stepDrafts,
-          targetTaskId,
-          targetStepId,
-        ).attachments
+        const currentDrafts = liveDraft.attachments
         const submittedAttachmentIds = new Set(currentDrafts.map((item) => item.id))
         let readyAttachments: StepAttachmentDraft['attachment'][] = []
         if (currentDrafts.length > 0) {
@@ -898,7 +904,7 @@ function StepActionComposer({
           if (useTasksStore.getState().summaries[targetTaskId]) {
             useTasksStore
               .getState()
-              .setStepDraftAttachments(targetTaskId, targetStepId, prepared.drafts)
+              .mergeStepDraftAttachments(targetTaskId, targetStepId, prepared.drafts)
           }
           if (!prepared.ok) {
             if (useTasksStore.getState().summaries[targetTaskId]) {
@@ -918,6 +924,7 @@ function StepActionComposer({
         useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
           mode: 'all',
           onlyIfTextEquals: sentText,
+          onlyIfTextVersion: sentTextVersion,
           onlyAttachmentIds: submittedAttachmentIds,
         })
         toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {

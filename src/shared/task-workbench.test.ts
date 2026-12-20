@@ -2,22 +2,27 @@ import { describe, expect, it } from 'vitest'
 import {
   appendTaskStepDraftAttachments,
   clearTaskDrafts,
+  clearTaskDraftVersions,
   clearTaskStepDraft,
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
+  getTaskStepDraftVersion,
   isTaskStepDraftEmpty,
+  mergeTaskStepDraftAttachments,
   removeTaskStepDraftAttachment,
   resolveTaskComposerStepId,
   resolveTaskWorkbenchLayout,
   setTaskStepDraftAttachments,
   setTaskStepDraftError,
   setTaskStepDraftText,
+  setTaskStepDraftVersion,
   TASK_INSPECTOR_PANEL_ID,
   TASK_MAIN_MIN_WIDTH,
   TASK_MAIN_PANEL_ID,
   taskStepDraftKey,
   type TaskStepDraftAttachmentLike,
   type TaskStepDraftMap,
+  type TaskStepDraftVersionMap,
 } from './task-workbench'
 
 interface TestAttachment extends TaskStepDraftAttachmentLike {
@@ -288,5 +293,67 @@ describe('task step composer drafts', () => {
     expect(getTaskStepDraft(cleaned, 'task-1', 'step-b')).toBe(EMPTY_TASK_STEP_DRAFT)
     expect(getTaskStepDraft(cleaned, 'task-10', 'step-a').text).toBe('ten-a')
     expect(clearTaskDrafts(cleaned, 'task-missing')).toBe(cleaned)
+  })
+
+  it('guards clearing by monotonic text version and merges in-flight attachment updates (#7077)', () => {
+    let drafts: TaskStepDraftMap<TestAttachment> = {}
+    let versions: TaskStepDraftVersionMap = {}
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'step-a', 'first')
+    versions = setTaskStepDraftVersion(versions, 'task-1', 'step-a', 1)
+    drafts = setTaskStepDraftAttachments(drafts, 'task-1', 'step-a', [
+      makeAttachment('a1'),
+      makeAttachment('a2'),
+    ])
+
+    // Edit -> clear -> retype identical text bumps version to 3.
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'step-a', '')
+    versions = setTaskStepDraftVersion(versions, 'task-1', 'step-a', 2)
+    drafts = setTaskStepDraftText(drafts, 'task-1', 'step-a', 'first')
+    versions = setTaskStepDraftVersion(versions, 'task-1', 'step-a', 3)
+
+    // Resolving version 1 must preserve the re-typed 'first' while removing only submitted a1.
+    drafts = clearTaskStepDraft(drafts, 'task-1', 'step-a', {
+      mode: 'all',
+      onlyIfTextEquals: 'first',
+      onlyIfTextVersion: 1,
+      currentTextVersion: getTaskStepDraftVersion(versions, 'task-1', 'step-a'),
+      onlyAttachmentIds: new Set(['a1']),
+    })
+    expect(getTaskStepDraft(drafts, 'task-1', 'step-a')).toEqual({
+      text: 'first',
+      attachments: [makeAttachment('a2')],
+      error: null,
+    })
+
+    // Merging updated attachment state updates matching IDs in place and keeps concurrent additions.
+    const a2Updated = makeAttachment('a2', 'retryable error')
+    drafts = appendTaskStepDraftAttachments(
+      drafts,
+      'task-1',
+      'step-a',
+      [makeAttachment('a3')],
+      5,
+    ).drafts
+    drafts = mergeTaskStepDraftAttachments(drafts, 'task-1', 'step-a', [a2Updated])
+    expect(getTaskStepDraft(drafts, 'task-1', 'step-a').attachments).toEqual([
+      a2Updated,
+      makeAttachment('a3'),
+    ])
+
+    // Matching version + text clears text cleanly.
+    drafts = clearTaskStepDraft(drafts, 'task-1', 'step-a', {
+      mode: 'text-only',
+      onlyIfTextEquals: 'first',
+      onlyIfTextVersion: 3,
+      currentTextVersion: getTaskStepDraftVersion(versions, 'task-1', 'step-a'),
+    })
+    expect(getTaskStepDraft(drafts, 'task-1', 'step-a').text).toBe('')
+
+    // Pruning task versions drops only the removed task without touching prefix-similar IDs.
+    versions = setTaskStepDraftVersion(versions, 'task-10', 'step-a', 9)
+    const pruned = clearTaskDraftVersions(versions, 'task-1')
+    expect(getTaskStepDraftVersion(pruned, 'task-1', 'step-a')).toBe(0)
+    expect(getTaskStepDraftVersion(pruned, 'task-10', 'step-a')).toBe(9)
+    expect(clearTaskDraftVersions(pruned, 'task-missing')).toBe(pruned)
   })
 })
