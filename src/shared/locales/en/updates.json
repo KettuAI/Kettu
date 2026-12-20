@@ -230,6 +230,7 @@
     "errorLoadTitle": "Couldn’t load notes for {{version}}",
     "errorLoadBody": "Could not reach the download service or GitHub (using your current proxy settings). The version itself is installed.",
     "errorLoadBodyPending": "Could not reach the download service or GitHub (using your current proxy settings). The downloaded update is still ready to install.",
+    "errorLoadBodyAvailable": "Could not reach the download service or GitHub (using your current proxy settings). Try again here, or view the release notes in your browser.",
     "retry": "Retry",
     "openPrHint": "Open #{{number}} on GitHub",
     "footnotePrefix": "Full technical details and checksums on ",

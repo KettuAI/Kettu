@@ -566,13 +566,192 @@ export function releaseIssueUrl(number: number | string): string {
   return `https://github.com/KettuAI/Kettu/issues/${number}`
 }
 
-/** Where the in-app release notes modal was opened from, controlling header badges and footer CTAs. */
-export type ReleaseNotesContext = 'updated' | 'pending' | 'about'
+/** Where the in-app release notes modal was opened from, controlling header badges, error copy, and footer CTAs. */
+export type ReleaseNotesContext = 'updated' | 'pending' | 'available' | 'about'
+
+/** Error body state for a failed release-notes load in the in-app release notes modal. */
+export type ReleaseNotesErrorBodyKind = 'installed' | 'pending' | 'available'
+
+/** Semantic eyebrow classification for the in-app release notes modal header. */
+export type ReleaseNotesEyebrowState = 'pending' | 'updated' | 'available' | 'about'
+
+function releaseVersionKey(version: string): string {
+  return normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
+}
+
+/** Whether two release version strings refer to the same normalized release version. */
+export function isSameReleaseVersion(a: string, b: string): boolean {
+  return releaseVersionKey(a) === releaseVersionKey(b)
+}
+
+/**
+ * Classifies the release-notes modal header eyebrow state so undownloaded available updates,
+ * non-restartable pending targets, and versions differing from `currentVersion` are never
+ * labeled as the currently installed version.
+ */
+export function resolveReleaseNotesEyebrowState(input: {
+  context: ReleaseNotesContext
+  canRestart: boolean
+  version?: string | null
+  fromVersion?: string | null
+  currentVersion?: string | null
+}): ReleaseNotesEyebrowState {
+  if (input.context === 'pending' && input.canRestart) return 'pending'
+  if (input.context === 'available' || input.context === 'pending') return 'available'
+
+  const normalizedVersion = input.version ? releaseVersionKey(input.version) : null
+  if (normalizedVersion && input.currentVersion) {
+    if (!isSameReleaseVersion(normalizedVersion, input.currentVersion)) {
+      return 'available'
+    }
+  }
+  if (input.context === 'updated') return 'updated'
+  if (input.fromVersion) {
+    if (!normalizedVersion) return 'available'
+    const normalizedFrom = releaseVersionKey(input.fromVersion)
+    if (compareReleaseVersions(normalizedFrom, normalizedVersion) < 0) {
+      return 'available'
+    }
+  }
+  return 'about'
+}
+
+/**
+ * Resolves which error body copy applies when loading release notes fails.
+ * Only claims the version is installed when viewing the installed version itself; undownloaded
+ * available updates and non-restartable pending updates fall back to `'available'`.
+ */
+export function resolveReleaseNotesErrorBodyKind(input: {
+  context: ReleaseNotesContext
+  canRestart: boolean
+  version?: string | null
+  fromVersion?: string | null
+  currentVersion?: string | null
+}): ReleaseNotesErrorBodyKind {
+  const state = resolveReleaseNotesEyebrowState(input)
+  if (state === 'pending') return 'pending'
+  if (state === 'available') return 'available'
+  return 'installed'
+}
+
+const READY_RELEASE_NOTES_PHASES = new Set([
+  'ready',
+  'ready_self_hold',
+  'awaiting_confirmation',
+  'waiting_idle',
+  'awaiting_host',
+  'restarting',
+])
+
+/**
+ * Builds the release notes modal target for the local computer row in Settings > Updates.
+ */
+export function resolveSelfFleetReleaseNotesTarget(input: {
+  currentVersion: string
+  targetVersion: string | null | undefined
+  phase: string
+  localState?: UpdateState | null
+}): { version: string; fromVersion: string | null; context: ReleaseNotesContext } {
+  const { currentVersion, targetVersion, phase, localState } = input
+  if (!targetVersion || isSameReleaseVersion(targetVersion, currentVersion)) {
+    return { version: currentVersion, fromVersion: null, context: 'about' }
+  }
+  const isReady =
+    READY_RELEASE_NOTES_PHASES.has(phase) ||
+    (localState?.kind === 'ready' && isSameReleaseVersion(localState.version, targetVersion))
+  return {
+    version: targetVersion,
+    fromVersion: currentVersion,
+    context: isReady ? 'pending' : 'available',
+  }
+}
+
+/**
+ * Builds the release notes modal target from the local updater status (e.g. account menu).
+ */
+export function resolveUpdateStatusReleaseNotesTarget(
+  status: Pick<UpdateStatus, 'current' | 'updatedFrom' | 'state'> | null,
+): { version: string; fromVersion: string | null; context: ReleaseNotesContext } | null {
+  if (!status) return null
+  const { current, state } = status
+  if ('version' in state) {
+    const version = state.version
+    const isInstalled = Boolean(current && isSameReleaseVersion(current, version))
+    const fromVersion = current && !isInstalled ? current : null
+    if (isInstalled) {
+      return { version, fromVersion: null, context: 'about' }
+    }
+    return {
+      version,
+      fromVersion,
+      context: state.kind === 'ready' ? 'pending' : 'available',
+    }
+  }
+  if (!current) return null
+  return {
+    version: current,
+    fromVersion: status.updatedFrom ?? null,
+    context: status.updatedFrom ? 'updated' : 'about',
+  }
+}
+
+/**
+ * Builds the release notes modal target for a fleet-wide highest target version (e.g. sidebar card).
+ */
+export function resolveFleetTargetReleaseNotesTarget(input: {
+  targetVersion: string
+  currentVersion: string | null
+  localState?: UpdateState | null
+}): { version: string; fromVersion: string | null; context: ReleaseNotesContext } {
+  const { targetVersion, currentVersion, localState } = input
+  const isLocalInstalled = Boolean(
+    currentVersion && isSameReleaseVersion(currentVersion, targetVersion),
+  )
+  const isLocalReady =
+    localState?.kind === 'ready' && isSameReleaseVersion(localState.version, targetVersion)
+  return {
+    version: targetVersion,
+    fromVersion: currentVersion && !isLocalInstalled ? currentVersion : null,
+    context: isLocalInstalled ? 'about' : isLocalReady ? 'pending' : 'available',
+  }
+}
+
+/**
+ * Builds the release notes modal target from an app update notice (update card or review popover).
+ */
+export function resolveAppNoticeReleaseNotesTarget(input: {
+  notice:
+    | { kind: 'ready' | 'available' | 'moving' | 'link' | 'downloading'; version: string }
+    | { kind: 'updated'; version: string; from: string }
+  currentVersion: string | null
+}): { version: string; fromVersion: string | null; context: ReleaseNotesContext } {
+  const { notice, currentVersion } = input
+  if (notice.kind === 'updated') {
+    return {
+      version: notice.version,
+      fromVersion: notice.from,
+      context: 'updated',
+    }
+  }
+  const isInstalled = Boolean(
+    currentVersion && isSameReleaseVersion(currentVersion, notice.version),
+  )
+  const fromVersion = currentVersion && !isInstalled ? currentVersion : null
+  if (isInstalled) {
+    return { version: notice.version, fromVersion: null, context: 'about' }
+  }
+  return {
+    version: notice.version,
+    fromVersion,
+    context: notice.kind === 'ready' ? 'pending' : 'available',
+  }
+}
 
 /**
  * Returns whether closing the in-app release notes modal should mark the post-update sidebar
  * notice as read and dismiss it. Only `'updated'` sessions for the currently running updated
- * version auto-dismiss the notice; Settings > About and pending-update previews stay untouched.
+ * version auto-dismiss the notice; Settings > About, available-update, and pending-update previews
+ * stay untouched.
  */
 export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
   target: { version: string; context: ReleaseNotesContext } | null,
@@ -580,10 +759,7 @@ export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
 ): boolean {
   if (!target || target.context !== 'updated') return false
   if (!status?.updatedFrom) return false
-  const targetVersion = normalizeReleaseVersion(target.version) ?? target.version.replace(/^v/i, '')
-  const currentVersion =
-    normalizeReleaseVersion(status.current) ?? status.current.replace(/^v/i, '')
-  return targetVersion === currentVersion
+  return isSameReleaseVersion(target.version, status.current)
 }
 
 export interface UpdateModalsState<TTarget = { version: string; context: ReleaseNotesContext }> {
