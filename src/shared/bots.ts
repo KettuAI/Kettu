@@ -3869,6 +3869,8 @@ export type AuthorizedBotTargetResult =
       project: { path: string; name: string }
       source: 'project' | 'extra_folder'
       folderAccess?: BotFolderAccess
+      /** Authorized enclosing project root when `source === 'extra_folder'` inherits from a project grant. */
+      inheritedProjectPath?: string
     }
   | {
       ok: false
@@ -4167,12 +4169,113 @@ export function resolveAuthorizedTarget(
     }
   }
 
+  const hasParentTraversalSegment = (rawPath: string): boolean =>
+    /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawPath)
+
+  const findDeepestStrictEnclosing = <T extends { path: string; name?: string }>(
+    items: readonly T[],
+  ): T | null => {
+    let best: T | null = null
+    let bestLen = -1
+    for (const item of items) {
+      if (!isBotPathEqualOrInside(cleanPath, item.path, hostInfo.platform)) continue
+      const itemKey = normalizeBotProjectPath(item.path, hostInfo.platform)
+      if (!itemKey || itemKey === wantKey) continue
+      if (itemKey.length > bestLen) {
+        best = item
+        bestLen = itemKey.length
+      }
+    }
+    return best
+  }
+
+  const enclosingProject:
+    | { kind: 'authorized'; project: { path: string; name?: string } }
+    | { kind: 'unauthorized'; project: { path: string; name: string } }
+    | { kind: 'none' } = (() => {
+    if (matched) return { kind: 'none' }
+    if (rule.allProjects) {
+      const enclosing = findDeepestStrictEnclosing(hostInfo.projects)
+      return enclosing ? { kind: 'authorized', project: enclosing } : { kind: 'none' }
+    }
+    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+      const enclosing = findDeepestStrictEnclosing(hostInfo.projects)
+      if (!enclosing) return { kind: 'none' }
+      const enclosingKey = normalizeBotProjectPath(enclosing.path, hostInfo.platform)
+      const isAllowed = rule.projects.some(
+        (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === enclosingKey,
+      )
+      return isAllowed
+        ? { kind: 'authorized', project: enclosing }
+        : { kind: 'unauthorized', project: enclosing }
+    }
+    const enclosing = findDeepestStrictEnclosing(rule.projects)
+    return enclosing ? { kind: 'authorized', project: enclosing } : { kind: 'none' }
+  })()
+
+  const attachInheritedProject = (result: AuthorizedBotTargetResult): AuthorizedBotTargetResult => {
+    if (
+      result.ok &&
+      result.source === 'extra_folder' &&
+      enclosingProject.kind === 'authorized' &&
+      !hasParentTraversalSegment(cleanPath)
+    ) {
+      return { ...result, inheritedProjectPath: enclosingProject.project.path }
+    }
+    return result
+  }
+
+  const matchInheritedProjectSubdir = (parentProject: {
+    path: string
+    name?: string
+  }): AuthorizedBotTargetResult => {
+    if (hasParentTraversalSegment(cleanPath)) {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: `Project subdirectory "${cleanPath}" must not contain ".." traversal segments.`,
+        host: hostInfo,
+      }
+    }
+    const rootSafety = checkBotExtraFolderSafety(parentProject.path, hostInfo.platform)
+    if (!rootSafety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: rootSafety.reason,
+        host: hostInfo,
+      }
+    }
+    const targetSafety = checkBotExtraFolderSafety(cleanPath, hostInfo.platform)
+    if (!targetSafety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: targetSafety.reason,
+        host: hostInfo,
+      }
+    }
+    return {
+      ok: true,
+      host: hostInfo,
+      project: {
+        path: cleanPath,
+        name: botProjectBasename(cleanPath, hostInfo.platform),
+      },
+      source: 'extra_folder',
+      inheritedProjectPath: parentProject.path,
+    }
+  }
+
   if (rule.allProjects) {
     if (matched) {
       return { ok: true, host: hostInfo, project: matched, source: 'project' }
     }
     const extraVerdict = matchExtraFolder()
-    if (extraVerdict) return extraVerdict
+    if (extraVerdict) return attachInheritedProject(extraVerdict)
+    if (enclosingProject.kind === 'authorized') {
+      return matchInheritedProjectSubdir(enclosingProject.project)
+    }
     if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
       return {
         ok: false,
@@ -4195,7 +4298,19 @@ export function resolveAuthorizedTarget(
   )
   if (!allowedProj) {
     const extraVerdict = matchExtraFolder()
-    if (extraVerdict) return extraVerdict
+    if (extraVerdict) return attachInheritedProject(extraVerdict)
+    if (enclosingProject.kind === 'authorized') {
+      return matchInheritedProjectSubdir(enclosingProject.project)
+    }
+    if (enclosingProject.kind === 'unauthorized') {
+      return {
+        ok: false,
+        code: 'project_unauthorized',
+        reason: `Project "${enclosingProject.project.path}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
+        host: hostInfo,
+        matchedRegisteredProject: enclosingProject.project,
+      }
+    }
     if ((targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) && !matched) {
       return {
         ok: false,

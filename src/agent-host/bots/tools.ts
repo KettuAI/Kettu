@@ -34,6 +34,7 @@ import {
   isBotPlaceGrant,
   normalizeBotLimits,
   normalizeBotProjectPath,
+  resolveAuthorizedTarget,
   slugifyBotHandle,
   type BotAvatar,
   type BotCardFields,
@@ -1820,10 +1821,24 @@ export class BotTools {
   }): BotGrantLevel | null {
     const { grants, host } = params
     if (params.folder) {
+      const verdict = resolveAuthorizedTarget(
+        { authorizedHosts: authorizedHostsFromGrants(grants) },
+        host.hostId,
+        params.folder.path,
+        [host],
+      )
+      if (!verdict.ok) return null
       return grantLevelForTarget(
         grants,
         [],
-        { hostId: host.hostId, path: params.folder.path, source: 'extra_folder' },
+        {
+          hostId: host.hostId,
+          path: verdict.project.path,
+          source: verdict.source,
+          ...(verdict.inheritedProjectPath
+            ? { inheritedProjectPath: verdict.inheritedProjectPath }
+            : {}),
+        },
         host.platform,
       )
     }
