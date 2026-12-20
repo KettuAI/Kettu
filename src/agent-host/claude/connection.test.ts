@@ -7583,6 +7583,45 @@ describe('session titles', () => {
     expect(s.sdk.last.calls.some((call) => call.method === 'renameSession')).toBe(true)
   })
 
+  it('titles an image-only first prompt from the assistant reply without letting Kettu preambles trigger early titling (#7728)', async () => {
+    const s = await setup()
+    s.sdk.generatedTitle = 'Windows Update permission error'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        message: {
+          id: 'msg_img_reply',
+          model: 'claude-sonnet-4-6',
+          content: [
+            {
+              type: 'text',
+              text: 'The screenshot shows Windows Update error 0x80070005 caused by missing permissions.',
+            },
+          ],
+        },
+        parent_tool_use_id: null,
+        uuid: 'uuid-img-reply',
+        session_id: query.sessionId,
+      })
+      query.finish()
+    }
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+    await s.connection.prompt(sessionId, [
+      { type: 'text', text: '<kettu-guide>\nYou are working in Kettu.\n</kettu-guide>\n\n' },
+      { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+    ])
+    await vi.waitFor(() =>
+      expect(target.thread.session.title).toBe('Windows Update permission error'),
+    )
+    const genCalls = s.sdk.last.calls.filter((call) => call.method === 'generateSessionTitle')
+    expect(genCalls).toHaveLength(1)
+    expect(genCalls[0]?.args[0]).toContain('0x80070005')
+    expect(genCalls[0]?.args[0]).not.toContain('kettu-guide')
+  })
+
   it('skips title generation when opened with a fixed title', async () => {
     const s = await setup()
     s.sdk.generatedTitle = 'Generated replacement title'

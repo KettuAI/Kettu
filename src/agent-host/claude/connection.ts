@@ -60,6 +60,7 @@ import {
   repeatsFirstMessage,
   titleWithoutAhead,
   toolEntryId,
+  withoutAhead,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -2974,7 +2975,9 @@ export class ClaudeConnection implements AgentConnection {
       sessionId: session.id,
       blocks: content.map((block) => block.type),
     })
-    const text = blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+    const text = withoutAhead(
+      blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n'),
+    )
     this.noteTitle(session, `\n${text}\n`)
     // Claude Code keeps it as the message's uuid in the transcript, where a rewind finds it.
     const uuid = randomUUID()

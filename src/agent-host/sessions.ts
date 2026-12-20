@@ -803,6 +803,7 @@ import {
   expectsNonLatinScript,
   listedTitle,
   localizeSessionTitle,
+  postTurnTitleContext,
   regenerateSessionTitle,
   sanitizeSessionTitleConstraints,
   shouldLocalizeUpstreamTitle,
@@ -810,6 +811,7 @@ import {
   titleMessageText,
   writeBranchSlug,
   writeSessionTitle,
+  writeSessionTitleFromContext,
   writeStepTitle,
 } from './session-titles'
 import {
@@ -17390,7 +17392,7 @@ export class SessionManager {
       }
       case 'titleFallback':
         if (!live.replaying && live.turn === null && live.record.origin !== 'bot_main') {
-          this.maybeWriteTitle(live)
+          this.maybeWriteTitle(live, { afterTurn: true })
         }
         break
       case 'ignored':
@@ -29083,11 +29085,17 @@ export class SessionManager {
       const title = fallbackTitle(content)
       if (title) {
         this.update(live, { title })
-        // The message a written title comes from, which the turn that starts now sends.
-        if (live.record.titleSource === undefined) {
-          live.titlePrompt = content
-          live.titleLanguage = language ?? live.titleLanguage ?? null
-        }
+      }
+      // Record the opening prompt for auto-titling: text prompts start on turn start, while
+      // media/attachment-only prompts defer until turn end to use the assistant reply context.
+      if (
+        live.record.titleSource === undefined &&
+        live.record.customTitle === undefined &&
+        approval !== true &&
+        (title !== null || content.some((part) => part.type === 'ref'))
+      ) {
+        live.titlePrompt = content
+        live.titleLanguage = language ?? live.titleLanguage ?? null
       }
     } else if (
       live.record.origin === 'bot_main' &&
@@ -29097,7 +29105,7 @@ export class SessionManager {
       this.canAutoTitleBotMain(live.record, { ignoreSetting: true })
     ) {
       // Bot 个人对话在创建时已写入首条消息原文作为占位标题；仍记录首条真实用户消息供首轮结束后自动生成短标题。
-      if (titleMessageText(content).trim() !== '') {
+      if (titleMessageText(content).trim() !== '' || content.some((part) => part.type === 'ref')) {
         live.titlePrompt = content
         live.titleLanguage = language ?? live.titleLanguage ?? null
       }
@@ -30565,11 +30573,24 @@ export class SessionManager {
   }
 
   /**
-   * Starts a written title for the message that gave the session its first title, when a turn of
-   * it starts (or ends for an eligible personal `bot_main` chat): once, and again on a later turn
-   * only after the last try failed 5 minutes ago.
+   * Whether this untitled session opened with a textless (image/media/attachment-only) prompt
+   * that must wait until turn completion to summarize from the assistant reply context.
    */
-  private maybeWriteTitle(live: Live): void {
+  private needsPostTurnTitle(live: Live): boolean {
+    return (
+      live.titlePrompt !== null &&
+      titleMessageText(live.titlePrompt).trim() === '' &&
+      live.record.titleSource === undefined &&
+      live.record.customTitle === undefined
+    )
+  }
+
+  /**
+   * Starts a written title for the opening message when a turn starts, or after turn completion
+   * for personal `bot_main` chats, own-titling fallback sessions, and textless (image/media-only)
+   * first messages: once, and again on a later turn only after the last try failed 5 minutes ago.
+   */
+  private maybeWriteTitle(live: Live, options?: { afterTurn?: boolean }): void {
     const message = live.titlePrompt
     if (this.stopped || !message || live.titleWriting) return
     if (!this.deps.settings().sessionTitles) return
@@ -30578,13 +30599,21 @@ export class SessionManager {
         ? live.record.titleSource === undefined && live.record.customTitle === undefined
         : live.record.origin === 'bot_main' && this.canAutoTitleBotMain(live.record)
     if (!eligible) return
-    if (titleMessageText(message).trim() === '') return
+    let source: { kind: 'message'; message: UserContent[] } | { kind: 'context'; context: string }
+    if (titleMessageText(message).trim() !== '') {
+      source = { kind: 'message', message }
+    } else {
+      if (!options?.afterTurn) return
+      const context = postTurnTitleContext(threadEntries(live.thread))
+      if (context === '') return
+      source = { kind: 'context', context }
+    }
     if (live.titleFailedAt !== null && this.now() - live.titleFailedAt < SUMMARY_RETRY_MS) {
       return
     }
     live.titleWriting = true
     const startSeq = this.titleMutationSeq.get(live.id) ?? 0
-    void this.writeTitle(live, message, live.titleLanguage, startSeq)
+    void this.writeTitle(live, source, live.titleLanguage, startSeq)
   }
 
   /** Ordered fallback candidates when the preferred or pinned lightweight agent is unavailable. */
@@ -30644,7 +30673,7 @@ export class SessionManager {
   /** Asks the lightweight model's hidden session for a title and applies it, unless another came meanwhile. */
   private async writeTitle(
     live: Live,
-    message: UserContent[],
+    source: { kind: 'message'; message: UserContent[] } | { kind: 'context'; context: string },
     language: string | null,
     startSeq: number,
   ): Promise<void> {
@@ -30683,7 +30712,15 @@ export class SessionManager {
           id === agentId ? Promise.resolve(runtime) : this.deps.agents.ensureReady(id),
         run: async (writer, chosen, providerLaunch) => {
           if (this.stopped) return null
-          return this.askTitle(writer, chosen.model, message, language, providerLaunch)
+          return source.kind === 'message'
+            ? this.askTitle(writer, chosen.model, source.message, language, providerLaunch)
+            : this.askTitleFromContext(
+                writer,
+                chosen.model,
+                source.context,
+                language,
+                providerLaunch,
+              )
         },
       })
       if (this.stopped || title === null) return
@@ -30926,14 +30963,36 @@ export class SessionManager {
     })
   }
 
+  private async askTitleFromContext(
+    writer: Parameters<typeof writeSessionTitleFromContext>[0],
+    model: LightTarget['model'],
+    context: string,
+    language?: string | null,
+    providerLaunch?: SessionProviderLaunchSpec,
+  ): Promise<string> {
+    await mkdir(this.deps.reportsDir, { recursive: true })
+    const constraints = this.sessionTitleConstraints()
+    return writeSessionTitleFromContext(writer, {
+      dir: this.deps.reportsDir,
+      model,
+      context,
+      language: language ?? this.hostTitleLanguage(),
+      ...(constraints ? { constraints } : {}),
+      log: (line) => this.deps.diagnostics.log('warn', line),
+      ...(providerLaunch ? { providerLaunch } : {}),
+    })
+  }
+
   /** A title a hidden session wrote, under the user's and over the cut first line. */
   private applyWrittenTitle(live: Live, title: string, startSeq: number): void {
+    const cleaned = titleWithoutAhead(title).trim()
+    if (!cleaned) return
     if ((this.titleMutationSeq.get(live.id) ?? 0) !== startSeq) return
     const current = this.live.get(live.id)
     const record = current?.record ?? this.records.get(live.id)
     if (!record || record.customTitle !== undefined || record.titleSource !== undefined) return
     if (record.origin === 'bot_main' && !this.canAutoTitleBotMain(record)) return
-    this.commitWrittenTitle(live, current, record, title)
+    this.commitWrittenTitle(live, current, record, cleaned)
   }
 
   /**
@@ -34859,12 +34918,14 @@ export class SessionManager {
     this.maybeReadListedTitle(live, this.userMessages(live) === 1)
     if (
       stopReason !== 'cancelled' &&
-      (live.record.origin === 'bot_main' || this.defersFallbackTitleToTurnEnd(live))
+      (live.record.origin === 'bot_main' ||
+        this.defersFallbackTitleToTurnEnd(live) ||
+        this.needsPostTurnTitle(live))
     ) {
-      // Defer personal Bot chats and own-titling fallback sessions until the turn settles so
-      // upstream hooks (such as Claude `system/session_title_changed`) or in-turn renames win
-      // without racing or spawning a redundant hidden title session.
-      this.maybeWriteTitle(live)
+      // Defer personal Bot chats, own-titling fallback sessions, and textless (image/media-only)
+      // opening prompts until the turn settles so upstream hooks or in-turn renames win and
+      // assistant reply context is available without racing or spawning redundant hidden sessions.
+      this.maybeWriteTitle(live, { afterTurn: true })
     }
     this.checkpoint(live)
     this.refreshContext(live, 0, true)
