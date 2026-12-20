@@ -2,7 +2,7 @@
 // it published, its drafts and where each came from, read again whenever the host says so.
 
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import type { MarketAccount, MarketPublished } from '@shared/market-publish'
+import { sameMarketAccount, type MarketAccount, type MarketPublished } from '@shared/market-publish'
 import { errorCode, errorMessage, type HostRequest } from '@renderer/lib/host'
 
 export interface PublishedStore {
@@ -21,39 +21,77 @@ export interface PublishedStore {
 
 export type PublishedStoreHook = UseBoundStore<StoreApi<PublishedStore>>
 
-function createPublishedStore(request: HostRequest): PublishedStoreHook {
-  // Each read answers only if no later one of its kind started meanwhile.
-  let accountRead = 0
-  let read = 0
-  return create<PublishedStore>()((set) => ({
-    account: undefined,
-    published: null,
-    error: null,
-    loading: false,
-    async loadAccount() {
-      const id = ++accountRead
-      try {
-        const { account } = await request('market.account', undefined)
-        if (id === accountRead) set({ account })
-      } catch (error) {
-        // A host from before Published, or one away, shows no tab.
-        if (id !== accountRead) return
-        if (errorCode(error) === 'unknown_method') set({ account: null })
-        else console.warn(`Could not read the Marketplace account: ${errorMessage(error)}`)
+export function createPublishedStore(request: HostRequest): PublishedStoreHook {
+  // Monotonic sequence across account and published reads so a stale response from before a
+  // sign-in, sign-out, or account switch cannot overwrite newer state.
+  let seq = 0
+  let latestAccount = 0
+  let latestLoad = 0
+  let latestResolvedAccount = 0
+
+  return create<PublishedStore>()((set, get) => {
+    const applyAccount = (id: number, account: MarketAccount | null) => {
+      if (id !== latestAccount) return
+      latestResolvedAccount = id
+      const prev = get()
+      const accountChanged = prev.account !== undefined && !sameMarketAccount(prev.account, account)
+      const stalePublished =
+        prev.published !== null && !sameMarketAccount(prev.published.account, account)
+      if (accountChanged || stalePublished) {
+        // Invalidate any in-flight load started before this account transition so its stale
+        // response cannot repopulate `published` or revert `account`.
+        if (latestLoad < id) latestLoad = id
+        set({ account, published: null, error: null, loading: false })
+        return
       }
-    },
-    async load() {
-      const id = ++read
-      accountRead++
-      set({ loading: true, error: null })
-      try {
-        const published = await request('market.published', undefined)
-        if (id === read) set({ published, account: published.account, loading: false })
-      } catch (error) {
-        if (id === read) set({ error: errorMessage(error), loading: false })
-      }
-    },
-  }))
+      set({ account })
+    }
+
+    return {
+      account: undefined,
+      published: null,
+      error: null,
+      loading: false,
+      async loadAccount() {
+        const id = ++seq
+        latestAccount = id
+        try {
+          const { account } = await request('market.account', undefined)
+          applyAccount(id, account)
+        } catch (error) {
+          // A host from before Published, or one away, shows no tab.
+          if (id !== latestAccount) return
+          if (errorCode(error) === 'unknown_method') applyAccount(id, null)
+          else console.warn(`Could not read the Marketplace account: ${errorMessage(error)}`)
+        }
+      },
+      async load() {
+        const id = ++seq
+        latestLoad = id
+        latestAccount = id
+        set({ loading: true, error: null })
+        try {
+          const published = await request('market.published', undefined)
+          if (id !== latestLoad) return
+          if (latestResolvedAccount > id && !sameMarketAccount(published.account, get().account)) {
+            // A newer account read already reported a different account while this load was in
+            // flight; discard the stale snapshot and reload if signed in.
+            set({ loading: false })
+            if (get().account) void get().load()
+            return
+          }
+          set({ published, account: published.account, loading: false })
+        } catch (error) {
+          if (id !== latestLoad) return
+          if (latestResolvedAccount > id && get().account === null) {
+            set({ loading: false })
+            return
+          }
+          set({ error: errorMessage(error), loading: false })
+        }
+      },
+    }
+  })
 }
 
 const stores = new Map<string | null, PublishedStoreHook>()

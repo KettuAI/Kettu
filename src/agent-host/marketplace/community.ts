@@ -7,6 +7,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import type {
+  AvatarPackState,
+  MarketAvatarPackAsset,
+  MarketAvatarPackSummary,
+} from '@shared/avatar-packs'
 import {
   mergeCommunityLocales,
   workflowLocalesToMarket,
@@ -58,7 +63,13 @@ const SHA256 = /^[0-9a-f]{64}$/
 const PARTIAL = '.partial-'
 
 type WorkflowSummary = Pick<Workflow, 'name' | 'description' | 'when' | 'locales'> & {
-  steps: Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>[]
+  steps: (Pick<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'> &
+    Partial<
+      Pick<
+        WorkflowStep,
+        'mode' | 'output' | 'role' | 'permission' | 'allowedPaths' | 'host' | 'project'
+      >
+    >)[]
 }
 
 export type WorkflowCatalog = {
@@ -195,6 +206,8 @@ export interface CommunityDeps {
   icon?(icon: MarketIcon | null | undefined): Promise<string | null>
   /** A theme listing's preview image as a data URL, checked; rectangular dimensions allowed. */
   themeImage?(image: MarketIcon | null | undefined): Promise<string | null>
+  /** A Bot avatar pack sample asset (PNG, WebP, or sanitized SVG) as a checked data URL. */
+  avatarAsset?(asset: MarketAvatarPackAsset | null | undefined): Promise<string | null>
   now?: () => number
 }
 
@@ -273,6 +286,10 @@ function mineItem(listing: MineListing): CommunityItem {
     version: listing.current,
     installs: null,
     updatedAt: listing.updatedAt,
+    ...(listing.kind === 'theme' && listing.theme ? { theme: listing.theme } : {}),
+    ...(listing.kind === 'avatar-pack' && listing.avatarPack
+      ? { avatarPack: listing.avatarPack }
+      : {}),
   }
 }
 
@@ -429,12 +446,12 @@ export class MarketCommunityService {
     ) {
       return { signedIn: false, items: [], next: null, yours: [], error: null }
     }
-    // Services that have not added kind=theme yet answer 400; show the normal empty state.
-    const unsupportedThemeKind =
-      query.kind === 'theme' &&
+    // Services that have not added kind=theme or kind=avatar-pack yet answer 400; show empty state.
+    const unsupportedOptionalKind =
+      (query.kind === 'theme' || query.kind === 'avatar-pack') &&
       pageFailure instanceof MarketCallError &&
       (pageFailure.failure.status === 400 || pageFailure.failure.code === 'invalid')
-    const reason = unsupportedThemeKind ? mineFailure : (pageFailure ?? mineFailure)
+    const reason = unsupportedOptionalKind ? mineFailure : (pageFailure ?? mineFailure)
     const items =
       page.status === 'fulfilled'
         ? await this.withIcons(
@@ -454,15 +471,23 @@ export class MarketCommunityService {
                   listing.current !== null &&
                   listing.takenDown === null,
               )
-              .map((listing) => [mineItem(listing), listing.icon, null] as const)
+              .map((listing) => [mineItem(listing), listing.icon, listing.theme?.image] as const)
               .filter(([item]) => (query.kind ? item.kind === query.kind : true))
               .filter(([item]) => matchesQuery(item, query.q ?? '')),
           )
         : []
+    const total =
+      page.status === 'fulfilled' &&
+      typeof page.value.total === 'number' &&
+      Number.isInteger(page.value.total) &&
+      page.value.total >= 0
+        ? page.value.total
+        : null
     const result: CommunityDirectory = {
       signedIn,
       items,
       next: page.status === 'fulfilled' ? page.value.next : null,
+      ...(total !== null ? { total } : {}),
       yours,
       error: reason ? (reason as Error).message : null,
     }
@@ -494,6 +519,10 @@ export class MarketCommunityService {
         if (item.kind === 'theme') {
           const themeImage = await this.themeImageOf(themeImg)
           return themeImage !== null ? { ...item, themeImage } : item
+        }
+        if (item.kind === 'avatar-pack') {
+          const avatarPackPreviews = await this.avatarPackPreviewsOf(item.avatarPack)
+          return avatarPackPreviews ? { ...item, avatarPackPreviews } : item
         }
         return item
       }),
@@ -545,6 +574,26 @@ export class MarketCommunityService {
 
   private async themeImageOf(image: MarketIcon | null | undefined): Promise<string | null> {
     return image && this.deps.themeImage ? this.deps.themeImage(image) : null
+  }
+
+  private async avatarPackPreviewsOf(
+    summary: MarketAvatarPackSummary | undefined,
+  ): Promise<Record<string, Partial<Record<AvatarPackState, string>>> | undefined> {
+    const loadAsset = this.deps.avatarAsset
+    if (!summary || !loadAsset || summary.sample.length === 0) return undefined
+    const entries = await Promise.all(
+      summary.sample.slice(0, 4).map(async (sample) => {
+        const idle = sample.states.idle
+        if (!idle) return null
+        const dataUrl = await loadAsset(idle)
+        return dataUrl ? ([sample.id, { idle: dataUrl }] as const) : null
+      }),
+    )
+    const out: Record<string, Partial<Record<AvatarPackState, string>>> = {}
+    for (const entry of entries) {
+      if (entry) out[entry[0]] = entry[1]
+    }
+    return Object.keys(out).length > 0 ? out : undefined
   }
 
   /** The whole public workflow catalog, with no search text or private listings. */
@@ -638,7 +687,35 @@ export class MarketCommunityService {
           description,
           when,
           locales,
-          steps: steps.map(({ id, name, by, youReview }) => ({ id, name, by, youReview })),
+          steps: steps.map(
+            ({
+              id,
+              name,
+              by,
+              youReview,
+              mode,
+              output,
+              role,
+              permission,
+              allowedPaths,
+              host,
+              project,
+            }) => ({
+              id,
+              name,
+              by,
+              youReview,
+              ...(mode !== undefined ? { mode } : {}),
+              ...(output !== undefined ? { output } : {}),
+              ...(role !== undefined ? { role } : {}),
+              ...(permission !== undefined ? { permission } : {}),
+              ...(allowedPaths && allowedPaths.length > 0
+                ? { allowedPaths: [...allowedPaths] }
+                : {}),
+              ...(host !== undefined ? { host } : {}),
+              ...(project !== undefined ? { project } : {}),
+            }),
+          ),
         }
       })
       .catch((error: unknown) => {
@@ -679,6 +756,10 @@ export class MarketCommunityService {
     const icon = listing.kind === 'agent-plugin' ? await this.iconOf(listing.icon) : null
     const themeImage =
       listing.kind === 'theme' ? await this.themeImageOf(listing.theme?.image) : null
+    const avatarPackPreviews =
+      listing.kind === 'avatar-pack'
+        ? await this.avatarPackPreviewsOf(listing.avatarPack)
+        : undefined
     return {
       state: 'listed',
       listing,
@@ -686,6 +767,7 @@ export class MarketCommunityService {
       bundle,
       icon,
       ...(themeImage !== null ? { themeImage } : {}),
+      ...(avatarPackPreviews ? { avatarPackPreviews } : {}),
     }
   }
 

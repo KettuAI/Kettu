@@ -1,6 +1,5 @@
 import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
 import {
-  AlertCircleIcon,
   Archive01Icon,
   ArrowMoveDownRightIcon,
   Cancel01Icon,
@@ -12,7 +11,6 @@ import {
   Download04Icon,
   FolderOpenIcon,
   FolderPinIcon,
-  GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
   PencilEdit02Icon,
@@ -58,6 +56,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { Button } from '@renderer/components/ui/button'
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import {
@@ -1433,85 +1432,66 @@ function DeleteSessionDialogInner({
   }
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="gap-3.5 px-5.5 data-[size=default]:sm:max-w-105">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {several
               ? t('row.deleteCountTitle', { count: targets.length })
               : t('row.deleteTitle', { title })}
           </AlertDialogTitle>
+          <AlertDialogDescription>
+            {count > 0
+              ? t('row.deleteBodyWithSub', { count })
+              : several
+                ? t('row.deleteBodyCount')
+                : t('row.deleteBody')}
+            {sharedWith && ` ${t('row.deleteKeepsAppCopy', { agent: sharedWith })}`}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {stake &&
           [...stake.entries()]
             .filter(([path, { files }]) => files !== 0 || branches.has(path))
             .map(([path, { files, worktree }]) => (
-              <div
-                key={path}
-                className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary"
-              >
-                <Glyph
-                  icon={GitBranchIcon}
-                  size={15}
-                  className="mt-0.5 size-3.75 shrink-0 text-icon"
+              <DialogNote key={path} tone="warn">
+                {/* A folder the host could not read says so, as the reason this asks. */}
+                <Trans
+                  t={t}
+                  i18nKey={
+                    files === null
+                      ? 'row.atStakeUnknown'
+                      : branches.has(path)
+                        ? files === 0
+                          ? 'row.inWorktree'
+                          : 'row.atStakeWorktreeBranch'
+                        : worktree
+                          ? 'row.atStakeWorktree'
+                          : 'row.atStakeFolder'
+                  }
+                  count={files ?? undefined}
+                  values={{ name: basename(hostPath(path)), branch: branches.get(path) ?? '' }}
+                  components={{
+                    name: <span className="font-mono text-xs text-primary" />,
+                    files: <b className="font-semibold text-primary" />,
+                  }}
                 />
-                <span>
-                  {/* A folder the host could not read says so, as the reason this asks. */}
-                  <Trans
-                    t={t}
-                    i18nKey={
-                      files === null
-                        ? 'row.atStakeUnknown'
-                        : branches.has(path)
-                          ? files === 0
-                            ? 'row.inWorktree'
-                            : 'row.atStakeWorktreeBranch'
-                          : worktree
-                            ? 'row.atStakeWorktree'
-                            : 'row.atStakeFolder'
-                    }
-                    count={files ?? undefined}
-                    values={{ name: basename(hostPath(path)), branch: branches.get(path) ?? '' }}
-                    components={{
-                      name: <span className="font-mono text-xs text-primary" />,
-                      files: <b className="font-semibold text-primary" />,
-                    }}
-                  />
-                </span>
-              </div>
+              </DialogNote>
             ))}
         {work && work.items.length > 0 && (
-          <div className="text-control leading-normal text-secondary">
-            {t('row.deleteStops')}
-            <RunningWorkList items={work.items} className="mt-1.5" />
+          <div className="flex flex-col gap-1.5 text-control leading-normal text-secondary">
+            <span>{t('row.deleteStops')}</span>
+            <RunningWorkList items={work.items} />
           </div>
         )}
         {work?.unverified && (
-          <div className="flex gap-2.5 rounded-[10px] bg-(--shell-chip) px-3 py-2.5 text-control leading-normal text-secondary">
-            <Glyph
-              icon={AlertCircleIcon}
-              size={15}
-              className="mt-0.5 size-3.75 shrink-0 text-warning"
-            />
-            <span>
-              {work.items.length > 0
-                ? t('row.deleteWorkPartialUnknown')
-                : t('row.deleteWorkUnknown')}
-            </span>
-          </div>
+          <DialogNote tone="warn">
+            {work.items.length > 0 ? t('row.deleteWorkPartialUnknown') : t('row.deleteWorkUnknown')}
+          </DialogNote>
         )}
-        <AlertDialogDescription className="text-small text-tertiary">
-          {count > 0
-            ? t('row.deleteBodyWithSub', { count })
-            : several
-              ? t('row.deleteBodyCount')
-              : t('row.deleteBody')}
-          {sharedWith && ` ${t('row.deleteKeepsAppCopy', { agent: sharedWith })}`}
-        </AlertDialogDescription>
-        <AlertDialogFooter className="pt-1">
+        <AlertDialogFooter>
           {canArchive && (
             <Button
               variant="outline"
-              size="dialog"
+              size="md"
               className="sm:mr-auto"
               disabled={archiveChecking}
               onClick={() => {

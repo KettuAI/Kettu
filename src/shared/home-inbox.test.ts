@@ -1131,6 +1131,20 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       id: 'req-cleaned',
       delivery: makeBotDelivery({ cleanedAt: 15_000 }),
     })
+    const passedInChat = makeBotRequest({
+      id: 'req-passed',
+      delivery: makeBotDelivery({ passedAt: 15_500 }),
+    })
+    const rulelessPrDone = makeBotRequest({
+      id: 'req-ruleless-pr',
+      delivery: makeBotDelivery({
+        rule: null,
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 405 },
+        ],
+      }),
+    })
     const merged = makeBotRequest({
       id: 'req-merged',
       delivery: makeBotDelivery({
@@ -1178,6 +1192,8 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       chosenPushPr,
       discarded,
       cleaned,
+      passedInChat,
+      rulelessPrDone,
       merged,
       autoRuleDone,
       archivedReq,

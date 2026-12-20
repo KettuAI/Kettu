@@ -36,6 +36,7 @@ import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { officeFileProblem } from '@shared/artifact-office-file'
+import { isAvatarPackImageMime } from '@shared/avatar-packs'
 import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
@@ -139,7 +140,11 @@ import {
 } from '@shared/marketplace'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { isTerminalTarget, type McpTerminalTarget } from '@shared/mcp-terminal'
-import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
+import {
+  isWorkflowPermissionMode,
+  type ModeRank,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import {
   DIRECTORY_CURSOR,
   HANDLE,
@@ -193,11 +198,13 @@ import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/rep
 import {
   AUTO_MODEL_ID_CHARS,
   MAX_AUTO_MODEL_POOL,
+  MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_ATTACHMENTS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   PICK_REASON_CHARS,
+  STEP_ALLOWED_PATH_CHARS,
   STEP_INPUT_CHOICE_CHARS,
   WORKFLOW_FILE_BYTES,
   WORKFLOW_ID_CHARS,
@@ -208,6 +215,7 @@ import {
   isStepInputAttachment,
   isStepPick,
   normalizeAutoModelPool,
+  normalizeStepAllowedPath,
   type AutoModelCandidate,
   type StepInputAttachment,
   type StepPick,
@@ -1827,7 +1835,9 @@ function botDraft(value: unknown): BotDraft {
   const name = string(o, 'name', BOT_NAME_CHARS)
   const handle = string(o, 'handle', 32).toLowerCase()
   if (!isBotHandle(handle)) {
-    throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _')
+    throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _', {
+      reason: 'invalid_handle',
+    })
   }
   const description =
     o.description === undefined ? undefined : boundedText(o, 'description', BOT_DESCRIPTION_CHARS)
@@ -1955,7 +1965,9 @@ function botChanges(value: unknown): BotChanges {
   if (o.handle !== undefined) {
     const handle = string(o, 'handle', 32).toLowerCase()
     if (!isBotHandle(handle)) {
-      throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _')
+      throw invalidParams('handle must start with a letter or digit and use a-z, 0-9, -, _', {
+        reason: 'invalid_handle',
+      })
     }
     changes.handle = handle
   }
@@ -4376,6 +4388,26 @@ export function createValidators(platform: Platform): Validators {
           throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
         }
       }
+      let allowedPaths: string[] | undefined
+      if (o.allowedPaths !== undefined) {
+        if (!Array.isArray(o.allowedPaths)) {
+          throw invalidParams('allowedPaths must be a list of relative file or directory paths')
+        }
+        if (o.allowedPaths.length > MAX_STEP_ALLOWED_PATHS) {
+          throw invalidParams(`allowedPaths may have at most ${MAX_STEP_ALLOWED_PATHS} entries`)
+        }
+        const normalized: string[] = []
+        o.allowedPaths.forEach((item, index) => {
+          const clean = normalizeStepAllowedPath(item)
+          if (clean === null) {
+            throw invalidParams(
+              `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
+            )
+          }
+          if (!normalized.includes(clean)) normalized.push(clean)
+        })
+        if (normalized.length > 0) allowedPaths = normalized
+      }
       let bot: import('@shared/bots').BotSessionRef | undefined
       if (o.bot !== undefined) {
         if (!isBotSessionRef(o.bot) || o.bot.role !== 'work') {
@@ -4431,6 +4463,7 @@ export function createValidators(platform: Platform): Validators {
         ...(language !== undefined ? { language } : {}),
         ...(scope !== undefined ? { scope } : {}),
         ...(permissionMode !== undefined ? { permissionMode } : {}),
+        ...(allowedPaths !== undefined ? { allowedPaths } : {}),
         ...(bot !== undefined ? { bot } : {}),
         ...(botContext ? { botContext } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),
@@ -4983,6 +5016,45 @@ export function createValidators(platform: Platform): Validators {
       return { sessionId: sessionId(o), title: o.title === null ? null : string(o, 'title', 200) }
     },
     'sessions.toolMarkRead': session,
+    'sessions.toolSwitchAgent': (params) => {
+      const o = fields(params)
+      const options = o.options === undefined ? undefined : configValues(o.options)
+      const mode = optionalString(o, 'mode', START_MODE_CHARS)
+      let maxRank: ModeRank | undefined
+      if (o.maxRank !== undefined) {
+        if (o.maxRank !== 1 && o.maxRank !== 2 && o.maxRank !== 3 && o.maxRank !== 4) {
+          throw invalidParams('maxRank must be 1, 2, 3, or 4')
+        }
+        maxRank = o.maxRank
+      }
+      if (o.summarize !== undefined && typeof o.summarize !== 'boolean') {
+        throw invalidParams('summarize must be a boolean')
+      }
+      const text = o.text === undefined ? undefined : string(o, 'text', PROMPT_BYTES)
+      let from: FromSession | undefined
+      if (o.from !== undefined) {
+        const parsed = parseFromSession(o.from)
+        if (!parsed) throw invalidParams('from must be a valid session origin')
+        from = parsed
+      }
+      if (o.botUserSession !== undefined && typeof o.botUserSession !== 'boolean') {
+        throw invalidParams('botUserSession must be a boolean')
+      }
+      if (o.botUserSession === true && !from?.bot) {
+        throw invalidParams('botUserSession requires from.bot')
+      }
+      return {
+        sessionId: sessionId(o),
+        agentId: agentId(o),
+        ...(options !== undefined ? { options } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        ...(maxRank !== undefined ? { maxRank } : {}),
+        ...(o.summarize === true ? { summarize: true } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(o.botUserSession === true ? { botUserSession: true } : {}),
+      }
+    },
     'sessions.toolRespondPermission': (params) => permissionResponseParams(params),
     'sessions.copyBotWork': session,
     'sessions.deleteBotWork': session,
@@ -5282,6 +5354,7 @@ export function createValidators(platform: Platform): Validators {
       if (content === undefined && text.trim() === '') {
         throw invalidParams(t('validate.promptEmpty'))
       }
+      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       return {
         botId: string(o, 'botId', ID_CHARS),
         text,
@@ -5295,10 +5368,32 @@ export function createValidators(platform: Platform): Validators {
               sourceHostId: o.sourceHostId === null ? null : string(o, 'sourceHostId', ID_CHARS),
             }),
         ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+        ...(preparedId === undefined ? {} : { preparedId }),
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.prepareChat': (params) => {
+      const o = fields(params)
+      const chatId = optionalString(o, 'chatId', ID_CHARS)
+      if (o.replace !== undefined && typeof o.replace !== 'boolean') {
+        throw invalidParams('replace must be a boolean')
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(chatId === undefined ? {} : { chatId }),
+        ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+        ...(o.replace === true ? { replace: true } : {}),
+      }
+    },
+    'bots.discardPrepared': (params) => {
+      const o = fields(params)
+      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        ...(preparedId === undefined ? {} : { preparedId }),
+      }
+    },
     'bots.listCommands': (params) => {
       const o = fields(params)
       return {
@@ -5316,12 +5411,14 @@ export function createValidators(platform: Platform): Validators {
       if (content === undefined && text.trim() === '') {
         throw invalidParams(t('validate.promptEmpty'))
       }
+      const preparedId = optionalString(o, 'preparedId', ID_CHARS)
       return {
         botId: string(o, 'botId', ID_CHARS),
         chatId: string(o, 'chatId', ID_CHARS),
         text,
         ...(content === undefined ? {} : { content }),
         ...(o.start === undefined ? {} : { start: botChatStart(o.start) }),
+        ...(preparedId === undefined ? {} : { preparedId }),
       }
     },
     'bots.archiveChat': (params) => {
@@ -5566,6 +5663,20 @@ export function createValidators(platform: Platform): Validators {
         packId: string(o, 'packId', 64),
         path: string(o, 'path', 256),
       }
+    },
+    'avatarPacks.previewAsset': (params) => {
+      const o = fields(params)
+      const asset = fields(o.asset)
+      const url = string(asset, 'url', 1024)
+      const sha256 = string(asset, 'sha256', 64)
+      const type = string(asset, 'type', 32)
+      if (!isAvatarPackImageMime(type)) {
+        throw invalidParams('asset.type must be image/png, image/webp, or image/svg+xml')
+      }
+      if (!/^[0-9a-f]{64}$/i.test(sha256)) {
+        throw invalidParams('asset.sha256 must be a 64-character hex digest')
+      }
+      return { asset: { url, sha256, type } }
     },
     'bots.listTargets': (params) => {
       if (params === undefined || params === null) return undefined
@@ -6453,6 +6564,20 @@ export function createValidators(platform: Platform): Validators {
     'usage.sync': none,
     'usage.reimport': agent,
     'usage.clearRecord': none,
+    'usage.externalQuotas': none,
+    'usage.refreshExternalQuotas': (params) => {
+      if (params === undefined || params === null) return undefined
+      const o = fields(params)
+      const out: { sourceKey?: string; force?: boolean } = {}
+      if (o.sourceKey !== undefined) {
+        out.sourceKey = string(o, 'sourceKey', ID_CHARS)
+      }
+      if (o.force !== undefined) {
+        if (typeof o.force !== 'boolean') throw invalidParams('force must be a boolean')
+        out.force = o.force
+      }
+      return out
+    },
     'attachments.add': (params) => {
       const o = fields(params)
       const source = fields(o.source)
@@ -6585,6 +6710,14 @@ export function createValidators(platform: Platform): Validators {
         projectPath: absolutePath(o, 'projectPath', platform),
         from: relativePath(o, 'from', platform),
         to: relativePath(o, 'to', platform),
+      }
+    },
+    'files.move': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths: relativePaths(o, 'paths', platform),
+        folder: relativeFolder(o, 'folder', platform),
       }
     },
     'files.copy': (params) => {

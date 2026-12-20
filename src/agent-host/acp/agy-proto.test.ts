@@ -9,6 +9,7 @@ import {
   matchesAgyStepGenMetadata,
   parsePbtxtTitle,
   resolveAgyModelName,
+  resolveAgyResponseModel,
   type AgyProtoGenMetadata,
   type AgyProtoStepMetadata,
 } from './agy-proto'
@@ -395,5 +396,44 @@ describe('agy-proto wire decoders', () => {
     expect(resolveAgyModelName({ model: 'model_placeholder_m999', placeholderMap })).toBe(
       'gemini-5-krypton-high',
     )
+  })
+
+  it('filters placeholders, sentinels, and raw MODEL_* enums in resolveAgyResponseModel', () => {
+    expect(resolveAgyResponseModel('  gemini-4-neon-exp-0412  ')).toBe('gemini-4-neon-exp-0412')
+    expect(resolveAgyResponseModel('claude-opus-4-6-thinking')).toBe('claude-opus-4-6-thinking')
+    expect(resolveAgyResponseModel('')).toBeNull()
+    expect(resolveAgyResponseModel('   ')).toBeNull()
+    expect(resolveAgyResponseModel(null)).toBeNull()
+    expect(resolveAgyResponseModel(undefined)).toBeNull()
+    expect(resolveAgyResponseModel('none')).toBeNull()
+    expect(resolveAgyResponseModel('MODEL_UNSPECIFIED')).toBeNull()
+    expect(resolveAgyResponseModel('MODEL_PLACEHOLDER_M532')).toBeNull()
+    expect(resolveAgyResponseModel('model_placeholder_m999')).toBeNull()
+    expect(resolveAgyResponseModel('MODEL_GOOGLE_GEMINI_2_5_PRO')).toBeNull()
+
+    // Valid responseModel overrides client model; placeholder/sentinel falls back to client model.
+    expect(
+      resolveAgyModelName({
+        responseModel: 'gemini-4-neon-exp-0412',
+        model: 'gemini-4-neon',
+      }),
+    ).toBe('gemini-4-neon-exp-0412')
+    expect(
+      resolveAgyModelName({
+        responseModel: 'MODEL_PLACEHOLDER_M532',
+        model: 'gemini-4-neon-xhigh',
+      }),
+    ).toBe('gemini-4-neon-xhigh')
+    expect(
+      resolveAgyModelName({
+        responseModel: 'MODEL_UNSPECIFIED',
+        model: 'gemini-4-neon-xhigh',
+      }),
+    ).toBe('gemini-4-neon-xhigh')
+    expect(
+      resolveAgyModelName({
+        responseModel: 'MODEL_GOOGLE_GEMINI_2_5_PRO',
+      }),
+    ).toBe('gemini-2.5-pro')
   })
 })

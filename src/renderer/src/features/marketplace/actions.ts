@@ -34,7 +34,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
-import { resolveHostLabel } from '@renderer/stores/hosts'
+import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
 import {
   busyKey,
   setBusy,
@@ -124,6 +124,10 @@ function forWhom(scope: HostScope, agents: AgentChoice): string | null {
   )
 }
 
+function namesComputer(scope: HostScope): boolean {
+  return scope.hostId !== null || otherHosts(useHostsStore.getState()).length > 0
+}
+
 function readyToast(
   scope: HostScope,
   name: string,
@@ -136,7 +140,7 @@ function readyToast(
     tone: 'success' as const,
     ...(secondaryAction ? { secondaryAction } : {}),
   }
-  if (scope.hostId !== null) {
+  if (namesComputer(scope)) {
     const host = resolveHostLabel(scope.hostId)
     toast(
       who
@@ -590,7 +594,7 @@ export async function reloadKeptSkill(scope: HostScope, skill: MarketSkill): Pro
   }
 }
 
-/** 将外部 Agent 目录中的技能导入到 Kettu 托管库（支持 check/replace/rename 冲突策略）。 */
+/** Imports a local/external skill folder into Kettu's managed library with conflict handling. */
 export async function importExternalSkillAction(
   scope: HostScope,
   params: {
@@ -599,7 +603,12 @@ export async function importExternalSkillAction(
     conflict?: ExternalSkillConflictStrategy
     newName?: string
   },
-  options?: { silent?: boolean },
+  options?: {
+    silent?: boolean
+    silentError?: boolean
+    /** Reports the error message even when `silentError` suppresses the warning toast. */
+    onError?: (message: string) => void
+  },
 ): Promise<ExternalSkillImportResult | null> {
   const busy = busyKey('skill', `import:${params.path}`)
   const market = scope.useMarketplaceStore
@@ -613,7 +622,11 @@ export async function importExternalSkillAction(
     }
     return res
   } catch (e) {
-    warn(t('toast.skillFailed', { error: errorMessage(e) }))
+    const message = errorMessage(e)
+    options?.onError?.(message)
+    if (!options?.silentError) {
+      warn(t('toast.skillFailed', { error: message }))
+    }
     return null
   } finally {
     setBusy(market, busy, false)
@@ -844,7 +857,7 @@ export async function connectServer(
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
   if (!options.silentToast) {
     toast(
-      scope.hostId !== null
+      namesComputer(scope)
         ? t('multiHost.toast.connectedOn', {
             name: server.title,
             host: resolveHostLabel(scope.hostId),

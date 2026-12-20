@@ -86,7 +86,7 @@ import {
 import { orderInstalls, type VersionChoice } from './harness-versions'
 import { formatCommand, quotePowerShell } from './quote'
 import { satisfiesNode, type ConfigFolder, type NodeProbe } from './shell-env'
-import { readUvxVersion } from './uvx-install'
+import { readUvxVersion, uvxLaunchArgs } from './uvx-install'
 import { compareVersions } from './versions'
 
 /** The router's flag that starts each session's process in the session's folder. */
@@ -145,8 +145,16 @@ export type LaunchKind =
       sessionFlag?: string
       sessionArgs?: readonly string[]
     }
-  // Run as `uvx <package>==<version> <args>`, which installs the package on first use.
-  | { kind: 'uvx'; package: string; args: string[]; minimum?: string }
+  // Run as `uvx <package>==<version> <args>` (or `uvx --from <package>==<version> --with <req>
+  // <package> <args>` when `with` pins extra dependencies), which installs the package on first use.
+  | {
+      kind: 'uvx'
+      package: string
+      args: string[]
+      minimum?: string
+      /** Extra PEP 508 dependency requirements passed to uvx as `--with <req>`. */
+      with?: readonly string[]
+    }
   // A script run with Electron's own Node.js, so it needs no Node.js on the machine.
   | { kind: 'node-script'; script: string }
 
@@ -209,6 +217,12 @@ export interface AgentDefinition {
    * again never helps.
    */
   movedAccounts?: MovedAccounts
+  /** A known platform-specific caveat shown on the harness's page in Settings > Harnesses. */
+  harnessNote?: {
+    title: HostKey
+    body: HostKey
+    platforms?: readonly Platform[]
+  }
   limitsReason?: LimitsReason
   /** Why no model API of the user's own runs on it, for its page; absent when one can. */
   modelApi?: { unsupported: ModelApiReason }
@@ -555,10 +569,7 @@ export function displayCommand(
     case 'uvx':
       return {
         command: 'uvx',
-        args: [
-          version ? `${def.launch.package}==${version}` : def.launch.package,
-          ...def.launch.args,
-        ],
+        args: uvxLaunchArgs(def.launch.package, def.launch.args, version, def.launch.with),
         env: { ...def.env },
       }
     case 'node-script':
@@ -1614,7 +1625,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           reason: { kind: 'not-installed' },
         }
       }
-      const args = [`${launch.package}==${version}`, ...launch.args]
+      const args = uvxLaunchArgs(launch.package, launch.args, version, launch.with)
       return {
         state: 'available',
         spec: {

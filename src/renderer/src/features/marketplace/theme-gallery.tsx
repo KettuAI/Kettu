@@ -1,8 +1,8 @@
-// Appearance > Themes gallery: three-wide cards with 150px mini-window previews (light and dark
-// halves split on a diagonal when both modes exist), publisher-zero meta, mode filter chips, and
-// the dashed "Make your own" card at the end.
+// Appearance > Themes gallery: three-wide cards with 150px preview images when supplied (falling
+// back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
+// chips, and the dashed "Make your own" card at the end.
 
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -22,6 +22,7 @@ import {
   previewColors,
   themeColors,
 } from '@renderer/features/settings/theme-colors'
+import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
@@ -36,6 +37,8 @@ import { GetPill } from './discover-views'
 import { useInstallsLabel } from './hooks'
 import { PublisherField } from './market-card'
 import { itemKey } from './model'
+import { MarketPagination } from './pagination'
+import { useMarketPagination } from './pagination-model'
 import { askAgent } from './published-model'
 import { SummaryContrastBadge } from './theme-cards'
 import { useMarketplaceThemeAction } from './theme-hooks'
@@ -111,19 +114,23 @@ function MiniWindowHalf({ palette }: { palette: MiniPalette }) {
   )
 }
 
-/** 150px mini-window preview drawn in the theme's colors, split diagonally when it has both modes. */
+/** 150px preview: renders the theme's promo image when available, falling back to a mini-window preview. */
 export function ThemeGalleryPreview({
+  image,
   modes,
   lightColors,
   darkColors,
   fullTheme,
 }: {
+  /** Promo / preview image URL (data URL from Marketplace or local theme asset URL). */
+  image?: string | null
   modes: readonly ('light' | 'dark')[]
   lightColors?: ThemeColors
   darkColors?: ThemeColors
   /** Pass `null` for built-in Kettu or a full `Theme` when installed. */
   fullTheme?: Theme | null
 }) {
+  const [failedImage, setFailedImage] = useState<string | null>(null)
   const hasLight = modes.includes('light')
   const hasDark = modes.includes('dark')
   const hasBoth = hasLight && hasDark
@@ -145,6 +152,21 @@ export function ThemeGalleryPreview({
         : null,
     [hasBoth, darkColors, fullTheme],
   )
+
+  if (image && failedImage !== image) {
+    return (
+      <div className="mk4-tc__pv mk4-tc__pv--img" aria-hidden="true">
+        <img
+          src={image}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          className="mk4-tc__img"
+          onError={() => setFailedImage(image)}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="mk4-tc__pv" aria-hidden="true">
@@ -239,7 +261,14 @@ function MarketplaceThemeGalleryCard({
     openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab: 'themes' })
 
   const summary = item.theme
+  const revision = useThemesStore((s) => s.revision)
   const installedTheme = action.installed?.theme
+  const localPreviewImage = useThemeAssetUrl(
+    action.installed?.id ?? null,
+    installedTheme?.preview,
+    revision,
+  )
+  const previewImage = item.themeImage ?? localPreviewImage
   const lightColors =
     summary?.preview.light ??
     (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
@@ -269,6 +298,7 @@ function MarketplaceThemeGalleryCard({
         onKeyDown={cardKeyDown(open)}
       >
         <ThemeGalleryPreview
+          image={previewImage}
           modes={modes}
           lightColors={lightColors}
           darkColors={darkColors}
@@ -277,7 +307,7 @@ function MarketplaceThemeGalleryCard({
         <div className="mk4-tc__b">
           <div className="mk4-tc__id">
             <div className="mk4-tc__n">
-              <span>{name}</span>
+              <span title={name}>{name}</span>
               <SummaryContrastBadge contrast={summary?.contrast} />
             </div>
             <div className="mk4-tc__m">
@@ -353,8 +383,7 @@ function MakeYourOwnThemeCard() {
   )
 }
 
-const THEMES_GALLERY_INITIAL = 8
-const THEMES_GALLERY_STEP = 24
+const THEMES_PAGE_SIZE = 12
 
 const MODE_CHIPS: readonly { id: ThemeModeFilter; labelKey: string }[] = [
   { id: 'all', labelKey: 'page.tabs.all' },
@@ -379,11 +408,7 @@ export function ThemesGalleryView({
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { useMarketplaceStore } = scope
-  const [visible, setVisible] = useState<{ key: string; count: number }>({
-    key: `${mode}|${sort}`,
-    count: THEMES_GALLERY_INITIAL,
-  })
+  const sectionRef = useRef<HTMLElement | null>(null)
 
   const model = useMemo(
     () =>
@@ -395,19 +420,38 @@ export function ThemesGalleryView({
     [src, mode, sort, scope.hostId, i18n.language],
   )
 
-  const scopeKey = `${mode}|${sort}`
-  const visibleCount = visible.key === scopeKey ? visible.count : THEMES_GALLERY_INITIAL
-  const shown = model.entries.slice(0, visibleCount)
-  const remaining = Math.max(0, model.entries.length - shown.length)
+  const pager = useMarketPagination({
+    scopeKey: `${mode}|${sort}`,
+    entries: model.entries,
+    totalCount: model.totalCount,
+    totalIsOpen: model.totalIsOpen,
+    hasMorePages: model.hasMorePages,
+    loadingMore: model.loadingMore,
+    moreError: model.moreError,
+    pageSize: THEMES_PAGE_SIZE,
+    localCount: model.localCount,
+    loadedCommunityCount: model.loadedCommunityCount,
+    communityScope: model.communityScope,
+    sectionRef,
+  })
+
   // Hide mode chips when every theme supports both light and dark (Light and dark just repeats All).
   const showModeChips = mode !== 'all' || model.modeCounts.light > 0 || model.modeCounts.dark > 0
+  const skeletonCount = model.pending ? 3 : pager.pendingSlots
+  const allOpen = mode === 'all' && model.totalIsOpen
 
   return (
-    <section className="mx-dsec" style={{ marginTop: showHeading ? 24 : 18 }}>
+    <section ref={sectionRef} className="mx-dsec" style={{ marginTop: showHeading ? 24 : 18 }}>
       {showHeading && (
         <div className="mx-sechead">
           <h2>{t('appearance.subThemes')}</h2>
-          {!model.pending && <span className="mx-sechead__n">{model.modeCounts.all}</span>}
+          {!model.pending && (
+            <span className="mx-sechead__n">
+              {allOpen
+                ? t('sections.countOpen', { count: model.modeCounts.all })
+                : model.modeCounts.all}
+            </span>
+          )}
         </div>
       )}
       {showModeChips && (
@@ -420,6 +464,7 @@ export function ThemesGalleryView({
           {MODE_CHIPS.map((chip) => {
             const count = model.modeCounts[chip.id]
             if (chip.id !== 'all' && count === 0 && mode !== chip.id) return null
+            const chipOpen = chip.id === 'all' ? allOpen : model.hasMorePages && count > 0
             return (
               <button
                 key={chip.id}
@@ -429,7 +474,7 @@ export function ThemesGalleryView({
                 onClick={() => onModeChange(chip.id)}
               >
                 <span>{t(chip.labelKey as 'page.tabs.all')}</span>
-                <small>{count}</small>
+                <small>{chipOpen ? t('sections.countOpen', { count }) : count}</small>
               </button>
             )
           })}
@@ -437,15 +482,15 @@ export function ThemesGalleryView({
       )}
 
       <div className="mk4-themes">
-        {shown.map((entry) =>
+        {pager.shown.map((entry) =>
           entry.kind === 'builtin' ? (
             <BuiltinThemeGalleryCard key={entry.key} />
           ) : (
             <MarketplaceThemeGalleryCard key={entry.key} item={entry.item} modes={entry.modes} />
           ),
         )}
-        {model.pending &&
-          Array.from({ length: 3 }, (_, idx) => (
+        {skeletonCount > 0 &&
+          Array.from({ length: skeletonCount }, (_, idx) => (
             <div key={`skel-${idx}`} className="mk4-tc mk4-tc--skeleton" aria-hidden="true">
               <Skeleton className="mk4-tc__pv" />
               <div className="mk4-tc__b">
@@ -456,26 +501,23 @@ export function ThemesGalleryView({
               </div>
             </div>
           ))}
-        <MakeYourOwnThemeCard />
+        {!model.pending && !pager.pageLoading && pager.isLastPage && <MakeYourOwnThemeCard />}
       </div>
 
-      {(remaining > 0 || model.hasMorePages) && (
-        <div className="mx-loadmore">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              if (remaining > 0) {
-                setVisible({ key: scopeKey, count: visibleCount + THEMES_GALLERY_STEP })
-              }
-              if (remaining <= THEMES_GALLERY_STEP && model.hasMorePages) {
-                void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
-              }
-            }}
-          >
-            {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
-          </Button>
-        </div>
+      {!model.pending && (
+        <MarketPagination
+          page={pager.page}
+          totalPages={pager.totalPages}
+          totalCount={pager.totalCount}
+          totalIsOpen={pager.totalIsOpen}
+          hasMorePages={pager.hasMorePages}
+          rangeStart={pager.rangeStart}
+          rangeEnd={pager.rangeEnd}
+          loading={pager.pageLoading}
+          error={pager.moreError}
+          onPageChange={pager.goToPage}
+          onRetry={pager.retryLoad}
+        />
       )}
     </section>
   )

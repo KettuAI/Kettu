@@ -18,6 +18,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { resolveToolCallCardHeadState } from "@shared/tool-call-card";
 import { anchorBeforeCollapse, useCollapsibleSticky } from "@renderer/lib/collapsible-sticky";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 
@@ -204,7 +205,12 @@ export function ToolCallCard({
   useEffect(() => () => cancelAnchorRef.current?.(), []);
   const L = { ...LABELS, ...labels };
   const bodyless = children === false;
-  const inert = bodyless && !onActivate;
+  const { inert, showChevron } = resolveToolCallCardHeadState({
+    bodyless,
+    hasActivate: Boolean(onActivate),
+    status,
+    chevron,
+  });
   const [openState, setOpenState] = useState(defaultOpen);
   const open = openProp ?? openState;
   const setOpen = (next: boolean) => {
@@ -321,7 +327,7 @@ export function ToolCallCard({
         tabIndex={inert ? -1 : undefined}
         onClick={toggleHead}
       >
-        {chevron === "before" && <Chevron />}
+        {showChevron && chevron === "before" && <Chevron />}
         <span className="ui-tcc__icon" aria-hidden="true">
           {icon ?? <WrenchIcon />}
         </span>
@@ -338,7 +344,7 @@ export function ToolCallCard({
           )}
         </span>
         {!splitEnd && statusNode}
-        {!splitEnd && chevron === "after" && <Chevron />}
+        {showChevron && !splitEnd && chevron === "after" && <Chevron />}
       </button>
       {headerActions != null && headerActions !== false && (
         <span className="ui-tcc__actions">{headerActions}</span>
@@ -354,7 +360,7 @@ export function ToolCallCard({
           onClick={toggleHead}
         >
           {statusNode}
-          <Chevron />
+          {showChevron && <Chevron />}
         </button>
       )}
       {trail != null && <span className="ui-tcc__trail">{trail}</span>}

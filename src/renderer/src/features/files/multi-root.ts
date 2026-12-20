@@ -3,7 +3,12 @@
 // zero behavioral or visual changes.
 
 import type { Project, SessionSummary } from '@shared/agent-host'
-import type { FileMatch, FileSearch } from '@shared/files'
+import {
+  mergeRootFileSearchResults,
+  type FileSearch,
+  type MergedRootFileSearch,
+  type RootFileSearchMatch,
+} from '@shared/files'
 import { hostPath } from '@renderer/lib/host-paths'
 import { findProjectForPath, isFolderMissing, projectFolders } from '@renderer/stores/projects'
 import { repoPathBasename, sameRepoPath } from '@renderer/stores/project-repos'
@@ -152,26 +157,13 @@ export function rankMultiRootPaths(
   return { matches: merged.slice(0, limit), total }
 }
 
-export interface MultiRootSearchMatch extends FileMatch {
-  root: WorkspaceRoot
-}
+export type MultiRootSearchMatch = RootFileSearchMatch<WorkspaceRoot>
 
-export interface MergedFileSearch {
-  matches: MultiRootSearchMatch[]
-  truncated: boolean
-}
+export type MergedFileSearch = MergedRootFileSearch<WorkspaceRoot>
 
 /** Merges content search results returned from parallel `files.search` calls across workspace roots. */
 export function mergeFileSearchResults(
   results: readonly { root: WorkspaceRoot; result: FileSearch }[],
 ): MergedFileSearch {
-  const matches: MultiRootSearchMatch[] = []
-  let truncated = false
-  for (const entry of results) {
-    if (entry.result.truncated) truncated = true
-    for (const match of entry.result.matches) {
-      matches.push({ ...match, root: entry.root })
-    }
-  }
-  return { matches, truncated }
+  return mergeRootFileSearchResults(results)
 }

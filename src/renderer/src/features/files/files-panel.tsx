@@ -37,7 +37,9 @@ import { filterProjectPaths, projectTurnPaths } from '@shared/file-location'
 import {
   initialFilesNarrowDrawerOpen,
   nextFilesDrawerOpenOnWidthChange,
-  type FileSearch,
+  resolveFileSearchView,
+  resolveSettledFileSearch,
+  type RootFileSearchState,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import type { ThreadState } from '@shared/thread'
@@ -112,7 +114,6 @@ import {
   mergeFileSearchResults,
   rankMultiRootPaths,
   resolveWorkspaceRoots,
-  type MergedFileSearch,
   type MultiRootPathMatch,
   type WorkspaceRoot,
 } from './multi-root'
@@ -1346,11 +1347,7 @@ function FileRow({
   )
 }
 
-type SearchState =
-  | { status: 'idle' }
-  | { status: 'searching'; query: string }
-  | { status: 'done'; query: string; result: MergedFileSearch; partialError?: boolean }
-  | { status: 'failed'; query: string; error: string }
+type SearchState = RootFileSearchState<WorkspaceRoot>
 
 function SearchResults({
   projectPath,
@@ -1367,12 +1364,13 @@ function SearchResults({
   const [state, setState] = useState<SearchState>({ status: 'idle' })
   const multiRoot = roots.length > 1
   const rootsKey = roots.map((r) => r.path).join('\0')
+  const scopeKey = `${projectPath}\0${rootsKey}`
 
   useEffect(() => {
     if (!query) return
     let current = true
     const timer = setTimeout(() => {
-      setState({ status: 'searching', query })
+      setState({ status: 'searching', query, scopeKey })
       if (!multiRoot) {
         const primary = roots[0]!
         host('files.search', { projectPath, query })
@@ -1381,11 +1379,15 @@ function SearchResults({
             setState({
               status: 'done',
               query,
+              scopeKey,
               result: mergeFileSearchResults([{ root: primary, result }]),
+              partialError: false,
             })
           })
           .catch((error: unknown) => {
-            if (current) setState({ status: 'failed', query, error: errorMessage(error) })
+            if (current) {
+              setState({ status: 'failed', query, scopeKey, error: errorMessage(error) })
+            }
           })
         return
       }
@@ -1396,22 +1398,7 @@ function SearchResults({
         })),
       ).then((settled) => {
         if (!current) return
-        const succeeded: { root: WorkspaceRoot; result: FileSearch }[] = []
-        let firstError: unknown = null
-        for (const outcome of settled) {
-          if (outcome.status === 'fulfilled') succeeded.push(outcome.value)
-          else firstError ??= outcome.reason
-        }
-        if (succeeded.length === 0) {
-          setState({ status: 'failed', query, error: errorMessage(firstError) })
-          return
-        }
-        setState({
-          status: 'done',
-          query,
-          result: mergeFileSearchResults(succeeded),
-          partialError: firstError !== null,
-        })
+        setState(resolveSettledFileSearch(query, settled, errorMessage, scopeKey))
       })
     }, SEARCH_DELAY_MS)
     return () => {
@@ -1421,25 +1408,30 @@ function SearchResults({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectPath, rootsKey, query])
 
+  const view = useMemo(
+    () => resolveFileSearchView(query, state, scopeKey),
+    [query, state, scopeKey],
+  )
+
   const rows = useMemo(() => {
-    if (state.status !== 'done') return []
+    if (view.kind !== 'results') return []
     const out: (
       | { kind: 'file'; root: WorkspaceRoot; path: string }
       | { kind: 'line'; root: WorkspaceRoot; path: string; line: number; text: string }
     )[] = []
     let last = ''
-    for (const match of state.result.matches) {
+    for (const match of view.matches) {
       const fileKey = `${match.root.path}\0${match.path}`
       if (fileKey !== last) out.push({ kind: 'file', root: match.root, path: match.path })
       last = fileKey
       out.push({ kind: 'line', ...match })
     }
     return out
-  }, [state])
+  }, [view])
 
-  if (!query) return <Message>{t('browser.searchHint')}</Message>
-  if (state.status === 'failed') return <Message tone="error">{state.error}</Message>
-  if (state.status !== 'done' || state.query !== query) {
+  if (view.kind === 'hint') return <Message>{t('browser.searchHint')}</Message>
+  if (view.kind === 'failed') return <Message tone="error">{view.error}</Message>
+  if (view.kind === 'searching') {
     return (
       <Message>
         <PaneSpinner />
@@ -1447,7 +1439,15 @@ function SearchResults({
       </Message>
     )
   }
-  if (rows.length === 0) return <Message>{t('browser.noLine', { query })}</Message>
+  if (view.kind === 'empty') {
+    if (!view.partialError) return <Message>{t('browser.noLine', { query })}</Message>
+    return (
+      <div className="kp-tree">
+        <Message>{t('browser.noLine', { query })}</Message>
+        <p className="kp-tree__more">{t('browser.partialSearchError')}</p>
+      </div>
+    )
+  }
   return (
     <div className="kp-tree">
       <VirtualRows count={rows.length} className="flex-1">
@@ -1488,12 +1488,10 @@ function SearchResults({
           )
         }}
       </VirtualRows>
-      {state.result.truncated && (
-        <p className="kp-tree__more">
-          {t('browser.truncated', { count: state.result.matches.length })}
-        </p>
+      {view.truncated && (
+        <p className="kp-tree__more">{t('browser.truncated', { count: view.matches.length })}</p>
       )}
-      {state.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
+      {view.partialError && <p className="kp-tree__more">{t('browser.partialSearchError')}</p>}
     </div>
   )
 }

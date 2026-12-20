@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createUnsavedGuardController } from './unsaved-guard'
 import {
+  FILE_MATCH_CHARS,
   collectVisibleExternalSymlinks,
   createHostFileBrowserState,
   createHostFilePreviewState,
   filePreviewHeaderNoteState,
+  findDuplicateBatchMoveTarget,
+  findSelfContainedBatchTarget,
   folderEntryCount,
   formatExternalSymlinkPreview,
+  formatFileMatchPreview,
   getHostFileSaveTarget,
   hostFileBrowserReducer,
   hostFilePreviewReducer,
@@ -14,11 +18,17 @@ import {
   isHostFilePreviewDirty,
   isMarkdownPath,
   isMarkdownRendered,
+  mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
+  resolveFileSearchView,
+  resolveMovedPairs,
   resolveOpenFileTarget,
+  resolveSettledFileSearch,
   shouldReloadHostBrowserDir,
+  shouldRestoreCutClipboard,
   type FileContent,
   type HostFsEntry,
+  type RootFileSearchState,
 } from './files'
 
 describe('folderEntryCount', () => {
@@ -916,5 +926,352 @@ describe('resolveOpenFileTarget (#7326)', () => {
       path: 'C:\\Users\\dev\\.claude\\plans\\plan.md',
       isAgent: true,
     })
+  })
+})
+
+describe('batch copy/move target validation helpers (#7267)', () => {
+  it('detects when a batch target folder is equal to or inside any source path', () => {
+    expect(findSelfContainedBatchTarget(['left', 'z'], 'z/inside')).toBe('z')
+    expect(findSelfContainedBatchTarget(['left', 'z'], 'z')).toBe('z')
+    expect(findSelfContainedBatchTarget(['./left/', './z/'], './z/inside/')).toBe('./z/')
+    expect(findSelfContainedBatchTarget(['left', 'z'], 'z2/inside')).toBeNull()
+    expect(findSelfContainedBatchTarget(['left', 'z'], '')).toBeNull()
+    expect(findSelfContainedBatchTarget(['left', 'z'], '.')).toBeNull()
+  })
+
+  it('detects colliding destination basenames in batch moves while ignoring identical duplicates', () => {
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'b/same.txt'], 'dest')).toBe('dest/same.txt')
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'b/same.txt'], 'a')).toBe('a/same.txt')
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'b/same.txt'], '')).toBe('same.txt')
+    expect(findDuplicateBatchMoveTarget(['a/same.txt', 'a/same.txt'], 'dest')).toBeNull()
+    expect(findDuplicateBatchMoveTarget(['left', 'z'], 'dest')).toBeNull()
+  })
+
+  it('pairs moved source paths with arrived destinations and omits no-ops', () => {
+    expect(
+      resolveMovedPairs(['dest/stay.txt', 'left', 'z'], 'dest', ['dest/left', 'dest/z']),
+    ).toEqual([
+      { from: 'left', to: 'dest/left' },
+      { from: 'z', to: 'dest/z' },
+    ])
+    expect(resolveMovedPairs(['a/x.txt'], '', ['x.txt'])).toEqual([
+      { from: 'a/x.txt', to: 'x.txt' },
+    ])
+    expect(resolveMovedPairs(['left'], 'dest', [])).toEqual([])
+  })
+
+  it('restores a cut clipboard only when a move failed with zero relocated paths', () => {
+    expect(shouldRestoreCutClipboard({ moved: [], failed: true })).toBe(true)
+    expect(shouldRestoreCutClipboard({ moved: ['dest/left'], failed: true })).toBe(false)
+    expect(shouldRestoreCutClipboard({ moved: [], failed: false })).toBe(false)
+    expect(shouldRestoreCutClipboard({ moved: ['dest/left'], failed: false })).toBe(false)
+  })
+})
+
+describe('formatFileMatchPreview (#7251)', () => {
+  it('keeps lines within maxChars unchanged while stripping a trailing CR', () => {
+    const exactLimit = `${' '.repeat(294)}needle`
+    expect(exactLimit).toHaveLength(FILE_MATCH_CHARS)
+    expect(formatFileMatchPreview(exactLimit, 'needle')).toBe(exactLimit)
+    expect(formatFileMatchPreview(`${exactLimit}\r`, 'needle')).toBe(exactLimit)
+    expect(formatFileMatchPreview('  const value = needle', 'needle')).toBe(
+      '  const value = needle',
+    )
+    expect(formatFileMatchPreview('abc', 'a', 0)).toBe('')
+  })
+
+  it('windows long-indented lines around the match without redundant leading whitespace', () => {
+    const lost = `${' '.repeat(300)}needle`
+    const preview = formatFileMatchPreview(lost, 'needle')
+    expect(preview).toBe('…needle')
+    expect(preview.length).toBeLessThanOrEqual(FILE_MATCH_CHARS)
+    expect(preview.trim()).toBe('…needle')
+
+    const withContext = `${'\t'.repeat(160)}${' '.repeat(160)}const target = needle + 1;`
+    expect(formatFileMatchPreview(withContext, 'needle')).toBe('…const target = needle + 1;')
+
+    // Whitespace that belongs to the query itself is preserved after the leading ellipsis.
+    const leadingSpaceQuery = `${' '.repeat(310)}needle`
+    expect(formatFileMatchPreview(leadingSpaceQuery, ' needle')).toBe('… needle')
+  })
+
+  it('windows long non-whitespace lines for matches near the start, middle, and end', () => {
+    // Near the start: no leading ellipsis, trailing ellipsis at the 300-char limit.
+    const nearStart = `  const needle = ${'b'.repeat(400)}`
+    const startPreview = formatFileMatchPreview(nearStart, 'needle')
+    expect(startPreview.startsWith('  const needle = ')).toBe(true)
+    expect(startPreview.endsWith('…')).toBe(true)
+    expect(startPreview).toHaveLength(FILE_MATCH_CHARS)
+
+    // In the middle: both leading and trailing ellipses with the match visible near the front.
+    const middle = `${'a'.repeat(300)}needle${'b'.repeat(300)}`
+    const middlePreview = formatFileMatchPreview(middle, 'needle')
+    expect(middlePreview).toBe(`…${'a'.repeat(24)}needle${'b'.repeat(268)}…`)
+    expect(middlePreview).toHaveLength(FILE_MATCH_CHARS)
+
+    // At the end: leading ellipsis only, no trailing ellipsis.
+    const atEnd = `${'a'.repeat(300)}needle`
+    const endPreview = formatFileMatchPreview(atEnd, 'needle')
+    expect(endPreview).toBe(`…${'a'.repeat(24)}needle`)
+    expect(endPreview.startsWith('…')).toBe(true)
+    expect(endPreview.endsWith('needle')).toBe(true)
+    expect(endPreview.length).toBeLessThanOrEqual(FILE_MATCH_CHARS)
+
+    // Multiple occurrences window around the first match.
+    const multiple = `${' '.repeat(300)}needleOne${'x'.repeat(20)}needleTwo`
+    expect(formatFileMatchPreview(multiple, 'needle')).toBe(`…needleOne${'x'.repeat(20)}needleTwo`)
+  })
+
+  it('matches case-insensitively, treats regex metacharacters literally, and handles Unicode case expansion', () => {
+    const mixedCase = `${'p'.repeat(320)}MyNeEdLeValue${'q'.repeat(20)}`
+    expect(formatFileMatchPreview(mixedCase, 'myneedle')).toBe(
+      `…${'p'.repeat(24)}MyNeEdLeValue${'q'.repeat(20)}`,
+    )
+
+    // Regex metacharacters in the query must be matched literally, not as a regex pattern.
+    const regexChars = `${'x'.repeat(300)}fn(a.*b[0]+c)${'y'.repeat(10)}`
+    expect(formatFileMatchPreview(regexChars, 'a.*b[0]+c')).toBe(
+      `…${'x'.repeat(21)}fn(a.*b[0]+c)${'y'.repeat(10)}`,
+    )
+
+    // U+0130 ('İ') expands to two UTF-16 code units under toLowerCase(); match offsets stay exact.
+    const expandingPrefix = `${'İ'.repeat(200)}${'a'.repeat(120)}Needle${'b'.repeat(10)}`
+    expect(formatFileMatchPreview(expandingPrefix, 'needle')).toBe(
+      `…${'a'.repeat(24)}Needle${'b'.repeat(10)}`,
+    )
+  })
+
+  it('preserves multi-byte CJK text and never splits UTF-16 surrogate pairs at either boundary', () => {
+    const cjk = `${'中文前缀'.repeat(80)}关键词${'后续内容'.repeat(80)}`
+    const cjkPreview = formatFileMatchPreview(cjk, '关键词')
+    expect(cjkPreview.startsWith('…')).toBe(true)
+    expect(cjkPreview.endsWith('…')).toBe(true)
+    expect(cjkPreview).toContain('关键词')
+    expect(cjkPreview).toHaveLength(FILE_MATCH_CHARS)
+
+    // Odd-offset emoji lines force both start and end cuts onto surrogate boundaries across limits.
+    const emojis = `x${'😀'.repeat(160)}🚀needle🚀${'🎉'.repeat(160)}`
+    for (const maxChars of [18, 19, 20, 21, 22, 23, 24, 299, 300]) {
+      const preview = formatFileMatchPreview(emojis, '🚀needle🚀', maxChars)
+      expect(preview.length).toBeLessThanOrEqual(maxChars)
+      expect(preview.isWellFormed()).toBe(true)
+      expect(preview).toContain('🚀needle🚀')
+    }
+
+    // Tiny limits and queries longer than maxChars never split surrogates or emit bare '……'.
+    expect(formatFileMatchPreview('aaaaa😀b', '😀', 3)).toBe('…😀')
+    expect(formatFileMatchPreview('aaaaa😀b', '😀', 3).isWellFormed()).toBe(true)
+    expect(formatFileMatchPreview('prefix_' + 'a'.repeat(40) + '_suffix', 'a'.repeat(40), 20)).toBe(
+      `…${'a'.repeat(18)}…`,
+    )
+    expect(formatFileMatchPreview('abcdef', 'absent', 1)).toBe('…')
+    expect(formatFileMatchPreview(`x${'😀'.repeat(20)}`, 'absent', 4)).toBe('x😀…')
+    expect(formatFileMatchPreview(`x${'😀'.repeat(20)}`, 'absent', 4).isWellFormed()).toBe(true)
+  })
+})
+
+describe('multi-root content search partial failures (#7249)', () => {
+  const left = { path: '/workspace/left', label: 'left' }
+  const right = { path: '/workspace/right', label: 'right' }
+  const extra = { path: '/workspace/extra', label: 'extra' }
+  const formatError = (reason: unknown) =>
+    reason instanceof Error ? reason.message : String(reason)
+
+  it('preserves partialError on zero-hit multi-root searches when one or more roots fail', () => {
+    const scopeKey = '/workspace/left\0/workspace/left\0/workspace/right'
+    const settled: PromiseSettledResult<{
+      root: typeof left
+      result: { matches: { path: string; line: number; text: string }[]; truncated: boolean }
+    }>[] = [
+      { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+      { status: 'rejected', reason: new Error('not_found') },
+    ]
+
+    const state = resolveSettledFileSearch('unique', settled, formatError, scopeKey)
+    expect(state).toEqual({
+      status: 'done',
+      query: 'unique',
+      scopeKey,
+      result: { matches: [], truncated: false },
+      partialError: true,
+    })
+    expect(resolveFileSearchView('unique', state, scopeKey)).toEqual({
+      kind: 'empty',
+      partialError: true,
+    })
+
+    // Multiple failed roots with one surviving zero-hit root also keep partialError visible.
+    const multiFailed = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'rejected', reason: new Error('not_found') },
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'rejected', reason: new Error('permission_denied') },
+      ],
+      formatError,
+    )
+    expect(resolveFileSearchView('unique', multiFailed)).toEqual({
+      kind: 'empty',
+      partialError: true,
+    })
+
+    // Nullish rejection reasons still count as a partial failure.
+    const nullishRejected = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'rejected', reason: undefined },
+      ],
+      formatError,
+    )
+    expect(resolveFileSearchView('unique', nullishRejected)).toEqual({
+      kind: 'empty',
+      partialError: true,
+    })
+  })
+
+  it('shows surviving matches together with partialError and truncation when a root fails with >=1 hits', () => {
+    const match = { path: 'a.txt', line: 1, text: 'normal' }
+    const state = resolveSettledFileSearch(
+      'normal',
+      [
+        {
+          status: 'fulfilled',
+          value: { root: left, result: { matches: [match], truncated: true } },
+        },
+        { status: 'rejected', reason: new Error('not_found') },
+      ],
+      formatError,
+    )
+    expect(state).toEqual({
+      status: 'done',
+      query: 'normal',
+      result: { matches: [{ ...match, root: left }], truncated: true },
+      partialError: true,
+    })
+    expect(resolveFileSearchView('normal', state)).toEqual({
+      kind: 'results',
+      matches: [{ ...match, root: left }],
+      truncated: true,
+      partialError: true,
+    })
+  })
+
+  it('returns a failed state with the first error when every root fails', () => {
+    const state = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'rejected', reason: new Error('left not_found') },
+        { status: 'rejected', reason: new Error('right not_found') },
+      ],
+      formatError,
+    )
+    expect(state).toEqual({
+      status: 'failed',
+      query: 'unique',
+      error: 'left not_found',
+    })
+    expect(resolveFileSearchView('unique', state)).toEqual({
+      kind: 'failed',
+      error: 'left not_found',
+    })
+  })
+
+  it('keeps zero-hit empty state free of partialError when all roots succeed', () => {
+    const state = resolveSettledFileSearch(
+      'absent',
+      [
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'fulfilled', value: { root: right, result: { matches: [], truncated: false } } },
+      ],
+      formatError,
+    )
+    expect(state).toEqual({
+      status: 'done',
+      query: 'absent',
+      result: { matches: [], truncated: false },
+      partialError: false,
+    })
+    expect(resolveFileSearchView('absent', state)).toEqual({
+      kind: 'empty',
+      partialError: false,
+    })
+  })
+
+  it('merges matches across all succeeding roots without partialError', () => {
+    const leftMatch = { path: 'a.txt', line: 1, text: 'hit left' }
+    const extraMatch = { path: 'c.txt', line: 4, text: 'hit extra' }
+    expect(
+      mergeRootFileSearchResults([
+        { root: left, result: { matches: [leftMatch], truncated: false } },
+        { root: right, result: { matches: [], truncated: false } },
+        { root: extra, result: { matches: [extraMatch], truncated: true } },
+      ]),
+    ).toEqual({
+      matches: [
+        { ...leftMatch, root: left },
+        { ...extraMatch, root: extra },
+      ],
+      truncated: true,
+    })
+
+    const state = resolveSettledFileSearch(
+      'hit',
+      [
+        {
+          status: 'fulfilled',
+          value: { root: left, result: { matches: [leftMatch], truncated: false } },
+        },
+        {
+          status: 'fulfilled',
+          value: { root: extra, result: { matches: [extraMatch], truncated: false } },
+        },
+      ],
+      formatError,
+    )
+    expect(resolveFileSearchView('hit', state)).toEqual({
+      kind: 'results',
+      matches: [
+        { ...leftMatch, root: left },
+        { ...extraMatch, root: extra },
+      ],
+      truncated: false,
+      partialError: false,
+    })
+  })
+
+  it('handles hint, searching, and stale query or root-scope transitions cleanly', () => {
+    const scopeA = '/workspace/left\0/workspace/left\0/workspace/right'
+    const scopeB = '/workspace/left\0/workspace/left'
+    const idle: RootFileSearchState<typeof left> = { status: 'idle' }
+    expect(resolveFileSearchView('', idle, scopeA)).toEqual({ kind: 'hint' })
+    expect(resolveFileSearchView('unique', idle, scopeA)).toEqual({ kind: 'searching' })
+
+    const partialEmpty = resolveSettledFileSearch(
+      'unique',
+      [
+        { status: 'fulfilled', value: { root: left, result: { matches: [], truncated: false } } },
+        { status: 'rejected', reason: new Error('not_found') },
+      ],
+      formatError,
+      scopeA,
+    )
+    // Changing query or workspace roots shows searching until the fresh search settles.
+    expect(resolveFileSearchView('normal', partialEmpty, scopeA)).toEqual({ kind: 'searching' })
+    expect(resolveFileSearchView('unique', partialEmpty, scopeB)).toEqual({ kind: 'searching' })
+
+    // A stale all-roots-failed state must not leak across a newer query or root scope.
+    const failed = resolveSettledFileSearch(
+      'unique',
+      [{ status: 'rejected', reason: new Error('not_found') }],
+      formatError,
+      scopeA,
+    )
+    expect(resolveFileSearchView('unique', failed, scopeA)).toEqual({
+      kind: 'failed',
+      error: 'not_found',
+    })
+    expect(resolveFileSearchView('normal', failed, scopeA)).toEqual({ kind: 'searching' })
+    expect(resolveFileSearchView('unique', failed, scopeB)).toEqual({ kind: 'searching' })
   })
 })

@@ -13,9 +13,15 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { KETTU_BUILTIN_GROUPS } from '@shared/kettu-builtin'
+import {
+  collectLocalSkillFolders,
+  previewLocalSkillBatch,
+  runLocalSkillBatchInstall,
+} from '@shared/local-skill-batch'
 import { githubSkillUpdateUrl, type MarketSkill } from '@shared/marketplace'
 import type { GuideFlags } from '../guide/guide'
 import { tarball } from '../testing/tarball'
+import { inspectLocalPath } from './inspect'
 import { MarketSkillsService, isIgnoredSkillEntry, skillsCatalogFile } from './skills'
 
 const SKILL_MD = (name = 'demo-skill', description = 'Demo skill for local import tests.') =>
@@ -772,5 +778,129 @@ describe('skill update rollback', () => {
     const v1Text = await readFile(path.join(service.managedSkillDir(restored), 'SKILL.md'), 'utf8')
     expect(v1Text).toContain('# v1 instructions')
     expect(await service.recentUpdates()).toEqual([])
+  })
+})
+
+describe('batch local skill discovery, preview, and install (#7434)', () => {
+  it('discovers and installs all selected skills from a local .agents directory in one batch', async () => {
+    const agentsDir = path.join(root, '.agents')
+    await putFiles(path.join(agentsDir, 'skills', 'alpha'), {
+      'SKILL.md': SKILL_MD('alpha', 'Alpha skill.'),
+      'helper.md': 'alpha helper\n',
+    })
+    await putFiles(path.join(agentsDir, 'skills', 'beta'), {
+      'SKILL.md': SKILL_MD('beta', 'Beta skill.'),
+    })
+    await putFiles(path.join(agentsDir, 'skills', 'gamma'), {
+      'SKILL.md': SKILL_MD('gamma', 'Gamma skill.'),
+    })
+
+    const inspected = await inspectLocalPath(agentsDir, '1.0.0')
+    const validItems = inspected.items.filter((item) => item.valid)
+    expect(validItems.map((item) => item.name)).toEqual(['alpha', 'beta', 'gamma'])
+
+    const folders = collectLocalSkillFolders(validItems)
+    expect(folders).toHaveLength(3)
+
+    const kept: MarketSkill[] = []
+    const service = makeService(kept)
+    const previewSummary = await previewLocalSkillBatch(folders, (folder) =>
+      service.previewLocalSkill(folder),
+    )
+    expect(previewSummary.readyItems).toHaveLength(3)
+    expect(previewSummary.errorItems).toHaveLength(0)
+    expect(previewSummary.hasAnyConflict).toBe(false)
+
+    const result = await runLocalSkillBatchInstall({
+      items: previewSummary.readyItems,
+      agents: ['claude-code'],
+      importSkill: async (req) => {
+        const res = await service.importExternalSkill(req)
+        if (res.status === 'imported') {
+          const idx = kept.findIndex((skill) => skill.id === res.skill.id)
+          if (idx >= 0) kept[idx] = res.skill
+          else kept.push(res.skill)
+        }
+        return res
+      },
+    })
+
+    expect(result.installedCount).toBe(3)
+    expect(result.failedCount).toBe(0)
+    expect(result.toastKind).toBe('all-installed')
+    expect(kept.map((skill) => skill.name)).toEqual(['alpha', 'beta', 'gamma'])
+    expect(
+      kept.every((skill) => Array.isArray(skill.agents) && skill.agents[0] === 'claude-code'),
+    ).toBe(true)
+    expect(await listRelativeFiles(service.managedSkillDir(kept[0]!))).toEqual([
+      'SKILL.md',
+      'helper.md',
+    ])
+    expect(await listRelativeFiles(service.managedSkillDir(kept[1]!))).toEqual(['SKILL.md'])
+    expect(await listRelativeFiles(service.managedSkillDir(kept[2]!))).toEqual(['SKILL.md'])
+  })
+
+  it('handles pre-existing conflicts, intra-batch duplicate names, and partial failures on disk', async () => {
+    const existingOrigin = path.join(root, 'existing-alpha')
+    await putFiles(existingOrigin, { 'SKILL.md': SKILL_MD('alpha', 'Existing alpha.') })
+    const kept: MarketSkill[] = []
+    const service = makeService(kept)
+    const initial = await service.importExternalSkill({ path: existingOrigin, conflict: 'check' })
+    if (initial.status !== 'imported') throw new Error('Expected initial import to succeed')
+    kept.push(initial.skill)
+
+    const agentsDir = path.join(root, '.agents')
+    const alphaOne = path.join(agentsDir, 'group-1', 'alpha')
+    const alphaTwo = path.join(agentsDir, 'group-2', 'alpha')
+    const doomed = path.join(agentsDir, 'group-1', 'doomed')
+    const clean = path.join(agentsDir, 'group-1', 'clean')
+    await putFiles(alphaOne, { 'SKILL.md': SKILL_MD('alpha', 'Alpha from group 1.') })
+    await putFiles(alphaTwo, { 'SKILL.md': SKILL_MD('alpha', 'Alpha from group 2.') })
+    await putFiles(doomed, { 'SKILL.md': SKILL_MD('doomed', 'Will disappear before install.') })
+    await putFiles(clean, { 'SKILL.md': SKILL_MD('clean', 'Clean skill.') })
+
+    const previewSummary = await previewLocalSkillBatch(
+      [alphaOne, alphaTwo, doomed, clean],
+      (folder) => service.previewLocalSkill(folder),
+    )
+    expect(previewSummary.existingConflictCount).toBe(2)
+    expect(previewSummary.batchDuplicateCount).toBe(1)
+
+    // Remove one folder between preview and install to exercise partial-failure resilience.
+    await rm(doomed, { recursive: true, force: true })
+
+    const result = await runLocalSkillBatchInstall({
+      items: previewSummary.readyItems,
+      agents: 'all',
+      chosenStrategy: 'replace',
+      importSkill: async (req) => {
+        const res = await service.importExternalSkill(req)
+        if (res.status === 'imported') {
+          const idx = kept.findIndex((skill) => skill.id === res.skill.id)
+          if (idx >= 0) kept[idx] = res.skill
+          else kept.push(res.skill)
+        }
+        return res
+      },
+    })
+
+    expect(result.installedCount).toBe(3)
+    expect(result.failedCount).toBe(1)
+    expect(result.replacedCount).toBe(1)
+    expect(result.renamedCount).toBe(1)
+    expect(result.toastKind).toBe('partial')
+    expect(kept.map((skill) => skill.name)).toEqual(['alpha', 'alpha-2', 'clean'])
+
+    const alphaReplacedMd = await readFile(
+      path.join(service.managedSkillDir(kept[0]!), 'SKILL.md'),
+      'utf8',
+    )
+    const alphaRenamedMd = await readFile(
+      path.join(service.managedSkillDir(kept[1]!), 'SKILL.md'),
+      'utf8',
+    )
+    expect(alphaReplacedMd).toContain('Alpha from group 1.')
+    expect(alphaRenamedMd).toContain('name: alpha-2')
+    expect(alphaRenamedMd).toContain('Alpha from group 2.')
   })
 })

@@ -62,7 +62,11 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
     )
   }
   const label = t('nav.marketplaceUpdates', { count: signal.count })
-  return <span className="kettu-market-signal__dot" title={label} aria-label={label} />
+  return (
+    <span className="kettu-market-signal__slot" title={label} aria-label={label}>
+      <span aria-hidden className="kettu-market-signal__dot" />
+    </span>
+  )
 }
 
 /**
@@ -141,7 +145,7 @@ export function RoutineSignalMark({
       ) : signal.kind === 'running' ? (
         <TurnDots phase="working" />
       ) : (
-        <span className="size-2 rounded-full bg-current text-tertiary" />
+        <span className="size-[calc(var(--status-dot-size)+1px)] rounded-(--status-dot-radius) bg-current text-tertiary" />
       )}
     </span>
   )

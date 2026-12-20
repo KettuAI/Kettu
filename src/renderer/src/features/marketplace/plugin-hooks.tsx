@@ -1,9 +1,9 @@
 // The hooks of Kettu plugins in the Marketplace: reading the installed ones, starting an install,
 // and the names an item shows for where it came from.
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { PluginInstallStay } from '@shared/marketplace-computers'
+import { executePluginInspect, type PluginInstallStay } from '@shared/marketplace-computers'
 import type { InstalledKettuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
 import { pluginItem } from '@shared/plugins'
 import { toast } from '@renderer/components/ui/toast'
@@ -17,9 +17,10 @@ import {
 } from '@renderer/stores/host-scope'
 import { setBusy as markBusy } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { registerPluginRetryHost } from './computer-failures'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
-import { inspectPlugin, pluginBusy, sourceKey } from './plugin-actions'
+import { discardPlan, inspectPlugin, pluginBusy, sourceKey } from './plugin-actions'
 import { githubShort, pluginTitle } from './plugin-model'
 import { PluginConsent, type PluginInstall, type PluginMeta } from './plugin-install'
 
@@ -30,29 +31,60 @@ interface Waiting {
   plan: PluginPlan
   meta: PluginMeta
   scope: HostScope
-  /** Other computers the same consent also installs on. */
-  others: readonly HostScope[]
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
   onInstalled?: (plugin: InstalledKettuPlugin) => void
 }
 
+interface ActivePlanState {
+  token: string
+  scope: HostScope
+  /** True once `token` has been consumed by install or explicitly discarded. */
+  settled: boolean
+  /** True while an install attempt on this sheet is awaiting host RPCs. */
+  inFlight: boolean
+}
+
 /**
  * Starts the install of a source: the host reads the package, then the consent card shows what it
  * holds. `dialogs` is the card, which the caller draws once. `start` answers whether the card
- * is showing, and says why on a toast when it is not. With `others`, the one consent covers the
- * package on those computers too, each of which reads it again before it installs.
+ * is showing, and says why on a toast when it is not.
  */
 export function usePluginInstall(): PluginInstall {
   const defaultScope = useHostScope()
   const [waiting, setWaiting] = useState<Waiting | null>(null)
+  const activePlanRef = useRef<ActivePlanState | null>(null)
+  const mountedRef = useRef(true)
+  const pendingUnmountDiscard = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The sources being read, since a second tap must not start a second read.
   const reading = useRef(new Set<string>())
+
+  useEffect(() => {
+    mountedRef.current = true
+    if (pendingUnmountDiscard.current !== null) {
+      clearTimeout(pendingUnmountDiscard.current)
+      pendingUnmountDiscard.current = null
+    }
+    return () => {
+      mountedRef.current = false
+      const active = activePlanRef.current
+      if (!active || active.settled || active.inFlight) return
+      // Defer discard by one tick so React StrictMode's synchronous cleanup/remount cycle cancels
+      // it, while a real unmount releases any staged plan token that was not installed.
+      pendingUnmountDiscard.current = setTimeout(() => {
+        pendingUnmountDiscard.current = null
+        if (!mountedRef.current && !active.settled && !active.inFlight) {
+          active.settled = true
+          discardPlan(active.scope, active.token)
+        }
+      }, 0)
+    }
+  }, [])
+
   const start = async (
     source: PluginSource,
     options: {
       scope?: HostScope
-      others?: readonly HostScope[]
       meta?: PluginMeta
       stay?: PluginInstallStay
       onInstalled?: (plugin: InstalledKettuPlugin) => void
@@ -61,30 +93,49 @@ export function usePluginInstall(): PluginInstall {
     const targetScope = options.scope ?? defaultScope
     const key = sourceKey(source)
     const readKey = `${targetScope.hostId ?? ''}|${key}`
-    if (reading.current.has(readKey)) return false
-    reading.current.add(readKey)
     const market = targetScope.useMarketplaceStore
-    markBusy(market, pluginBusy(key), true)
-    try {
-      const plan = await inspectPlugin(targetScope, source)
-      setWaiting({
-        plan,
-        meta: options.meta ?? {},
-        scope: targetScope,
-        others: options.others ?? [],
-        stay: options.stay,
-        onInstalled: options.onInstalled,
-      })
-      return true
-    } catch (error) {
-      toast(tm('plugin.toast.inspectFailed', { error: errorMessage(error) }), undefined, {
-        tone: 'warning',
-      })
-      return false
-    } finally {
-      reading.current.delete(readKey)
-      markBusy(market, pluginBusy(key), false)
-    }
+    return executePluginInspect(readKey, {
+      isMounted: () => mountedRef.current,
+      beginRead: (id) => {
+        if (reading.current.has(id)) return false
+        reading.current.add(id)
+        markBusy(market, pluginBusy(key), true)
+        return true
+      },
+      endRead: (id) => {
+        reading.current.delete(id)
+        markBusy(market, pluginBusy(key), false)
+      },
+      inspect: () => inspectPlugin(targetScope, source),
+      adopt: (plan) => {
+        if (!mountedRef.current) return false
+        const previous = activePlanRef.current
+        activePlanRef.current = {
+          token: plan.token,
+          scope: targetScope,
+          settled: false,
+          inFlight: false,
+        }
+        setWaiting({
+          plan,
+          meta: options.meta ?? {},
+          scope: targetScope,
+          stay: options.stay,
+          onInstalled: options.onInstalled,
+        })
+        if (previous && !previous.settled && !previous.inFlight && previous.token !== plan.token) {
+          previous.settled = true
+          discardPlan(previous.scope, previous.token)
+        }
+        return true
+      },
+      discard: (token) => discardPlan(targetScope, token),
+      onError: (error) => {
+        toast(tm('plugin.toast.inspectFailed', { error: errorMessage(error) }), undefined, {
+          tone: 'warning',
+        })
+      },
+    })
   }
   return {
     start,
@@ -94,31 +145,50 @@ export function usePluginInstall(): PluginInstall {
           key={`${waiting.scope.hostId ?? 'local'}:${waiting.plan.token}`}
           plan={waiting.plan}
           meta={waiting.meta}
-          others={waiting.others}
           stay={waiting.stay}
-          retry={(scope) =>
-            void start(waiting.plan.source, { scope, meta: waiting.meta, stay: waiting.stay })
-          }
           onInstalled={waiting.onInstalled}
-          onClose={() => setWaiting(null)}
+          onSettled={() => {
+            if (activePlanRef.current?.token === waiting.plan.token) {
+              activePlanRef.current.settled = true
+            }
+          }}
+          onInFlightChange={(inFlight) => {
+            if (activePlanRef.current?.token === waiting.plan.token) {
+              activePlanRef.current.inFlight = inFlight
+            }
+          }}
+          onClose={() => {
+            if (activePlanRef.current?.token === waiting.plan.token) {
+              activePlanRef.current = null
+            }
+            setWaiting((current) => (current?.plan.token === waiting.plan.token ? null : current))
+          }}
         />
       </HostScopeContext.Provider>
     ),
   }
 }
 
-/** Starts one install, with one consent, on every computer given; the first is read first. */
-export function installOnComputers(
-  install: PluginInstall,
-  source: PluginSource,
-  hostIds: readonly (string | null)[],
-  meta?: PluginMeta,
-): void {
-  const [first, ...rest] = hostIds.map((id) => scopeOfHost(id))
-  if (!first) return
-  void install.start(source, { scope: first, others: rest, meta })
+/** Registers a live Marketplace-level plugin-install host for cross-page install failure retries. */
+export function usePluginRetryHost(): ReactNode {
+  const install = usePluginInstall()
+  const startRef = useRef(install.start)
+  useEffect(() => {
+    startRef.current = install.start
+  }, [install.start])
+  useEffect(
+    () =>
+      registerPluginRetryHost((retry) =>
+        startRef.current(retry.source, {
+          scope: scopeOfHost(retry.targetHostId),
+          meta: retry.meta,
+          stay: retry.stay,
+        }),
+      ),
+    [],
+  )
+  return install.dialogs
 }
-
 /** Whether a source's package is being read, for the control that asked. */
 export function useSourceReading(source: PluginSource): boolean {
   return useBusy(pluginBusy(sourceKey(source)))

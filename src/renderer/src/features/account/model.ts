@@ -1,5 +1,6 @@
 import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
+import type { ReconciledExternalCard } from '@shared/external-quotas'
 import type { AgentId, ConfigOption, HarnessId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
 import { platformName } from '@shared/platform'
@@ -119,6 +120,60 @@ export interface PlanCard {
    * because an unidentified card appears alongside another host's card for the same harness.
    */
   hostScoped: boolean
+  /** Set on external quota cards so compact UI renders ProviderMark instead of AgentMark. */
+  externalBrand?: string | null
+  /** External source display title when this card originates from a plugin or HTTP provider. */
+  externalSourceTitle?: string | null
+}
+
+/** Rebuilds a native `PlanCard` after applying newer limits/balances from a merged external source. */
+export function applyLimitsToPlanCard(
+  card: PlanCard,
+  limits: PlanLimit[],
+  balances: ProviderBalance[],
+  now: number,
+): PlanCard {
+  const windows = cardWindows(limits, now)
+  const { ringWindows, exhaustedSecondary } = ringSummaryFor(card.harnessId, limits, windows, now)
+  return {
+    ...card,
+    windows,
+    ringWindows,
+    exhaustedSecondary,
+    limits,
+    balances,
+  }
+}
+
+/** Converts one reconciled external quota card into a compact `PlanCard` for PlanRing & Popover. */
+export function externalPlanCard(entry: ReconciledExternalCard, now: number): PlanCard | null {
+  const { hostId, card } = entry
+  if (card.state === 'error' && card.limits.length === 0 && card.balances.length === 0) return null
+  const windows = cardWindows(card.limits, now)
+  const balances = card.balances
+  if (windows.length === 0 && balances.length === 0) return null
+  const harnessId = (card.brand ?? 'custom') as HarnessId
+  const { ringWindows, exhaustedSecondary } = ringSummaryFor(harnessId, card.limits, windows, now)
+  return {
+    key: `${hostId ?? ''}\0${card.key}`,
+    hostId,
+    hostIds: [hostId],
+    agentId: (card.brand ?? 'custom') as AgentId,
+    harnessId,
+    agentName: card.title,
+    name: card.title,
+    tier: card.tier,
+    windows,
+    ringWindows,
+    exhaustedSecondary,
+    limits: card.limits,
+    balances,
+    account: { kind: 'external', label: card.sourceTitle, email: null },
+    resets: null,
+    hostScoped: false,
+    externalBrand: card.brand,
+    externalSourceTitle: card.sourceTitle,
+  }
 }
 
 function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {

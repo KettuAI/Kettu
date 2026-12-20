@@ -15,9 +15,9 @@ const variants = cva(
           'bg-(--button-secondary-bg) text-(--button-secondary-fg) hover:bg-(--button-secondary-hover-bg) aria-expanded:bg-(--button-secondary-bg) aria-expanded:text-(--button-secondary-fg)',
         ghost:
           'text-(--button-ghost-fg) hover:bg-(--button-ghost-hover-bg) hover:text-foreground aria-expanded:bg-(--button-ghost-hover-bg) aria-expanded:text-foreground',
-        // Confirms a deletion in a dialog, and nowhere else.
+        // Confirms a destructive action in a dialog: danger ink on a faint danger wash.
         destructive:
-          'bg-(--button-destructive-bg) text-(--button-destructive-fg) hover:bg-(--button-destructive-hover-bg)',
+          'bg-(--button-danger-bg) text-(--button-danger-fg) hover:bg-(--button-danger-hover-bg)',
         // Delete and remove in rows and popovers: the surface with a thin red ring.
         'destructive-outline':
           'bg-card text-destructive shadow-destructive-ring hover:shadow-destructive-ring-hover aria-expanded:bg-accent disabled:text-tertiary',
@@ -34,7 +34,9 @@ const variants = cva(
         xs: "h-(--control-height-sm) gap-1 rounded-md px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-(--control-height) gap-1.5 px-2.75 text-control in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
         lg: 'h-(--control-height-lg) gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        // A dialog's footer buttons and a card's actions, App Shell's small button.
+        // 28 px, 13 px label, --radius corners: the shared button size for dialog footers.
+        md: "h-(--control-height) min-w-14 gap-1.5 rounded-lg px-3 text-ui leading-none has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5 [&_svg:not([class*='size-'])]:size-4",
+        // Compact inline card/bar action buttons outside dialogs.
         dialog:
           'h-6.5 gap-1.25 rounded-(--button-radius-sm) px-2.25 text-hint has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-3.5',
         compact:

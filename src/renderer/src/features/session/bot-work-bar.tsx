@@ -208,9 +208,8 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     const targetSessionId =
       latestRequest?.escalatedSessionId ??
       (knownBot
-        ? latestRequest
-          ? botRequestChatSession(knownBot, latestRequest)
-          : knownBot.mainSessionId
+        ? ((latestRequest ? botRequestChatSession(knownBot, latestRequest) : null) ??
+          knownBot.mainSessionId)
         : null)
     const entryId = latestRequest?.escalatedEntryId ?? null
     if (targetSessionId && latestRequest && !entryId) {
@@ -224,9 +223,8 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     // The chat that handed this work out hears about it; the main chat when that one is gone.
     const latestRequest = findBotWorkRequest(useBotsStore.getState().requestsById, summary)
     const chatSessionId = knownBot
-      ? latestRequest
-        ? botRequestChatSession(knownBot, latestRequest)
-        : knownBot.mainSessionId
+      ? ((latestRequest ? botRequestChatSession(knownBot, latestRequest) : null) ??
+        knownBot.mainSessionId)
       : null
     const draftKey = chatSessionId ?? botDraftId(botId)
     const title = sessionTitle(summary)

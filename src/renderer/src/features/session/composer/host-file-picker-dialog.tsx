@@ -40,6 +40,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import {
   Empty,
   EmptyContent,
@@ -53,7 +54,6 @@ import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { bytes } from '@renderer/lib/format'
@@ -167,8 +167,10 @@ export function HostFilePickerDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        size="wide"
+        showCloseButton={false}
         initialFocus={list}
-        className="@container grid-cols-[minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-[660px]"
+        className="@container grid-cols-[minmax(0,1fr)] overflow-hidden"
       >
         {canBrowse && (
           <HostScopeContext.Provider value={scope}>
@@ -532,30 +534,18 @@ function Browser({
       ? t('attachments.remoteFilesUnsupported', { host: name })
       : t('attachments.remoteFilesUnsupportedUnnamed')
     : null
-  const hostNote = name
-    ? t('attachments.remoteFilePicker.hostNote', { host: name })
-    : t('attachments.remoteFilePicker.hostNoteUnnamed')
   const currentKey = currentPath ? selectionKey(currentPath, platform) : ''
   const atLimit = selected.length >= maxSelect
 
   return (
     <div className="contents" onKeyDown={onDialogKeyDown}>
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-[radial-gradient(180px_100px_at_40px_36px,color-mix(in_srgb,var(--control-on)_13%,transparent),transparent)]"
-      />
-      <DialogHeader className="flex-row items-start gap-3.5 px-5 pt-5 pr-12 pb-3.5">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-(--shell-logo-bg) text-primary shadow-card">
-          <HostIcon platform={platform} className="size-5" />
-        </span>
-        <div className="flex min-w-0 flex-col gap-1">
-          <DialogTitle>{titleText}</DialogTitle>
-          <DialogDescription>{descriptionText}</DialogDescription>
-        </div>
+      <DialogHeader>
+        <DialogTitle>{titleText}</DialogTitle>
+        <DialogDescription>{descriptionText}</DialogDescription>
       </DialogHeader>
 
       {/* Path navigation bar */}
-      <div className="flex flex-col gap-2 px-5 pb-3">
+      <div className="flex flex-col gap-2">
         <div className="flex h-9 items-center gap-1 rounded-xl bg-card px-1 shadow-outline">
           <Tooltip>
             <TooltipTrigger
@@ -745,7 +735,7 @@ function Browser({
         aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
         aria-busy={loading}
         onKeyDown={onListKeyDown}
-        className="relative mx-5 h-72 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]"
+        className="relative h-72 overflow-y-auto overscroll-contain rounded-xl bg-(--tray) p-1 shadow-sunk outline-none [--tray:var(--bg-subtle)] focus-ring dark:[--tray:var(--bg-app)]"
       >
         {hostOffline ? (
           <Empty className="h-full border-0 p-6">
@@ -802,12 +792,12 @@ function Browser({
             <EmptyContent>
               <div className="flex items-center gap-2">
                 {parentPath && (
-                  <Button variant="outline" size="dialog" onClick={() => go(parentPath)}>
+                  <Button variant="outline" size="md" onClick={() => go(parentPath)}>
                     <Glyph icon={ArrowUp02Icon} data-icon="inline-start" />
                     {t('attachments.remoteFilePicker.goUp')}
                   </Button>
                 )}
-                <Button variant="outline" size="dialog" onClick={retry}>
+                <Button variant="outline" size="md" onClick={retry}>
                   <Glyph icon={ReloadIcon} data-icon="inline-start" />
                   {t('attachments.remoteFilePicker.retry')}
                 </Button>
@@ -828,7 +818,7 @@ function Browser({
             </EmptyHeader>
             {filter && (
               <EmptyContent>
-                <Button variant="outline" size="dialog" onClick={() => setFilter('')}>
+                <Button variant="outline" size="md" onClick={() => setFilter('')}>
                   {t('attachments.remoteFilePicker.clearFilter')}
                 </Button>
               </EmptyContent>
@@ -924,26 +914,26 @@ function Browser({
 
       {/* Selected files tray */}
       {selected.length > 0 && (
-        <div className="flex flex-col gap-1.5 px-5 pt-3">
-          <div className="flex items-center justify-between gap-2 text-hint text-tertiary">
-            <span className="flex items-center gap-2">
-              <span className="font-medium text-secondary">
-                {t('attachments.remoteFilePicker.selectedCount', { count: selected.length })}
+        <div className="flex flex-col gap-2">
+          <DialogNote tone={limitWarn ? 'warn' : 'info'}>
+            <div className="flex flex-1 items-center justify-between gap-2">
+              <span className="tabular-nums">
+                {selected.length >= maxSelect
+                  ? t('attachments.remoteFilePicker.selectedNoteFull', { count: selected.length })
+                  : t('attachments.remoteFilePicker.selectedNote', {
+                      count: selected.length,
+                      remaining: maxSelect - selected.length,
+                    })}
               </span>
-              {limitWarn && (
-                <span role="alert" className="text-danger">
-                  {t('attachments.remoteFilePicker.selectedLimit', { count: maxSelect })}
-                </span>
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelection({ items: [], limitWarn: false })}
-              className="rounded px-1.5 py-0.5 text-hint text-tertiary transition-colors hover:bg-hover hover:text-primary focus-ring"
-            >
-              {t('attachments.remoteFilePicker.clearSelection')}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setSelection({ items: [], limitWarn: false })}
+                className="shrink-0 rounded px-1.5 py-0.5 text-hint text-tertiary transition-colors hover:bg-hover hover:text-primary focus-ring"
+              >
+                {t('attachments.remoteFilePicker.clearSelection')}
+              </button>
+            </div>
+          </DialogNote>
           <div className="flex max-h-20 flex-wrap gap-1.5 overflow-y-auto">
             {selected.map((item) => (
               <span
@@ -972,37 +962,34 @@ function Browser({
         </div>
       )}
 
-      <DialogFooter className="flex-row items-center justify-between gap-3 px-5 pt-4 pb-5 sm:justify-between">
-        {unsupportedReason ? (
-          <p role="alert" className="flex min-w-0 items-center gap-1.5 text-xs text-danger">
+      <DialogFooter>
+        {unsupportedReason && (
+          <p
+            role="alert"
+            className="flex min-w-0 items-center gap-1.5 text-xs text-danger sm:mr-auto"
+          >
             <Glyph icon={AlertCircleIcon} size={14} className="shrink-0" />
             <span className="truncate" title={unsupportedReason}>
               {unsupportedReason}
             </span>
           </p>
-        ) : (
-          <p className="min-w-0 truncate text-hint text-tertiary" title={hostNote}>
-            {hostNote}
-          </p>
         )}
-        <div className="flex shrink-0 gap-1.5">
-          <DialogClose render={<Button variant="outline" size="dialog" />}>
-            {t('common:actions.cancel')}
-          </DialogClose>
-          <Button
-            size="dialog"
-            disabled={!canAttach}
-            aria-keyshortcuts={isMac ? 'Meta+Enter' : 'Control+Enter'}
-            onClick={handleAttach}
-          >
-            {selected.length === 0
-              ? t('attachments.remoteFilePicker.attachEmpty')
-              : t('attachments.remoteFilePicker.attach', { count: selected.length })}
-            <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,var(--primary-foreground)_70%,transparent)] shadow-none">
-              {formatShortcut('Mod+Enter')}
-            </Kbd>
-          </Button>
-        </div>
+        <DialogClose render={<Button variant="outline" size="md" />}>
+          {t('common:actions.cancel')}
+        </DialogClose>
+        <Button
+          size="md"
+          disabled={!canAttach}
+          aria-keyshortcuts={isMac ? 'Meta+Enter' : 'Control+Enter'}
+          onClick={handleAttach}
+        >
+          {selected.length === 0
+            ? t('attachments.remoteFilePicker.attachEmpty')
+            : t('attachments.remoteFilePicker.attach', { count: selected.length })}
+          <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_12%,transparent)] px-1 text-key text-(--primary-foreground) shadow-none">
+            {formatShortcut('Mod+Enter')}
+          </Kbd>
+        </Button>
       </DialogFooter>
     </div>
   )

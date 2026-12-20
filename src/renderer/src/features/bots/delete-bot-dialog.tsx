@@ -1,14 +1,6 @@
 // Deleting a Bot: what goes with it and what stays, with an export of what it knew first.
 
-import { useEffect, useState, type ReactNode } from 'react'
-import {
-  BubbleChatIcon,
-  Clock01Icon,
-  Folder01Icon,
-  Idea01Icon,
-  Plug01Icon,
-} from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
@@ -24,9 +16,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Checkbox } from '@renderer/components/ui/checkbox'
+import {
+  DialogLedger,
+  DialogOption,
+  type DialogLedgerRow,
+} from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -42,15 +37,6 @@ import './bot-pages.css'
 
 const SHOWN_PROJECTS = 2
 const NO_STRINGS: readonly string[] = []
-
-function Line({ icon, children }: { icon: IconSvgElement; children: ReactNode }) {
-  return (
-    <li>
-      <Glyph icon={icon} size={14} />
-      <span>{children}</span>
-    </li>
-  )
-}
 
 export function DeleteBotDialog({
   bot,
@@ -165,6 +151,7 @@ export function DeleteBotDialog({
   const shownRoutines = open ? routineNames : lastShown.routineNames
 
   const sep = t('delete.sep')
+  const webhookNames = (bot.webhooks ?? []).map((w) => t('delete.webhook', { name: w.name }))
   const entries = [
     ...channels
       .filter(
@@ -173,9 +160,10 @@ export function DeleteBotDialog({
           (channelModeOf(c) === 'connections' && !!botChannelConnection(c, bot.id)),
       )
       .map((c) => pluginText(c.title, c.pluginTitle, i18n.language)),
-    ...(bot.webhooks ?? []).map((w) => t('delete.webhook', { name: w.name })),
+    ...webhookNames,
   ]
-  const hasWebhooks = (bot.webhooks?.length ?? 0) > 0
+  const hasWebhooks = webhookNames.length > 0
+  const webhooksList = webhookNames.join(sep)
 
   const projectList = (() => {
     const names = kept.projects.slice(0, SHOWN_PROJECTS)
@@ -201,6 +189,82 @@ export function DeleteBotDialog({
     }
   }
 
+  const ledgerRows: DialogLedgerRow[] = [
+    {
+      label: t('delete.goes'),
+      tone: 'gone',
+      items: [
+        <Trans key="chats" t={t} i18nKey="delete.chats" count={chats} components={bold} />,
+        spaceBytes ? (
+          <Trans
+            key="memory"
+            t={t}
+            i18nKey="delete.memorySize"
+            count={bot.memoryCount}
+            values={{ size: storageBytes(spaceBytes) }}
+            components={bold}
+          />
+        ) : (
+          <Trans
+            key="memory"
+            t={t}
+            i18nKey="delete.memory"
+            count={bot.memoryCount}
+            components={bold}
+          />
+        ),
+        ...(entries.length > 0
+          ? [
+              <Trans
+                key="entries"
+                t={t}
+                i18nKey={hasWebhooks ? 'delete.entriesWebhook' : 'delete.entries'}
+                count={entries.length}
+                values={{ names: entries.join(sep) }}
+                components={bold}
+              />,
+            ]
+          : []),
+      ],
+    },
+    ...(kept.count > 0 || shownRoutines.length > 0
+      ? [
+          {
+            label: t('delete.stays'),
+            items: [
+              ...(kept.count > 0
+                ? [
+                    <Trans
+                      key="work"
+                      t={t}
+                      i18nKey={kept.projects.length > 0 ? 'delete.work' : 'delete.workNoProject'}
+                      count={kept.count}
+                      values={{ projects: projectList }}
+                      components={bold}
+                    />,
+                  ]
+                : []),
+              ...(shownRoutines.length > 0
+                ? [
+                    shownRoutines.length === 1 ? (
+                      t('delete.routine', { name: shownRoutines[0] })
+                    ) : (
+                      <Trans
+                        key="routines"
+                        t={t}
+                        i18nKey="delete.routines"
+                        count={shownRoutines.length}
+                        components={bold}
+                      />
+                    ),
+                  ]
+                : []),
+            ],
+          },
+        ]
+      : []),
+  ]
+
   return (
     <AlertDialog
       open={open}
@@ -211,87 +275,26 @@ export function DeleteBotDialog({
         onOpenChange(next)
       }}
     >
-      <AlertDialogContent className="kbd data-[size=default]:sm:max-w-md">
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('delete.title', { name: bot.name })}</AlertDialogTitle>
           <AlertDialogDescription>
             {bot.activeCount > 0
-              ? t('delete.ledeActive', { count: bot.activeCount })
-              : t('delete.lede')}
+              ? hasWebhooks
+                ? t('delete.ledeActiveWebhook', { count: bot.activeCount, webhooks: webhooksList })
+                : t('delete.ledeActive', { count: bot.activeCount })
+              : hasWebhooks
+                ? t('delete.ledeWebhook', { webhooks: webhooksList })
+                : t('delete.lede')}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="kbd__group">
-          <div className="kbd__label">{t('delete.goes')}</div>
-          <ul className="kbd__list">
-            <Line icon={BubbleChatIcon}>
-              <Trans t={t} i18nKey="delete.chats" count={chats} components={bold} />
-            </Line>
-            <Line icon={Idea01Icon}>
-              {spaceBytes ? (
-                <Trans
-                  t={t}
-                  i18nKey="delete.memorySize"
-                  count={bot.memoryCount}
-                  values={{ size: storageBytes(spaceBytes) }}
-                  components={bold}
-                />
-              ) : (
-                <Trans t={t} i18nKey="delete.memory" count={bot.memoryCount} components={bold} />
-              )}
-            </Line>
-            {entries.length > 0 && (
-              <Line icon={Plug01Icon}>
-                <Trans
-                  t={t}
-                  i18nKey={hasWebhooks ? 'delete.entriesWebhook' : 'delete.entries'}
-                  count={entries.length}
-                  values={{ names: entries.join(sep) }}
-                  components={bold}
-                />
-              </Line>
-            )}
-          </ul>
-        </div>
-        {(kept.count > 0 || shownRoutines.length > 0) && (
-          <div className="kbd__group">
-            <div className="kbd__label">{t('delete.stays')}</div>
-            <ul className="kbd__list">
-              {kept.count > 0 && (
-                <Line icon={Folder01Icon}>
-                  <Trans
-                    t={t}
-                    i18nKey={kept.projects.length > 0 ? 'delete.work' : 'delete.workNoProject'}
-                    count={kept.count}
-                    values={{ projects: projectList }}
-                    components={bold}
-                  />
-                </Line>
-              )}
-              {shownRoutines.length > 0 && (
-                <Line icon={Clock01Icon}>
-                  {shownRoutines.length === 1 ? (
-                    t('delete.routine', { name: shownRoutines[0] })
-                  ) : (
-                    <Trans
-                      t={t}
-                      i18nKey="delete.routines"
-                      count={shownRoutines.length}
-                      components={bold}
-                    />
-                  )}
-                </Line>
-              )}
-            </ul>
-          </div>
-        )}
-        <label className="kbd__export">
-          <Checkbox
-            checked={exportFirst}
-            disabled={busy}
-            onCheckedChange={(checked) => setExportFirst(checked === true)}
-          />
-          {t('delete.export')}
-        </label>
+        <DialogLedger rows={ledgerRows} />
+        <DialogOption
+          checked={exportFirst}
+          disabled={busy}
+          onCheckedChange={setExportFirst}
+          label={t('delete.export')}
+        />
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('create.cancel')}</AlertDialogCancel>
           <AlertDialogAction

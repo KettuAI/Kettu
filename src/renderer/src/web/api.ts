@@ -53,6 +53,7 @@ import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
   type DiagnosticsStatus,
+  type HostAdminArgs,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -301,7 +302,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   }
   const admin: AdminCall = <M extends HostAdminMethod>(
     method: M,
-    ...params: HostAdminParams<M> extends undefined ? [] : [HostAdminParams<M>]
+    ...params: HostAdminArgs<M>
   ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
   const adminEvent = <T extends HostAdminEvent['type']>(
     type: T,
@@ -848,7 +849,14 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return admin('avatars.load', { url }).catch(() => null)
       },
     },
-    loginItem: { getStatus: async () => ({ available: false, requiresApproval: false }) },
+    loginItem: {
+      getStatus: async () => ({
+        available: false,
+        enabled: null,
+        requiresApproval: false,
+        error: null,
+      }),
+    },
     // A browser has no system dialog for the host's files, so the path is typed in the page.
     dialogs: {
       // Beside the project opened last, as projects tend to share a folder.

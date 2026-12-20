@@ -129,6 +129,25 @@ export interface ProviderBalanceSpec {
   scale?: number
 }
 
+/** Mode for querying structured multi-window quotas via Kettu's open HTTP quota protocol (v1). */
+export type ProviderQuotaMode = 'off' | 'auto' | 'kettu-v1'
+
+export interface ProviderQuotaSpec {
+  /** `'off'` disables quota polling; `'auto'` derives `<origin>/v1/kettu/quotas`; `'kettu-v1'` uses `url`. */
+  mode: ProviderQuotaMode
+  /** Optional read-only GET endpoint URL (required when `mode === 'kettu-v1'`). */
+  url?: string
+}
+
+export interface ProviderQuotaProbeResult {
+  ok: boolean
+  url: string | null
+  cardCount: number
+  windowCount: number
+  latencyMs: number | null
+  error?: string | null
+}
+
 export type ProviderConnectionState =
   'unknown' | 'connected' | 'unreachable' | 'auth_error' | 'error'
 
@@ -269,6 +288,7 @@ export interface ModelProvider {
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
+  quotaSpec?: ProviderQuotaSpec | null
   budget: ProviderBudget | null
   status: ProviderStatus
   models: readonly ProviderModel[]
@@ -291,6 +311,7 @@ export interface ProviderCreateInput {
   apiKey?: string | null
   currency?: string | null
   balanceSpec?: ProviderBalanceSpec | null
+  quotaSpec?: ProviderQuotaSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
 }
@@ -305,6 +326,7 @@ export interface ProviderUpdatePatch {
   headers?: Record<string, string>
   currency?: string | null
   balanceSpec?: ProviderBalanceSpec | null
+  quotaSpec?: ProviderQuotaSpec | null
   budget?: ProviderBudget | null
   models?: readonly ProviderModel[]
 }
@@ -323,6 +345,7 @@ export interface ProviderTestInput {
   headers?: Record<string, string>
   apiKey?: string | null
   balanceSpec?: ProviderBalanceSpec | null
+  quotaSpec?: ProviderQuotaSpec | null
   /** Optional model id for `minimal_request` probes. */
   modelId?: string
   probeMode?: ProviderProbeMode
@@ -361,6 +384,8 @@ export interface ProviderTestResult {
   balance?: ProviderBalance | null
   /** Populated when automatic balance probing detects a supported gateway reader (e.g. `sub2api`, `new-api`). */
   detectedBalanceSpec?: ProviderBalanceSpec | null
+  /** Populated when `quotaSpec` is explicitly configured during connection testing. */
+  quotaProbe?: ProviderQuotaProbeResult | null
 }
 
 export interface ProviderSyncModelsResult {
@@ -583,6 +608,29 @@ export function deriveBalanceEndpointUrl(
     default:
       return null
   }
+}
+
+/** Derives the default read-only Kettu quota endpoint (`<origin>/v1/kettu/quotas`) for a provider. */
+export function deriveQuotaEndpointUrl(
+  endpoints: ProviderEndpoints,
+  fallbackBaseUrl?: string,
+): string | null {
+  const base = deriveProviderOriginBase(endpoints, fallbackBaseUrl)
+  return base ? `${base}/v1/kettu/quotas` : null
+}
+
+/** Resolves the effective GET URL for a configured `ProviderQuotaSpec`, or null when disabled/unresolved. */
+export function resolveProviderQuotaUrl(
+  spec: ProviderQuotaSpec | null | undefined,
+  endpoints: ProviderEndpoints,
+  fallbackBaseUrl?: string,
+): string | null {
+  if (!spec || spec.mode === 'off') return null
+  if (spec.mode === 'kettu-v1') {
+    const custom = spec.url?.trim()
+    return custom ? custom : deriveQuotaEndpointUrl(endpoints, fallbackBaseUrl)
+  }
+  return deriveQuotaEndpointUrl(endpoints, fallbackBaseUrl)
 }
 
 export function isProviderProtocol(value: unknown): value is ProviderProtocol {

@@ -216,6 +216,10 @@ export interface MineListing {
   current: string | null
   /** The current version's icon, or the latest held one's without a current version. */
   icon?: MarketIcon | null
+  /** Summary for theme listings so private cards render their preview image and colors. */
+  theme?: MarketThemeSummary
+  /** Summary for Bot avatar pack listings so private cards render sample previews. */
+  avatarPack?: MarketAvatarPackSummary
   versions: MineVersion[]
   /** `days`: the last 30, oldest first. */
   installs: { total: number; week: number; days: number[] }
@@ -334,6 +338,8 @@ export interface MarketListing {
 export interface MarketDirectory {
   items: MarketListing[]
   next: string | null
+  /** Total public listings matching the active directory query; absent on older servers. */
+  total?: number | null
 }
 
 export interface VersionFile {
@@ -410,7 +416,7 @@ export type MarketCall =
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
   | { kind: 'file'; id: string; version: string; path: string }
-  | { kind: 'icon'; url: string; preview?: boolean }
+  | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | { kind: 'report'; id: string; message: string }
 
@@ -441,6 +447,47 @@ export interface MarketAccount {
   email: string
 }
 
+/** Display identity derived from a Marketplace account; fields are null when unavailable. */
+export interface MarketAccountIdentity {
+  signedIn: boolean
+  name: string | null
+  email: string | null
+  initial: string | null
+  avatar: string | null
+}
+
+/** Whether two Marketplace accounts identify the same user (or both are signed out). */
+export function sameMarketAccount(
+  a: MarketAccount | null | undefined,
+  b: MarketAccount | null | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const emailA = a.email.trim().toLowerCase()
+  const emailB = b.email.trim().toLowerCase()
+  if (!emailA || !emailB)
+    return emailA === emailB && (a.name?.trim() ?? '') === (b.name?.trim() ?? '')
+  return emailA === emailB
+}
+
+/** Derives a safe display identity for a Marketplace account, tolerating a missing account. */
+export function marketAccountIdentity(
+  account: MarketAccount | null | undefined,
+): MarketAccountIdentity {
+  if (!account) {
+    return { signedIn: false, name: null, email: null, initial: null, avatar: null }
+  }
+  const email = account.email.trim()
+  const name = account.name?.trim() || email || null
+  return {
+    signedIn: true,
+    name,
+    email: account.email,
+    initial: name ? name.charAt(0).toUpperCase() || null : null,
+    avatar: null,
+  }
+}
+
 /**
  * Where a listing was last published from on this host, and the session each version came from,
  * kept on the host since the service knows neither.
@@ -464,6 +511,20 @@ export interface MarketPublished {
   origins: Record<string, PublishOrigin>
   /** The icons of the account's plugins as data URLs, by listing id; absent from older hosts. */
   icons?: Record<string, string>
+}
+
+/** A `MarketPublished` snapshot guaranteed to carry a signed-in account. */
+export type ReadyMarketPublished = MarketPublished & { account: MarketAccount }
+
+/**
+ * Whether `published` belongs to a signed-in account that matches the store's current `account`,
+ * preventing views from rendering stale signed-out or previous-account snapshots.
+ */
+export function isPublishedReadyForAccount(
+  account: MarketAccount | null | undefined,
+  published: MarketPublished | null,
+): published is ReadyMarketPublished {
+  return Boolean(account && published?.account && sameMarketAccount(published.account, account))
 }
 
 /** A version the user put off, or the service refused, kept on the host to publish later. */

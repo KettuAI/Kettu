@@ -19,6 +19,7 @@ import {
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRemoteEvent,
+  type BotRemoteRequestSessionMatch,
   type BotWorkSessionState,
 } from '@shared/bots'
 import {
@@ -388,8 +389,19 @@ function remoteErrorMessage(error: unknown): string {
 
 /** 判断远端异常是否代表目标主机离线、连接断开或不可达。 */
 function isRemoteOfflineError(error: unknown, message: string): boolean {
-  if (isPortError(error) && (error.code === 'host_offline' || error.code === 'host_restarted')) {
-    return true
+  if (isPortError(error)) {
+    if (error.code === 'host_offline' || error.code === 'host_restarted') return true
+    // Explicit non-transport application errors must not be misclassified as host-offline.
+    if (
+      error.code === 'invalid_params' ||
+      error.code === 'forbidden' ||
+      error.code === 'restricted' ||
+      error.code === 'conflict' ||
+      error.code === 'not_found' ||
+      error.code === 'timeout'
+    ) {
+      return false
+    }
   }
   return /offline|closed|disconnect|unavailable|not open/i.test(message)
 }
@@ -400,6 +412,9 @@ export function botRemoteErrorAnswer(error: unknown): BotRemoteAnswer {
     return { ok: false, code: 'not_found', message: error.message }
   }
   const message = remoteErrorMessage(error)
+  if (isPortError(error) && error.code === 'timeout') {
+    return { ok: false, code: 'timeout', message }
+  }
   return {
     ok: false,
     code: isRemoteOfflineError(error, message) ? 'offline' : 'failed',
@@ -536,6 +551,10 @@ export type BotArchiveRemoteCall = Extract<BotRemoteCall, { kind: 'archive_sessi
 export type BotDeleteRemoteCall = Extract<BotRemoteCall, { kind: 'delete_session' }>
 export type BotDetachRemoteCall = Extract<BotRemoteCall, { kind: 'detach_session' }>
 export type BotSessionStateRemoteCall = Extract<BotRemoteCall, { kind: 'session_state' }>
+export type BotFindRequestSessionRemoteCall = Extract<
+  BotRemoteCall,
+  { kind: 'find_request_session' }
+>
 export type BotReadWorkRequestsRemoteCall = Extract<BotRemoteCall, { kind: 'read_work_requests' }>
 export type BotRespondPermissionRemoteCall = Extract<BotRemoteCall, { kind: 'respond_permission' }>
 export type BotCopyWorkRemoteCall = Extract<BotRemoteCall, { kind: 'copy_work_session' }>
@@ -695,16 +714,8 @@ export async function stopRemoteBotSession(params: {
   return { ok: true, data: null }
 }
 
-/** Reads a Bot work session's state on another computer, as its summary says it. */
-export async function readRemoteBotSessionState(params: {
-  call: BotSessionStateRemoteCall
-  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
-}): Promise<BotRemoteAnswer> {
-  const { call, callHost } = params
-  const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
-  const summary = Array.isArray(list) ? list.find((s) => s.id === call.sessionId) : undefined
-  if (!summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-  const state: BotWorkSessionState = {
+function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
+  return {
     status: summary.status,
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
@@ -714,7 +725,66 @@ export async function readRemoteBotSessionState(params: {
     ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
   }
-  return { ok: true, data: state }
+}
+
+/** Reads a Bot work session's state on another computer, as its summary says it. */
+export async function readRemoteBotSessionState(params: {
+  call: BotSessionStateRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+  const summary = Array.isArray(list) ? list.find((s) => s.id === call.sessionId) : undefined
+  if (!summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
+  return { ok: true, data: remoteSessionState(summary) }
+}
+
+/** Finds an existing remote Bot work session created for `(botId, requestId)` via `sessions.list`. */
+export async function findRemoteBotRequestSession(params: {
+  call: BotFindRequestSessionRemoteCall
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+}): Promise<BotRemoteAnswer> {
+  const { call, callHost } = params
+  const list = (await callHost(call.hostId, 'sessions.list', {})) as SessionSummary[]
+  if (!Array.isArray(list) || list.length === 0) {
+    return { ok: true, data: null }
+  }
+  const excluded =
+    Array.isArray(call.excludeSessionIds) && call.excludeSessionIds.length > 0
+      ? new Set(call.excludeSessionIds)
+      : null
+  let best: SessionSummary | undefined
+  for (const summary of list) {
+    if (!summary || typeof summary.id !== 'string' || summary.id.length === 0) continue
+    if (excluded?.has(summary.id)) continue
+    if (
+      summary.bot?.role !== 'work' ||
+      summary.bot.requestId !== call.requestId ||
+      summary.bot.botId !== call.botId
+    ) {
+      continue
+    }
+    if (
+      !best ||
+      (summary.createdAt ?? 0) > (best.createdAt ?? 0) ||
+      ((summary.createdAt ?? 0) === (best.createdAt ?? 0) &&
+        (summary.updatedAt ?? 0) >= (best.updatedAt ?? 0))
+    ) {
+      best = summary
+    }
+  }
+  if (!best) return { ok: true, data: null }
+  const dispatch = remoteDispatchResult(best)
+  const match: BotRemoteRequestSessionMatch = {
+    sessionId: dispatch.sessionId,
+    branch: dispatch.branch,
+    ...(dispatch.worktree !== undefined ? { worktree: dispatch.worktree } : {}),
+    ...(dispatch.baseBranch !== undefined ? { baseBranch: dispatch.baseBranch } : {}),
+    createdAt: typeof best.createdAt === 'number' ? best.createdAt : 0,
+    state: remoteSessionState(best),
+    ...(best.botDeliveryAt !== undefined ? { deliveryAt: best.botDeliveryAt } : {}),
+  }
+  return { ok: true, data: match }
 }
 
 /** 将 Bot 迁移包发送到目标远端主机的 `bots.moveIn`。 */
@@ -750,6 +820,10 @@ export function botRemoteSessionUpdateEvent(
   hostId: string,
   summary: SessionSummary,
 ): Extract<BotRemoteEvent, { kind: 'session_update' }> {
+  const wt = summary.worktree
+  const worktree =
+    wt !== undefined ? wt.path !== '' && wt.state !== 'gone' && wt.state !== 'removed' : undefined
+  const baseBranch = wt ? normalizeWorktreeBaseBranch(wt.base) : undefined
   return {
     kind: 'session_update',
     hostId,
@@ -765,6 +839,12 @@ export function botRemoteSessionUpdateEvent(
     lastTurnReason: summary.lastTurn?.reason ?? null,
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
+    ...(summary.bot?.role === 'work' && summary.bot.requestId
+      ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
+      : {}),
+    ...(typeof summary.createdAt === 'number' ? { createdAt: summary.createdAt } : {}),
+    ...(worktree !== undefined ? { worktree } : {}),
+    ...(baseBranch !== undefined && baseBranch !== null ? { baseBranch } : {}),
   }
 }
 
@@ -816,6 +896,8 @@ export async function handleBotRemoteCall(params: {
         return await moveRemoteBot({ call, callHost })
       case 'session_state':
         return await readRemoteBotSessionState({ call, callHost })
+      case 'find_request_session':
+        return await findRemoteBotRequestSession({ call, callHost })
       case 'read_work_requests':
         return await readRemoteBotWorkRequests({ call, callHost })
       case 'respond_permission':

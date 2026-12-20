@@ -148,10 +148,10 @@ interface GuardableExecuteDownloadTaskOptions {
 export interface GuardableUpdater {
   httpExecutor?: UpdaterHttpExecutor | null
   downloadUpdate?: AppUpdater['downloadUpdate']
-  downloadPromise?: Promise<string[]> | null
+  downloadPromise?: Promise<unknown> | null
   dispatchError?: (error: Error) => void
   dispatchUpdateDownloaded?: (event: unknown) => void
-  executeDownload?: (taskOptions: GuardableExecuteDownloadTaskOptions) => Promise<string[]>
+  executeDownload?: (taskOptions: GuardableExecuteDownloadTaskOptions) => Promise<unknown>
   getOrCreateDownloadHelper?: () => Promise<GuardableDownloadHelper>
   downloadedUpdateHelper?: GuardableDownloadHelper | null
 }
@@ -184,7 +184,7 @@ interface DownloadAttemptRecord {
 
 interface UpdaterAttemptController {
   activeId: number
-  activePromise: Promise<string[]> | null
+  activePromise: Promise<unknown> | null
   activeRecord: DownloadAttemptRecord | null
   abandonCurrent(): void
 }
@@ -1653,11 +1653,11 @@ export function guardUpdaterHttpExecutor(
           settleAbandoned = null
         },
       )
-      return Promise.race([innerPromise, abandonedPromise]).then((files) => {
+      return Promise.race([innerPromise, abandonedPromise]).then((result) => {
         if (isAbandonedOrSuperseded(record)) {
           throw createCancellationError(CancellationError)
         }
-        return files
+        return result
       })
     }
   }
@@ -1681,7 +1681,12 @@ export function guardUpdaterHttpExecutor(
             )
           : origDownloadUpdate.call(this),
       )
-      attemptController.activePromise = promise
+      // electron-updater >= 6.8.11 stores the raw doDownloadUpdate() promise on
+      // `updater.downloadPromise` and returns a derived `.then(toDownloadedFilesArray)` promise.
+      // Track the internal slot so restoring it after an abandoned attempt's finally() preserves
+      // the exact promise shape AppUpdater expects.
+      const internalPromise: Promise<unknown> = target.downloadPromise ?? promise
+      attemptController.activePromise = internalPromise
 
       const onSettle = (): void => {
         if (attemptController.activeId !== attemptId) {
@@ -1690,11 +1695,14 @@ export function guardUpdaterHttpExecutor(
           if (attemptController.activePromise && target.downloadPromise === null) {
             target.downloadPromise = attemptController.activePromise
           }
-        } else if (attemptController.activePromise === promise) {
+        } else if (attemptController.activePromise === internalPromise) {
           attemptController.activePromise = null
         }
       }
-      void promise.then(onSettle, onSettle)
+      void internalPromise.then(onSettle, onSettle)
+      if (internalPromise !== promise) {
+        void promise.then(onSettle, onSettle)
+      }
 
       return promise
     }

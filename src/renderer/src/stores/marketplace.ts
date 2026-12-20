@@ -67,6 +67,8 @@ export interface CommunityPages {
   yours: CommunityItem[]
   /** The cursor of the next page; null on the last. */
   next: string | null
+  /** Total public listings matching this scope; null when not provided by the host/service. */
+  total?: number | null
   /** The first page or a further one is on its way. */
   loading: boolean
   /** Why the first page, or the account's own listings, could not be read. */
@@ -237,6 +239,8 @@ export interface MarketplaceStore {
   ensureCommunity(scope: CommunityScope): void
   /** Reads the page after the last one read, if there is one. */
   loadMoreCommunity(scope: CommunityScope): Promise<void>
+  /** Loads additional pages sequentially until at least `minItems` public items are buffered (or the list ends). */
+  ensureCommunityCount(scope: CommunityScope, minItems: number): Promise<void>
   /** Forgets every search's pages. */
   clearCommunitySearch(): void
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
@@ -312,6 +316,7 @@ export function createMarketplaceStore(
   let skillsRead = 0
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
+  const communityMoreInFlight = new Map<string, Promise<void>>()
   // The search asked for last; an answer to an earlier one is dropped, never kept over it.
   let searchKey: string | null = null
   let installedRead = 0
@@ -741,6 +746,7 @@ export function createMarketplaceStore(
         items: known?.items ?? [],
         yours: known?.yours ?? [],
         next: known?.next ?? null,
+        total: known?.total ?? null,
         loading: true,
         error: null,
         moreError: null,
@@ -757,11 +763,16 @@ export function createMarketplaceStore(
           ...(refresh ? { refresh } : {}),
         })
         if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
+        const total =
+          typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
+            ? page.total
+            : null
         put({
           signedIn: page.signedIn,
           items: page.items,
           yours: page.yours,
           next: page.next,
+          total,
           loading: false,
           error: page.error,
           moreError: null,
@@ -786,8 +797,11 @@ export function createMarketplaceStore(
     },
     async loadMoreCommunity(scope) {
       const key = communityScopeKey(scope)
+      const pending = communityMoreInFlight.get(key)
+      if (pending) return pending
       const known = get().communityPages[key]
-      if (!known || known.loading || !known.next) return
+      const nextCursor = known?.next
+      if (!known || known.loading || !nextCursor) return
       const id = communityReads.get(key) ?? 0
       const update = (change: Partial<CommunityPages>) =>
         set((s) => {
@@ -796,33 +810,72 @@ export function createMarketplaceStore(
             ? { communityPages: { ...s.communityPages, [key]: { ...pages, ...change } } }
             : {}
         })
-      update({ loading: true, moreError: null })
-      try {
-        const page = await request('market.community', {
-          ...(scope.kind ? { kind: scope.kind } : {}),
-          ...(scope.q ? { q: scope.q } : {}),
-          ...(scope.category ? { category: scope.category } : {}),
-          ...(scope.publisher ? { publisher: scope.publisher } : {}),
-          ...(scope.sort ? { sort: scope.sort } : {}),
-          ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
-          cursor: known.next,
-        })
-        if (communityReads.get(key) !== id) return
+      const run = (async () => {
+        update({ loading: true, moreError: null })
+        try {
+          const page = await request('market.community', {
+            ...(scope.kind ? { kind: scope.kind } : {}),
+            ...(scope.q ? { q: scope.q } : {}),
+            ...(scope.category ? { category: scope.category } : {}),
+            ...(scope.publisher ? { publisher: scope.publisher } : {}),
+            ...(scope.sort ? { sort: scope.sort } : {}),
+            ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
+            cursor: nextCursor,
+          })
+          if (communityReads.get(key) !== id) return
+          const current = get().communityPages[key]
+          if (!current) return
+          // Allow paginating the public directory while signed out; stop only on actual errors.
+          if (page.error) {
+            update({ loading: false, moreError: page.error })
+            return
+          }
+          const seen = new Set(current.items.map((item) => item.id))
+          const nextTotal =
+            typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
+              ? page.total
+              : (current.total ?? null)
+          update({
+            items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
+            next: page.next,
+            total: nextTotal,
+            loading: false,
+          })
+        } catch (e) {
+          if (communityReads.get(key) === id) {
+            update({ loading: false, moreError: errorMessage(e) })
+          }
+        }
+      })()
+      const tracked = run.finally(() => {
+        if (communityMoreInFlight.get(key) === run) communityMoreInFlight.delete(key)
+      })
+      communityMoreInFlight.set(key, run)
+      return tracked
+    },
+    async ensureCommunityCount(scope, minItems) {
+      const key = communityScopeKey(scope)
+      const startId = communityReads.get(key) ?? 0
+      for (let step = 0; step < 20; step += 1) {
+        const pending = communityMoreInFlight.get(key)
+        if (pending) await pending
+        if ((communityReads.get(key) ?? 0) !== startId) return
         const current = get().communityPages[key]
-        if (!current) return
-        // Allow paginating the public directory while signed out; stop only on actual errors.
-        if (page.error) {
-          update({ loading: false, moreError: page.error })
+        if (!current || current.loading || current.error || current.moreError) return
+        if (current.items.length >= minItems || !current.next) return
+        const before = current.items.length
+        const cursorBefore = current.next
+        await get().loadMoreCommunity(scope)
+        const after = get().communityPages[key]
+        if (
+          !after ||
+          (communityReads.get(key) ?? 0) !== startId ||
+          after.moreError ||
+          !after.next ||
+          (after.items.length <= before && after.next === cursorBefore)
+        ) {
           return
         }
-        const seen = new Set(current.items.map((item) => item.id))
-        update({
-          items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
-          next: page.next,
-          loading: false,
-        })
-      } catch (e) {
-        if (communityReads.get(key) === id) update({ loading: false, moreError: errorMessage(e) })
       }
     },
     clearCommunitySearch() {

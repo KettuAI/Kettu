@@ -60,6 +60,7 @@ import {
 } from '@shared/bots'
 import {
   authorizedHostsFromGrants,
+  effectiveBotRequestLevel,
   grantLevelForTarget,
   grantLevelRank,
   highestGrantLevel,
@@ -942,7 +943,7 @@ export const BOT_TOOLS: Tool[] = [
           type: 'array',
           description:
             'The automated git delivery steps (push, pr, ci, merge) the rule asks for, in order, ' +
-            'each with its state now. Leave empty when rule is null.',
+            'each with its state now. Leave empty when rule is null unless reporting completed follow-up steps.',
           items: {
             type: 'object',
             properties: {
@@ -1672,6 +1673,8 @@ function sanitizeAvatarForInspect(avatar: BotAvatar): BotAvatar {
       ...(avatar.palette ? { palette: avatar.palette } : {}),
       file: avatar.file,
       ...(avatar.stateFiles ? { stateFiles: { ...avatar.stateFiles } } : {}),
+      ...(avatar.rigFile ? { rigFile: avatar.rigFile } : {}),
+      ...(avatar.rigAssets ? { rigAssets: [...avatar.rigAssets] } : {}),
     }
   }
   return {
@@ -2702,10 +2705,14 @@ export class BotTools {
         (this.deps.readWorkReply ? await this.deps.readWorkReply(botId, req.id) : null)
       const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
       const cut = slice !== null && slice.nextOffset !== null
+      const effectiveLevel = effectiveBotRequestLevel(req)
       const meta = [
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        `level=${effectiveLevel}`,
+        `scope=${req.scope.level}`,
+        ...(req.requestedMode ? [`requestedMode=${req.requestedMode}`] : []),
         ...attemptMeta(req),
         ...(req.sessionId ? [`session=${req.sessionId}`] : []),
         ...(req.branch ? [`branch=${req.branch}`] : []),
@@ -2753,7 +2760,13 @@ export class BotTools {
         : r.summary
           ? ` — ${r.summary.slice(0, 140)}`
           : ''
-      const meta = [`status=${r.status}`, ...attemptMeta(r)].join(', ')
+      const effectiveLevel = effectiveBotRequestLevel(r)
+      const meta = [
+        `status=${r.status}`,
+        `level=${effectiveLevel}`,
+        ...(r.requestedMode ? [`requestedMode=${r.requestedMode}`] : []),
+        ...attemptMeta(r),
+      ].join(', ')
       return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
     return okResult(lines.join('\n'), { requests: items.slice(0, 30) })

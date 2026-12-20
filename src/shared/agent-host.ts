@@ -1,4 +1,4 @@
-import type { AvatarPackProblem, InstalledAvatarPack } from './avatar-packs'
+import type { AvatarPackProblem, InstalledAvatarPack, MarketAvatarPackAsset } from './avatar-packs'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -31,6 +31,7 @@ import type {
   RemoteComputerHoldSnapshot,
 } from './computer-use'
 import type { ExternalMcpStatus } from './external-mcp'
+import type { ExternalQuotaRefreshInput, ExternalQuotaSnapshot } from './external-quotas'
 import type {
   SshAccessLease,
   SshLeaseDurationMinutes,
@@ -156,10 +157,11 @@ import type {
   RemoteToolDelivery,
   RemoteToolMarkReadResult,
   RemoteToolStopResult,
+  RemoteToolSwitchAgentResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
-import type { WorkflowPermissionMode } from './permission-modes'
+import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -973,6 +975,8 @@ export interface AgentStatus {
    * whether the agent refused its signed-in account as one of them (Gemini CLI to Antigravity).
    */
   movedAccounts?: { to: HarnessId; audience: string; refused: boolean }
+  /** A known platform-specific caveat shown on the harness's page in Settings > Harnesses. */
+  harnessNote?: { title: string; body: string } | null
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
   /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
@@ -2517,6 +2521,8 @@ export interface HostContract {
       scope?: PermissionScope
       // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
       permissionMode?: WorkflowPermissionMode | null
+      // Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps).
+      allowedPaths?: string[]
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
       // What a remote Bot work session is told about delivering its change, as its home would.
@@ -2577,12 +2583,28 @@ export interface HostContract {
       sourceSessionId?: string
       sourceHostId?: string | null
       start?: BotChatStart
+      preparedId?: string
     }
     result: { sessionId: string; bot: BotView }
   }
   'bots.resetMain': { params: { botId: string }; result: BotView }
   /** Opens a new chat beside the main one, or the empty one already open. */
   'bots.newChat': { params: { botId: string }; result: { chatId: string; bot: BotView } }
+  /** Pre-warms a Bot blank chat session in its workspace so the first send adopts it immediately. */
+  'bots.prepareChat': {
+    params: {
+      botId: string
+      chatId?: string
+      start?: BotChatStart
+      replace?: boolean
+    }
+    result: { preparedId: string | null; commands?: SlashCommand[] }
+  }
+  /** Discards an un-adopted prepared session for a Bot blank chat on the calling port. */
+  'bots.discardPrepared': {
+    params: { botId: string; preparedId?: string }
+    result: void
+  }
   /** Lists agent slash commands and skills available to a blank Bot chat before its first turn. */
   'bots.listCommands': {
     params: { botId: string; agentId?: AgentId; model?: string | null }
@@ -2596,6 +2618,7 @@ export interface HostContract {
       text: string
       content?: UserContent[]
       start?: BotChatStart
+      preparedId?: string
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -2716,6 +2739,10 @@ export interface HostContract {
   }
   'avatarPacks.asset': {
     params: { packId: string; path: string }
+    result: { dataUrl: string } | null
+  }
+  'avatarPacks.previewAsset': {
+    params: { asset: MarketAvatarPackAsset }
     result: { dataUrl: string } | null
   }
   'bots.listTargets': {
@@ -3510,6 +3537,21 @@ export interface HostContract {
     params: { sessionId: string }
     result: RemoteToolMarkReadResult
   }
+  /** 统一跨机调度 RPC：原地切换目标会话的智能体、模型、思考强度、速度档位或权限模式，可选附带续跑消息。 */
+  'sessions.toolSwitchAgent': {
+    params: {
+      sessionId: string
+      agentId: AgentId
+      options?: Record<string, string | boolean>
+      mode?: string
+      maxRank?: ModeRank
+      summarize?: boolean
+      text?: string
+      from?: FromSession
+      botUserSession?: boolean
+    }
+    result: RemoteToolSwitchAgentResult
+  }
   /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
   'sessions.toolRespondPermission': {
     params: {
@@ -3866,6 +3908,12 @@ export interface HostContract {
   // Renames or moves a file or folder, a link itself rather than what it points to; the folders
   // above `to` are made when missing. `conflict` when something is at `to` already.
   'files.rename': { params: { projectPath: string; from: string; to: string }; result: void }
+  // Moves each into `folder` ('' is the project's), validating the entire batch before mutating;
+  // entries already directly in `folder` are skipped. Returns the moved paths, in order.
+  'files.move': {
+    params: { projectPath: string; paths: string[]; folder: string }
+    result: string[]
+  }
   // Copies each into `folder` ('' is the project's), naming a copy `name copy.ext` when its name
   // is taken there; the copies' paths, in order.
   'files.copy': {
@@ -3948,6 +3996,11 @@ export interface HostContract {
   'usage.sync': { params: void; result: void }
   'usage.reimport': { params: { agentId: AgentId }; result: void }
   'usage.clearRecord': { params: void; result: void }
+  'usage.externalQuotas': { params: void; result: ExternalQuotaSnapshot }
+  'usage.refreshExternalQuotas': {
+    params: ExternalQuotaRefreshInput | void
+    result: ExternalQuotaSnapshot
+  }
   // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
   'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
@@ -4835,6 +4888,7 @@ export const HOST_METHODS = [
   'sessions.toolArchive',
   'sessions.toolRename',
   'sessions.toolMarkRead',
+  'sessions.toolSwitchAgent',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
@@ -4891,6 +4945,8 @@ export const HOST_METHODS = [
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
+  'bots.prepareChat',
+  'bots.discardPrepared',
   'bots.listCommands',
   'bots.sendChat',
   'bots.archiveChat',
@@ -4922,6 +4978,7 @@ export const HOST_METHODS = [
   'avatarPacks.installMarketplace',
   'avatarPacks.remove',
   'avatarPacks.asset',
+  'avatarPacks.previewAsset',
   'bots.listTargets',
   'bots.checkFolder',
   'bots.handoff',
@@ -5083,6 +5140,7 @@ export const HOST_METHODS = [
   'files.write',
   'files.create',
   'files.rename',
+  'files.move',
   'files.copy',
   'files.upload',
   'files.delete',
@@ -5103,6 +5161,8 @@ export const HOST_METHODS = [
   'usage.sync',
   'usage.reimport',
   'usage.clearRecord',
+  'usage.externalQuotas',
+  'usage.refreshExternalQuotas',
   'artifacts.list',
   'artifacts.hidden',
   'artifacts.read',
@@ -5303,6 +5363,7 @@ export type HostEvent =
   | { type: 'files.changed'; projectPath: string }
   | { type: 'star.changed'; state: GitHubStarState }
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
+  | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }
   | { type: 'market.skillTerminalChanged' }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }

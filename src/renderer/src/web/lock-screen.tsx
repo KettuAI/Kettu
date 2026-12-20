@@ -20,6 +20,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { Input } from '@renderer/components/ui/input'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -37,7 +38,7 @@ export function WebLockScreen({
   lockManager: WebLockManager
   onUnlocked(): void
 }) {
-  const { t } = useTranslation('web')
+  const { t } = useTranslation(['web', 'common'])
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -209,6 +210,23 @@ export function WebLockScreen({
               <AlertDialogTitle>{t('lock.resetDialog.title')}</AlertDialogTitle>
               <AlertDialogDescription>{t('lock.resetDialog.description')}</AlertDialogDescription>
             </AlertDialogHeader>
+            <DialogLedger
+              rows={[
+                {
+                  label: t('common:dialog.cleared'),
+                  tone: 'gone',
+                  items: [
+                    t('lock.resetDialog.goesLock'),
+                    t('lock.resetDialog.goesPaired'),
+                    t('lock.resetDialog.goesSettings'),
+                  ],
+                },
+                {
+                  label: t('common:dialog.unaffected'),
+                  items: [t('lock.resetDialog.staysHost')],
+                },
+              ]}
+            />
             <AlertDialogFooter>
               <AlertDialogCancel disabled={clearing}>{t('pair.cancel')}</AlertDialogCancel>
               <AlertDialogAction

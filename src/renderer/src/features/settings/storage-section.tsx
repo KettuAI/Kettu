@@ -7,6 +7,9 @@ import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   CLEANABLE_STORAGE_CATEGORIES,
+  formatCleanPartialFailureDetail,
+  isCleanZeroSuccess,
+  nextSelectionAfterClean,
   type CleanableStorageCategoryId,
   type StorageCategoryStats,
   type StorageCleanResult,
@@ -146,17 +149,11 @@ function StorageGroupBody() {
       if (seqRef.current !== seq) return
       setScan(result.scan)
       setLastClean(result)
-      const succeeded = new Set(result.items.filter((item) => item.ok).map((item) => item.id))
-      setSelected((prev) => {
-        const next = new Set<CleanableStorageCategoryId>()
-        for (const id of prev) {
-          if (!succeeded.has(id)) next.add(id)
-        }
-        return next
-      })
-      const failed = result.items.filter((item) => !item.ok)
-      if (failed.length > 0) {
-        const detail = failed.map((item) => item.error ?? item.id).join('; ')
+      setSelected((prev) => nextSelectionAfterClean(prev, result))
+      const detail = formatCleanPartialFailureDetail(result.items, (id) =>
+        t(`advanced.storage.categories.${id}.name`),
+      )
+      if (detail) {
         setCleanError(t('advanced.storage.partialFailure', { detail }))
       }
       if (result.freedBytes > 0) {
@@ -165,7 +162,7 @@ function StorageGroupBody() {
             size: storageBytes(result.freedBytes),
           }),
         )
-      } else if (failed.length === 0) {
+      } else if (!detail) {
         toast(t('advanced.storage.cleanedNoBytesToast'))
       }
     } catch (error) {
@@ -179,14 +176,17 @@ function StorageGroupBody() {
   const summaryDescription = (() => {
     if (!scan) return t('advanced.storage.description')
     if (lastClean) {
-      return lastClean.freedBytes > 0
-        ? t('advanced.storage.lastCleaned', {
-            freed: storageBytes(lastClean.freedBytes),
-            total: storageBytes(scan.totalBytes),
-          })
-        : t('advanced.storage.lastCleanedZero', {
-            total: storageBytes(scan.totalBytes),
-          })
+      if (lastClean.freedBytes > 0) {
+        return t('advanced.storage.lastCleaned', {
+          freed: storageBytes(lastClean.freedBytes),
+          total: storageBytes(scan.totalBytes),
+        })
+      }
+      if (isCleanZeroSuccess(lastClean)) {
+        return t('advanced.storage.lastCleanedZero', {
+          total: storageBytes(scan.totalBytes),
+        })
+      }
     }
     return t('advanced.storage.summary', {
       total: storageBytes(scan.totalBytes),

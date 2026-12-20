@@ -14,4 +14,10 @@ export const CROW_CLI: AgentDefinition = {
   installs: {
     archive: {},
   },
+  // Upstream macOS release builds fail `crow-cli mcp` with missing `crow_cli.mcp.execute`.
+  harnessNote: {
+    platforms: ['darwin'],
+    title: 'detect.crowMacosMcpNoteTitle',
+    body: 'detect.crowMacosMcpNoteBody',
+  },
 }

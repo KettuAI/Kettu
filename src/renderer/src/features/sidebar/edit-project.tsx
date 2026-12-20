@@ -3,7 +3,6 @@ import {
   Cancel01Icon,
   Folder01Icon,
   FolderAddIcon,
-  FolderMinusIcon,
   GitBranchIcon,
   PlusSignIcon,
   RefreshIcon,
@@ -16,6 +15,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
@@ -69,7 +69,7 @@ export function EditProjectDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-125">
+      <DialogContent showCloseButton={false} className="flex flex-col overflow-hidden">
         {open && (
           <EditProjectForm
             key={project.path}
@@ -319,13 +319,13 @@ function EditProjectForm({
           void save()
         }}
       >
-        <DialogHeader className="shrink-0 px-5.5 pt-5 pb-3">
+        <DialogHeader>
           <DialogTitle>{t('project.edit.title')}</DialogTitle>
         </DialogHeader>
 
         <div
           data-slot="edit-project-body"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5.5 pb-4"
+          className="-mx-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-1"
         >
           <label htmlFor={`${id}-name`} className="mb-1.5 text-control font-medium text-primary">
             {t('project.edit.nameLabel')}
@@ -710,28 +710,25 @@ function EditProjectForm({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-5.5 py-4 *:data-[slot=button]:h-7.5">
+        <DialogFooter>
           <Button
             type="button"
-            variant="ghost"
-            size="compact"
+            variant="outline"
+            size="md"
             disabled={saving}
             onClick={onRequestRemove}
-            className="text-danger hover:bg-destructive/10 hover:text-danger"
+            className="sm:mr-auto"
           >
-            <Glyph icon={FolderMinusIcon} size={14} />
             {t('project.edit.removeProject')}
           </Button>
-          <div className="flex items-center gap-2 *:data-[slot=button]:h-7.5">
-            <DialogClose render={<Button type="button" variant="outline" size="compact" />}>
-              {t('common:actions.cancel')}
-            </DialogClose>
-            <Button type="submit" size="compact" disabled={saving}>
-              {saving && <Spinner data-icon="inline-start" />}
-              {t('project.edit.save')}
-            </Button>
-          </div>
-        </div>
+          <DialogClose render={<Button type="button" variant="outline" size="md" />}>
+            {t('common:actions.cancel')}
+          </DialogClose>
+          <Button type="submit" size="md" disabled={saving}>
+            {saving && <Spinner data-icon="inline-start" />}
+            {t('project.edit.save')}
+          </Button>
+        </DialogFooter>
       </form>
 
       {!local && (

@@ -41,22 +41,89 @@ const DRIVE = /^[a-z]:[\\/]/i
 const ROOTED_DRIVE = /^\/[a-z]:[\\/]/i
 const LINE_HASH = /#L(\d+)(?:-L?(\d+))?$/i
 const LINE_COLON = /:(\d+)(?:(?::\d+)|(?:[-–](\d+)))?$/
+const PERCENT_RUN = /(?:%[0-9a-f]{2})+/gi
 
 function stripHostPrefix(projectPath: string): string {
   const match = HOST_QUALIFIED.exec(projectPath)
   return match ? match[1]! : projectPath
 }
 
+function hasForbiddenSegmentChar(segment: string): boolean {
+  return segment.includes('/') || segment.includes('\\') || segment.includes('\0')
+}
+
+/**
+ * Decodes percent-encoded sequences inside a single path segment using `decodeURIComponent`,
+ * rejecting any decoded path separator (`/`, `\`) or NUL byte (`\0`). In `strict` mode (used for
+ * `file:` URIs), malformed sequences return `null`; otherwise literal `%` or invalid byte runs
+ * stay intact while valid percent-encoded runs in the same segment still decode once.
+ */
+function decodePathSegment(segment: string, strict: boolean): string | null {
+  if (segment.includes('\0')) return null
+  if (!segment.includes('%')) return segment
+  try {
+    const decoded = decodeURIComponent(segment)
+    return hasForbiddenSegmentChar(decoded) ? null : decoded
+  } catch {
+    if (strict) return null
+  }
+  let invalid = false
+  const decoded = segment.replace(PERCENT_RUN, (run) => {
+    let part: string
+    try {
+      part = decodeURIComponent(run)
+    } catch {
+      part = ''
+      let i = 0
+      while (i < run.length) {
+        let char: string | null = null
+        for (let bytes = 4; bytes >= 1; bytes--) {
+          const end = i + bytes * 3
+          if (end > run.length) continue
+          try {
+            char = decodeURIComponent(run.slice(i, end))
+            i = end
+            break
+          } catch {
+            // Try fewer bytes for a single valid UTF-8 code point.
+          }
+        }
+        if (char !== null) {
+          part += char
+        } else {
+          part += run.slice(i, i + 3)
+          i += 3
+        }
+      }
+    }
+    if (hasForbiddenSegmentChar(part)) invalid = true
+    return part
+  })
+  return invalid || hasForbiddenSegmentChar(decoded) ? null : decoded
+}
+
+/**
+ * Decodes each path segment independently while preserving raw `/` and `\` separators.
+ * Returns `null` when any segment decodes to a path separator or NUL byte (or fails in strict mode).
+ */
+function decodePathSegments(rawPath: string, strict: boolean): string | null {
+  const parts = rawPath.split(/([\\/])/)
+  for (let i = 0; i < parts.length; i += 2) {
+    const decoded = decodePathSegment(parts[i]!, strict)
+    if (decoded === null) return null
+    parts[i] = decoded
+  }
+  return parts.join('')
+}
+
 function fileUriToLocalPath(uri: string): { path: string; hash: string } | null {
   const parsed = URL.parse(uri)
-  if (!parsed || (parsed.host !== '' && parsed.host !== 'localhost')) return null
-  try {
-    let decoded = decodeURIComponent(parsed.pathname)
-    if (ROOTED_DRIVE.test(decoded)) decoded = decoded.slice(1)
-    return { path: decoded, hash: parsed.hash }
-  } catch {
-    return null
-  }
+  if (!parsed || parsed.protocol !== 'file:') return null
+  if (parsed.host !== '' && parsed.host !== 'localhost') return null
+  let decoded = decodePathSegments(parsed.pathname, true)
+  if (decoded === null) return null
+  if (ROOTED_DRIVE.test(decoded)) decoded = decoded.slice(1)
+  return { path: decoded, hash: parsed.hash }
 }
 
 function insideProjectRoot(absPath: string, projectPath: string): string | null {
@@ -105,8 +172,10 @@ export function resolveMarkdownFileLink(
   href: string,
   context: MarkdownFileLinkContext,
 ): ResolvedMarkdownFileLink | null {
+  // Trim only raw unencoded surrounding whitespace so percent-encoded `%20` in filenames survives.
   let value = href.trim()
-  if (!value || value.startsWith('#') || value.startsWith('//')) return null
+  if (!value || value.includes('\0') || value.startsWith('#') || value.startsWith('//')) return null
+  if (/^[/\\]{2}/.test(value) && !value.startsWith('\\\\')) return null
 
   let hash = ''
   if (FILE_URI.test(value)) {
@@ -126,16 +195,14 @@ export function resolveMarkdownFileLink(
     if (queryIdx >= 0) {
       value = value.slice(0, queryIdx)
     }
-    try {
-      value = decodeURI(value)
-    } catch {
-      // Keep raw value when a filename contains a literal `%`.
-    }
+    if (!value) return null
+    const decoded = decodePathSegments(value, false)
+    if (decoded === null) return null
+    value = decoded
     if (ROOTED_DRIVE.test(value)) value = value.slice(1)
   }
 
-  value = value.trim()
-  if (!value || /^~(?:[\\/]|$)/.test(value)) return null
+  if (!value || value.includes('\0') || /^~(?:[\\/]|$)/.test(value)) return null
 
   let line: number | null = null
   let endLine: number | null = null

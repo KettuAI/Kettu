@@ -130,15 +130,27 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
   )
 }
 
+type DialogSize = 'confirm' | 'form' | 'wide' | 'viewer'
+
+const DIALOG_WIDTH: Record<DialogSize, string> = {
+  confirm: 'w-[calc(100%-2rem)] sm:max-w-105',
+  form: 'w-[calc(100%-2rem)] sm:max-w-130',
+  wide: 'w-[calc(100%-2rem)] sm:max-w-160',
+  viewer: 'max-h-[calc(100dvh-4rem)] w-[calc(100%-4rem)] max-w-[calc(100%-4rem)] sm:max-w-270',
+}
+
 function DialogContent({
   className,
   children,
-  showCloseButton = true,
-  forceOverlay = false,
+  size = 'form',
+  showCloseButton = false,
+  forceOverlay = true,
   protected: isProtected,
   surface,
   ...props
 }: DialogPrimitive.Popup.Props & {
+  /** Settled dialog width tier: confirm 420, form 520, wide 640, viewer min(100%-64, 1080). */
+  size?: DialogSize
   showCloseButton?: boolean
   /** Dims the window again over another dialog, which Base UI leaves to the first one. */
   forceOverlay?: boolean
@@ -155,8 +167,11 @@ function DialogContent({
         data-slot="dialog-content"
         data-kettu-slot="dialog"
         data-overlay-layer=""
+        data-size={size}
+        data-has-close={showCloseButton ? '' : undefined}
         className={cn(
-          'fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-4 rounded-dialog bg-(--shell-card) p-5 text-ui text-(--shell-ink) shadow-(--shell-dialog-shadow) duration-(--duration-fast) ease-standard outline-none sm:max-w-sm phone:max-h-[calc(100dvh-2rem)] phone:overflow-y-auto data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+          'group/dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-3.5 overflow-x-hidden overflow-y-auto rounded-dialog bg-app px-6 py-5 text-left text-ui text-(--shell-text) shadow-(--shell-dialog-shadow) duration-(--duration-fast) ease-standard outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+          DIALOG_WIDTH[size],
           className,
         )}
         {...props}
@@ -165,7 +180,13 @@ function DialogContent({
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
-            render={<Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />}
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="absolute top-4.5 right-4.5 rounded-lg text-(--shell-muted) hover:bg-(--shell-hover) hover:text-(--shell-ink)"
+              />
+            }
           >
             <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} />
             <span className="sr-only">{t('actions.close')}</span>
@@ -178,7 +199,11 @@ function DialogContent({
 
 function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
-    <div data-slot="dialog-header" className={cn('flex flex-col gap-2', className)} {...props} />
+    <div
+      data-slot="dialog-header"
+      className={cn('flex min-w-0 shrink-0 flex-col gap-1.5 text-left', className)}
+      {...props}
+    />
   )
 }
 
@@ -194,12 +219,15 @@ function DialogFooter({
   return (
     <div
       data-slot="dialog-footer"
-      className={cn('flex flex-col-reverse gap-1.5 pt-1 sm:flex-row sm:justify-end', className)}
+      className={cn(
+        'flex min-w-0 shrink-0 flex-col-reverse gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end',
+        className,
+      )}
       {...props}
     >
       {children}
       {showCloseButton && (
-        <DialogPrimitive.Close render={<Button variant="outline" />}>
+        <DialogPrimitive.Close render={<Button variant="outline" size="md" />}>
           {t('actions.close')}
         </DialogPrimitive.Close>
       )}
@@ -211,7 +239,10 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      className={cn('text-subheading font-semibold text-(--shell-ink)', className)}
+      className={cn(
+        'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading))] leading-6 font-medium tracking-[-0.1px] wrap-anywhere text-(--shell-strong) group-data-[has-close]/dialog-content:pr-8',
+        className,
+      )}
       {...props}
     />
   )
@@ -222,7 +253,7 @@ function DialogDescription({ className, ...props }: DialogPrimitive.Description.
     <DialogPrimitive.Description
       data-slot="dialog-description"
       className={cn(
-        'text-hint text-pretty text-(--shell-muted) *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
+        'min-w-0 max-w-full text-ui leading-5 text-pretty wrap-anywhere text-(--shell-text) *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
         className,
       )}
       {...props}

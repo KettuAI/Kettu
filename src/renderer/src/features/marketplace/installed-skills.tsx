@@ -19,6 +19,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { setSkillOn, setSkillsOnBatch, updateCommunitySkill, updateManagedSkill } from './actions'
 import { GetPill } from './discover-views'
 import { cardKeyDown } from './installed-common'
@@ -62,6 +63,7 @@ function sortByOldestUnused(a: EnrichedInstalledSkill, b: EnrichedInstalledSkill
 function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const locale = currentLocale()
   const pluginOff = usePluginItemOff(item.skill.id)
   const open = () =>
@@ -167,13 +169,14 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
             state={item.updating ? 'busy' : 'update'}
             label={item.updating ? '' : t('workflow.update.button')}
             ariaLabel={`${t('workflow.update.button')} ${item.title}`}
+            disabled={offline}
             onClick={handleUpdate}
           />
         )}
         <SettingSwitch
           label={t('listing.switch', { name: item.title })}
           checked={item.skill.on}
-          disabled={pluginOff}
+          disabled={pluginOff || offline}
           onChange={(on) => void setSkillOn(scope, item.skill.id, on)}
         />
         <span className="mk4-r__chev" aria-hidden="true">

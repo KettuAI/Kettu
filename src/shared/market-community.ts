@@ -3,7 +3,7 @@
 // with ids of `kettu:` and the listing's id; workflows go into the workflow library, which records the
 // listing and version.
 
-import type { MarketAvatarPackSummary } from './avatar-packs'
+import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
 import type { CatalogServer } from './marketplace'
 import type { Workflow } from './workflow'
 import {
@@ -288,6 +288,8 @@ export interface CommunityItem {
   themeImage?: string | null
   /** Summary for Bot avatar pack listings. */
   avatarPack?: MarketAvatarPackSummary
+  /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
+  avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
 }
 
 export interface CommunityDirectory {
@@ -297,6 +299,8 @@ export interface CommunityDirectory {
   items: CommunityItem[]
   /** The cursor of the next page; null on the last. */
   next: string | null
+  /** Total public listings matching the active query; null or absent on older hosts/services. */
+  total?: number | null
   /** The account's own Only me listings, which only its own hosts see. */
   yours: CommunityItem[]
   /** Why the directory, or the account's own listings, could not be read. */
@@ -316,6 +320,8 @@ export type CommunityListing =
       icon?: string | null
       /** A theme's preview image as a data URL, checked by the host. */
       themeImage?: string | null
+      /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
+      avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
     }
   | { state: 'taken-down' }
   // Deleted, never there, or another account's Only me listing.

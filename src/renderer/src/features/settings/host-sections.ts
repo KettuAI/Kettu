@@ -1,3 +1,4 @@
+import { isArchivedSettingsPlace } from '@shared/archived-filter'
 import {
   FLEET_UPDATE_ROW,
   fleetNodeRowId,
@@ -6,6 +7,7 @@ import {
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import {
+  clearArchivedFilter,
   openSettings,
   openSettingsItem,
   openSettingsRow,
@@ -45,6 +47,15 @@ useViewStore.subscribe((state, previous) => {
   useSettingsHostStore.setState({ hostId: host.kind === 'one' ? host.hostId : null })
 })
 
+// Switching Settings to another host clears any Archived project filter aimed at the previous host.
+useSettingsHostStore.subscribe((state, previous) => {
+  if (state.hostId === previous.hostId) return
+  const current = useViewStore.getState().archivedFilter
+  if (current !== null && current.hostId !== state.hostId) {
+    clearArchivedFilter()
+  }
+})
+
 /** Opens the host's sections in Settings: the one shown if it is the host's, else Agents. */
 export function openHostSettings(hostId: string | null): void {
   const currentSettings = useViewStore.getState().settings
@@ -69,11 +80,21 @@ export function openHostSettings(hostId: string | null): void {
   else apply()
 }
 
+export interface OpenHostSettingsItemOptions {
+  /**
+   * Optional project filter key (`project.path` or `ARCHIVED_NO_PROJECT_KEY`) when opening
+   * Settings › Archived from a project's sidebar menu. Omit for direct entry points so Archived
+   * opens unfiltered (`projectFilter = null`).
+   */
+  projectFilter?: string | null
+}
+
 /** Opens one of the host's sections at an item's own page, as a link from its thread does. */
 export function openHostSettingsItem(
   hostId: string | null,
   section: SettingsPart,
   item: string | null,
+  options?: OpenHostSettingsItemOptions,
 ): void {
   const currentSettings = useViewStore.getState().settings
   const currentHostId = useSettingsHostStore.getState().hostId
@@ -86,7 +107,16 @@ export function openHostSettingsItem(
   const apply = (): void => {
     if (!useViewStore.getState().settings.open) picked = true
     useSettingsHostStore.setState({ hostId })
-    openSettingsItem(section, item)
+    if (isArchivedSettingsPlace(place)) {
+      openSettingsItem(section, item, {
+        archivedFilter: {
+          hostId,
+          projectFilter: options?.projectFilter ?? null,
+        },
+      })
+    } else {
+      openSettingsItem(section, item)
+    }
   }
   if (leavesSettings) guardSettingsNavigation(apply)
   else apply()

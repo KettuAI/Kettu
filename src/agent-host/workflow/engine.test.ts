@@ -37,6 +37,7 @@ import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
+import { REPORT_TOOL, WorkflowTools } from './tools'
 import { deliveryOf } from './views'
 
 const dirs: string[] = []
@@ -10728,5 +10729,439 @@ steps:
     expect(sentRemote!.text).not.toContain(attachmentStore.sentFolder)
     hRemote.engine.close()
     await attachmentStore.flush()
+  })
+
+  it('#7709: narrows step permission caps without widening, forwards allowed_paths to prompts/sessions, and enriches termination receipts', async () => {
+    const SCOPED_FLOW = `format: 2
+name: Scoped Audit Flow
+steps:
+  - id: audit
+    name: Audit
+    prompt: Audit the codebase read-only.
+    next: docs
+    options:
+      role: security-reviewer
+      permission: read-only
+  - id: docs
+    name: Docs
+    prompt: Update docs only.
+    next: done
+    options:
+      role: tech-writer
+      permission: auto
+      allowed_paths:
+        - docs/guide.md
+        - README.md
+`
+    const h = await harness({ workflows: { scoped: SCOPED_FLOW } })
+
+    // 1. Task started under full-access narrows step 1 (`audit`) to read-only (`ask` + `readOnly: true`)
+    //    and narrows step 2 (`docs`) to `auto` while forwarding `allowedPaths` and `## Scope constraints`.
+    const fullTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.scoped!,
+      text: 'Audit and document auth changes',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(1)
+    })
+    expect(h.created[0]).toMatchObject({
+      task: { taskId: fullTask.id, stepId: 'audit' },
+      permission: { source: 'explicit', level: 'ask', readOnly: true },
+    })
+    expect(h.created[0]!.prompt).toContain('## Scope constraints')
+    expect(h.created[0]!.prompt).toContain('read-only')
+
+    // Complete step 1 so step 2 starts with narrowed 'auto' permission and allowed_paths.
+    const auditSess1 = h.sessionOf(fullTask.id, 'audit')
+    const rep1 = await h.engine.report(auditSess1, {
+      outcome: 'Done',
+      note: 'Audit ok',
+      artifactId: null,
+    })
+    expect(rep1.accepted).toBe(true)
+    if (rep1.next?.kind === 'pick') {
+      const picked1 = await h.engine.pick(auditSess1, [
+        { step: 'docs', agent: 'claude-code', model: 'opus', effort: null, reason: 'docs' },
+      ])
+      expect(picked1.accepted).toBe(true)
+    }
+    await h.settle()
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(2)
+    })
+    expect(h.created[1]).toMatchObject({
+      task: { taskId: fullTask.id, stepId: 'docs' },
+      permission: { source: 'explicit', level: 'auto' },
+      allowedPaths: ['docs/guide.md', 'README.md'],
+    })
+    expect(h.created[1]!.prompt).toContain('## Scope constraints')
+    expect(h.created[1]!.prompt).toContain('docs/guide.md')
+    expect(h.created[1]!.prompt).toContain('README.md')
+
+    // Cancel task mid-step and verify termination receipt surfaces task permission, per-step metadata, and inspection hints.
+    await h.engine.cancel(fullTask.id)
+    const cancelledView = h.engine.get(fullTask.id)
+    expect(cancelledView.status).toBe('cancelled')
+    const receipt = formatWorkflowCompletionReport(cancelledView, [])
+    expect(receipt).toContain('Task permission: full-access (explicit).')
+    expect(receipt).toContain('Workflow steps:')
+    expect(receipt).toContain(
+      'Audit (audit: state=done, permission=read-only, role=security-reviewer',
+    )
+    expect(receipt).toContain('Docs (docs: state=')
+    expect(receipt).toContain('permission=auto, role=tech-writer')
+    expect(receipt).toContain('allowed_paths=docs/guide.md, README.md')
+    expect(receipt).toContain(`get_task(task_id: "${fullTask.id}")`)
+    expect(receipt).toContain('list_tasks()')
+
+    // 2. Task started under stricter 'ask' permission is NEVER widened by step 2's `permission: auto`.
+    const askTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.scoped!,
+      text: 'Strict ask run',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'ask',
+    })
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(3)
+    })
+    expect(h.created[2]!.permission).toEqual({ source: 'explicit', level: 'ask', readOnly: true })
+    const auditSess2 = h.sessionOf(askTask.id, 'audit')
+    const rep2 = await h.engine.report(auditSess2, {
+      outcome: 'Done',
+      note: 'Audit ok',
+      artifactId: null,
+    })
+    expect(rep2.accepted).toBe(true)
+    if (rep2.next?.kind === 'pick') {
+      const picked2 = await h.engine.pick(auditSess2, [
+        { step: 'docs', agent: 'claude-code', model: 'opus', effort: null, reason: 'docs' },
+      ])
+      expect(picked2.accepted).toBe(true)
+    }
+    await h.settle()
+    await vi.waitFor(() => {
+      expect(h.created).toHaveLength(4)
+    })
+    expect(h.created[3]).toMatchObject({
+      task: { taskId: askTask.id, stepId: 'docs' },
+      permission: { source: 'explicit', level: 'ask' },
+      allowedPaths: ['docs/guide.md', 'README.md'],
+    })
+
+    h.engine.close()
+  })
+
+  it('#8064: forwards allowedPaths on paired-host step create_session and omits when unset', async () => {
+    const remoteCalls: HostBridgeCall[] = []
+    let createSeq = 0
+    const REMOTE_SCOPED_FLOW = `format: 2
+name: Paired Scoped Paths Flow
+steps:
+  - id: docs
+    name: Docs
+    prompt: Update docs on paired host.
+    next: verify
+    options:
+      host: mac-mini
+      permission: auto
+      allowed_paths:
+        - docs/guide.md
+        - README.md
+  - id: verify
+    name: Verify
+    prompt: Verify changes on paired host.
+    next: done
+    options:
+      host: mac-mini
+      permission: auto
+`
+
+    const h = await harness({
+      workflows: { remoteScoped: REMOTE_SCOPED_FLOW },
+      agents: [agent('claude-code', ['opus'])],
+      remote: {
+        selfHostId: () => 'host-local',
+        selfHostName: () => 'Local',
+        call: async (call) => {
+          remoteCalls.push(call)
+          if (call.kind === 'list_targets') {
+            return {
+              ok: true,
+              data: [
+                {
+                  hostId: 'host-mini',
+                  name: 'mac-mini',
+                  platform: 'darwin',
+                  online: true,
+                  self: false,
+                  projects: [{ path: '/remote/repo', name: 'repo' }],
+                  agents: [
+                    {
+                      id: 'opencode',
+                      name: 'OpenCode',
+                      harnessId: 'opencode',
+                      harnessName: 'OpenCode',
+                      ready: true,
+                      status: 'ready',
+                      mcp: true,
+                    },
+                  ],
+                  load: null,
+                },
+              ],
+            }
+          }
+          if (call.kind === 'list_agents') {
+            return {
+              ok: true,
+              data: {
+                agents: [
+                  {
+                    id: 'opencode',
+                    name: 'OpenCode',
+                    harnessId: 'opencode',
+                    harnessName: 'OpenCode',
+                    status: 'ready',
+                    offersFullAccess: true,
+                    models: [],
+                    efforts: null,
+                  },
+                ],
+                roles: [],
+              },
+            }
+          }
+          if (call.kind === 'create_session') {
+            const id = `remote-scoped-${++createSeq}`
+            return {
+              ok: true,
+              data: { id, status: 'running', projectPath: '/remote/repo' },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: {
+                  id: call.sessionId,
+                  status: 'idle',
+                  permissionCount: 0,
+                  projectPath: '/remote/repo',
+                  lastTurn: { endedAt: 2_000 },
+                },
+                lastReply: '```kettu-step-report\n{"outcome":"Done","note":"Remote ok"}\n```',
+                mode: null,
+                choices: { model: null, effort: null },
+                held: false,
+              },
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+
+    await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.remoteScoped!,
+      text: 'Update paired docs',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      permissionMode: 'full-access',
+    })
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'create_session')).toHaveLength(1)
+    })
+
+    const createCalls1 = remoteCalls.filter(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCalls1[0]!.params.permissionMode).toBe('auto')
+    expect(createCalls1[0]!.params.allowedPaths).toEqual(['docs/guide.md', 'README.md'])
+
+    // Complete step 1 on the paired host so step 2 (without allowed_paths) launches next.
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: 'remote-scoped-1',
+        status: 'idle',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { endedAt: 2_000 },
+      } as unknown as SessionSummary,
+    })
+    await vi.waitFor(() => {
+      expect(remoteCalls.filter((call) => call.kind === 'create_session')).toHaveLength(2)
+    })
+
+    const createCalls2 = remoteCalls.filter(
+      (call): call is Extract<HostBridgeCall, { kind: 'create_session' }> =>
+        call.kind === 'create_session',
+    )
+    expect(createCalls2[1]!.params.permissionMode).toBe('auto')
+    expect(createCalls2[1]!.params.allowedPaths).toBeUndefined()
+    expect('allowedPaths' in createCalls2[1]!.params).toBe(false)
+
+    h.engine.close()
+  })
+
+  it('#7382: reports distinct wait reasons for blocked steps and circuit breakers vs plain join waits', async () => {
+    const LINEAR = `format: 2
+name: Blocked Next Flow
+steps:
+  - id: first
+    name: First
+    prompt: Do first step.
+    next: second
+  - id: second
+    name: Second
+    prompt: Do second step.
+    next: done
+`
+    const BREAKER = `format: 2
+name: Breaker Flow
+limits:
+  max_rounds: 1
+steps:
+  - id: first
+    name: First
+    prompt: Do first step.
+    next: second
+  - id: second
+    name: Second
+    prompt: Do second step.
+    next: done
+`
+    const h = await harness({
+      workflows: { linear: LINEAR, breaker: BREAKER },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt'], { disabled: true }),
+      ],
+    })
+    const tools = new WorkflowTools({
+      library: h.library,
+      marketplace: { publicWorkflows: async () => ({ items: [], status: 'available' }) },
+      suggestions: {
+        suggest: async () => {
+          throw new Error('unused')
+        },
+        draft: async () => {
+          throw new Error('unused')
+        },
+        keep: async () => {
+          throw new Error('unused')
+        },
+        revoke: async () => {
+          throw new Error('unused')
+        },
+        revokeSession: async () => [],
+      },
+      report: (sessionId, input, options) => h.engine.report(sessionId, input, options),
+      pick: (sessionId, picks) => h.engine.pick(sessionId, picks),
+      isStep: (sessionId) => h.engine.isActiveStepSession(sessionId),
+      agentOf: () => 'claude-code',
+    })
+    const toolText = (res: Awaited<ReturnType<WorkflowTools['call']>>) =>
+      res.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+
+    // 1. Pinned disabled agent on next step: report_step returns next.kind === 'wait' with reason & needsUser: true.
+    const blockedTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.linear!,
+      text: 'Test blocked next step',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const blockedSess = h.sessionOf(blockedTask.id, 'first')
+    const blockedRes = await tools.call({ sessionId: blockedSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(blockedRes.isError).toBeUndefined()
+    expect(blockedRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['second'],
+        reason: 'agent codex is disabled',
+        needsUser: true,
+      },
+    })
+    expect(toolText(blockedRes)).toContain('Next step second has not started yet and is waiting')
+    expect(toolText(blockedRes)).toContain('agent codex is disabled')
+    expect(toolText(blockedRes)).toContain('User intervention is required')
+
+    // 2. Circuit breaker tripped on max_rounds: report_step returns next.kind === 'wait' explaining breaker pause.
+    const breakerTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.breaker!,
+      text: 'Test circuit breaker wait',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const breakerSess = h.sessionOf(breakerTask.id, 'first')
+    const breakerRes = await tools.call({ sessionId: breakerSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(breakerRes.isError).toBeUndefined()
+    expect(breakerRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['second'],
+        needsUser: true,
+      },
+    })
+    expect(toolText(breakerRes)).toContain('has not started yet and is waiting')
+    expect(toolText(breakerRes)).toContain('round limit (1)')
+    expect(toolText(breakerRes)).toContain('User intervention is required')
+
+    // 3. Normal start next step vs parallel join wait yield distinct text via WorkflowTools.
+    const startTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.linear!,
+      text: 'Test normal start next step',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const startSess = h.sessionOf(startTask.id, 'first')
+    const startRes = await tools.call({ sessionId: startSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(startRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'start', steps: ['second'] },
+    })
+    expect(toolText(startRes)).toBe(
+      'Report accepted. Kettu started the next step: second. You are done.',
+    )
+
+    h.engine.close()
   })
 })

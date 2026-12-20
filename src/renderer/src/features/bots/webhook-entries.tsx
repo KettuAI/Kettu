@@ -41,9 +41,9 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   Pill,
@@ -420,19 +420,20 @@ export function WebhookPage({
     void save({ authHeader: next || null }).then((ok) => ok && setAuthHeader(null))
   }
   const act = async () => {
+    const kind = confirm
+    if (!kind || busy) return
+    setConfirm(null)
     setBusy(true)
     try {
-      if (confirm === 'rotate') {
+      if (kind === 'rotate') {
         const made = await rotateWebhook(bot.id, hook.id)
-        setConfirm(null)
         onSecret({
           ...made,
           authMode: hook.authMode,
           ...(hook.authHeader ? { authHeader: hook.authHeader } : {}),
         })
-      } else if (confirm === 'remove') {
+      } else if (kind === 'remove') {
         await removeWebhook(bot.id, hook.id)
-        setConfirm(null)
         onBack()
       }
     } catch (error) {
@@ -700,7 +701,7 @@ export function WebhookPage({
       </div>
 
       <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t(confirm === 'remove' ? 'manage.webhookRemoveTitle' : 'manage.webhookRotateTitle', {
@@ -710,16 +711,13 @@ export function WebhookPage({
             <AlertDialogDescription>
               {t(confirm === 'remove' ? 'manage.webhookRemoveSub' : 'manage.webhookRotateSub')}
             </AlertDialogDescription>
+            {confirm === 'rotate' && <DialogSub>{t('manage.webhookRotateOnce')}</DialogSub>}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('manage.webhookCancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant={confirm === 'remove' ? 'destructive' : 'default'}
-              disabled={busy}
-              onClick={(e) => {
-                e.preventDefault()
-                void act()
-              }}
+              onClick={() => void act()}
             >
               {t(confirm === 'remove' ? 'manage.webhookRemove' : 'manage.webhookRotate')}
             </AlertDialogAction>

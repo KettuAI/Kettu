@@ -231,11 +231,18 @@ export type SiteIconEvent =
   /** An icon loaded for a link's site, which that site has not been opened for. */
   | { kind: 'link'; origin: string; icon: string }
 
-/** Whether the app can register a login item, and whether macOS waits for the user's approval. */
+/** What the operating system reports for Kettu's login item right now. */
 export interface LoginItemStatus {
   /** A development build cannot register one. */
   available: boolean
+  /**
+   * Actual operating-system login item state when readable, or `null` when unavailable or
+   * unreadable. On macOS, `requires-approval` counts as enabled while awaiting approval.
+   */
+  enabled: boolean | null
   requiresApproval: boolean
+  /** Localized message from the most recent failed login-item sync attempt, if any. */
+  error?: string | null
 }
 
 /** A file the Files pane holds unsaved edits for, by its project and its path in it. */
@@ -433,6 +440,7 @@ export interface IpcInvokeContract {
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
+  'themes:refresh': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
   'themes:install-folder': { args: []; result: ThemeInstallResult }
   // `token`: from the `conflict` answer of the last `themes:install`.
@@ -1719,8 +1727,8 @@ export interface KettuApi {
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
-    /** Reads the folder again. */
-    get(): Promise<ThemesState>
+    /** Reads the validated themes state; pass `force: true` to bypass the metadata fingerprint cache. */
+    get(options?: { force?: boolean }): Promise<ThemesState>
     /** Asks for a theme file and installs it, or names the installed theme it would replace. */
     install(): Promise<ThemeInstallResult>
     /** Asks for a theme package folder and installs it, or names the theme it would replace. */

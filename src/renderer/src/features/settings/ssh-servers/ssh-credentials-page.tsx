@@ -455,7 +455,7 @@ export function SshCredentialsPage() {
       )}
 
       <Dialog protected surface="secret-entry" open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle>
               {editing
@@ -628,7 +628,7 @@ export function SshCredentialsPage() {
                       <Button
                         type="button"
                         variant="outline"
-                        size="dialog"
+                        size="sm"
                         disabled={browsingKeyFile || saving}
                         onClick={() => void handleBrowseKeyFile()}
                         className="h-8.5 shrink-0"
@@ -795,25 +795,11 @@ export function SshCredentialsPage() {
           )}
 
           <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="dialog"
-              onClick={() => setDialogOpen(false)}
-            >
+            <Button type="button" variant="outline" size="md" onClick={() => setDialogOpen(false)}>
               {t('sshServers.actions.cancel')}
             </Button>
-            <Button
-              type="button"
-              size="dialog"
-              disabled={!canSave}
-              onClick={() => void handleSave()}
-            >
-              {saving ? (
-                <TurnDots phase="working" className="size-3" />
-              ) : (
-                <HugeiconsIcon icon={Tick02Icon} size={14} strokeWidth={2} />
-              )}
+            <Button type="button" size="md" disabled={!canSave} onClick={() => void handleSave()}>
+              {saving && <TurnDots phase="working" className="size-3" />}
               <span>{t('sshServers.actions.save')}</span>
             </Button>
           </DialogFooter>

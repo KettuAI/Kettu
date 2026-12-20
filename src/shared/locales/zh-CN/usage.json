@@ -287,6 +287,29 @@
     "footer": {
       "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",
       "apiKeyOnly": "用 API key 或自定义服务商的 Agent 没有套餐额度，只在用量统计里。"
+    },
+    "sections": {
+      "native": "订阅账号"
+    },
+    "external": {
+      "kindNative": "原生订阅",
+      "kindPlugin": "插件",
+      "kindProvider": "模型 API",
+      "mergedCount_other": "已合并 {{count}} 个同账号",
+      "includeInRing": "计入主圆环",
+      "includeInRingAria": "将 {{source}} 计入侧边栏主圆环与摘要",
+      "inRingAuto": "已计入主圆环",
+      "ringShort": "主圆环",
+      "manage": "管理",
+      "needsSetup": "请在插件或服务商设置中完成配置以读取套餐额度。",
+      "configure": "去配置",
+      "noCards": "已连接，但暂未返回账号额度数据。",
+      "pooled_other": "{{count}} 账号池",
+      "activeRoute": "当前路由",
+      "mergedBadge_other": "已合并 {{count}} 源",
+      "provenanceTitle": "该账号的额度数据来源",
+      "provenanceLatest": "最新",
+      "hiddenMergedNote_other": "{{sources}} 中的账号均已与现有卡片自动合并。"
     }
   },
   "activity": {
@@ -465,7 +488,7 @@
     "reimport": {
       "button": "重新导入…",
       "title": "重新导入 {{agent}} 的日志？",
-      "description": "Kettu 会清除从 {{agent}} 导入的数据，然后重新读取它的日志。智能体已经从日志中删除的历史无法恢复。",
+      "description": "Kettu 会清掉从它导入的数据，再重新读取日志；它已经从日志里删掉的历史就找不回了。",
       "confirm": "重新导入"
     },
     "sidebar": {
@@ -493,10 +516,10 @@
     },
     "clear": {
       "name": "清除 Kettu 的记录",
-      "description": "删除 Kettu 自己统计的数据。智能体自己的日志不受影响。",
+      "description": "只删 Kettu 自己统计的数据，智能体自己的日志不受影响。",
       "button": "清除…",
       "title": "清除 Kettu 的用量记录？",
-      "confirm": "清除记录"
+      "confirm": "清除"
     }
   },
   "timeOfDay": {
@@ -531,12 +554,12 @@
     },
     "confirm": {
       "title": "使用一张重置卡？",
-      "body": "{{account}} 的用量窗口会立即重新开始，此操作无法撤销。",
-      "one": "将使用 {{time}} 到期的那张。",
-      "oneNever": "将使用你持有的那张，它不会过期。",
+      "body": "{{account}} 的用量窗口会立即重新开始。",
+      "one": "用掉 {{time}} 到期的那张，不能撤回。",
+      "oneNever": "用掉这张永不过期的重置卡，不能撤回。",
       "which": "要使用的重置卡",
       "soonest": "最先到期",
-      "use": "使用重置卡"
+      "use": "使用"
     },
     "result": {
       "reset": "已使用重置卡，{{account}} 的用量窗口已重新开始。",

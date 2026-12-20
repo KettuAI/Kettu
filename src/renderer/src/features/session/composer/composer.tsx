@@ -41,6 +41,7 @@ import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/menti
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
+import { visibleRewoundTurns } from '@shared/rewound-header'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import type { AgentAccount, KettuRole, SessionSummary } from '@shared/agent-host'
@@ -205,7 +206,7 @@ import { useClock } from '@renderer/lib/use-now'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
-import { useAgentNewestLimits } from './use-agent-plan-limits'
+import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-plan-limits'
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 
@@ -264,6 +265,7 @@ interface ComposerSessionSlice {
   role: SessionView['role']
   suggestion: SessionView['suggestion']
   rewound: SessionView['rewound']
+  hasOptimisticSending: boolean
   turnStartedAt: SessionView['turnStartedAt']
   subagentModel: string | undefined
   subagentCanCancel: boolean | undefined
@@ -687,6 +689,8 @@ const ComposerMeters = memo(function ComposerMeters({
   live,
   estimates,
   limitModel,
+  activeProviderId,
+  providerLimitModel,
   model,
   subagent,
 }: {
@@ -706,6 +710,8 @@ const ComposerMeters = memo(function ComposerMeters({
   live: boolean
   estimates: boolean | undefined
   limitModel: ConfigOption | undefined
+  activeProviderId: string | null
+  providerLimitModel: ConfigOption | undefined
   model: string | null
   subagent: boolean
 }) {
@@ -722,8 +728,19 @@ const ComposerMeters = memo(function ComposerMeters({
       }
     }),
   )
-  const limits = useAgentNewestLimits(hostId, limitAgentId)
-  const modelLimits = useMemo(() => limitsForModel(limits ?? [], limitModel), [limits, limitModel])
+  const nativeLimits = useAgentNewestLimits(hostId, activeProviderId ? null : limitAgentId)
+  const externalMatch = useComposerProviderLimits(hostId, activeProviderId, providerLimitModel)
+  const limits = activeProviderId ? externalMatch?.limits : nativeLimits
+  const effectiveLimitModel = activeProviderId ? providerLimitModel : limitModel
+  const modelLimits = useMemo(
+    () => limitsForModel(limits ?? [], effectiveLimitModel),
+    [limits, effectiveLimitModel],
+  )
+  const effectiveLimitAccount: AgentAccount | null = activeProviderId
+    ? externalMatch
+      ? { kind: 'external', label: externalMatch.sourceTitle, email: null }
+      : null
+    : limitAgentAccount
   const cache = cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
   const timed = cache?.expiresAt != null ? cache : null
 
@@ -741,7 +758,7 @@ const ComposerMeters = memo(function ComposerMeters({
         <ContextButton
           sessionId={sessionId}
           agentId={agentId}
-          limitAgentId={limitAgentId}
+          limitAgentId={activeProviderId ? null : limitAgentId}
           agentName={agentName}
           idle={!activeRunning && !starting}
           closed={closed}
@@ -753,7 +770,7 @@ const ComposerMeters = memo(function ComposerMeters({
           context={meters.context}
           limits={limits ?? []}
           holding={modelLimits}
-          account={limitAgentAccount}
+          account={effectiveLimitAccount}
           model={model}
           subagent={subagent}
         />
@@ -785,6 +802,8 @@ const ComposerFoot = memo(function ComposerFoot({
   live,
   estimates,
   limitModel,
+  activeProviderId,
+  providerLimitModel,
   model,
   subagent,
 }: {
@@ -810,6 +829,8 @@ const ComposerFoot = memo(function ComposerFoot({
   live: boolean
   estimates: boolean | undefined
   limitModel: ConfigOption | undefined
+  activeProviderId: string | null
+  providerLimitModel: ConfigOption | undefined
   model: string | null
   subagent: boolean
 }) {
@@ -872,6 +893,8 @@ const ComposerFoot = memo(function ComposerFoot({
         live={live}
         estimates={estimates}
         limitModel={limitModel}
+        activeProviderId={activeProviderId}
+        providerLimitModel={providerLimitModel}
         model={model}
         subagent={subagent}
       />
@@ -965,8 +988,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const { sessionId } = props
   const session = useThreadsStore(
     useShallow((s): ComposerSessionSlice | null => {
-      const sess = s.replicas[sessionId]?.state?.session
+      const state = s.replicas[sessionId]?.state
+      const sess = state?.session
       if (!sess) return null
+      const lastEntryId = state.order.at(-1)
       return {
         id: sess.id,
         origin: sess.origin,
@@ -986,6 +1011,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         role: sess.role ?? null,
         suggestion: sess.suggestion,
         rewound: sess.rewound,
+        hasOptimisticSending: lastEntryId !== undefined && lastEntryId.startsWith('sending-'),
         turnStartedAt: sess.turnStartedAt,
         subagentModel: sess.subagent?.model,
         subagentCanCancel: sess.subagent?.canCancel,
@@ -1511,6 +1537,19 @@ function ComposerInner({
       model ?? (pending || mustSwitch ? undefined : modelOptionForValue(undefined, summaryModel)),
     [model, pending, mustSwitch, summaryModel],
   )
+  const activeLimitProviderId = activeEffortProvider?.providerId ?? null
+  const providerLimitModel = useMemo(
+    () =>
+      activeEffortProvider ? modelOptionForValue(undefined, activeEffortProvider.model) : undefined,
+    [activeEffortProvider],
+  )
+  const externalProviderLimits = useComposerProviderLimits(
+    hostId,
+    activeLimitProviderId,
+    providerLimitModel,
+  )
+  const effectiveLimits = activeLimitProviderId ? externalProviderLimits?.limits : limits
+  const effectiveLimitModel = activeLimitProviderId ? providerLimitModel : limitModel
   // 待切换智能体或必须切换时，不沿用旧智能体上次回合留下的限额自动续跑倒计时。
   const continuesAt = useSessionsStore((s) => {
     if (pending || mustSwitch) return undefined
@@ -1520,15 +1559,17 @@ function ComposerInner({
   // Select only the reached limit index and formatted reset time from the 30 s clock so idle
   // composers without a reached limit never re-render on clock ticks.
   const reachedLimitKey = useClock((now) => {
-    if (activeRunning || !limits || limits.length === 0) return ''
-    const held = holdingLimit(limits, limitModel, now)
+    if (activeRunning || !effectiveLimits || effectiveLimits.length === 0) return ''
+    const held = holdingLimit(effectiveLimits, effectiveLimitModel, now)
     if (!held?.reached || (!held.limit.resetsAt && !held.limit.extraUsage)) return ''
     const at = typeof continuesAt === 'number' ? continuesAt : held.limit.resetsAt
-    return `${limits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
+    return `${effectiveLimits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
   })
   const reachedSep = reachedLimitKey.indexOf(':')
   const reached =
-    reachedSep > 0 && limits ? limits[Number(reachedLimitKey.slice(0, reachedSep))] : undefined
+    reachedSep > 0 && effectiveLimits
+      ? effectiveLimits[Number(reachedLimitKey.slice(0, reachedSep))]
+      : undefined
   const reachedResetTime = reachedSep > 0 ? reachedLimitKey.slice(reachedSep + 1) : ''
   const others = config.filter(
     (o): o is SelectOption =>
@@ -1857,6 +1898,27 @@ function ComposerInner({
   const [switchWork, setSwitchWork] = useState<{ items: WorkItem[]; unverified: boolean } | null>(
     null,
   )
+  const [sendingFor, setSendingFor] = useState<{ sessionId: string; count: number }>({
+    sessionId,
+    count: 0,
+  })
+  const submittingSend = sendingFor.sessionId === sessionId && sendingFor.count > 0
+  const trackSendStart = (): (() => void) => {
+    const sid = sessionId
+    setSendingFor((prev) =>
+      prev.sessionId === sid
+        ? { sessionId: sid, count: prev.count + 1 }
+        : { sessionId: sid, count: 1 },
+    )
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      setSendingFor((prev) =>
+        prev.sessionId === sid ? { sessionId: sid, count: Math.max(0, prev.count - 1) } : prev,
+      )
+    }
+  }
   const checkingSwitch = useRef(false)
   const handOver = () => {
     if (!pending || checkingSwitch.current) return
@@ -1889,6 +1951,7 @@ function ComposerInner({
     const releaseSuggestion = suppressSuggestion(sessionId)
     const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
     const language = i18n.language || undefined
+    const finishSend = trackSendStart()
     host('sessions.switchAgent', {
       sessionId,
       agentId: now.agentId,
@@ -1912,6 +1975,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         box.restore(taken)(reason)
       })
+      .finally(finishSend)
   }
 
   const captureProviderDownError = (reason: unknown): void => {
@@ -1951,6 +2015,7 @@ function ComposerInner({
       targetProvider === null && model && providerSwitch.targetModel
         ? { options: { [model.id]: providerSwitch.targetModel } }
         : {}
+    const finishSend = trackSendStart()
     host('sessions.switchAgent', {
       sessionId,
       agentId: session.agentId,
@@ -1972,6 +2037,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         box.restore(taken)(reason)
       })
+      .finally(finishSend)
   }
 
   const handleSelectProvider = (selection: ProviderModelSelection): void => {
@@ -2432,6 +2498,7 @@ function ComposerInner({
     const unshow = shown ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
     const language = i18n.language || undefined
+    const finishSend = trackSendStart()
     host('sessions.queue', {
       sessionId,
       content,
@@ -2462,6 +2529,7 @@ function ComposerInner({
         captureProviderDownError(reason)
         box.restore(taken)(reason)
       })
+      .finally(finishSend)
   }
 
   const cancel = () => {
@@ -2899,12 +2967,17 @@ function ComposerInner({
     ? (editingSuggestion.card.workflow.locales[i18n.language]?.name ??
       editingSuggestion.card.workflow.name)
     : null
+  const rewoundTurns = visibleRewoundTurns({
+    rewound: session.rewound,
+    status,
+    sending: session.hasOptimisticSending || submittingSend,
+  })
   const promptBoxTop = useMemo(
     () => (
       <PromptBoxTop
         sessionId={sessionId}
         historyPosition={box.historyPosition}
-        rewoundTurns={session.rewound?.turns ?? null}
+        rewoundTurns={rewoundTurns}
         editingSuggestion={editingSuggestion}
         workflowName={editingWorkflowName}
         agentName={agentName}
@@ -2931,7 +3004,7 @@ function ComposerInner({
     [
       sessionId,
       box.historyPosition,
-      session.rewound?.turns,
+      rewoundTurns,
       editingSuggestion,
       editingWorkflowName,
       agentName,
@@ -3022,6 +3095,8 @@ function ComposerInner({
         live={isSwarmWorker ? false : activeRunning && agentInfo.liveContext}
         estimates={agentInfo.contextEstimates}
         limitModel={limitModel}
+        activeProviderId={activeLimitProviderId}
+        providerLimitModel={providerLimitModel}
         model={isSwarmWorker ? workerModelLabel : modelName}
         subagent={isSwarmWorker}
       />
@@ -3049,6 +3124,8 @@ function ComposerInner({
       agentInfo.liveContext,
       agentInfo.contextEstimates,
       limitModel,
+      activeLimitProviderId,
+      providerLimitModel,
       workerModelLabel,
       modelName,
     ],

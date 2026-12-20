@@ -173,16 +173,17 @@ export function pickPublishCandidate(id: string, pick: PublishFlowCandidatePick)
   })
 }
 
-/** Updates a flow after plugin conversion, discarding prior staging only when replaced outside it. */
+/** Updates a flow after plugin conversion, preserving staged ownership and discarding superseded staging. */
 export function applyConvertedPublishFlow(
   id: string,
   convertedPath: string,
   localLabel: string,
   discardStaged?: (folder: string) => void,
+  staged = false,
 ): void {
   let discardFolder: string | null = null
   useFlows.setState((state) => {
-    const result = adoptConvertedPublishFlow(state.flows, id, convertedPath, localLabel)
+    const result = adoptConvertedPublishFlow(state.flows, id, convertedPath, localLabel, staged)
     discardFolder = result.discardFolder
     return result.flows === state.flows ? state : { flows: result.flows }
   })

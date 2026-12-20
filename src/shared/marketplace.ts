@@ -152,6 +152,7 @@ export interface CatalogServer {
   repository: string | null // https URL
   website: string | null // https URL
   brand: string | null // a mark the app ships for this server, from the featured list
+  keywords?: readonly string[] // curated search aliases (e.g. localized names or romanizations)
   spec: McpSpec
 }
 

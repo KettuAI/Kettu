@@ -51,7 +51,7 @@ export async function answerThemeCall(call: unknown, owner: ThemeOwner): Promise
 
   if (call.kind === 'list') {
     try {
-      const state = await owner.themes.refresh()
+      const state = await owner.themes.refresh(call.force === true ? { force: true } : undefined)
       const chosen = currentChosen()
       const list: HostThemeSummary[] = [
         {
@@ -197,7 +197,7 @@ export async function answerThemeCall(call: unknown, owner: ThemeOwner): Promise
       return { result: { kind: 'path', path: null } }
     }
     try {
-      await owner.themes.refresh()
+      await owner.themes.refresh(call.force === true ? { force: true } : undefined)
       return { result: { kind: 'path', path: owner.themes.fileOf(id) } }
     } catch {
       return { result: { kind: 'path', path: null } }

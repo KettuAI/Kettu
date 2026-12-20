@@ -65,7 +65,7 @@ export function canShow(view: HistoryView): boolean {
       }
       return true
     }
-    const { byId, loaded, syncedAt } = useBotsStore.getState()
+    const { byId, loaded, loadedHosts } = useBotsStore.getState()
     if (botId in byId) return true
     const home = hostOfBotKey(botId)
     if (home !== null) {
@@ -73,7 +73,7 @@ export function canShow(view: HistoryView): boolean {
       if (state.status !== null && !otherHosts(state).some((host) => host.id === home)) {
         return false
       }
-      return !(home in syncedAt)
+      return !(home in loadedHosts)
     }
     return !loaded
   }

@@ -1293,7 +1293,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     // Simulate CANCEL_SETTLE_GRACE_MS abandoning the hung attempt and starting the fallback source.
     hungToken.cancel()
     abandonUpdaterDownloadAttempt(updater)
-    ;(updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise = null
+    ;(updater as unknown as { downloadPromise: Promise<unknown> | null }).downloadPromise = null
 
     updater.mode = 'complete'
     const fallbackFiles = await updater.downloadUpdate(new CancellationToken())
@@ -1332,7 +1332,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
 
     hungToken2.cancel()
     abandonUpdaterDownloadAttempt(updater)
-    ;(updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise = null
+    ;(updater as unknown as { downloadPromise: Promise<unknown> | null }).downloadPromise = null
 
     updater.mode = 'complete'
     const fallbackFiles2 = await updater.downloadUpdate(new CancellationToken())
@@ -1366,7 +1366,7 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
 
     hungToken3.cancel()
     abandonUpdaterDownloadAttempt(updater)
-    ;(updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise = null
+    ;(updater as unknown as { downloadPromise: Promise<unknown> | null }).downloadPromise = null
 
     updater.releaseHungAttempt = null
     updater.lastHungTempFile = null
@@ -1374,20 +1374,23 @@ describe('desktop updater HTTP Range resume over local mock HTTP server (#5804)'
     await vi.waitFor(() => expect(updater.releaseHungAttempt).not.toBeNull(), { timeout: 5_000 })
     const releaseSecond = updater.releaseHungAttempt!
     const secondTempFile = updater.lastHungTempFile!
-    expect(
-      (updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise,
-    ).toBe(secondPromise)
+    const secondDownloadPromise = (
+      updater as unknown as { downloadPromise: Promise<unknown> | null }
+    ).downloadPromise
+    expect(secondDownloadPromise).not.toBeNull()
 
     releaseFirst('error')
     const firstErr = await hungPromise3.catch((e: unknown) => e)
     expect(firstErr).toBeInstanceOf(CancellationError)
     expect(existsSync(secondTempFile)).toBe(true)
     expect(
-      (updater as unknown as { downloadPromise: Promise<string[]> | null }).downloadPromise,
-    ).toBe(secondPromise)
+      (updater as unknown as { downloadPromise: Promise<unknown> | null }).downloadPromise,
+    ).toBe(secondDownloadPromise)
 
     releaseSecond('resolve')
-    await secondPromise
+    const secondFiles = await secondPromise
+    expect(secondFiles).toHaveLength(1)
+    expect(await secondDownloadPromise).toEqual({ updateFile: secondFiles[0] })
     expect(errors).toHaveLength(0)
     expect(downloadedEvents).toHaveLength(1)
 

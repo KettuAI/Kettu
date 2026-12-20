@@ -35,9 +35,6 @@ import { LoadingDots } from './loading'
 
 export { LoadingDots, Skel, type SkelShape } from './loading'
 
-/** The width of Settings' confirmations, whose sentences run longer than most. */
-export const CONFIRM = 'data-[size=default]:sm:max-w-105'
-
 /** A field's label above it, as the Cloudflare account and a custom proxy take them. */
 export const FIELD_LABEL = 'k-field'
 

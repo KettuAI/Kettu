@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import type { SignedOutReason } from '@shared/account'
 import {
   JsonFileWriter,
   quarantineFile,
@@ -23,6 +24,20 @@ export interface BetaPromptSnooze {
   untilMinutes: number
 }
 
+export interface PersistedSignedOut {
+  reason: SignedOutReason
+  at: number
+}
+
+const SIGNED_OUT_REASONS: ReadonlySet<SignedOutReason> = new Set([
+  'account-page',
+  'admin',
+  'disabled',
+  'reused',
+  'expired',
+  'invalid',
+])
+
 export interface AppState {
   lastRunVersion: string | null // the version that ran last, to tell a launch after an update
   dismissedUpdate: string | null // the version whose update notice was dismissed
@@ -36,6 +51,7 @@ export interface AppState {
   dismissedBetaPromptVersion: string | null // beta version whose prompt was dismissed locally
   betaPromptSnooze: BetaPromptSnooze | null // beta version whose prompt was snoozed until an active-minute target
   dismissedBrowserExtensionUpdate: string | null // offline browser extension version dismissed locally
+  lastSignedOut: PersistedSignedOut | null // last passive account sign-out reason preserved across restarts
 }
 
 interface AppStateFile extends AppState {
@@ -87,6 +103,23 @@ function sameBetaPromptSnooze(a: BetaPromptSnooze | null, b: BetaPromptSnooze | 
   return a.version === b.version && a.untilMinutes === b.untilMinutes
 }
 
+function parsePersistedSignedOut(value: unknown): PersistedSignedOut | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { reason, at } = value as Record<string, unknown>
+  if (typeof reason !== 'string' || !SIGNED_OUT_REASONS.has(reason as SignedOutReason)) return null
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return null
+  return { reason: reason as SignedOutReason, at: Math.floor(at) }
+}
+
+function samePersistedSignedOut(
+  a: PersistedSignedOut | null,
+  b: PersistedSignedOut | null,
+): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  return a.reason === b.reason && a.at === b.at
+}
+
 function parseAppState(raw: unknown): AppState | null {
   if (typeof raw !== 'object' || raw === null) return null
   // Older files lack newer fields; each defaults cleanly when absent.
@@ -104,6 +137,7 @@ function parseAppState(raw: unknown): AppState | null {
     dismissedBetaPromptVersion = null,
     betaPromptSnooze = null,
     dismissedBrowserExtensionUpdate = null,
+    lastSignedOut = null,
   } = raw as Record<string, unknown>
   const optionalString = (value: unknown): value is string | null =>
     value === null || (typeof value === 'string' && value.length <= 256)
@@ -133,6 +167,7 @@ function parseAppState(raw: unknown): AppState | null {
     dismissedBetaPromptVersion,
     betaPromptSnooze: parseBetaPromptSnooze(betaPromptSnooze),
     dismissedBrowserExtensionUpdate,
+    lastSignedOut: parsePersistedSignedOut(lastSignedOut),
   }
 }
 
@@ -168,6 +203,7 @@ export class AppStateStore {
       dismissedBetaPromptVersion: null,
       betaPromptSnooze: null,
       dismissedBrowserExtensionUpdate: null,
+      lastSignedOut: null,
     }
     const read = await readJsonFile(path)
     let state = empty
@@ -213,7 +249,8 @@ export class AppStateStore {
       sameVersionActiveMinutes(next.versionActiveMinutes, this.state.versionActiveMinutes) &&
       next.dismissedBetaPromptVersion === this.state.dismissedBetaPromptVersion &&
       sameBetaPromptSnooze(next.betaPromptSnooze, this.state.betaPromptSnooze) &&
-      next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate
+      next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate &&
+      samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut)
     ) {
       return
     }

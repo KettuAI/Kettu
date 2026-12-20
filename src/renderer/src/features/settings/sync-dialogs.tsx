@@ -52,7 +52,7 @@ import {
   type SyncHandoffDialogRole,
 } from '@renderer/stores/config-sync'
 import { formatStorageBytes } from '@renderer/stores/remote-data-services'
-import { CONFIRM, ControlError, Pill, SetButton } from './controls'
+import { ControlError, Pill, SetButton } from './controls'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -809,7 +809,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
         open={confirmSnapshot !== null}
         onOpenChange={(next) => !next && setConfirmSnapshot(null)}
       >
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('sync.dialogs.conflict.confirmRestoreTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -821,6 +821,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
           <AlertDialogFooter>
             <AlertDialogCancel>{t('sync.dialogs.cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 if (!confirmSnapshot) return
                 const targetId = confirmSnapshot.id
@@ -841,42 +842,29 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
 function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation('settings')
   const resetCloudVault = useConfigSyncStore((s) => s.resetCloudVault)
-  const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
-  const resetting = busy === 'reset-vault'
 
-  const handleConfirm = async () => {
-    try {
-      await resetCloudVault()
-      onClose()
-    } catch {
-      // Error is stored in actionError and displayed inside the dialog.
-    }
+  const handleConfirm = () => {
+    onClose()
+    void resetCloudVault().catch(() => {
+      // Error is stored in actionError and displayed on the Cloud Sync settings page.
+    })
   }
 
   return (
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !resetting) onClose()
+        if (!next) onClose()
       }}
     >
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('sync.danger.confirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription>{t('sync.danger.confirmDescription')}</AlertDialogDescription>
         </AlertDialogHeader>
-        <ControlError error={actionError} wrap />
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={resetting}>{t('sync.dialogs.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={resetting}
-            onClick={(event) => {
-              event.preventDefault()
-              void handleConfirm()
-            }}
-          >
+          <AlertDialogCancel>{t('sync.dialogs.cancel')}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={handleConfirm}>
             {t('sync.danger.confirmAction')}
           </AlertDialogAction>
         </AlertDialogFooter>

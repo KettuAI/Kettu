@@ -217,4 +217,255 @@ describe('resolveMarkdownFileLink (#4927)', () => {
       endLine: null,
     })
   })
+
+  it('decodes percent-encoded reserved characters per segment while preserving fragments (#7323)', () => {
+    const docsCtx = {
+      projectPath: '/Users/dev/project',
+      currentFilePath: 'docs/readme.md',
+    }
+    const index = {
+      known: new Set(['docs/plan#1.txt', 'docs/plan%231.txt', 'docs/only#1.txt', 'docs/Q&A.txt']),
+    }
+
+    const encodedHash = resolveMarkdownFileLink('./plan%231.txt', docsCtx)
+    expect(encodedHash).toEqual({
+      path: 'docs/plan#1.txt',
+      candidates: ['docs/plan#1.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(selectMarkdownFileTarget(encodedHash!, index)).toEqual({
+      path: 'docs/plan#1.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    // Double-encoded `%2523` decodes once to literal `%23`.
+    const doubleEncodedHash = resolveMarkdownFileLink('./plan%25231.txt', docsCtx)
+    expect(doubleEncodedHash).toEqual({
+      path: 'docs/plan%231.txt',
+      candidates: ['docs/plan%231.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(selectMarkdownFileTarget(doubleEncodedHash!, index)).toEqual({
+      path: 'docs/plan%231.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    expect(resolveMarkdownFileLink('./only%231.txt', docsCtx)?.path).toBe('docs/only#1.txt')
+    expect(resolveMarkdownFileLink('./Q%26A.txt', docsCtx)?.path).toBe('docs/Q&A.txt')
+    expect(resolveMarkdownFileLink('./one%20two.txt', docsCtx)?.path).toBe('docs/one two.txt')
+    expect(resolveMarkdownFileLink('./what%3F.txt', docsCtx)?.path).toBe('docs/what?.txt')
+    expect(resolveMarkdownFileLink('./a%3Db%2Bc.txt', docsCtx)?.path).toBe('docs/a=b+c.txt')
+    expect(resolveMarkdownFileLink('%231.txt', docsCtx)).toEqual({
+      path: 'docs/#1.txt',
+      candidates: ['docs/#1.txt', '#1.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+
+    // Line-number fragments and queries are split before decoding `%23`.
+    expect(resolveMarkdownFileLink('./plan%231.txt#L10', docsCtx)).toEqual({
+      path: 'docs/plan#1.txt',
+      candidates: ['docs/plan#1.txt'],
+      line: 10,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(resolveMarkdownFileLink('./plan%231.txt?raw=1#L10-L24', docsCtx)).toEqual({
+      path: 'docs/plan#1.txt',
+      candidates: ['docs/plan#1.txt'],
+      line: 10,
+      endLine: 24,
+      trailingSlash: false,
+      absolute: false,
+    })
+    // Encoded `%23L10` inside a filename is not mistaken for a `#L10` line fragment.
+    expect(resolveMarkdownFileLink('./plan%23L10.txt', docsCtx)).toEqual({
+      path: 'docs/plan#L10.txt',
+      candidates: ['docs/plan#L10.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+
+    // Absolute, Windows, and file:// URIs decode reserved characters once too.
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/plan%231.txt#L10', docsCtx),
+    ).toEqual({
+      path: 'docs/plan#1.txt',
+      candidates: ['docs/plan#1.txt'],
+      line: 10,
+      endLine: null,
+      trailingSlash: false,
+      absolute: true,
+    })
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/plan%25231.txt', docsCtx)?.path,
+    ).toBe('docs/plan%231.txt')
+    expect(
+      resolveMarkdownFileLink('c:\\users\\dev\\project\\docs\\plan%231.txt#L7', WINDOWS_CTX),
+    ).toEqual({
+      path: 'docs/plan#1.txt',
+      candidates: ['docs/plan#1.txt'],
+      line: 7,
+      endLine: null,
+      trailingSlash: false,
+      absolute: true,
+    })
+    expect(
+      resolveMarkdownFileLink('file:///C:/Users/dev/project/docs/Q%26A.txt', WINDOWS_CTX)?.path,
+    ).toBe('docs/Q&A.txt')
+  })
+
+  it('preserves percent-encoded leading and trailing spaces while trimming raw outer whitespace (#7327)', () => {
+    const docsCtx = {
+      projectPath: '/Users/dev/project',
+      currentFilePath: 'docs/readme.md',
+    }
+    const index = {
+      known: new Set(['docs/ note.txt', 'docs/note.txt', 'docs/note.txt ']),
+    }
+
+    const bareLeading = resolveMarkdownFileLink('%20note.txt', docsCtx)
+    const explicitLeading = resolveMarkdownFileLink('./%20note.txt', docsCtx)
+    expect(bareLeading).toEqual({
+      path: 'docs/ note.txt',
+      candidates: ['docs/ note.txt', ' note.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(explicitLeading).toEqual({
+      path: 'docs/ note.txt',
+      candidates: ['docs/ note.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(selectMarkdownFileTarget(bareLeading!, index)).toEqual({
+      path: 'docs/ note.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+    expect(selectMarkdownFileTarget(explicitLeading!, index)).toEqual({
+      path: 'docs/ note.txt',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+
+    // Raw unencoded surrounding whitespace is trimmed, while encoded `%20` survives.
+    expect(resolveMarkdownFileLink('  %20note.txt  ', docsCtx)?.path).toBe('docs/ note.txt')
+    expect(resolveMarkdownFileLink('  ./%20note.txt  ', docsCtx)?.path).toBe('docs/ note.txt')
+
+    // Trailing encoded `%20` spaces survive both bare and explicit relative forms, with or without fragments.
+    const trailingBare = resolveMarkdownFileLink('note.txt%20', docsCtx)
+    expect(trailingBare).toEqual({
+      path: 'docs/note.txt ',
+      candidates: ['docs/note.txt ', 'note.txt '],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(selectMarkdownFileTarget(trailingBare!, index)).toEqual({
+      path: 'docs/note.txt ',
+      kind: 'file',
+      line: null,
+      endLine: null,
+    })
+    expect(resolveMarkdownFileLink('./note.txt%20   ', docsCtx)?.path).toBe('docs/note.txt ')
+    expect(resolveMarkdownFileLink('./note.txt%20#L10', docsCtx)).toEqual({
+      path: 'docs/note.txt ',
+      candidates: ['docs/note.txt '],
+      line: 10,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(resolveMarkdownFileLink('./%20dir/%20note.txt%20', docsCtx)?.path).toBe(
+      'docs/ dir/ note.txt ',
+    )
+
+    // file:// URIs also preserve encoded leading and trailing spaces.
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/%20note.txt', docsCtx)?.path,
+    ).toBe('docs/ note.txt')
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/note.txt%20', docsCtx)?.path,
+    ).toBe('docs/note.txt ')
+
+    // Query-only and raw whitespace inputs remain rejected.
+    expect(resolveMarkdownFileLink('?raw=1', docsCtx)).toBeNull()
+    expect(resolveMarkdownFileLink('   ?raw=1#L5   ', docsCtx)).toBeNull()
+  })
+
+  it('handles malformed percent sequences safely and blocks encoded traversal or separator smuggling', () => {
+    // Malformed percent sequences in relative filenames do not throw and keep literal `%` intact.
+    expect(resolveMarkdownFileLink('./bad%ZZ.txt', POSIX_CTX)).toEqual({
+      path: 'docs/guides/bad%ZZ.txt',
+      candidates: ['docs/guides/bad%ZZ.txt'],
+      line: null,
+      endLine: null,
+      trailingSlash: false,
+      absolute: false,
+    })
+    expect(resolveMarkdownFileLink('./100%_report.md', POSIX_CTX)?.path).toBe(
+      'docs/guides/100%_report.md',
+    )
+    expect(resolveMarkdownFileLink('./100%%231.txt', POSIX_CTX)?.path).toBe(
+      'docs/guides/100%#1.txt',
+    )
+    expect(resolveMarkdownFileLink('./dir%ZZ/plan%231.txt', POSIX_CTX)?.path).toBe(
+      'docs/guides/dir%ZZ/plan#1.txt',
+    )
+
+    // Strict file:// URI decoding rejects malformed percent sequences.
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/bad%ZZ.txt', POSIX_CTX),
+    ).toBeNull()
+
+    // Encoded dot-dot traversal, encoded path separators, NUL bytes, and home/drive escapes stay blocked.
+    expect(resolveMarkdownFileLink('%2e%2e/%2e%2e/%2e%2e/etc/passwd', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('./%2e%2e/%2e%2e/%2e%2e/etc/passwd', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('..%2f..%2f..%2fetc%2fpasswd', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('..%5c..%5c..%5csecret.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('./..%2f..%2f..%2fetc%2fpasswd%ZZ', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('./a%2Fb.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('./a%5Cb.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('./bad%00.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('./bad\0.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('%2Fetc/passwd', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('%7E/Documents/notes.md', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('D%3A/other/a.ts', WINDOWS_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('/Users/dev/project/%2e%2e/secret.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('/Users/dev/project/..%2fsecret.txt', POSIX_CTX)).toBeNull()
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/%2e%2e/secret.txt', POSIX_CTX),
+    ).toBeNull()
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/a%2Fb.txt', POSIX_CTX),
+    ).toBeNull()
+    expect(
+      resolveMarkdownFileLink('file:///Users/dev/project/docs/bad%00.txt', POSIX_CTX),
+    ).toBeNull()
+    expect(resolveMarkdownFileLink('/\\host/share/secret.txt', POSIX_CTX)).toBeNull()
+    expect(resolveMarkdownFileLink('\\/host/share/secret.txt', POSIX_CTX)).toBeNull()
+  })
 })

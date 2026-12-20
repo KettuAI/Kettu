@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   MODEL_PICKER_MAX_PROMOTIONS,
+  applyModelPickerFill,
   nextModelPickerFillState,
+  resolveModelPickerFillList,
+  shouldFillModelPickerList,
   type ModelPickerFillState,
 } from './model-picker-fill'
 
@@ -683,5 +686,241 @@ describe('nextModelPickerFillState (adaptHeight)', () => {
     })
     expect(result.finalSpare).toBe(0)
     expect(result.finalOverflow).toBe(0)
+  })
+})
+
+describe('shouldFillModelPickerList and resolveModelPickerFillList', () => {
+  it('disables fillList when explicit favorite models are configured in flat list (#7454)', () => {
+    expect(shouldFillModelPickerList({ hasFavorites: true })).toBe(false)
+    expect(shouldFillModelPickerList({ isRolesView: false, hasFavorites: true })).toBe(false)
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: false,
+        useGroupedMenu: false,
+        groupedHasFavorites: false,
+        flatHasFavorites: true,
+      }),
+    ).toBe(false)
+  })
+
+  it('disables fillList when explicit favorite models are configured in grouped menu (#7454)', () => {
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: false,
+        useGroupedMenu: true,
+        groupedHasFavorites: true,
+        flatHasFavorites: true,
+      }),
+    ).toBe(false)
+    // Provider-only pinned models make groupedHasFavorites true even when flatHasFavorites is false.
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: false,
+        useGroupedMenu: true,
+        groupedHasFavorites: true,
+        flatHasFavorites: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('keeps fillList enabled in default unpinned view when not in Roles view', () => {
+    expect(shouldFillModelPickerList({ hasFavorites: false })).toBe(true)
+    expect(shouldFillModelPickerList({ isRolesView: false, hasFavorites: false })).toBe(true)
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: false,
+        useGroupedMenu: false,
+        groupedHasFavorites: undefined,
+        flatHasFavorites: false,
+      }),
+    ).toBe(true)
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: false,
+        useGroupedMenu: true,
+        groupedHasFavorites: false,
+        flatHasFavorites: false,
+      }),
+    ).toBe(true)
+    // If official models are disabled so groupedSplit falls back to unpinned ranking,
+    // groupedHasFavorites is false and fillList stays enabled even if stale official pins exist.
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: false,
+        useGroupedMenu: true,
+        groupedHasFavorites: false,
+        flatHasFavorites: true,
+      }),
+    ).toBe(true)
+  })
+
+  it('keeps fillList disabled in Roles view regardless of favorites state', () => {
+    expect(shouldFillModelPickerList({ isRolesView: true, hasFavorites: false })).toBe(false)
+    expect(shouldFillModelPickerList({ isRolesView: true, hasFavorites: true })).toBe(false)
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: true,
+        useGroupedMenu: false,
+        groupedHasFavorites: false,
+        flatHasFavorites: false,
+      }),
+    ).toBe(false)
+    expect(
+      resolveModelPickerFillList({
+        isRolesView: true,
+        useGroupedMenu: true,
+        groupedHasFavorites: false,
+        flatHasFavorites: false,
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('applyModelPickerFill', () => {
+  const favorites = [
+    { id: 'gemini-4-neon' },
+    { id: 'gemini-helium' },
+    { id: 'gemini-pro-orchestrator-neon' },
+  ]
+  const moreModels = [
+    { id: 'claude-opus-5-5' },
+    { id: 'claude-sonnet-5-5' },
+    { id: 'gemini-carbon' },
+    { id: 'gemini-hydrogen' },
+    { id: 'gemini-pro-orchestrator-carbon' },
+  ]
+
+  it('promotes zero models from More models when hasFavorites is true in flat list (#7454)', () => {
+    const fillList = resolveModelPickerFillList({
+      isRolesView: false,
+      useGroupedMenu: false,
+      flatHasFavorites: true,
+    })
+    expect(fillList).toBe(false)
+
+    const result = applyModelPickerFill({
+      models: favorites,
+      more: moreModels,
+      fillList,
+      promotedCount: 2,
+    })
+
+    expect(result.promoted).toBe(0)
+    expect(result.visibleModels.map((m) => m.id)).toEqual([
+      'gemini-4-neon',
+      'gemini-helium',
+      'gemini-pro-orchestrator-neon',
+    ])
+    expect(result.remainingMore.map((m) => m.id)).toEqual(moreModels.map((m) => m.id))
+  })
+
+  it('keeps unpinned active model trailing row without promoting More models when hasFavorites is true', () => {
+    const withUnpinnedActive = [...favorites, { id: 'gemini-carbon' }]
+    const remaining = moreModels.filter((m) => m.id !== 'gemini-carbon')
+    const fillList = resolveModelPickerFillList({
+      isRolesView: false,
+      useGroupedMenu: false,
+      flatHasFavorites: true,
+    })
+
+    const result = applyModelPickerFill({
+      models: withUnpinnedActive,
+      more: remaining,
+      fillList,
+      promotedCount: 3,
+    })
+
+    expect(result.promoted).toBe(0)
+    expect(result.visibleModels.map((m) => m.id)).toEqual([
+      'gemini-4-neon',
+      'gemini-helium',
+      'gemini-pro-orchestrator-neon',
+      'gemini-carbon',
+    ])
+    expect(result.remainingMore.map((m) => m.id)).toEqual(remaining.map((m) => m.id))
+  })
+
+  it('promotes zero models from More models when hasFavorites is true in grouped menu (#7454)', () => {
+    const groupedFavorites = [{ id: 'provider:custom:m1' }, { id: 'gemini-4-neon' }]
+    const groupedMore = [{ id: 'provider:custom:m2' }, { id: 'claude-opus-5-5' }]
+    const fillList = resolveModelPickerFillList({
+      isRolesView: false,
+      useGroupedMenu: true,
+      groupedHasFavorites: true,
+      flatHasFavorites: false,
+    })
+    expect(fillList).toBe(false)
+
+    const result = applyModelPickerFill({
+      models: groupedFavorites,
+      more: groupedMore,
+      fillList,
+      promotedCount: 2,
+    })
+
+    expect(result.promoted).toBe(0)
+    expect(result.visibleModels.map((m) => m.id)).toEqual(['provider:custom:m1', 'gemini-4-neon'])
+    expect(result.remainingMore.map((m) => m.id)).toEqual(['provider:custom:m2', 'claude-opus-5-5'])
+  })
+
+  it('promotes leading More models when hasFavorites is false and preserves source order if provided', () => {
+    const fillList = resolveModelPickerFillList({
+      isRolesView: false,
+      useGroupedMenu: true,
+      groupedHasFavorites: false,
+      flatHasFavorites: false,
+    })
+    expect(fillList).toBe(true)
+
+    const flatResult = applyModelPickerFill({
+      models: favorites,
+      more: moreModels,
+      fillList,
+      promotedCount: 2,
+    })
+    expect(flatResult.promoted).toBe(2)
+    expect(flatResult.visibleModels.map((m) => m.id)).toEqual([
+      'gemini-4-neon',
+      'gemini-helium',
+      'gemini-pro-orchestrator-neon',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+    ])
+    expect(flatResult.remainingMore.map((m) => m.id)).toEqual([
+      'gemini-carbon',
+      'gemini-hydrogen',
+      'gemini-pro-orchestrator-carbon',
+    ])
+
+    const sourceOrder = [
+      'claude-opus-5-5',
+      'gemini-4-neon',
+      'claude-sonnet-5-5',
+      'gemini-helium',
+      'gemini-pro-orchestrator-neon',
+      'gemini-carbon',
+      'gemini-hydrogen',
+      'gemini-pro-orchestrator-carbon',
+    ]
+    const orderedResult = applyModelPickerFill({
+      models: favorites,
+      more: moreModels,
+      fillList,
+      promotedCount: 2,
+      order: sourceOrder,
+    })
+    expect(orderedResult.promoted).toBe(2)
+    expect(orderedResult.visibleModels.map((m) => m.id)).toEqual([
+      'claude-opus-5-5',
+      'gemini-4-neon',
+      'claude-sonnet-5-5',
+      'gemini-helium',
+      'gemini-pro-orchestrator-neon',
+    ])
+    expect(orderedResult.remainingMore.map((m) => m.id)).toEqual([
+      'gemini-carbon',
+      'gemini-hydrogen',
+      'gemini-pro-orchestrator-carbon',
+    ])
   })
 })

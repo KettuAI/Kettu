@@ -18,6 +18,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import { setServerOn, setSkillOn } from './actions'
 import type { DiscoverKind } from './discover-model'
 import { GetPill } from './discover-views'
@@ -55,6 +56,7 @@ export interface InstalledSearchMatches {
 export function useInstalledSearchMatches(query: string): InstalledSearchMatches {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const { useMarketplaceStore, useMcpStore, useSettingsStore: useScopedSettings } = scope
   const locale = currentLocale()
   const pluginPublisher = usePluginPublisher()
@@ -138,6 +140,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
           <SettingSwitch
             label={title}
             checked={plugin.enabled}
+            disabled={offline}
             onChange={(on) => void setPluginOn(scope, plugin, on)}
           />
         ),
@@ -275,6 +278,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
           <SettingSwitch
             label={server.title}
             checked={server.on}
+            disabled={offline}
             onChange={(on) => void setServerOn(scope, server.id, on)}
           />
         ),
@@ -308,6 +312,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
           <SettingSwitch
             label={title}
             checked={skill.on}
+            disabled={offline}
             onChange={(on) => void setSkillOn(scope, skill.id, on)}
           />
         ),
@@ -352,6 +357,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
           <SettingSwitch
             label={name}
             checked={workflowOn}
+            disabled={offline}
             onChange={(on) => void setWorkflowEnabled(scope, entry.id, on)}
           />
         ),
@@ -477,6 +483,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
     chosenThemeId,
     locale,
     pluginPublisher,
+    offline,
     scope,
     t,
   ])

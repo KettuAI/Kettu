@@ -2,7 +2,13 @@ import { useMemo, useState } from 'react'
 import { Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -37,12 +43,11 @@ export function ShortcutsDialog() {
         if (!next) setQuery('')
       }}
     >
-      <DialogContent
-        showCloseButton={false}
-        className="flex max-h-[min(640px,85svh)] flex-col gap-0 px-5.5 pt-5 pb-4.5 sm:max-w-[820px]"
-      >
-        <DialogTitle>{t('shortcuts.title')}</DialogTitle>
-        <label className="mt-3.5 flex h-8 shrink-0 items-center gap-2 rounded-[9px] bg-(--shell-chip) px-2.5 text-(--shell-muted) focus-ring-within">
+      <DialogContent size="wide" showCloseButton className="flex max-h-[min(640px,85svh)] flex-col">
+        <DialogHeader>
+          <DialogTitle>{t('shortcuts.title')}</DialogTitle>
+        </DialogHeader>
+        <label className="flex h-8 shrink-0 items-center gap-2 rounded-[9px] bg-(--shell-chip) px-2.5 text-(--shell-muted) focus-ring-within">
           <Glyph icon={Search01Icon} size={14} className="shrink-0" />
           <input
             type="search"
@@ -54,28 +59,26 @@ export function ShortcutsDialog() {
           />
         </label>
         {/* The key caps' ring sits a pixel outside them, which the scroll box would clip. */}
-        <div className="@container -mx-px mt-4 min-h-0 overflow-y-auto px-px">
+        <div className="@container -mx-px min-h-0 flex-1 overflow-y-auto px-px">
           {rows.length === 0 ? (
             <p className="py-6 text-center text-control text-tertiary">{t('shortcuts.noMatch')}</p>
           ) : (
-            <div className="grid grid-cols-1 gap-x-7 gap-y-5 @min-[560px]:grid-cols-2 @min-[720px]:grid-cols-3">
+            <div className="grid grid-cols-1 gap-x-7 gap-y-5 @min-[520px]:grid-cols-2">
               <div className="flex flex-col gap-5">
                 <ShortcutGroup group="general" rows={rows} />
-              </div>
-              <div className="flex flex-col gap-5">
-                <ShortcutGroup group="sessions" rows={rows} />
                 <ShortcutGroup group="terminal" rows={rows} />
               </div>
               <div className="flex flex-col gap-5">
+                <ShortcutGroup group="sessions" rows={rows} />
                 <ShortcutGroup group="composer" rows={rows} />
               </div>
             </div>
           )}
         </div>
-        <div className="mt-4.5 flex shrink-0 items-center justify-between gap-2">
+        <DialogFooter className="shrink-0">
           <Button
-            variant="ghost"
-            size="dialog"
+            variant="outline"
+            size="md"
             onClick={() => {
               showShortcuts(false)
               setQuery('')
@@ -84,10 +87,7 @@ export function ShortcutsDialog() {
           >
             {t('shortcuts.customize')}
           </Button>
-          <DialogClose render={<Button variant="outline" size="dialog" />}>
-            {t('common:actions.done')}
-          </DialogClose>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

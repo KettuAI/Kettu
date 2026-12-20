@@ -1,6 +1,10 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
+import {
+  isSummaryBotWorkReadOnly,
+  resolveShownBotChatSession,
+  useBotsStore,
+} from '@renderer/stores/bots'
 import { IDLE_CONTROL, type ActiveControl } from '@shared/control'
 import type { PortConnectionState } from '@shared/port-rpc'
 import {
@@ -88,11 +92,14 @@ export const useTerminalsStore = create<TerminalsStore>()(() => ({
 
 /** Whether the user's typing into the terminal is held back now. */
 export function holdsTerminalInput(id: string): boolean {
-  return useTerminalsStore.getState().controls[id]?.kind === 'agent'
+  const state = useTerminalsStore.getState()
+  if (state.controls[id]?.kind !== 'agent') return false
+  return state.byId[id]?.waiting !== 'password'
 }
 
-/** The user's Take over: the terminal is theirs until they hand it back or the turn ends. */
+/** The user's Take over: reveals the terminal and holds it until they hand it back or the turn ends. */
 export function takeOverTerminal(id: string): void {
+  revealTerminal(id)
   void terminals('terminals.takeOver', { id }).catch((error: unknown) =>
     setError(panelsOf([id]), error),
   )
@@ -250,11 +257,29 @@ function withControl(
 }
 
 /**
+ * Whether `sessionId` is currently visible on screen, either in a visible session layout pane or
+ * as the active chat of the front Bot workbench.
+ */
+function isSessionShownOnScreen(sessionId: string): boolean {
+  const view = useViewStore.getState()
+  if (view.settings.open) return false
+  if (shownLayoutSessions(view).includes(sessionId)) return true
+  if (view.main.kind !== 'bot') return false
+  const { botId } = view.main
+  if (view.botManage?.botId === botId) return false
+  const botsState = useBotsStore.getState()
+  const bot = botsState.byId[botId]
+  if (bot) return resolveShownBotChatSession(bot, botsState.chatShown) === sessionId
+  const page = view.botPagePanel
+  return page !== null && page.botId === botId && panelSession(page.panel) === sessionId
+}
+
+/**
  * An agent's new terminal: in a session on screen the pane opens on its tab, without taking the
  * keyboard; elsewhere it only joins the tabs.
  */
 function agentTerminalArrived(panel: string, id: string, sessionId: string): void {
-  if (!shownLayoutSessions(useViewStore.getState()).includes(sessionId)) return
+  if (!isSessionShownOnScreen(sessionId)) return
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
@@ -267,7 +292,7 @@ function agentTerminalArrived(panel: string, id: string, sessionId: string): voi
  */
 function passwordAsked(panel: string, info: TerminalInfo): void {
   const sessionId = info.owner?.sessionId ?? info.sessionId
-  if (!sessionId || !shownLayoutSessions(useViewStore.getState()).includes(sessionId)) return
+  if (!sessionId || !isSessionShownOnScreen(sessionId)) return
   toggleTerminal(panel, true)
   showTerminal(panel, info.id)
 }

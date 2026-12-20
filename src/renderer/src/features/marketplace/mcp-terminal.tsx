@@ -43,7 +43,6 @@ import {
   SettingsDialogFooter,
 } from '@renderer/features/settings/settings-dialog'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
-import { useApply } from '@renderer/features/settings/use-apply'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -304,7 +303,7 @@ export function TerminalGroup() {
   const { nameOf } = useWording()
   const { rows, error, reload } = useTerminalRows()
   const login = useLoginState()
-  const [apply] = useApply()
+  const { useSettingsStore } = useHostScope()
   const shown = rows ?? []
   const using = shown.filter((row) => row.on).length
   return (
@@ -351,7 +350,14 @@ export function TerminalGroup() {
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => apply({ general: { openAtLogin: true } })}
+            onClick={() => {
+              void useSettingsStore
+                .getState()
+                .update({ general: { openAtLogin: true } })
+                .catch((reason: unknown) =>
+                  toast(errorMessage(reason), undefined, { tone: 'warning' }),
+                )
+            }}
           >
             {t('mcpTerminal.openAtLogin')}
           </Button>
@@ -445,7 +451,6 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
   const scope = useHostScope()
   const { nameOf, say } = useWording()
   const login = useLoginState()
-  const [apply] = useApply()
   const [plan, setPlan] = useState<McpTerminalPlan | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [atLogin, setAtLogin] = useState(true)
@@ -468,7 +473,12 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
     setWorking(true)
     try {
       await scope.request('market.mcpTerminalOn', { target, planId: plan.id })
-      if (login.local && !login.on && atLogin) apply({ general: { openAtLogin: true } })
+      if (login.local && !login.on && atLogin) {
+        void scope.useSettingsStore
+          .getState()
+          .update({ general: { openAtLogin: true } })
+          .catch((reason: unknown) => toast(errorMessage(reason), undefined, { tone: 'warning' }))
+      }
       toast(say('turnedOn', target, { agent: name }), undefined, { tone: 'success' })
       void scope.useMarketplaceStore.getState().loadTerminal()
       close()

@@ -479,14 +479,13 @@ export function HostFileBrowserDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
+        size="viewer"
+        showCloseButton
         data-host-file-browser=""
-        className="flex h-[82vh] max-h-[820px] w-[min(1080px,calc(100vw-2rem))] max-w-none flex-col gap-3 p-4 sm:max-w-none"
+        className="flex h-[82vh] max-h-[820px] flex-col overflow-hidden"
       >
-        <DialogHeader className="shrink-0 pr-8">
-          <DialogTitle className="flex items-center gap-2 text-sm font-semibold">
-            <HugeiconsIcon icon={FolderOpenIcon} size={16} strokeWidth={1.9} aria-hidden />
-            <span>{t('hostBrowser.title', { host: hostName })}</span>
-          </DialogTitle>
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{t('hostBrowser.title', { host: hostName })}</DialogTitle>
         </DialogHeader>
 
         {/* Top navigation and toolbar */}

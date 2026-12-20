@@ -219,7 +219,7 @@ export interface AgentHostDeps {
   /** Relaunches Kettu to apply a newly granted macOS Full Disk Access permission. */
   reopenForFileAccess?: () => boolean
   /** An agent's settings tool reads or changes the settings. */
-  settingsCall?: (call: unknown) => SettingsCallAnswer
+  settingsCall?: (call: unknown) => SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via ThemeStore. */
   themeCall?: (call: unknown) => Promise<ThemeCallAnswer>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
@@ -1685,11 +1685,13 @@ export class AgentHost {
         const { callId } = message
         if (!Number.isSafeInteger(callId)) break
         const run = this.deps.settingsCall
-        this.host.post({
-          type: 'settings-result',
-          callId,
-          answer: run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
-        })
+        void Promise.resolve(
+          run ? run(message.call) : { error: 'This build keeps no settings for agents.' },
+        )
+          .catch((error: unknown): SettingsCallAnswer => ({
+            error: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'settings-result', callId, answer }))
         break
       }
       case 'host:theme-call': {

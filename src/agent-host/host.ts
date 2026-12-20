@@ -411,6 +411,8 @@ import {
 } from './plugin-runtime/network'
 import { PluginStorage } from './plugin-runtime/storage'
 import { PluginMemoryBackendDispatcher } from './plugin-runtime/memory-backend'
+import { PluginQuotaSourceDispatcher } from './plugin-runtime/quota-source'
+import { ExternalQuotaRegistry } from './external-quotas'
 import { PluginSyncBackendDispatcher } from './plugin-runtime/sync-backend'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { PluginTools } from './plugin-runtime/tools'
@@ -643,6 +645,10 @@ const FAILURE_CHECK_MS = 60_000
 const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
 /** Timeout for remote bridge RPC calls forwarded to another host. */
 const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
+/** Timeout for slow remote Bot dispatch/migration calls (`sessions.create` / `bots.moveIn`). */
+const HOST_BRIDGE_DISPATCH_TIMEOUT_MS = 120_000
+/** Retention window (ms) for adopting late `dispatch_session` responses that arrive after timeout. */
+const LATE_REMOTE_DISPATCH_TTL_MS = 10 * 60_000
 /** 插件常规远程数据原语调用超时（毫秒）。 */
 const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
 /** 插件流式文件发送（`remote.inbox.send`）调用超时（毫秒）。 */
@@ -952,6 +958,11 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
+  /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
+  private readonly lateRemoteDispatches = new Map<
+    number,
+    { hostId: string; botId: string; requestId: string; expiresAt: number }
+  >()
   private nextBotRemoteCall = 1
   private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
   private nextHostBridgeCall = 1
@@ -1083,6 +1094,7 @@ export class AgentHost {
   /** 按 Agent 可选开启的终端 CLI Skills 目录受管软链同步服务。 */
   private readonly skillTerminal: SkillTerminalService
   /** The Kettu Marketplace's listings and the downloads of their files. */
+  private readonly marketIcons: MarketIcons
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
   private readonly plugins: PluginsService
@@ -1303,6 +1315,13 @@ export class AgentHost {
         hostId: () => os.hostname(),
         cachedLimits: (agentId) => this.agents.cachedUsageLimits(agentId),
       },
+      providers: {
+        list: () => this.providerLibrary.list(),
+      },
+      quota: {
+        hasQuotaSource: (pluginId) => this.plugins.quotaSourceOf(pluginId) !== null,
+        onInvalidate: (pluginId) => this.externalQuotas.invalidatePlugin(pluginId),
+      },
       projects: this.pluginProjectAdds,
     }),
     onStatus: (statuses, dropped = []) => {
@@ -1326,6 +1345,7 @@ export class AgentHost {
       // read during the unregister -> register window.
       if (!this.pluginScripts.syncing) {
         this.memory.invalidateOverviewCache()
+        this.externalQuotas?.reconcileSources()
         this.hub.broadcast({ type: 'plugins.changed' })
       }
     },
@@ -1414,6 +1434,15 @@ export class AgentHost {
     memoryBackendOf: (pluginId) => this.plugins.memoryBackendOf(pluginId),
     log: (level, message) => writeLog(level, 'plugins', message),
   })
+  /** Dispatcher for pluggable `quotaSource` plugins. */
+  private readonly pluginQuotaSources = new PluginQuotaSourceDispatcher({
+    client: this.readyPluginHost,
+    quotaSourceOf: (pluginId) => this.plugins.quotaSourceOf(pluginId, this.settings.locale),
+    log: (level, message) => writeLog(level, 'plugins', message),
+    redact: (text) => this.redactPluginLog(text),
+  })
+  /** Unified registry for external quota sources (Tier 2 `quotaSource` plugins + HTTP `quotaSpec`). */
+  private readonly externalQuotas: ExternalQuotaRegistry
   private lastProcesses = '[]'
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
@@ -1583,12 +1612,14 @@ export class AgentHost {
       appVersion: options.appVersion,
       folder: path.join(options.userDataPath, 'plugin-conversions'),
       platform: options.platform,
+      staging: this.publishStaging,
     })
     const marketIcons = new MarketIcons({
       dir: path.join(options.userDataPath, 'marketplace-icons'),
       log,
       call: (call) => this.marketCall(call),
     })
+    this.marketIcons = marketIcons
     this.marketTools = new MarketTools({
       account: () => this.marketAccount,
       call: (call) => this.marketCall(call),
@@ -2069,6 +2100,7 @@ export class AgentHost {
     this.agentProvidersStore = agentProvidersFile(options.userDataPath, log)
     this.providerLibrary.onChange(() => {
       this.agents?.refreshProviderStates()
+      this.externalQuotas?.reconcileSources()
       this.hub.broadcast({ type: 'providers.changed' })
     })
     this.star = new GitHubStar({
@@ -2251,6 +2283,7 @@ export class AgentHost {
       approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
       icon: (icon) => marketIcons.waited(icon),
       themeImage: (image) => marketIcons.waitedPreview(image),
+      avatarAsset: (asset) => marketIcons.waitedAvatarAsset(asset),
     })
     this.marketBundles = new MarketBundlesService({
       userDataPath: options.userDataPath,
@@ -2450,6 +2483,17 @@ export class AgentHost {
       dispatcher: this.pluginMemoryBackends,
     })
     this.memory.onChange(() => this.hub.broadcast({ type: 'memory.changed' }))
+    this.externalQuotas = new ExternalQuotaRegistry({
+      locale: () => this.settings.locale,
+      pluginQuotaSources: (locale) => this.plugins.quotaSources(locale),
+      readPluginQuota: (pluginId, reason, force) =>
+        this.pluginQuotaSources.read(pluginId, reason, force),
+      listProviders: () => this.providerLibrary.list(),
+      providerSecretKey: (providerId) => this.providerLibrary.getSecretKey(providerId),
+      fetchFn: net,
+      log: (level, message) => writeLog(level, 'usage', message),
+    })
+    this.externalQuotas.onChange(() => this.hub.broadcast({ type: 'usage.externalQuotasChanged' }))
     this.workflowLibrary = new WorkflowLibrary({
       dir: path.join(options.userDataPath, 'workflows'),
       approvedDir: path.join(options.userDataPath, 'workflow-approved'),
@@ -2587,6 +2631,7 @@ export class AgentHost {
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
+        platform,
         report: (sessionId, input, options) => this.tasks.report(sessionId, input, options),
         pick: (sessionId, picks) => this.tasks.pick(sessionId, picks),
         suggestions: {
@@ -2596,6 +2641,40 @@ export class AgentHost {
           revoke: (id, by, options) => this.workflowSuggestions.revoke(id, by, options),
           revokeSession: (sessionId, by, reason) =>
             this.workflowSuggestions.revokeSession(sessionId, by, reason),
+          inspectDraft: (sessionId, draftId, options) =>
+            this.workflowSuggestions.inspectDraft(sessionId, draftId, options),
+        },
+        tasks: {
+          list: () => this.tasks.list(),
+          get: (taskId) => this.tasks.get(taskId),
+          canAccess: (caller, task) => {
+            if (caller.external) return false
+            const callerBotId =
+              this.bots.botIdOfMainSession(caller.sessionId) ??
+              this.sessions.botIdOfSession(caller.sessionId)
+            if (callerBotId) {
+              if (task.from?.sessionId) {
+                const taskBotId =
+                  this.bots.botIdOfMainSession(task.from.sessionId) ??
+                  this.sessions.botIdOfSession(task.from.sessionId)
+                if (taskBotId === callerBotId) return true
+                if (taskBotId !== null) return false
+              }
+              if (caller.project !== '' && samePath(task.projectPath, caller.project, platform)) {
+                return true
+              }
+              return (
+                this.bots.userSessionLevel(
+                  callerBotId,
+                  caller.sessionId,
+                  this.sessions.botRefOf(caller.sessionId),
+                  { hostId: null, projectPath: task.projectPath, platform },
+                ) !== null
+              )
+            }
+            if (task.from?.sessionId === caller.sessionId) return true
+            return caller.project !== '' && samePath(task.projectPath, caller.project, platform)
+          },
         },
         isStep: (sessionId) =>
           (this.tasks?.refOf(sessionId) ?? null) !== null ||
@@ -2841,6 +2920,7 @@ export class AgentHost {
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
+        switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         beginStop: (params) => this.bots.beginSessionStop(params),
         finishStop: (params) => this.bots.finishSessionStop(params),
@@ -2860,6 +2940,9 @@ export class AgentHost {
         history: (sessionId, before, limit) =>
           this.sessions.historyTurnPage(sessionId, before, limit),
         mode: (sessionId) => this.sessions.toolMode(sessionId),
+        permission: (sessionId) => this.sessions.toolPermission(sessionId),
+        botWorkPermission: (sessionId, hostId) =>
+          this.bots?.workPermissionForSession(hostId ?? null, sessionId) ?? null,
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
@@ -2971,6 +3054,9 @@ export class AgentHost {
             worktree: req.worktree,
             error: req.error,
             waitsFor: req.waitsFor ?? null,
+            ...(req.level ? { level: req.level } : {}),
+            scopeLevel: req.scope.level,
+            ...(req.requestedMode ? { requestedMode: req.requestedMode } : {}),
           }
         },
       },
@@ -3720,8 +3806,8 @@ export class AgentHost {
         this.bots?.restoreChatBySession(sessionId) ?? Promise.resolve(false),
       onBotChatArchived: (sessionId) =>
         this.bots?.syncChatArchivedFromSession(sessionId) ?? Promise.resolve(false),
-      botMainContext: (botId, sessionId) =>
-        this.bots?.mainContextPreamble(botId, sessionId) ?? Promise.resolve(null),
+      botMainContext: (botId, sessionId, options) =>
+        this.bots?.mainContextPreamble(botId, sessionId, options) ?? Promise.resolve(null),
       botWorkContext: (botId, sessionId) =>
         this.bots?.workContext(botId, sessionId) ?? Promise.resolve(null),
       botMentionTargets: (sessionId, handles) =>
@@ -3754,6 +3840,8 @@ export class AgentHost {
       botWorkReportsTo: (workSessionId, callerSessionId) =>
         this.bots?.reportsWorkSessionTo(null, workSessionId, callerSessionId) ?? false,
       botWorkFrom: (bot, level) => this.bots?.workFrom(bot, level) ?? null,
+      botWorkPermission: (sessionId) =>
+        this.bots?.workPermissionForSession(null, sessionId) ?? null,
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
         void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
@@ -4071,6 +4159,10 @@ export class AgentHost {
         true,
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
+        prepareMainSession: (params, portId) => this.sessions.prepareBotMainSession(params, portId),
+        discardPreparedBotSession: (botId, portId, preparedId) =>
+          this.sessions.discardPreparedBotSession(botId, portId, preparedId),
+        dropPreparedForBot: (botId) => this.sessions.dropPreparedForBot(botId),
         listCommands: (params) => this.sessions.listCommandsForFolder(params),
         holdOpening: (sessionId) => this.sessions.holdBotMainOpening(sessionId),
         releaseOpeningHold: (sessionId) => this.sessions.releaseBotMainOpening(sessionId),
@@ -4290,13 +4382,7 @@ export class AgentHost {
       describeMedia: (real, info) => this.media.describe(real, info, true),
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
-      disableRoutines: async (botId) => {
-        for (const routine of (await this.routines.list()).routines) {
-          if (routine.botId === botId && routine.enabled) {
-            await this.routines.update(routine.id, { enabled: false })
-          }
-        }
-      },
+      disableRoutines: (botId) => this.routines.disableForBot(botId),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
       notify: ({ mainSessionId, title, body }) =>
         this.attend({
@@ -4984,6 +5070,7 @@ export class AgentHost {
     host.sendFolders()
     const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
+    host.externalQuotas.start()
     if (pendingFileAccessReopen && fileAccessReopenGranted) {
       setTimeout(() => {
         void host.sessions
@@ -7690,6 +7777,7 @@ export class AgentHost {
 
     const seq = ++this.pluginSyncSeq
     this.memory.invalidateOverviewCache()
+    this.externalQuotas?.reconcileSources()
     void this.pluginScripts.sync(this.plugins.scripts()).then(() => {
       if (seq !== this.pluginSyncSeq) return
       this.pushPluginState()
@@ -9298,13 +9386,27 @@ export class AgentHost {
     const timeoutMs =
       call.kind === 'list_targets' || call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : HOST_BRIDGE_CALL_TIMEOUT_MS
+        : call.kind === 'dispatch_session' || call.kind === 'move_bot'
+          ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
+          : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botRemoteCalls.delete(callId)) return
+        if (call.kind === 'dispatch_session' && call.bot.requestId) {
+          const now = Date.now()
+          for (const [id, entry] of this.lateRemoteDispatches) {
+            if (entry.expiresAt <= now) this.lateRemoteDispatches.delete(id)
+          }
+          this.lateRemoteDispatches.set(callId, {
+            hostId: call.hostId,
+            botId: call.bot.botId,
+            requestId: call.bot.requestId,
+            expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
+          })
+        }
         resolve({
           ok: false,
-          code: 'offline',
+          code: 'timeout',
           message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
         })
       }, timeoutMs)
@@ -9320,7 +9422,32 @@ export class AgentHost {
   /** `bot-remote-result`: delivers main's answer to a pending Bot bridge call. */
   botRemoteResult(callId: number, answer: BotRemoteAnswer): void {
     const resolve = this.botRemoteCalls.get(callId)
-    if (!resolve) return
+    if (!resolve) {
+      const late = this.lateRemoteDispatches.get(callId)
+      if (!late) return
+      this.lateRemoteDispatches.delete(callId)
+      if (answer.ok && answer.data && typeof answer.data === 'object') {
+        void this.bots
+          .onLateRemoteDispatchResult({
+            hostId: late.hostId,
+            botId: late.botId,
+            requestId: late.requestId,
+            data: answer.data as {
+              sessionId?: unknown
+              branch?: unknown
+              worktree?: unknown
+              baseBranch?: unknown
+            },
+          })
+          .catch((error: unknown) => {
+            this.diagnostics.log(
+              'warn',
+              `Could not adopt late remote Bot dispatch ${late.requestId}: ${String(error)}`,
+            )
+          })
+      }
+      return
+    }
     this.botRemoteCalls.delete(callId)
     resolve(answer)
   }
@@ -9492,6 +9619,7 @@ export class AgentHost {
       })
     }
     this.botRemoteCalls.clear()
+    this.lateRemoteDispatches.clear()
     for (const resolve of this.hostBridgeCalls.values()) {
       resolve({
         ok: false,
@@ -9621,6 +9749,7 @@ export class AgentHost {
       this.stopBotWorkRetentionMaintenance()
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
+      this.externalQuotas.dispose()
       this.providerLibrary.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
@@ -10878,6 +11007,28 @@ export class AgentHost {
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),
+      'sessions.toolSwitchAgent': (params, { device }) =>
+        sessions.switchAgentFromTool(params.sessionId, {
+          agentId: params.agentId,
+          ...(params.options !== undefined ? { options: params.options } : {}),
+          ...(params.mode !== undefined ? { mode: params.mode } : {}),
+          ...(params.maxRank !== undefined ? { maxRank: params.maxRank } : {}),
+          ...(params.summarize === true ? { summarize: true } : {}),
+          ...(params.text !== undefined ? { text: params.text } : {}),
+          ...(params.from !== undefined
+            ? {
+                from:
+                  params.from.bot && device
+                    ? {
+                        ...params.from,
+                        hostId: device.id,
+                        hostName: params.from.hostName || device.name,
+                      }
+                    : params.from,
+              }
+            : {}),
+          ...(params.botUserSession === true ? { botUserSession: true } : {}),
+        }),
       'sessions.toolRespondPermission': async (
         { sessionId, requestId, optionId, note, answers, values },
         { device },
@@ -11038,6 +11189,8 @@ export class AgentHost {
         this.bots.sendMain(params, { portId, device: fromDevice(device) }),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
       'bots.newChat': ({ botId }) => this.bots.newChat(botId),
+      'bots.prepareChat': (params, { portId }) => this.bots.prepareChat(params, portId),
+      'bots.discardPrepared': (params, { portId }) => this.bots.discardPrepared(params, portId),
       'bots.listCommands': ({ botId, agentId, model }) =>
         this.bots.listCommands(botId, {
           ...(agentId !== undefined ? { agentId } : {}),
@@ -11125,6 +11278,10 @@ export class AgentHost {
       'avatarPacks.remove': ({ id }) => this.bots.avatarPacks.remove(id),
       'avatarPacks.asset': async ({ packId, path: assetPath }) => {
         const dataUrl = await this.bots.avatarPacks.readAssetDataUrl(packId, assetPath)
+        return dataUrl ? { dataUrl } : null
+      },
+      'avatarPacks.previewAsset': async ({ asset }) => {
+        const dataUrl = await this.marketIcons.waitedAvatarAsset(asset)
         return dataUrl ? { dataUrl } : null
       },
       'bots.listTargets': async (params) => ({
@@ -11680,6 +11837,8 @@ export class AgentHost {
         this.filesCall(projectPath, (root) => this.files.create(root, path, kind)),
       'files.rename': ({ projectPath, from, to }) =>
         this.filesCall(projectPath, (root) => this.files.rename(root, from, to)),
+      'files.move': ({ projectPath, paths, folder }) =>
+        this.filesCall(projectPath, (root) => this.files.move(root, paths, folder)),
       'files.copy': ({ projectPath, paths, folder }) =>
         this.filesCall(projectPath, (root) => this.files.copy(root, paths, folder)),
       'files.upload': ({ projectPath, path, source, replace }) =>
@@ -11738,6 +11897,8 @@ export class AgentHost {
       'usage.sync': () => this.usage.sync(),
       'usage.reimport': ({ agentId }) => this.usage.reimport(agentId),
       'usage.clearRecord': () => this.usage.clearRecord(),
+      'usage.externalQuotas': () => this.externalQuotas.snapshot(),
+      'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
       'artifacts.list': async ({ deleted }) => {
         const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),

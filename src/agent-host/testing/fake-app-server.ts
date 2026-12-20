@@ -207,16 +207,40 @@ export class FakeAppServer {
       requiresOpenaiAuth: true,
     }))
     this.on('model/list', () => ({ data: FAKE_MODELS, nextCursor: null }))
-    this.on('thread/start', (params) =>
-      threadResponse(`thread-${++this.threads}`, {
+    this.on('thread/start', (params) => {
+      const sandboxParam = typeof params.sandbox === 'string' ? params.sandbox : undefined
+      const sandbox: ThreadResponse['sandbox'] =
+        sandboxParam === 'read-only'
+          ? { type: 'readOnly', networkAccess: false }
+          : sandboxParam === 'danger-full-access'
+            ? { type: 'dangerFullAccess' }
+            : {
+                type: 'workspaceWrite',
+                writableRoots: [],
+                networkAccess: false,
+                excludeTmpdirEnvVar: false,
+                excludeSlashTmp: false,
+              }
+      const approvalPolicy =
+        params.approvalPolicy !== undefined
+          ? (params.approvalPolicy as ThreadResponse['approvalPolicy'])
+          : 'on-request'
+      const approvalsReviewer =
+        typeof params.approvalsReviewer === 'string'
+          ? (params.approvalsReviewer as ThreadResponse['approvalsReviewer'])
+          : 'auto_review'
+      return threadResponse(`thread-${++this.threads}`, {
         cwd: params.cwd as string,
+        approvalPolicy,
+        approvalsReviewer,
+        sandbox,
         thread: {
           ...threadResponse('x').thread,
           id: `thread-${this.threads}`,
           ephemeral: !!params.ephemeral,
         },
-      }),
-    )
+      })
+    })
     this.on('thread/resume', (params) => threadResponse(params.threadId as string))
     this.on('thread/fork', () =>
       threadResponse(`thread-${++this.threads}`, {

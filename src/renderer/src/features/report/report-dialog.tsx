@@ -21,8 +21,14 @@ import {
 import type { AgentId } from '@shared/thread'
 import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
-import { Checkbox } from '@renderer/components/ui/checkbox'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { DialogNote, DialogOption, DialogOptionGroup } from '@renderer/components/ui/dialog-parts'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
@@ -59,7 +65,7 @@ export function ReportDialog() {
   const dialog = useReportStore((s) => s.dialog)
   return (
     <Dialog open={dialog !== null} onOpenChange={(open) => !open && closeReport()}>
-      <DialogContent showCloseButton={false} className="gap-0 p-0 sm:max-w-130">
+      <DialogContent showCloseButton>
         {dialog && <ReportForm key={dialog.key} dialog={dialog} />}
       </DialogContent>
     </Dialog>
@@ -246,20 +252,22 @@ function ReportForm({ dialog }: { dialog: Opened }) {
     { value: 'twoDays', label: t('ranges.twoDays') },
   ]
   const warn = [...extras].some((extra) => SENSITIVE.has(extra))
+  const canSubmit = !cloudOff && !webSaveOnly
   return (
     <form
       className="contents"
       onSubmit={(event) => {
         event.preventDefault()
-        void run('save')
+        if (canSubmit && !mustSignIn) void run('submit')
+        else if (!canSubmit) void run('save')
       }}
     >
-      <DialogHeader className="px-5.5 pt-5">
+      <DialogHeader>
         <DialogTitle className="truncate">
           {other ? t('titleOnHost', { name: other.name }) : t('title')}
         </DialogTitle>
       </DialogHeader>
-      <div className="flex min-h-0 flex-col gap-4 px-5.5 pt-3.5">
+      <div className="flex min-h-0 flex-col gap-3.5">
         <Field label={t('what')} htmlFor="report-what">
           <Textarea
             id="report-what"
@@ -315,31 +323,28 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           />
         </Field>
         <Field label={t('extras.label')}>
-          <div className="flex flex-col gap-2">
+          <DialogOptionGroup>
             {offered.map((extra) => (
-              <label key={extra} className="flex items-center gap-2.25 text-control text-primary">
-                <Checkbox
-                  checked={extras.has(extra)}
-                  onCheckedChange={(on) => {
-                    const next = new Set(extras)
-                    if (on) next.add(extra)
-                    else next.delete(extra)
-                    setExtras(next)
-                  }}
-                />
-                {t(`extras.${extra}`)}
-              </label>
+              <DialogOption
+                key={extra}
+                checked={extras.has(extra)}
+                onCheckedChange={(on) => {
+                  const next = new Set(extras)
+                  if (on) next.add(extra)
+                  else next.delete(extra)
+                  setExtras(next)
+                }}
+                label={t(`extras.${extra}`)}
+              />
             ))}
-          </div>
-          <p className={cn('text-hint', warn ? 'text-warning' : 'text-tertiary')}>
-            {warn ? t('sensitive') : t('always')}
-          </p>
+          </DialogOptionGroup>
+          {warn ? (
+            <DialogNote tone="warn">{t('sensitive')}</DialogNote>
+          ) : (
+            <p className="text-hint text-tertiary">{t('always')}</p>
+          )}
         </Field>
-        {error !== null && (
-          <p role="alert" className="text-hint text-danger">
-            {error}
-          </p>
-        )}
+        {error !== null && <DialogNote tone="danger">{error}</DialogNote>}
         {mustSignIn && (
           <p className="flex items-center gap-1.5 text-hint text-tertiary">
             {t('signInToSubmit')}
@@ -356,11 +361,11 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           </p>
         )}
       </div>
-      <div className="flex items-center gap-2 px-5.5 py-4.5 *:data-[slot=button]:h-7.5">
+      <DialogFooter>
         <Button
           type="button"
-          variant="ghost"
-          size="compact"
+          variant="outline"
+          size="md"
           disabled={!ready || busy !== null}
           onClick={() => void run('view')}
         >
@@ -371,24 +376,31 @@ function ReportForm({ dialog }: { dialog: Opened }) {
           )}
           {t('viewContents')}
         </Button>
-        <span className="flex-1" />
-        {!cloudOff && !webSaveOnly && (
-          <Button
-            type="button"
-            variant="outline"
-            size="compact"
-            disabled={!ready || busy !== null || mustSignIn}
-            onClick={() => void run('submit')}
-          >
-            {busy === 'submit' && <Spinner data-icon="inline-start" />}
-            {t('submit')}
+        {canSubmit ? (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              className="sm:mr-auto"
+              disabled={!ready || busy !== null}
+              onClick={() => void run('save')}
+            >
+              {busy === 'save' && <Spinner data-icon="inline-start" />}
+              {t('save')}
+            </Button>
+            <Button type="submit" size="md" disabled={!ready || busy !== null || mustSignIn}>
+              {busy === 'submit' && <Spinner data-icon="inline-start" />}
+              {t('submit')}
+            </Button>
+          </>
+        ) : (
+          <Button type="submit" size="md" className="sm:ml-auto" disabled={!ready || busy !== null}>
+            {busy === 'save' && <Spinner data-icon="inline-start" />}
+            {t('save')}
           </Button>
         )}
-        <Button type="submit" size="compact" disabled={!ready || busy !== null}>
-          {busy === 'save' && <Spinner data-icon="inline-start" />}
-          {t('save')}
-        </Button>
-      </div>
+      </DialogFooter>
     </form>
   )
 }
@@ -404,11 +416,11 @@ function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true 
     })
   }
   return (
-    <div className="flex flex-col">
-      <DialogHeader className="px-5.5 pt-5">
+    <div className="contents">
+      <DialogHeader>
         <DialogTitle>{t('submitted.title')}</DialogTitle>
       </DialogHeader>
-      <div className="flex flex-col gap-3 px-5.5 pt-3">
+      <div className="flex flex-col gap-3">
         <p className="text-control text-secondary">{t('submitted.body')}</p>
         <p className="text-hint text-tertiary">{t('submitted.points')}</p>
         <div className="flex items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
@@ -425,21 +437,20 @@ function Submitted({ report }: { report: Extract<ReportSubmitResult, { ok: true 
           </Button>
         </div>
       </div>
-      <div className="flex items-center gap-2 px-5.5 py-4.5">
-        <span className="h-7.5 flex-1" />
+      <DialogFooter>
         <a
           href={reportIssueUrl(report)}
           target="_blank"
           rel="noreferrer"
-          className={cn(buttonVariants({ variant: 'outline', size: 'compact' }), 'h-7.5!')}
+          className={buttonVariants({ variant: 'outline', size: 'md' })}
         >
           <HugeiconsIcon icon={GithubIcon} strokeWidth={1.9} data-icon="inline-start" />
           {t('submitted.openIssue')}
         </a>
-        <Button type="button" size="compact" className="h-7.5!" onClick={() => closeReport()}>
+        <Button type="button" size="md" onClick={() => closeReport()}>
           {t('common:actions.done')}
         </Button>
-      </div>
+      </DialogFooter>
     </div>
   )
 }
@@ -491,8 +502,8 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
     }
   }, [report.id, shown])
   return (
-    <div className="flex flex-col">
-      <DialogHeader className="flex-row items-center gap-1.5 px-4 pt-4">
+    <div className="contents">
+      <DialogHeader className="flex-row items-center gap-1.5 pr-8">
         <Button variant="ghost" size="icon-sm" aria-label={t('back')} onClick={onBack}>
           <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.9} />
         </Button>
@@ -501,7 +512,7 @@ function Contents({ report, onBack }: { report: PreparedReport; onBack: () => vo
           {t('files', { count: report.files.length })} · {size(report.size)}
         </span>
       </DialogHeader>
-      <div className="mt-3 grid h-100 grid-cols-[minmax(0,13rem)_minmax(0,1fr)] border-t border-subtle">
+      <div className="-mx-6 -mb-5 grid h-100 grid-cols-[minmax(0,13rem)_minmax(0,1fr)] overflow-hidden rounded-b-dialog border-t border-subtle">
         <ul
           className="overflow-y-auto border-r border-subtle py-1.5"
           aria-label={t('viewContents')}

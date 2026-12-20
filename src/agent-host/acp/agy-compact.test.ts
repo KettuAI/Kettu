@@ -1,0 +1,216 @@
+// Pure policy and anti-loop unit tests for Antigravity idle-boundary proactive `/compact`.
+
+import { describe, expect, it } from 'vitest'
+import {
+  AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT,
+  AGY_AUTO_COMPACT_RETRY_MIN_TURNS,
+  AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  compactsAgy,
+  createAgyAutoCompactState,
+  effectiveAgyContextUsage,
+  isAgyContextAboveAutoCompactThreshold,
+  isKnownAgyContextUsage,
+  observeAgyAutoCompactUsage,
+  sentCompact,
+  shouldTriggerAgyAutoCompact,
+} from './agy-compact'
+
+describe('agy-compact helpers', () => {
+  it('checks agy version support and /compact prompt prefix', () => {
+    expect(compactsAgy(null)).toBe(false)
+    expect(compactsAgy('1.5.8')).toBe(false)
+    expect(compactsAgy('1.5.9')).toBe(true)
+    expect(compactsAgy('1.5.32')).toBe(true)
+
+    expect(sentCompact([{ type: 'text', text: '/compact' }])).toBe(true)
+    expect(sentCompact([{ type: 'text', text: '/compact focus on auth' }])).toBe(true)
+    expect(sentCompact([{ type: 'text', text: '/compactor' }])).toBe(false)
+    expect(sentCompact([{ type: 'text', text: 'run /compact' }])).toBe(false)
+  })
+
+  it('evaluates known context usage and the 85% threshold accurately', () => {
+    expect(AGY_AUTO_COMPACT_THRESHOLD_PERCENT).toBe(85)
+    expect(isKnownAgyContextUsage(null)).toBe(false)
+    expect(isKnownAgyContextUsage(undefined)).toBe(false)
+    expect(isKnownAgyContextUsage({ used: 0, size: 1_000_000 })).toBe(false)
+    expect(isKnownAgyContextUsage({ used: 900_000, size: 0 })).toBe(false)
+    expect(isKnownAgyContextUsage({ used: 900_000, size: 1_000_000, pending: true })).toBe(false)
+    expect(isKnownAgyContextUsage({ used: Number.NaN, size: 1_000_000 })).toBe(false)
+    expect(isKnownAgyContextUsage({ used: 1, size: 1_000_000 })).toBe(true)
+
+    // Exact boundary math without floating-point drift.
+    expect(isAgyContextAboveAutoCompactThreshold({ used: 849_999, size: 1_000_000 })).toBe(false)
+    expect(isAgyContextAboveAutoCompactThreshold({ used: 850_000, size: 1_000_000 })).toBe(true)
+    expect(isAgyContextAboveAutoCompactThreshold({ used: 169_999, size: 200_000 })).toBe(false)
+    expect(isAgyContextAboveAutoCompactThreshold({ used: 170_000, size: 200_000 })).toBe(true)
+    expect(isAgyContextAboveAutoCompactThreshold({ used: 1_000_000, size: 1_000_000 })).toBe(true)
+    expect(
+      isAgyContextAboveAutoCompactThreshold({ used: 900_000, size: 1_000_000, pending: true }),
+    ).toBe(false)
+  })
+
+  it('prefers non-pending session usage and falls back to breakdown only when not pending', () => {
+    expect(
+      effectiveAgyContextUsage(
+        { used: 860_000, size: 1_000_000 },
+        { used: 700_000, size: 1_000_000 },
+      ),
+    ).toEqual({ used: 860_000, size: 1_000_000 })
+
+    expect(
+      effectiveAgyContextUsage({ used: 0, size: 1_000_000 }, { used: 880_000, size: 1_000_000 }),
+    ).toEqual({ used: 880_000, size: 1_000_000 })
+
+    expect(
+      effectiveAgyContextUsage(
+        { used: 0, size: 1_000_000, pending: true },
+        { used: 880_000, size: 1_000_000 },
+      ),
+    ).toBeNull()
+  })
+})
+
+describe('shouldTriggerAgyAutoCompact anti-loop policy', () => {
+  it('triggers only on an armed clean turn crossing the threshold', () => {
+    const state = createAgyAutoCompactState()
+    expect(shouldTriggerAgyAutoCompact(state, { used: 900_000, size: 1_000_000 })).toBe(false)
+
+    state.cleanTurnCount = 1
+    state.eligibleTurn = 1
+    expect(shouldTriggerAgyAutoCompact(state, { used: 849_999, size: 1_000_000 })).toBe(false)
+    expect(shouldTriggerAgyAutoCompact(state, { used: 850_000, size: 1_000_000 })).toBe(true)
+
+    // Consuming eligibility prevents duplicate triggers before another clean turn completes.
+    state.eligibleTurn = null
+    expect(shouldTriggerAgyAutoCompact(state, { used: 900_000, size: 1_000_000 })).toBe(false)
+  })
+
+  it('prevents back-to-back retry loops when /compact fails or fails to reduce usage', () => {
+    expect(AGY_AUTO_COMPACT_RETRY_MIN_TURNS).toBe(3)
+    expect(AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT).toBe(5)
+
+    for (const outcome of ['succeeded', 'failed'] as const) {
+      const state = createAgyAutoCompactState()
+      state.cleanTurnCount = 1
+      state.eligibleTurn = 1
+      state.lastAttempt = {
+        turnCount: 1,
+        baselineUsed: 860_000,
+        baselineSize: 1_000_000,
+        outcome,
+      }
+
+      // Same turn: blocked.
+      expect(shouldTriggerAgyAutoCompact(state, { used: 950_000, size: 1_000_000 }), outcome).toBe(
+        false,
+      )
+
+      // 1-2 turns later: blocked even with higher usage.
+      state.cleanTurnCount = 2
+      state.eligibleTurn = 2
+      expect(shouldTriggerAgyAutoCompact(state, { used: 920_000, size: 1_000_000 }), outcome).toBe(
+        false,
+      )
+
+      state.cleanTurnCount = 3
+      state.eligibleTurn = 3
+      expect(shouldTriggerAgyAutoCompact(state, { used: 920_000, size: 1_000_000 }), outcome).toBe(
+        false,
+      )
+
+      // 3 turns later, but without +5% token growth (still stuck at 860k or +40k): blocked.
+      state.cleanTurnCount = 4
+      state.eligibleTurn = 4
+      expect(shouldTriggerAgyAutoCompact(state, { used: 860_000, size: 1_000_000 }), outcome).toBe(
+        false,
+      )
+      expect(shouldTriggerAgyAutoCompact(state, { used: 909_999, size: 1_000_000 }), outcome).toBe(
+        false,
+      )
+
+      // 3 turns later AND >= +5% growth (+50k -> 910k): allowed once.
+      expect(shouldTriggerAgyAutoCompact(state, { used: 910_000, size: 1_000_000 }), outcome).toBe(
+        true,
+      )
+    }
+  })
+
+  it('never retries proactively once a prior non-reducing attempt already reached 100%', () => {
+    const state = createAgyAutoCompactState()
+    state.cleanTurnCount = 10
+    state.eligibleTurn = 10
+    state.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: 1_000_000,
+      baselineSize: 1_000_000,
+      outcome: 'failed',
+    }
+    expect(shouldTriggerAgyAutoCompact(state, { used: 1_050_000, size: 1_000_000 })).toBe(false)
+  })
+
+  it('clamps required token growth near the top of the context window', () => {
+    const state = createAgyAutoCompactState()
+    state.cleanTurnCount = 4
+    state.eligibleTurn = 4
+    state.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: 980_000,
+      baselineSize: 1_000_000,
+      outcome: 'failed',
+    }
+    // Only 20k headroom remains below size, so growth requirement clamps to 20k (1_000_000).
+    expect(shouldTriggerAgyAutoCompact(state, { used: 999_999, size: 1_000_000 })).toBe(false)
+    expect(shouldTriggerAgyAutoCompact(state, { used: 1_000_000, size: 1_000_000 })).toBe(true)
+  })
+
+  it('clears cooldown after real non-pending usage drops below threshold, ignoring pending/zero', () => {
+    const state = createAgyAutoCompactState()
+    state.cleanTurnCount = 2
+    state.eligibleTurn = 2
+    state.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: 860_000,
+      baselineSize: 1_000_000,
+      outcome: 'succeeded',
+    }
+
+    // Pending or zero usage after compaction must NOT reset cooldown.
+    observeAgyAutoCompactUsage(state, { used: 0, size: 1_000_000, pending: true })
+    observeAgyAutoCompactUsage(state, { used: 0, size: 1_000_000 })
+    expect(state.lastAttempt).not.toBeNull()
+
+    // Real positive usage below threshold confirms recovery and clears cooldown.
+    observeAgyAutoCompactUsage(state, { used: 220_000, size: 1_000_000 })
+    expect(state.lastAttempt).toBeNull()
+    expect(shouldTriggerAgyAutoCompact(state, { used: 860_000, size: 1_000_000 })).toBe(true)
+  })
+
+  it('allows immediate retry on the next clean turn when previous attempt yielded (aborted) or window changed', () => {
+    const aborted = createAgyAutoCompactState()
+    aborted.cleanTurnCount = 1
+    aborted.eligibleTurn = 1
+    aborted.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: 860_000,
+      baselineSize: 1_000_000,
+      outcome: 'aborted',
+    }
+    // Same turn stays blocked; next clean turn is immediately eligible.
+    expect(shouldTriggerAgyAutoCompact(aborted, { used: 860_000, size: 1_000_000 })).toBe(false)
+    aborted.cleanTurnCount = 2
+    aborted.eligibleTurn = 2
+    expect(shouldTriggerAgyAutoCompact(aborted, { used: 860_000, size: 1_000_000 })).toBe(true)
+
+    // Context window size change resets baseline comparison.
+    const resized = createAgyAutoCompactState()
+    resized.cleanTurnCount = 2
+    resized.eligibleTurn = 2
+    resized.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: 860_000,
+      baselineSize: 1_000_000,
+      outcome: 'failed',
+    }
+    expect(shouldTriggerAgyAutoCompact(resized, { used: 180_000, size: 200_000 })).toBe(true)
+  })
+})

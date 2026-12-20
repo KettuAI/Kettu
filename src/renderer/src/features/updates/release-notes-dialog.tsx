@@ -1,9 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import {
-  ArrowUpRight01Icon,
-  Cancel01Icon,
-  WifiDisconnected01Icon,
-} from '@hugeicons/core-free-icons'
+import { ArrowUpRight01Icon, WifiDisconnected01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { Locale } from '@shared/locale'
@@ -22,10 +18,17 @@ import {
   type ReleaseNotes,
   type ReleaseNotesRange,
 } from '@shared/updates'
-import { Button as AffectButton } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { BrandIcon } from '@renderer/components/brand'
-import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { Button, buttonVariants } from '@renderer/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
+import { cn } from '@renderer/lib/utils'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -158,36 +161,27 @@ export function ReleaseNotesDialogView({
   }
 
   const closeDialog = () => onOpenChange(false)
+  const isPendingRestart = loadState.status !== 'error' && context === 'pending' && canRestart
+  const isUpdated = loadState.status !== 'error' && context === 'updated'
+  const showX = !isPendingRestart && !isUpdated
 
-  let footerActions: ReactNode
-  if (loadState.status === 'error') {
-    footerActions = (
-      <AffectButton variant="secondary" size="md" onClick={closeDialog}>
-        {t('close')}
-      </AffectButton>
-    )
-  } else if (context === 'pending' && canRestart) {
+  let footerActions: ReactNode = null
+  if (isPendingRestart) {
     footerActions = (
       <>
-        <AffectButton variant="secondary" size="md" onClick={closeDialog}>
+        <Button variant="outline" size="md" onClick={closeDialog}>
           {t('releaseNotes.later')}
-        </AffectButton>
-        <AffectButton variant="primary" size="md" onClick={onRestartToUpdate}>
+        </Button>
+        <Button size="md" onClick={onRestartToUpdate}>
           {t('releaseNotes.restartToUpdate')}
-        </AffectButton>
+        </Button>
       </>
     )
-  } else if (context === 'updated') {
+  } else if (isUpdated) {
     footerActions = (
-      <AffectButton variant="primary" size="md" onClick={closeDialog}>
+      <Button size="md" onClick={closeDialog}>
         {t('releaseNotes.gotIt')}
-      </AffectButton>
-    )
-  } else {
-    footerActions = (
-      <AffectButton variant="secondary" size="md" onClick={closeDialog}>
-        {t('close')}
-      </AffectButton>
+      </Button>
     )
   }
 
@@ -196,34 +190,18 @@ export function ReleaseNotesDialogView({
       <DialogContent
         ref={popupRef}
         initialFocus={popupRef}
-        showCloseButton={false}
+        size="wide"
+        showCloseButton={showX}
         forceOverlay={overDialog}
         data-slot="release-notes-dialog"
         className="rn-dlg"
       >
-        <header data-slot="release-notes-header" className="rn-head">
-          <BrandIcon size={40} className="rn-icon" />
-          <div className="rn-titles">
-            <p data-slot="release-notes-eyebrow" className="rn-eyebrow">
-              {eyebrow}
-            </p>
-            <DialogTitle className="rn-title">
-              {t('releaseNotes.title', { version: activeVersion })}
-            </DialogTitle>
-          </div>
-          <DialogClose
-            render={
-              <button
-                type="button"
-                aria-label={t('close')}
-                className="rn-close"
-                data-slot="release-notes-close"
-              />
-            }
-          >
-            <HugeiconsIcon icon={Cancel01Icon} size={16} strokeWidth={1.8} />
-          </DialogClose>
-        </header>
+        <DialogHeader data-slot="release-notes-header">
+          <DialogTitle>{t('releaseNotes.title', { version: activeVersion })}</DialogTitle>
+          {eyebrow && (
+            <DialogDescription data-slot="release-notes-eyebrow">{eyebrow}</DialogDescription>
+          )}
+        </DialogHeader>
 
         {isMultiRelease && (
           <div data-slot="release-notes-version-tabs" className="rn-seg">
@@ -277,20 +255,18 @@ export function ReleaseNotesDialogView({
                   </small>
                 </span>
                 <span className="rn-err__act">
-                  <AffectButton variant="secondary" size="sm" onClick={onRetry}>
+                  <Button variant="outline" size="md" onClick={onRetry}>
                     {t('releaseNotes.retry')}
-                  </AffectButton>
-                  <AffectButton
+                  </Button>
+                  <Button
                     variant="ghost"
-                    size="sm"
-                    iconRight={
-                      <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
-                    }
+                    size="md"
                     title={externalHint}
                     onClick={() => window.open(primaryHtmlUrl, '_blank', 'noreferrer')}
                   >
                     {t('releaseNotes.viewInBrowser')}
-                  </AffectButton>
+                    <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
+                  </Button>
                 </span>
               </div>
             )}
@@ -310,20 +286,22 @@ export function ReleaseNotesDialogView({
           </div>
         </div>
 
-        <footer data-slot="release-notes-footer" className="rn-foot">
+        <DialogFooter data-slot="release-notes-footer">
           <a
             href={primaryHtmlUrl}
             target="_blank"
             rel="noreferrer"
             title={externalHint}
             data-slot="release-notes-github-link"
-            className="rn-link"
+            className={cn(
+              buttonVariants({ variant: 'outline', size: 'md' }),
+              footerActions && 'sm:mr-auto',
+            )}
           >
-            <span>{t('releaseNotes.fullNotesOnGitHub')}</span>
-            <HugeiconsIcon icon={ArrowUpRight01Icon} size={13} strokeWidth={1.8} />
+            {t('releaseNotes.fullNotesOnGitHub')}
           </a>
-          <span className="rn-foot__act">{footerActions}</span>
-        </footer>
+          {footerActions}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

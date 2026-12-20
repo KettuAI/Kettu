@@ -120,7 +120,12 @@ function waitBusyOf(busy: UpdateBusySummary): { sessions: number; terminals?: nu
 }
 
 function hasBusySummaryWork(busy: UpdateBusySummary): boolean {
-  return busy.sessions > 0 || busy.terminals > 0 || busy.unsavedFiles > 0
+  return (
+    busy.sessions > 0 ||
+    busy.terminals > 0 ||
+    busy.unsavedFiles > 0 ||
+    busy.probeIncomplete === true
+  )
 }
 
 function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
@@ -129,6 +134,7 @@ function sameBusySummary(a: UpdateBusySummary, b: UpdateBusySummary): boolean {
     a.waitableSessions === b.waitableSessions &&
     a.terminals === b.terminals &&
     (a.backgroundTerminals ?? 0) === (b.backgroundTerminals ?? 0) &&
+    (a.probeIncomplete === true) === (b.probeIncomplete === true) &&
     a.unsavedFiles === b.unsavedFiles &&
     JSON.stringify(a.terminalDetails ?? []) === JSON.stringify(b.terminalDetails ?? [])
   )
@@ -284,7 +290,7 @@ interface NsisUpdaterInternals {
 
 /** Subset of electron-updater's AppUpdater internals cleared only if a cancelled download hangs. */
 interface AppUpdaterInternals {
-  downloadPromise?: Promise<string[]> | null
+  downloadPromise?: Promise<unknown> | null
   closeServerIfExists?: () => void
 }
 
@@ -477,7 +483,7 @@ export class Updater {
   private nextAttemptId = 0
   private activeAttemptId: number | null = null
   private activeAttemptCancelled = false
-  private activeUpdaterDownloadPromise: Promise<string[]> | null = null
+  private activeUpdaterDownloadPromise: Promise<unknown> | null = null
   private readonly abandonedDownloads = new Set<Promise<string[]>>()
   private ignoreLateDownloadEvents = false
   /** Stops the download the user started with Update. */
@@ -3278,6 +3284,7 @@ export class Updater {
 
     let forceReject: ((error: Error) => void) | null = null
     let pendingDownload: Promise<string[]> | null = null
+    let pendingInternalDownload: Promise<unknown> | null = null
 
     const startCancelGrace = (reason: () => Error): void => {
       if (settled || cancelGraceTimer !== undefined) return
@@ -3292,15 +3299,25 @@ export class Updater {
         const internals = updater as unknown as AppUpdaterInternals
         if (pendingDownload) {
           const abandonedPromise = pendingDownload
+          const abandonedInternalPromise = pendingInternalDownload ?? pendingDownload
           this.abandonedDownloads.add(abandonedPromise)
-          const onAbandonedSettle = (): void => {
-            this.abandonedDownloads.delete(abandonedPromise)
+          const restoreActiveDownloadPromise = (): void => {
             if (this.activeUpdaterDownloadPromise && internals.downloadPromise === null) {
               internals.downloadPromise = this.activeUpdaterDownloadPromise
             }
           }
+          const onAbandonedSettle = (): void => {
+            this.abandonedDownloads.delete(abandonedPromise)
+            restoreActiveDownloadPromise()
+          }
+          if (abandonedInternalPromise !== abandonedPromise) {
+            void abandonedInternalPromise.then(
+              restoreActiveDownloadPromise,
+              restoreActiveDownloadPromise,
+            )
+          }
           void abandonedPromise.then(onAbandonedSettle, onAbandonedSettle)
-          if (internals.downloadPromise === abandonedPromise) {
+          if (internals.downloadPromise === abandonedInternalPromise) {
             internals.downloadPromise = null
           }
         }
@@ -3408,8 +3425,11 @@ export class Updater {
           finishReject(error)
           return
         }
+        const internals = updater as unknown as AppUpdaterInternals
+        const internalDownload: Promise<unknown> = internals.downloadPromise ?? download
         pendingDownload = download
-        this.activeUpdaterDownloadPromise = download
+        pendingInternalDownload = internalDownload
+        this.activeUpdaterDownloadPromise = internalDownload
         download.then(
           () => finishResolve(),
           (error: unknown) => finishReject(error),
@@ -3425,7 +3445,7 @@ export class Updater {
       if (this.activeAttemptId === attemptId) {
         this.activeAttemptId = null
       }
-      if (this.activeUpdaterDownloadPromise === pendingDownload) {
+      if (this.activeUpdaterDownloadPromise === pendingInternalDownload) {
         this.activeUpdaterDownloadPromise = null
       }
       clearTimers()

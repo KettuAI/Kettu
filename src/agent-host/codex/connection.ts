@@ -96,6 +96,8 @@ import {
   buildConfig,
   buildModelLevels,
   buildModelSpeeds,
+  clampCodexMode,
+  codexModeForWorkflowPermission,
   COLLABORATION_ID,
   ConfigValueError,
   DEFAULT_MODE,
@@ -105,10 +107,12 @@ import {
   initialServiceTier,
   isStandardTier,
   MODE_ID,
+  modeFromCodexConfig,
   modeFromPolicy,
   modeOf,
   resolveServiceTier,
   sandboxPolicyFor,
+  sandboxPolicyWithAdditionalDirs,
   SERVICE_TIER_ID,
   serviceTierParam,
   sideQuestionSettings,
@@ -145,6 +149,7 @@ import {
   type StartupResult,
 } from './mcp-status'
 import type {
+  ApprovalsReviewer,
   AskForApproval,
   CollaborationMode,
   ConfigReadResponse,
@@ -177,6 +182,7 @@ import type {
   ThreadReadResponse,
   ThreadResponse,
   ThreadRevertResponse,
+  ThreadSettings,
   ThreadStatus,
   ThreadTokenUsage,
   ThreadTurnsListResponse,
@@ -186,8 +192,13 @@ import type {
   UserInput,
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
+import { readCodexDefaultMode } from './originator'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
-import { unwrapSubagentNotification, wrapSubagentNotification } from './subagent-notification'
+import {
+  shouldWrapSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
@@ -375,7 +386,7 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
       }
     }
   })
-  if (!options?.interSession) return inputs
+  if (!shouldWrapSubagentNotification(options)) return inputs
   return inputs.map((input) =>
     input.type === 'text' && input.text !== ''
       ? { ...input, text: wrapSubagentNotification(input.text) }
@@ -538,12 +549,75 @@ function extractConfiguredServiceTier(
 }
 
 /**
+ * Extracts effective permission keys (`sandbox_mode`, `approval_policy`, `approvals_reviewer`)
+ * from `config/read`, honoring `projectTrusted` so untrusted project layers can never escalate
+ * the resolved mode.
+ */
+function extractConfiguredPermissionConfig(
+  response: ConfigReadResponse,
+  projectTrusted: boolean,
+): Record<string, unknown> {
+  const readKey = (
+    value: unknown,
+    snake: string,
+    camel: string,
+  ): { present: boolean; value: unknown } => {
+    if (!isRecord(value)) return { present: false, value: undefined }
+    const raw =
+      value[snake] !== undefined && value[snake] !== null
+        ? value[snake]
+        : value[camel] !== undefined && value[camel] !== null
+          ? value[camel]
+          : undefined
+    return raw === undefined ? { present: false, value: undefined } : { present: true, value: raw }
+  }
+  const fields: ReadonlyArray<readonly [string, string]> = [
+    ['sandbox_mode', 'sandboxMode'],
+    ['approval_policy', 'approvalPolicy'],
+    ['approvals_reviewer', 'approvalsReviewer'],
+  ]
+  const resolved: Record<string, unknown> = {}
+  if (Array.isArray(response.layers) && response.layers.length > 0) {
+    for (const [snake, camel] of fields) {
+      let current: unknown = undefined
+      let hasCurrent = false
+      let ignoredProject = false
+      for (const layer of [...response.layers].reverse()) {
+        const entry = readKey(layer.config, snake, camel)
+        if (!entry.present) continue
+        const active = projectTrusted || layer.name?.type !== 'project'
+        if (!active) {
+          ignoredProject = true
+          continue
+        }
+        current = entry.value
+        hasCurrent = true
+      }
+      if (hasCurrent) {
+        resolved[snake] = current
+      } else if (!ignoredProject) {
+        const fallback = readKey(response.config, snake, camel)
+        if (fallback.present) resolved[snake] = fallback.value
+      }
+    }
+    return resolved
+  }
+  for (const [snake, camel] of fields) {
+    const entry = readKey(response.config, snake, camel)
+    if (entry.present) resolved[snake] = entry.value
+  }
+  return resolved
+}
+
+/**
  * Per-session config Codex takes at start: the folder trusted only once the user let its own
  * `.codex` settings apply, and otherwise untrusted, which loads none of them and keeps app-server
  * from writing the folder as trusted into the user's own `config.toml`; Kettu's MCP, with the
  * folder's own servers off, since Kettu runs those the user let start; the question tool in
- * Default mode, where Codex otherwise asks in plain text; `mcp_tool_list_changed` so Codex
- * refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
+ * Default mode for interactive top-level sessions (turned off via
+ * `disableDefaultModeRequestUserInput` on delegated child sessions so they report blockers back to
+ * their parent instead of emitting dangling async question cards); `mcp_tool_list_changed` so
+ * Codex refreshes MCP tools mid-session after `notifications/tools/list_changed`; and with Kettu's
  * memory Codex's own off, so it neither reads its memories nor makes them from it.
  */
 interface BuiltSessionConfig {
@@ -562,7 +636,7 @@ function sessionConfig(
 ): BuiltSessionConfig {
   const trust_level = options.projectTrusted ? 'trusted' : 'untrusted'
   const features: Record<string, JsonValue> = {
-    default_mode_request_user_input: true,
+    default_mode_request_user_input: !options.disableDefaultModeRequestUserInput,
     // Codex gates `notifications/tools/list_changed` catalog refreshes behind this flag
     // (off by default since 0.165.0; Kettu requires >= 0.166.0).
     mcp_tool_list_changed: true,
@@ -799,6 +873,14 @@ interface ThreadRecord {
   sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
+  /**
+   * True while this thread follows Codex's own resolved config (`~/.codex/config.toml`) instead of
+   * an explicit Kettu mode override. While true, turns omit hardcoded permission overrides so
+   * Codex's local config stays in effect.
+   */
+  followConfigPolicy: boolean
+  /** Latest resolved permission policy reported by Codex for this thread. */
+  nativePolicy: Pick<ThreadSettings, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'> | null
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -849,6 +931,8 @@ function threadRecord(
     customProvider: false,
     modelProvider: null,
     sampling: 0,
+    followConfigPolicy: false,
+    nativePolicy: null,
   }
 }
 
@@ -1597,6 +1681,11 @@ export class CodexConnection implements AgentConnection {
       seen?.modelProvider ||
       null
     record.customEffortLevels = resolvedCustomEffortLevels
+    record.nativePolicy = {
+      approvalPolicy: response.approvalPolicy,
+      approvalsReviewer: response.approvalsReviewer,
+      sandbox: response.sandbox,
+    }
     if (seen) {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
@@ -1626,6 +1715,53 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /**
+   * Resolves the permission mode a new Codex session in `cwd` opens with from Codex's local
+   * configuration (ignoring untrusted project layers) without starting a thread.
+   */
+  async defaultMode(cwd: string): Promise<ModeId> {
+    const response = await this.readConfigForSession(cwd)
+    if (response) {
+      return modeFromCodexConfig(extractConfiguredPermissionConfig(response, false))
+    }
+    if (this.launch) {
+      return readCodexDefaultMode(this.launch.env, {
+        platform: this.launch.platform,
+        specEnv: this.launch.spec.env,
+      })
+    }
+    return DEFAULT_MODE
+  }
+
+  /**
+   * Resolves Kettu's explicit permission mode override for `options`, or `null` when Kettu should
+   * omit permission overrides so Codex follows its own local `~/.codex/config.toml`.
+   */
+  private explicitInitialMode(options: SessionOptions): ModeId | null {
+    const hidden = options.hidden !== undefined
+    if (hidden) {
+      // `hidden: 'options'` probes Codex's own local config defaults and never runs a turn.
+      // Other hidden tasks (`titles`, `limits`, `context`, `sample`, `side`, `suggest`) must
+      // never inherit `danger-full-access` from `~/.codex/config.toml`.
+      return options.hidden === 'options' ? null : DEFAULT_MODE
+    }
+    const explicit =
+      options.initialMode !== undefined ? (modeOf(options.initialMode)?.id ?? null) : null
+    if (options.enforcePermissions === true) {
+      if (options.enforcedPermissionMode !== undefined) {
+        const ceiling = codexModeForWorkflowPermission(options.enforcedPermissionMode)
+        const wanted = explicit ?? (options.fullAccess === true ? 'agent-full-access' : ceiling)
+        return clampCodexMode(wanted, ceiling)
+      }
+      // Scope-gated sessions (`routineScope` without an explicit tier) allow only asking modes
+      // (`read-only` or `workspace-write`), failing closed to `read-only`.
+      return explicit !== null ? clampCodexMode(explicit, 'workspace-write') : 'read-only'
+    }
+    if (explicit !== null) return explicit
+    if (options.fullAccess === true) return 'agent-full-access'
+    return null
+  }
+
   async newSession(cwd: string, options: SessionOptions = {}): Promise<OpenedSession> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
@@ -1636,19 +1772,21 @@ export class CodexConnection implements AgentConnection {
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels({ force: true })
     const hidden = options.hidden !== undefined
-    // Start Full access threads directly in `danger-full-access` so Codex initializes its MCP
-    // runtime and turn environment permissions unrestricted from frame 1 instead of racing a
-    // `workspace-write` startup against a follow-up `thread/settings/update`.
-    const initialMode: ModeId =
-      options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE
-    const mode = modeOf(initialMode)!
+    // Pass explicit permission overrides only when Kettu overrides or constrains the mode; when
+    // set to "Follow Codex", omit them so Codex resolves `~/.codex/config.toml` directly.
+    const explicitModeId = this.explicitInitialMode(options)
+    const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.call<ThreadResponse>('thread/start', {
       cwd,
-      approvalPolicy: mode.approvalPolicy,
-      approvalsReviewer: mode.approvalsReviewer,
-      sandbox: sandboxMode(mode.sandbox),
+      ...(explicitMode
+        ? {
+            approvalPolicy: explicitMode.approvalPolicy,
+            approvalsReviewer: explicitMode.approvalsReviewer,
+            sandbox: sandboxMode(explicitMode.sandbox),
+          }
+        : {}),
       config: builtConfig.config,
       ...(codexProvider
         ? {
@@ -1691,7 +1829,12 @@ export class CodexConnection implements AgentConnection {
         record.settings = { ...record.settings, serviceTier: configuredTier }
       }
     }
-    record.settings = { ...record.settings, mode: initialMode }
+    if (explicitModeId !== null) {
+      record.followConfigPolicy = false
+      record.settings = { ...record.settings, mode: explicitModeId }
+    } else {
+      record.followConfigPolicy = true
+    }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     if (!hidden && this.startupConfigWarnings.size > 0) {
       for (const warning of this.startupConfigWarnings.values()) {
@@ -1718,8 +1861,11 @@ export class CodexConnection implements AgentConnection {
     const seen = this.threads.get(threadId)
     const known = seen?.known ? seen.settings : undefined
     const hidden = options.hidden !== undefined
-    const initialFullAccess = !known && options.fullAccess === true && !hidden
-    const mode = known ? modeOf(known.mode) : initialFullAccess ? modeOf('agent-full-access') : null
+    const explicitModeId = this.explicitInitialMode(options)
+    const followSeen = seen?.known === true && seen.followConfigPolicy && explicitModeId === null
+    const resolvedModeId: ModeId | null =
+      explicitModeId ?? (known && !followSeen ? known.mode : null)
+    const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const response = await this.resumeThread({
@@ -1745,16 +1891,17 @@ export class CodexConnection implements AgentConnection {
       ...developerInstructions(options),
       excludeTurns: true,
     })
+    const resumedKnown = known && followSeen ? { ...known, mode: modeFromPolicy(response) } : known
     const baseSettings: Settings | undefined =
-      known && codexProvider
+      resumedKnown && codexProvider
         ? {
-            ...known,
+            ...resumedKnown,
             model: codexProvider.model || response.model,
             serviceTier: null,
           }
-        : known && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
-          ? { ...known, model: response.model }
-          : known
+        : resumedKnown && seen?.customProvider && !isCustomModelProvider(response.modelProvider)
+          ? { ...resumedKnown, model: response.model }
+          : resumedKnown
     const effectiveResponse = codexProvider?.model
       ? { ...response, model: codexProvider.model, serviceTier: STANDARD_SERVICE_TIER }
       : response
@@ -1788,8 +1935,11 @@ export class CodexConnection implements AgentConnection {
         record.settings = { ...record.settings, serviceTier: configuredTier }
       }
     }
-    if (initialFullAccess) {
-      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    if (resolvedModeId !== null) {
+      record.followConfigPolicy = false
+      record.settings = { ...record.settings, mode: resolvedModeId }
+    } else {
+      record.followConfigPolicy = true
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
@@ -2174,9 +2324,11 @@ export class CodexConnection implements AgentConnection {
     const source = from?.known ? from.settings : undefined
     const lastTurnId = point ? await this.turnOf(sessionId, point) : null
     const hidden = options.hidden !== undefined
-    const initialMode: ModeId =
-      source?.mode ?? (options.fullAccess === true && !hidden ? 'agent-full-access' : DEFAULT_MODE)
-    const mode = modeOf(initialMode)!
+    const explicitModeId = this.explicitInitialMode(options)
+    const followSource = from?.known === true && from.followConfigPolicy && explicitModeId === null
+    const resolvedModeId: ModeId | null =
+      explicitModeId ?? (source && !followSource ? source.mode : null)
+    const mode = resolvedModeId ? modeOf(resolvedModeId) : null
     await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const switchingProviderKind =
@@ -2188,9 +2340,13 @@ export class CodexConnection implements AgentConnection {
       threadId: sessionId,
       ...(lastTurnId ? { lastTurnId } : {}),
       cwd,
-      approvalPolicy: mode.approvalPolicy,
-      approvalsReviewer: mode.approvalsReviewer,
-      sandbox: sandboxMode(mode.sandbox),
+      ...(mode
+        ? {
+            approvalPolicy: mode.approvalPolicy,
+            approvalsReviewer: mode.approvalsReviewer,
+            sandbox: sandboxMode(mode.sandbox),
+          }
+        : {}),
       // A fork takes the model and effort of the configuration, not of its source.
       ...(codexProvider
         ? {
@@ -2221,8 +2377,12 @@ export class CodexConnection implements AgentConnection {
       customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
-    if (!source && initialMode === 'agent-full-access') {
-      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    if (resolvedModeId !== null) {
+      record.followConfigPolicy = false
+      record.settings = { ...record.settings, mode: resolvedModeId }
+    } else {
+      record.followConfigPolicy = true
+      record.settings = { ...record.settings, mode: modeFromPolicy(response) }
     }
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
@@ -2971,6 +3131,8 @@ export class CodexConnection implements AgentConnection {
       record.dynamicMcpServers = from.dynamicMcpServers
       record.customProvider = from.customProvider
       record.modelProvider = from.modelProvider
+      record.followConfigPolicy = from.followConfigPolicy
+      record.nativePolicy = from.nativePolicy
     }
     this.threads.set(id, record)
     return record
@@ -3086,7 +3248,10 @@ export class CodexConnection implements AgentConnection {
     }
     for (const childId of this.descendantsOf(record.id)) {
       const child = this.threads.get(childId)
-      if (child) child.settings = { ...child.settings, mode: record.settings.mode }
+      if (child) {
+        child.followConfigPolicy = false
+        child.settings = { ...child.settings, mode: record.settings.mode }
+      }
       if (this.isClosed) break
       await this.call('thread/settings/update', {
         threadId: childId,
@@ -3470,10 +3635,18 @@ export class CodexConnection implements AgentConnection {
       case 'thread/settings/updated': {
         const settings = (p.threadSettings ?? null) as {
           approvalPolicy?: AskForApproval | null
+          approvalsReviewer?: ApprovalsReviewer | null
           sandboxPolicy?: SandboxPolicy | null
         } | null
         const rec = this.threads.get(threadId)
         if (rec && settings) {
+          if (rec.nativePolicy) {
+            rec.nativePolicy = {
+              approvalPolicy: settings.approvalPolicy ?? rec.nativePolicy.approvalPolicy,
+              approvalsReviewer: settings.approvalsReviewer ?? rec.nativePolicy.approvalsReviewer,
+              sandbox: settings.sandboxPolicy ?? rec.nativePolicy.sandbox,
+            }
+          }
           this.reconcileConstrainedSandbox(rec, settings.approvalPolicy, settings.sandboxPolicy)
         }
         break
@@ -4116,11 +4289,24 @@ export class CodexConnection implements AgentConnection {
       : null
     const model = findModel(this.knownModels, settings.model)
     const serviceTier = serviceTierParam(settings, model)
+    const permissionOverrides: Record<string, unknown> = record.followConfigPolicy
+      ? (() => {
+          const extraSandbox = record.nativePolicy
+            ? sandboxPolicyWithAdditionalDirs(
+                record.nativePolicy.sandbox,
+                record.additionalDirectories,
+              )
+            : null
+          return extraSandbox ? { sandboxPolicy: extraSandbox } : {}
+        })()
+      : {
+          approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
+          approvalsReviewer: mode.approvalsReviewer,
+          sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+        }
     return {
       threadId: record.id,
-      approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
-      approvalsReviewer: mode.approvalsReviewer,
-      sandboxPolicy: sandboxPolicyFor(mode, record.additionalDirectories),
+      ...permissionOverrides,
       summary: 'auto',
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),
@@ -4150,7 +4336,10 @@ export class CodexConnection implements AgentConnection {
       await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
       const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
-      record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : mode.sandbox.type
+      const turnSandbox = record.followConfigPolicy
+        ? (record.nativePolicy?.sandbox.type ?? mode.sandbox.type)
+        : mode.sandbox.type
+      record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
       record.deferredModeSync = false
       const response = await this.call<{ turn: Turn }>(
         'turn/start',
@@ -4423,6 +4612,7 @@ export class CodexConnection implements AgentConnection {
       else if (record.skillsSeq === 0) void this.publishCommands(sessionId)
     }
     if (optionId === MODE_ID) {
+      record.followConfigPolicy = false
       // 同步新权限模式给 Codex app-server 及已存在的原生子代理线程；若当前正卡在审批回调上，
       // 异步发送以避免 app-server 等待审批回复而与 setConfigOption 互相阻塞。
       const syncing = this.syncModeSettings(record)
@@ -4743,12 +4933,18 @@ export class CodexConnection implements AgentConnection {
     })
     const account = this.account ?? (await this.refreshAccount())
     const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const rawApproval = record.followConfigPolicy
+      ? (record.nativePolicy?.approvalPolicy ?? mode.approvalPolicy)
+      : mode.approvalPolicy
+    const rawSandbox = record.followConfigPolicy
+      ? (record.nativePolicy?.sandbox ?? mode.sandbox)
+      : mode.sandbox
     return statusMessage({
       model: record.settings.model,
       effort: record.settings.effort,
       cwd: record.cwd ?? '',
-      approval: String(mode.approvalPolicy),
-      sandbox: sandboxMode(mode.sandbox),
+      approval: typeof rawApproval === 'string' ? rawApproval : 'granular',
+      sandbox: rawSandbox.type === 'externalSandbox' ? 'external-sandbox' : sandboxMode(rawSandbox),
       account,
       sessionId: record.id,
       usage: record.usage,

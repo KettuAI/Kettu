@@ -1,10 +1,12 @@
+import type { JSONContent } from '@tiptap/core'
 import { describe, expect, it } from 'vitest'
-import type { MediaGrant } from '@shared/media'
-import { previewImagePath } from '@renderer/features/files/file-refs'
+import { mediaKindOfName, type MediaGrant } from '@shared/media'
+import { previewImagePath, previewImageReadTargets } from '@renderer/features/files/file-refs'
 import {
   collectReaderImages,
   hasHtmlImages,
   syncGrantedHtmlImages,
+  withGrantedReaderImages,
 } from '@renderer/features/files/markdown-reader-html-images'
 import {
   buildSafeHtmlBlock,
@@ -12,6 +14,7 @@ import {
   resolveMarkdownAnchor,
   safeAnchorHref,
 } from '@renderer/features/files/markdown-reader-safe-html'
+import { isLocalImage } from '@renderer/features/session/markdown/local-images'
 import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 
 const codec = new DocumentCodec()
@@ -654,5 +657,256 @@ describe('Markdown 只读预览器安全白名单 HTMLBlock 净化与渲染 (#47
     const editDoc = codec.schema.nodeFromJSON(readEdit.content)
     const base = codec.base(readEdit, editDoc)
     expect(codec.write(editDoc, base).text).toBe(readme)
+  })
+})
+
+function collectImageNodeSrcs(node: JSONContent, out: (string | null)[] = []): (string | null)[] {
+  if (node.type === 'image') {
+    out.push(typeof node.attrs?.src === 'string' ? node.attrs.src : null)
+  }
+  for (const child of node.content ?? []) collectImageNodeSrcs(child, out)
+  return out
+}
+
+describe('Markdown preview local image query and fragment handling (#7325)', () => {
+  const posixPreview = { projectPath: '/repo', path: 'docs/readme.md' }
+  const windowsPreview = { projectPath: 'C:\\repo', path: 'docs/readme.md' }
+
+  it('strips URL query and fragment before resolving local image paths while keeping percent-encoded # and ?', () => {
+    expect(previewImagePath('./cat.png', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('cat.png', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('../assets/cat.png', posixPreview)).toBe('assets/cat.png')
+
+    expect(previewImagePath('./cat.png?v=2', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png?v=2&w=400', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png?redirect=../secret.png', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png?', posixPreview)).toBe('docs/cat.png')
+
+    expect(previewImagePath('./cat.png#cover', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png#gh-dark-mode-only', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png#', posixPreview)).toBe('docs/cat.png')
+
+    expect(previewImagePath('./cat.png?v=2#cover', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png#cover?v=2', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('./cat.png?#cover', posixPreview)).toBe('docs/cat.png')
+
+    // Percent-encoded `#` (%23) and `?` (%3F) inside filenames survive decoding.
+    expect(previewImagePath('./cat%231.png', posixPreview)).toBe('docs/cat#1.png')
+    expect(previewImagePath('./cat%3F1.png', posixPreview)).toBe('docs/cat?1.png')
+    expect(previewImagePath('./cat%3f1.png', posixPreview)).toBe('docs/cat?1.png')
+    expect(previewImagePath('./cat%231%3F2.png?v=2#cover', posixPreview)).toBe('docs/cat#1?2.png')
+    expect(previewImagePath('./dir%23a/cat%3Fb.png?v=2#cover', posixPreview)).toBe(
+      'docs/dir#a/cat?b.png',
+    )
+
+    // Absolute paths and file: URIs also separate query/fragment and decode %23/%3F.
+    expect(previewImagePath('/repo/docs/cat.png?v=2#cover', posixPreview)).toBe('docs/cat.png')
+    expect(previewImagePath('file:///repo/docs/cat.png?v=2#cover', posixPreview)).toBe(
+      'docs/cat.png',
+    )
+    expect(previewImagePath('file:///repo/docs/cat%231%3F2.png?v=2#cover', posixPreview)).toBe(
+      'docs/cat#1?2.png',
+    )
+    expect(previewImagePath('C:\\repo\\docs\\cat.png?v=2#cover', windowsPreview)).toBe(
+      'docs/cat.png',
+    )
+    expect(previewImagePath('file:///C:/repo/docs/cat.png?v=2#cover', windowsPreview)).toBe(
+      'docs/cat.png',
+    )
+
+    // Decoded filenames with literal `#` / `?` still match mediaKindOfName while raw URL suffixes do not.
+    expect(mediaKindOfName('docs/cat#1.png')).toBe('image')
+    expect(mediaKindOfName('docs/cat?1.png')).toBe('image')
+    expect(mediaKindOfName('docs/cat.png?v=2')).toBeNull()
+    expect(mediaKindOfName('docs/cat.png#cover')).toBeNull()
+  })
+
+  it('rejects external URLs, data URIs, escapes, and empty or directory targets', () => {
+    for (const rejected of [
+      '',
+      '   ',
+      '?v=2',
+      '#cover',
+      '?v=2#cover',
+      './?v=2',
+      '.#cover',
+      './cat.png/?v=2',
+      './cat.png/.#cover',
+      '../../etc/passwd.png?v=2#cover',
+      '/repo/../secret.png?v=2',
+      '~/cat.png?v=2',
+      'file://evil.example/repo/docs/cat.png?v=2',
+      '//cdn.example.com/cat.png?v=2',
+      '/\\cdn.example.com/cat.png',
+      'https://example.com/cat.png',
+      'https://example.com/cat.png?v=2#cover',
+      'http://example.com/cat.png?v=2',
+      'data:image/png;base64,iVBORw0KGgo=',
+      'blob:https://example.com/123',
+      'javascript:alert(1)',
+    ]) {
+      expect(previewImagePath(rejected, posixPreview), rejected).toBeNull()
+    }
+
+    expect(isLocalImage('?v=2')).toBe(false)
+    expect(isLocalImage('#cover')).toBe(false)
+    expect(isLocalImage('https://example.com/cat.png?v=2#cover')).toBe(false)
+    expect(isLocalImage('data:image/png;base64,iVBORw0KGgo=')).toBe(false)
+    expect(isLocalImage('./cat.png?v=2#cover')).toBe(true)
+  })
+
+  it('resolves and grants Markdown images with bare, query, fragment, and percent-encoded URLs', () => {
+    const grant = makeGrant('kettu-media://grant/cat')
+
+    for (const src of ['./cat.png', './cat.png?v=2', './cat.png#cover', './cat.png?v=2#cover']) {
+      const read = codec.readForView(`![cat](${src})`, hasHtmlImages)
+      const collected = collectReaderImages(read.content)
+      expect(collected).toEqual([src])
+
+      const targets = previewImageReadTargets(collected, posixPreview)
+      expect([...targets.entries()]).toEqual([['docs/cat.png', [src]]])
+
+      const granted = new Map<string, MediaGrant>()
+      for (const [, writtenList] of targets) {
+        for (const written of writtenList) granted.set(written, grant)
+      }
+      expect(collectImageNodeSrcs(withGrantedReaderImages(read.content, granted))).toEqual([
+        grant.url,
+      ])
+    }
+
+    // Multiple query/fragment variants of the same file deduplicate into one project read and grant all nodes.
+    const combinedMd = [
+      '![bare](./cat.png)',
+      '',
+      '![query](./cat.png?v=2)',
+      '',
+      '![hash](./cat.png#cover)',
+      '',
+      '![both](./cat.png?v=2#cover)',
+      '',
+      '![encoded-hash](./cat%231.png?v=2)',
+      '',
+      '![encoded-query](./cat%3F1.png#cover)',
+    ].join('\n')
+    const combinedRead = codec.readForView(combinedMd, hasHtmlImages)
+    const combinedTargets = previewImageReadTargets(
+      collectReaderImages(combinedRead.content),
+      posixPreview,
+    )
+    expect([...combinedTargets.entries()]).toEqual([
+      ['docs/cat.png', ['./cat.png', './cat.png?v=2', './cat.png#cover', './cat.png?v=2#cover']],
+      ['docs/cat#1.png', ['./cat%231.png?v=2']],
+      ['docs/cat?1.png', ['./cat%3F1.png#cover']],
+    ])
+
+    const grantsByPath = new Map<string, MediaGrant>([
+      ['docs/cat.png', makeGrant('kettu-media://grant/cat')],
+      ['docs/cat#1.png', makeGrant('kettu-media://grant/cat-hash')],
+      ['docs/cat?1.png', makeGrant('kettu-media://grant/cat-query')],
+    ])
+    const combinedGranted = new Map<string, MediaGrant>()
+    for (const [path, writtenList] of combinedTargets) {
+      const resolvedGrant = grantsByPath.get(path)!
+      for (const written of writtenList) combinedGranted.set(written, resolvedGrant)
+    }
+    expect(
+      collectImageNodeSrcs(withGrantedReaderImages(combinedRead.content, combinedGranted)),
+    ).toEqual([
+      'kettu-media://grant/cat',
+      'kettu-media://grant/cat',
+      'kettu-media://grant/cat',
+      'kettu-media://grant/cat',
+      'kettu-media://grant/cat-hash',
+      'kettu-media://grant/cat-query',
+    ])
+  })
+
+  it('skips non-image files and external or data URLs without requesting project reads', () => {
+    const md = [
+      '![doc](./notes.md?v=2)',
+      '',
+      '![fake-query](./notes.txt?fake=.png)',
+      '',
+      '![fake-hash](./notes.txt#fake.png)',
+      '',
+      '![video](./clip.mp4?t=10)',
+      '',
+      '![https](https://example.com/cat.png?v=2#cover)',
+      '',
+      '![http](http://example.com/cat.png?v=2)',
+      '',
+      '![data](data:image/png;base64,iVBORw0KGgo=)',
+    ].join('\n')
+
+    const read = codec.readForView(md, hasHtmlImages)
+    const collected = collectReaderImages(read.content)
+    const targets = previewImageReadTargets(collected, posixPreview)
+    expect(targets.size).toBe(0)
+    expect(collectImageNodeSrcs(withGrantedReaderImages(read.content, new Map()))).toEqual(
+      collected.map(() => null),
+    )
+  })
+
+  it('resolves HTML <img> and <picture><source> query/fragment URLs while leaving external URLs intact', () => {
+    const html = [
+      '<div align="center">',
+      '  <picture>',
+      '    <source media="(prefers-color-scheme: dark)" srcset="./cat-dark.png?v=2 1x, ./cat-dark@2x.png#retina 2x" />',
+      '    <img src="./cat.png?v=2#cover" alt="cat" />',
+      '  </picture>',
+      '  <img src="./cat%231.png?v=3" alt="encoded" />',
+      '  <img src="https://example.com/badge.svg?label=ok#top" alt="remote" />',
+      '  <img src="data:image/png;base64,iVBORw0KGgo=" alt="data" />',
+      '  <img src="?v=2" alt="query-only" />',
+      '</div>',
+    ].join('\n')
+
+    const read = codec.readForView(html, hasHtmlImages)
+    const collected = collectReaderImages(read.content)
+    expect(collected).toEqual([
+      './cat-dark.png?v=2',
+      './cat-dark@2x.png#retina',
+      './cat.png?v=2#cover',
+      './cat%231.png?v=3',
+    ])
+
+    const targets = previewImageReadTargets(collected, posixPreview)
+    expect([...targets.entries()]).toEqual([
+      ['docs/cat-dark.png', ['./cat-dark.png?v=2']],
+      ['docs/cat-dark@2x.png', ['./cat-dark@2x.png#retina']],
+      ['docs/cat.png', ['./cat.png?v=2#cover']],
+      ['docs/cat#1.png', ['./cat%231.png?v=3']],
+    ])
+
+    const doc = createMockDocument()
+    const root = buildSafeHtmlBlock(html, new Map(), {
+      theme: 'dark',
+      doc,
+    }) as unknown as MockElement | null
+    expect(root).not.toBeNull()
+
+    const grants = new Map<string, MediaGrant>([
+      ['./cat-dark.png?v=2', makeGrant('kettu-media://grant/dark-1x')],
+      ['./cat-dark@2x.png#retina', makeGrant('kettu-media://grant/dark-2x')],
+      ['./cat.png?v=2#cover', makeGrant('kettu-media://grant/fallback')],
+      ['./cat%231.png?v=3', makeGrant('kettu-media://grant/encoded')],
+    ])
+    syncGrantedHtmlImages(root as unknown as ParentNode, grants, 'dark')
+
+    const sources = root!.querySelectorAll('source')
+    expect(sources).toHaveLength(1)
+    expect(sources[0]!.getAttribute('srcset')).toBe(
+      'kettu-media://grant/dark-1x 1x, kettu-media://grant/dark-2x 2x',
+    )
+
+    const imgs = root!.querySelectorAll('img')
+    expect(imgs).toHaveLength(2)
+    expect(imgs[0]!.getAttribute('src')).toBe('kettu-media://grant/dark-1x')
+    expect(imgs[1]!.getAttribute('src')).toBe('kettu-media://grant/encoded')
+
+    const remoteBadges = root!.querySelectorAll('span[data-remote-image]')
+    expect(remoteBadges).toHaveLength(1)
+    expect(remoteBadges[0]!.title).toBe('https://example.com/badge.svg?label=ok#top')
   })
 })

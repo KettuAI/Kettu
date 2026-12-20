@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   AVATAR_PACK_MAX_BYTES,
+  resolveAvatarPackLocaleText,
+  validateAvatarAssetBytes,
   validateAvatarPackFiles,
   validateAvatarSvg,
   type AvatarPackFileEntry,
@@ -103,5 +105,105 @@ describe('avatar-packs shared validator', () => {
       { path: 'assets/a.png', bytes: new Uint8Array(AVATAR_PACK_MAX_BYTES + 1) },
     ])
     expect(tooBig.ok).toBe(false)
+  })
+
+  it('merges top-level locales and validates individual preview asset bytes', () => {
+    const manifest = {
+      format: 1,
+      id: 'clay-buddies',
+      version: '1.0.0',
+      name: 'Clay Buddies',
+      description: 'Soft studio companions.',
+      locales: {
+        'zh-CN': { name: '软陶伙伴', description: '温润柔和的桌面小伙伴。' },
+      },
+      avatars: [
+        { id: 'mochi', name: 'Mochi', mode: 'fullBleed', states: { idle: 'assets/mochi.svg' } },
+      ],
+    }
+    const res = validateAvatarPackFiles([
+      { path: 'avatars.json', bytes: enc(JSON.stringify(manifest)) },
+      { path: 'assets/mochi.svg', bytes: enc(SAFE_SVG) },
+    ])
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(resolveAvatarPackLocaleText(res.manifest, 'zh-CN')).toEqual({
+      name: '软陶伙伴',
+      description: '温润柔和的桌面小伙伴。',
+    })
+    expect(resolveAvatarPackLocaleText(res.manifest, 'en')).toEqual({
+      name: 'Clay Buddies',
+      description: 'Soft studio companions.',
+    })
+    expect(validateAvatarAssetBytes(enc(SAFE_SVG), 'image/svg+xml').ok).toBe(true)
+    expect(validateAvatarAssetBytes(fakePng(256, 256), 'image/png').ok).toBe(true)
+    expect(validateAvatarAssetBytes(fakePng(256, 256), 'image/webp').ok).toBe(false)
+  })
+
+  it('validates optional zero-script declarative rig and enforces strict security bounds', () => {
+    const validRig = {
+      v: 1,
+      box: [0, 0, 128, 128],
+      bg: '#ECFDF8',
+      body: {
+        o: [64, 64],
+        shapes: [{ k: 'sprite', asset: 'assets/body.png', x: 0, y: 0, w: 128, h: 128 }],
+      },
+      face: { kind: 'felt-morph', ex: 69, ey: 64, sp: 23, idleTilt: [8, 9] },
+    }
+    const manifest = {
+      format: 1,
+      id: 'rig-test',
+      version: '1.0.0',
+      name: 'Rig Test',
+      avatars: [
+        {
+          id: 'moss',
+          name: 'Moss',
+          mode: 'fullBleed',
+          states: { idle: 'assets/moss.png' },
+          rig: validRig,
+        },
+      ],
+    }
+    const okRes = validateAvatarPackFiles([
+      { path: 'avatars.json', bytes: enc(JSON.stringify(manifest)) },
+      { path: 'assets/moss.png', bytes: fakePng(256, 256) },
+      { path: 'assets/body.png', bytes: fakePng(256, 256) },
+    ])
+    expect(okRes.ok).toBe(true)
+    if (okRes.ok) {
+      expect(okRes.manifest.avatars[0]?.rig?.v).toBe(1)
+    }
+
+    // Missing sprite reference is rejected
+    const missingSprite = validateAvatarPackFiles([
+      { path: 'avatars.json', bytes: enc(JSON.stringify(manifest)) },
+      { path: 'assets/moss.png', bytes: fakePng(256, 256) },
+    ])
+    expect(missingSprite.ok).toBe(false)
+
+    // External URL / CSS injection in fill is rejected
+    const badColorManifest = {
+      ...manifest,
+      avatars: [
+        {
+          ...manifest.avatars[0],
+          rig: {
+            v: 1,
+            box: [0, 0, 128, 128],
+            body: {
+              o: [64, 64],
+              shapes: [{ k: 'circle', cx: 64, cy: 64, r: 40, fill: 'url(https://evil.test/x)' }],
+            },
+          },
+        },
+      ],
+    }
+    const badColor = validateAvatarPackFiles([
+      { path: 'avatars.json', bytes: enc(JSON.stringify(badColorManifest)) },
+      { path: 'assets/moss.png', bytes: fakePng(256, 256) },
+    ])
+    expect(badColor.ok).toBe(false)
   })
 })

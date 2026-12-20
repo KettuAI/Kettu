@@ -6,6 +6,7 @@ import type {
   ProjectIcon,
   SessionSummary,
 } from '@shared/agent-host'
+import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import type { AgentId } from '@shared/thread'
 import { basename, clockTime, mediumAgo } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -28,7 +29,7 @@ import {
 
 export type ArchivedGroupBy = 'date' | 'project'
 
-export const NO_PROJECT_KEY = '__no_project__'
+export const NO_PROJECT_KEY = ARCHIVED_NO_PROJECT_KEY
 const GROUP_BY_KEY = 'archived-sessions-group-by'
 
 export type ArchivedDateBucket =

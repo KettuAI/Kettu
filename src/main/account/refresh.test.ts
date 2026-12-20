@@ -828,4 +828,208 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(r2?.token).toBe('access-3')
     expect(refreshCalls).toBe(2)
   })
+
+  it('keeps saved credentials intact and surfaces keychain refreshProblem on transient decryption failure', async () => {
+    let locked = true
+    const flakyCipher: IdentityCipher = {
+      available: async () => true,
+      encrypt: async (text) => Buffer.from(`enc:${text}`, 'utf8'),
+      decrypt: async (encrypted) => {
+        if (locked) throw new Error('Keychain is locked')
+        const decoded = encrypted.toString('utf8')
+        if (!decoded.startsWith('enc:')) throw new Error('Invalid ciphertext')
+        return { result: decoded.slice(4), shouldReEncrypt: false }
+      },
+      plainText: () => false,
+    }
+
+    await writeAccount(file, {
+      profile: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+      subscription: 'active',
+      token: Buffer.from('enc:refresh-1', 'utf8').toString('base64'),
+      encrypted: true,
+      plainText: false,
+    })
+
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        return json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 43_200 })
+      }
+      return json({
+        account: { id: 'acct-1', email: 'me@example.com', name: 'Me', avatarUrl: null },
+        subscription: { status: 'active' },
+      })
+    })
+
+    const account = await loadAccount(fetchMock, { cipher: flakyCipher })
+
+    // 1. Keychain locked: must NOT delete account.json or flip to signed-out.
+    expect(await account.currentToken()).toBeNull()
+    expect(account.status()).toMatchObject({
+      state: 'signed-in',
+      refreshProblem: 'keychain',
+    })
+    expect(await readAccount(file, () => {})).not.toBeNull()
+
+    // 2. Once keychain unlocks, refresh recovers cleanly and clears refreshProblem.
+    locked = false
+    const recovered = await account.currentToken()
+    expect(recovered?.token).toBe('access-2')
+    const status = account.status()
+    expect(status.state).toBe('signed-in')
+    if (status.state === 'signed-in') {
+      expect(status.refreshProblem).toBeUndefined()
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not delete saved credentials when /api/v1/me returns 401 invalid_token', async () => {
+    let refreshCalls = 0
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/api/oauth/token') {
+        refreshCalls++
+        return json({
+          access_token: `access-${refreshCalls + 1}`,
+          refresh_token: `refresh-${refreshCalls + 1}`,
+          expires_in: 43_200,
+        })
+      }
+      return json({ error: 'invalid_token', message: 'Access token rejected' }, 401)
+    })
+
+    const account = await loadAccount(fetchMock)
+    const status = await account.check()
+
+    expect(status.state).toBe('signed-in')
+    expect(await readAccount(file, () => {})).not.toBeNull()
+    expect(refreshCalls).toBe(2)
+  })
+
+  it('withholds the rotated access token and keeps memory aligned with disk when persisting refresh_token fails', async () => {
+    let writeAttempts = 0
+    let failWrites = true
+    const sentTokens: string[] = []
+
+    const fetchMock = vi.fn<AccountFetch>(async (url, init) => {
+      expect(new URL(url).pathname).toBe('/api/oauth/token')
+      const token = new URLSearchParams(String(init.body)).get('refresh_token') ?? ''
+      sentTokens.push(token)
+      return json({
+        access_token: `access-${sentTokens.length + 1}`,
+        refresh_token: `refresh-${sentTokens.length + 1}`,
+        expires_in: 43_200,
+      })
+    })
+
+    const account = await loadAccount(fetchMock, {
+      refreshCooldownMs: [],
+      persistRetryDelaysMs: [0, 0],
+      writeAccount: async (path, stored) => {
+        writeAttempts++
+        if (failWrites) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+        await writeAccount(path, stored)
+      },
+    })
+
+    // First refresh cannot write to disk after retries: must NOT expose access-2 or advance in-memory token.
+    expect(await account.currentToken()).toBeNull()
+    expect(writeAttempts).toBe(3)
+    expect(account.status().state).toBe('signed-in')
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-1')
+
+    // Once disk writes recover, next refresh retries from the still-persisted refresh-1 and commits refresh-3.
+    failWrites = false
+    const recovered = await account.currentToken()
+    expect(recovered?.token).toBe('access-3')
+    expect(sentTokens).toEqual(['refresh-1', 'refresh-1'])
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-3')
+  })
+
+  it('waits for an in-flight refresh and disk write in flush() even after stop()', async () => {
+    const refreshGate = deferred<Response>()
+    const refreshStarted = deferred<void>()
+    const fetchMock = vi.fn<AccountFetch>(async (url) => {
+      if (new URL(url).pathname === '/api/oauth/token') {
+        refreshStarted.resolve()
+        return refreshGate.promise
+      }
+      return new Response(null, { status: 200 })
+    })
+
+    const account = await loadAccount(fetchMock)
+    const pendingRefresh = account.currentToken()
+    await refreshStarted.promise
+
+    account.stop()
+    let flushed = false
+    const flushPromise = account.flush(5_000).then(() => {
+      flushed = true
+    })
+    await Promise.resolve()
+    expect(flushed).toBe(false)
+
+    refreshGate.resolve(
+      json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 43_200 }),
+    )
+    await flushPromise
+    await pendingRefresh
+    expect(flushed).toBe(true)
+    expect((await readAccount(file, () => {}))?.token).toBe('refresh-2')
+  })
+
+  it('persists and restores the last passive sign-out reason across restarts and clears it on sign-in or manual sign-out', async () => {
+    const reasonChanges: Array<string | null> = []
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      json(
+        {
+          error: 'invalid_grant',
+          error_description: 'Used twice.',
+          reason: 'refresh_token_reused',
+        },
+        400,
+      ),
+    )
+
+    const account = await loadAccount(fetchMock, {
+      onSignedOutReasonChanged: (reason) => reasonChanges.push(reason),
+    })
+
+    expect(await account.currentToken()).toBeNull()
+    expect(account.status()).toMatchObject({ state: 'signed-out', reason: 'reused' })
+    expect(reasonChanges).toEqual(['reused'])
+
+    // Simulate restarting the app with the persisted reason and no account.json on disk.
+    const restarted = await Account.load({
+      file,
+      api: new AccountApi('https://www.kettu.sh', fetchMock, () => now),
+      cipher: plainCipher,
+      clientInfo: async () => ({
+        kind: 'desktop',
+        name: 'MacBook',
+        os: 'macOS',
+        arch: 'arm64',
+        version: '0.1.0',
+      }),
+      locale: () => 'en',
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      avatar: async () => null,
+      failureText: () => 'Sign-in failed',
+      cloud: () => true,
+      changed: () => {},
+      log: silent,
+      now: () => now,
+      initialSignedOutReason: 'reused',
+      onSignedOutReasonChanged: (reason) => reasonChanges.push(reason),
+    })
+
+    expect(restarted.status()).toMatchObject({ state: 'signed-out', reason: 'reused' })
+
+    // Reloading a fresh sign-in clears the persisted sign-out reason.
+    await seedStored('refresh-new')
+    await restarted.reload()
+    expect(restarted.status().state).toBe('signed-in')
+    expect(reasonChanges).toEqual(['reused', null])
+  })
 })

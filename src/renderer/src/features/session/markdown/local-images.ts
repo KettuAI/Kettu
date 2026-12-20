@@ -114,7 +114,7 @@ export function spacedImages(markdown: string): string {
 export function isLocalImage(url: string): boolean {
   const trimmed = url.trim()
   if (trimmed === '' || hasControlChar(trimmed)) return false
-  if (trimmed.startsWith('#') || trimmed.startsWith('//')) return false
+  if (trimmed.startsWith('#') || trimmed.startsWith('?') || trimmed.startsWith('//')) return false
   // Reject mixed-slash network-path forms such as `/\evil.com` or `\/evil.com`.
   if (/^[/\\]{2}/.test(trimmed) && !trimmed.startsWith('\\\\')) return false
   return !SCHEME.test(trimmed) || DRIVE.test(trimmed) || FILE_URI.test(trimmed)

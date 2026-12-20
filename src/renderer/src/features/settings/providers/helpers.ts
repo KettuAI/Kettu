@@ -21,6 +21,8 @@ import {
   type ProviderPreset,
   type ProviderPresetRoute,
   type ProviderProtocol,
+  type ProviderQuotaMode,
+  type ProviderQuotaSpec,
 } from '@shared/providers'
 import { brandKeyForModelFamily, resolveBrandKey } from '@renderer/components/providers/brand-icons'
 import { money } from '@renderer/lib/format'
@@ -913,4 +915,39 @@ export function draftToBalanceSpec(draft: BalanceSpecDraft): ProviderBalanceSpec
     spec.scale = scale
   }
   return spec
+}
+
+export interface QuotaSpecDraft {
+  mode: '' | Exclude<ProviderQuotaMode, 'off'>
+  url: string
+}
+
+export function emptyQuotaSpecDraft(): QuotaSpecDraft {
+  return { mode: '', url: '' }
+}
+
+export function quotaSpecToDraft(spec: ProviderQuotaSpec | null | undefined): QuotaSpecDraft {
+  if (!spec || spec.mode === 'off') return emptyQuotaSpecDraft()
+  return {
+    mode: spec.mode,
+    url: spec.url ?? '',
+  }
+}
+
+export function isQuotaSpecDraftValid(draft: QuotaSpecDraft): boolean {
+  if (!draft.mode) return true
+  const url = draft.url.trim()
+  if (draft.mode === 'kettu-v1') {
+    return url.length > 0 && isValidBalanceHttpUrl(url)
+  }
+  return url === '' || isValidBalanceHttpUrl(url)
+}
+
+export function draftToQuotaSpec(draft: QuotaSpecDraft): ProviderQuotaSpec | null {
+  if (!draft.mode) return null
+  const url = draft.url.trim()
+  return {
+    mode: draft.mode,
+    ...(url ? { url } : {}),
+  }
 }

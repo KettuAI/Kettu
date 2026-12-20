@@ -14,6 +14,7 @@ import {
   type ToolOptions,
 } from './process-tree'
 import { quoteCmd } from './quote'
+import { ChildOutputDecoder } from './stderr-decode'
 
 export interface ExitInfo {
   code: number | null
@@ -72,6 +73,8 @@ export interface SpawnOptions {
   onEvent?(event: string, detail?: string): void
   timings?: StopTimings
   control?: ProcessControl
+  /** Optional fallback encoding for non-UTF-8 Windows stderr bytes; probed automatically on win32. */
+  stderrEncoding?: string
 }
 
 /**
@@ -127,7 +130,23 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   })
   // A write to an exited agent fails with EPIPE; the exit itself is what reports it.
   child.stdin.on('error', (error) => options.onEvent?.('stdin error', error.message))
-  child.stderr.setEncoding('utf8').on('data', (text: string) => options.onStderr(text))
+  // Keep child.stderr in raw Buffer mode so hosted drivers attaching their own stderr listeners
+  // still receive raw bytes and can decode non-UTF-8 Windows ANSI/OEM messages without mojibake.
+  const stderrDecoder = new ChildOutputDecoder({
+    platform,
+    env: options.env,
+    ...(options.stderrEncoding ? { fallbackEncoding: options.stderrEncoding } : {}),
+  })
+  child.stderr.on('data', (chunk: Buffer | string) => {
+    const text = stderrDecoder.push(chunk)
+    if (text !== '') options.onStderr(text)
+  })
+  const flushStderr = (): void => {
+    const tail = stderrDecoder.flush()
+    if (tail !== '') options.onStderr(tail)
+  }
+  child.stderr.once('end', flushStderr)
+  child.stderr.once('close', flushStderr)
 
   let terminated: Terminated | null = null
   // Tracks an in-flight Windows taskkill so quit's kill() does not spawn a duplicate concurrent one.

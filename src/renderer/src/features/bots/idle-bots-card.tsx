@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { DialogLedger, DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -184,24 +185,24 @@ export function IdleBotsReviewDialog({
   const allBots = useBotsStore((s) => s.byId)
   const removeBot = useBotsStore((s) => s.remove)
   const dismissIdle = useBotsStore((s) => s.dismissIdle)
-  // Track Bots the user unchecked so every listed idle Bot defaults to checked on open.
-  const [unchecked, setUnchecked] = useState<Set<string>>(() => new Set())
+  // Start with none ticked so the user explicitly chooses which idle Bots to delete.
+  const [checked, setChecked] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
 
-  const selectedIds = bots.filter((b) => !unchecked.has(b.id)).map((b) => b.id)
-  const keptIds = bots.filter((b) => unchecked.has(b.id)).map((b) => b.id)
+  const selectedIds = bots.filter((b) => checked.has(b.id)).map((b) => b.id)
+  const keptIds = bots.filter((b) => !checked.has(b.id)).map((b) => b.id)
 
   const handleOpenChange = (next: boolean) => {
     if (busy) return
-    if (!next) setUnchecked(new Set())
+    if (!next) setChecked(new Set())
     onOpenChange(next)
   }
 
-  const toggle = (botId: string, checked: boolean) => {
-    setUnchecked((prev) => {
+  const toggle = (botId: string, nextChecked: boolean) => {
+    setChecked((prev) => {
       const next = new Set(prev)
-      if (checked) next.delete(botId)
-      else next.add(botId)
+      if (nextChecked) next.add(botId)
+      else next.delete(botId)
       return next
     })
   }
@@ -211,7 +212,7 @@ export function IdleBotsReviewDialog({
     setBusy(true)
     try {
       await dismissIdle(bots.map((b) => b.id))
-      setUnchecked(new Set())
+      setChecked(new Set())
       onOpenChange(false)
     } finally {
       setBusy(false)
@@ -236,7 +237,7 @@ export function IdleBotsReviewDialog({
       if (failures.length > 0) {
         toast(failures[0]!, undefined, { tone: 'warning' })
       } else {
-        setUnchecked(new Set())
+        setChecked(new Set())
         onOpenChange(false)
       }
     } finally {
@@ -246,27 +247,44 @@ export function IdleBotsReviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent showCloseButton>
         <DialogHeader>
           <DialogTitle>{t('idle.dialogTitle', { count: bots.length })}</DialogTitle>
           <DialogDescription>{t('idle.dialogDesc')}</DialogDescription>
         </DialogHeader>
 
-        <div className="kbh-idle">
+        <DialogLedger
+          rows={[
+            {
+              label: t('delete.goes'),
+              tone: 'gone',
+              items: [t('idle.ledgerGoesItem')],
+            },
+            {
+              label: t('delete.stays'),
+              items: [t('idle.ledgerStaysItem')],
+            },
+          ]}
+        />
+
+        <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto">
           {bots.map((bot) => {
-            const checked = !unchecked.has(bot.id)
+            const isChecked = checked.has(bot.id)
             const subline = formatIdleBotSubline(bot, allBots, t, i18n.language)
             return (
-              <label key={bot.id} className="kbh-idle__row cursor-pointer">
+              <label
+                key={bot.id}
+                className="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-border-soft bg-(--dialog-well) px-3 py-2 text-control transition-colors hover:bg-hover"
+              >
                 <Checkbox
-                  checked={checked}
+                  checked={isChecked}
                   disabled={busy}
                   onCheckedChange={(value) => toggle(bot.id, value === true)}
                 />
-                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={28} />
+                <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} />
                 <span className="grid min-w-0 flex-1">
-                  <span className="kbh-idle__name truncate">{bot.name}</span>
-                  <span className="kbh-idle__sub truncate" title={subline}>
+                  <span className="truncate font-medium text-primary">{bot.name}</span>
+                  <span className="truncate text-small text-tertiary" title={subline}>
                     {subline}
                   </span>
                 </span>
@@ -275,13 +293,13 @@ export function IdleBotsReviewDialog({
           })}
         </div>
 
-        <p className="kbh-note">{t('idle.dialogNote')}</p>
+        <DialogNote tone="info">{t('idle.dialogNote')}</DialogNote>
 
         <DialogFooter>
           <Button
             type="button"
             variant="outline"
-            size="dialog"
+            size="md"
             disabled={busy}
             onClick={() => void handleKeepAll()}
           >
@@ -290,7 +308,7 @@ export function IdleBotsReviewDialog({
           <Button
             type="button"
             variant="destructive"
-            size="dialog"
+            size="md"
             disabled={busy || selectedIds.length === 0}
             onClick={() => void handleDelete()}
           >

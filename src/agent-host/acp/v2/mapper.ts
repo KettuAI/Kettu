@@ -1178,8 +1178,11 @@ export function mapV2SessionUpdate(
   if (acp.SessionUpdate.isUsageUpdate(update)) {
     const previous = ctx.thread.session.usage
     const rateLimit = update._meta?.['_claude/rateLimit']
-    const request = isRequest(ctx, update.used, rateLimit !== undefined)
-    const keepPending = Boolean(previous?.pending && update.used === 0 && !request)
+    // In ACP v2, `used` and `size` may be omitted (preserve previous) or null (reset to 0).
+    const used = update.used === undefined ? (previous?.used ?? 0) : (update.used ?? 0)
+    const size = update.size === undefined ? (previous?.size ?? 0) : (update.size ?? 0)
+    const request = isRequest(ctx, used, rateLimit !== undefined)
+    const keepPending = Boolean(previous?.pending && used === 0 && !request)
     const cache = keepPending
       ? undefined
       : request
@@ -1191,8 +1194,8 @@ export function mapV2SessionUpdate(
       op: 'session.update',
       changes: {
         usage: {
-          used: keepPending ? 0 : update.used,
-          size: update.size,
+          used: keepPending ? 0 : used,
+          size,
           cost,
           tokens: previous?.tokens ?? null,
           ...(cache ? { cache } : {}),

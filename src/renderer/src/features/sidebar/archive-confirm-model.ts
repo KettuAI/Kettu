@@ -34,6 +34,9 @@ export type ArchiveQuestion = {
   | {
       /** The archive is decided, and stops these or could not verify whether work is running. */
       kind: 'running'
+      /** The one session's title; null for several. */
+      title: string | null
+      sessions: number
       items: WorkItem[]
       unverified: boolean
       decided: ArchiveAnswer
@@ -173,9 +176,8 @@ function ask(question: ArchiveQuestion): void {
 
 /**
  * How to archive these sessions, null being not at all. `subSessions` is the menu's choice; without
- * one, sessions with sub-sessions in the list ask whether they go too. A choice of all whose
- * sub-sessions run asks again, as keeping them is then the way not to stop them; any other archive
- * that stops running work, which archiving stops along with their terminals, asks to confirm it.
+ * one, sub-sessions archive with their parent immediately when nothing is running and the check is
+ * verified, and ask only when archiving would stop running work (or could not verify it).
  *
  * Overlapping calls for any session already in flight return `null` immediately without sending a
  * duplicate `sessions.runningWork` request or stacking confirmation dialogs.
@@ -229,19 +231,24 @@ export async function confirmArchive(
     const unverifiedAll = stake.unverified
     const unverifiedAlone = stake.unverifiedSessionIds.some((id) => closing.has(id))
     const decided = { subSessions: subs.length === 0 || subSessions !== false }
-    if (
-      subs.length === 0 ||
-      subSessions === false ||
-      (subSessions === true && all.length === 0 && !unverifiedAll)
-    ) {
+    const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
+    const title = only ? sessionTitle(only) : null
+    if (subs.length === 0 || subSessions === false || (all.length === 0 && !unverifiedAll)) {
       const items = decided.subSessions ? all : alone
       const unverified = decided.subSessions ? unverifiedAll : unverifiedAlone
       if (items.length === 0 && !unverified) return decided
       return await new Promise<ArchiveAnswer | null>((answer) =>
-        ask({ kind: 'running', items, unverified, decided, answer }),
+        ask({
+          kind: 'running',
+          title,
+          sessions: uniqueIds.length,
+          items,
+          unverified,
+          decided,
+          answer,
+        }),
       )
     }
-    const only = uniqueIds.length === 1 ? byId[uniqueIds[0]!] : undefined
     const rows = subs.map((summary) => {
       const tree = new Set(treeIds(summary.id))
       const work = all.find((item) => item.sessionId !== null && tree.has(item.sessionId)) ?? null
@@ -251,7 +258,7 @@ export async function confirmArchive(
     return await new Promise<ArchiveAnswer | null>((answer) =>
       ask({
         kind: 'subSessions',
-        title: only ? sessionTitle(only) : null,
+        title,
         sessions: uniqueIds.length,
         subSessions: rows,
         stops: { all: all.length > 0, alone: alone.length > 0 },

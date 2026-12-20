@@ -36,6 +36,7 @@ import {
   type ProviderPresetsState,
   type ProviderProtocol,
   type ProviderProtocolTestResult,
+  type ProviderQuotaSpec,
   type ProviderRefreshModelsInput,
   type ProviderRefreshModelsResult,
   type ProviderStatus,
@@ -48,6 +49,7 @@ import {
 import { HostError } from '../errors'
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
+import { probeProviderQuota } from './quota'
 import type { ProviderLibraryService } from './index'
 import {
   PROVIDERS_MANIFEST_KEYS,
@@ -124,6 +126,7 @@ interface StoredProvider {
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
+  quotaSpec?: ProviderQuotaSpec | null
   budget: ProviderBudget | null
   status: ProviderStatus
   models: ProviderModel[]
@@ -236,6 +239,25 @@ function cloneBalanceSpec(
     ...(spec.currency !== undefined ? { currency: spec.currency } : {}),
     ...(spec.scale !== undefined ? { scale: spec.scale } : {}),
   }
+}
+
+function cloneQuotaSpec(spec: ProviderQuotaSpec | null | undefined): ProviderQuotaSpec | null {
+  if (!spec) return null
+  return {
+    mode: spec.mode,
+    ...(spec.url !== undefined ? { url: spec.url } : {}),
+  }
+}
+
+function deserializeQuotaSpec(raw: unknown): ProviderQuotaSpec | null {
+  if (!isRecord(raw)) return null
+  if (raw.mode !== 'off' && raw.mode !== 'auto' && raw.mode !== 'kettu-v1') return null
+  const spec: ProviderQuotaSpec = { mode: raw.mode }
+  if (typeof raw.url === 'string' && raw.url.trim().length > 0) {
+    spec.url = raw.url.trim()
+  }
+  if (spec.mode === 'kettu-v1' && !spec.url) return null
+  return spec
 }
 
 function sameBalanceSpec(
@@ -642,6 +664,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec: !local ? deserializeBalanceSpec(raw.balanceSpec) : null,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
+      quotaSpec: deserializeQuotaSpec(raw.quotaSpec),
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
       models: Array.isArray(raw.models) ? (raw.models as ProviderModel[]) : [],
@@ -736,6 +759,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: stored.currency,
       balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
+      quotaSpec: cloneQuotaSpec(stored.quotaSpec),
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
       models: structuredClone(stored.models),
@@ -988,6 +1012,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           ? cloneBalanceSpec(input.balanceSpec)
           : cloneBalanceSpec(preset?.balance),
       balance: null,
+      quotaSpec: input.quotaSpec !== undefined ? cloneQuotaSpec(input.quotaSpec) : null,
       budget: input.budget ?? null,
       status: defaultStatus(),
       models,
@@ -1096,6 +1121,10 @@ export class ProviderLibrary implements ProviderLibraryService {
               : current.kind,
         balanceSpec: nextBalanceSpec,
         balance: isLocal || balanceSpecChanged || connectionConfigChanged ? null : current.balance,
+        quotaSpec:
+          patch.quotaSpec !== undefined
+            ? cloneQuotaSpec(patch.quotaSpec)
+            : cloneQuotaSpec(current.quotaSpec),
         updatedAt: this.now(),
       }
 
@@ -1591,6 +1620,34 @@ export class ProviderLibrary implements ProviderLibraryService {
         }
       } catch {
         // Balance lookup is best-effort and must not fail a passing connection test.
+      }
+    }
+
+    const effectiveQuotaSpec =
+      input.quotaSpec !== undefined ? input.quotaSpec : (existing?.quotaSpec ?? null)
+    if (effectiveQuotaSpec && effectiveQuotaSpec.mode !== 'off') {
+      const quotaEndpoints: ProviderEndpoints =
+        Object.keys(endpoints).length > 0
+          ? endpoints
+          : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
+      try {
+        const quotaProbe = await probeProviderQuota(
+          {
+            providerId: existing?.id,
+            name: existing?.name,
+            endpoints: quotaEndpoints,
+            authKind,
+            headers,
+            quotaSpec: effectiveQuotaSpec,
+            baseUrl: input.baseUrl,
+          },
+          apiKey,
+          this.fetchFn,
+          this.now(),
+        )
+        if (quotaProbe) result.quotaProbe = quotaProbe
+      } catch {
+        // Quota probing is best-effort and must not fail a passing connection test.
       }
     }
 

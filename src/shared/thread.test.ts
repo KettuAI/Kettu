@@ -2783,6 +2783,13 @@ describe('pendingInterSession read-only task projection (#5015)', () => {
           },
         },
         {
+          id: 'r-stall',
+          content: [{ type: 'text', text: 'Passive stall notice' }],
+          at: 150,
+          from: { sessionId: 'child-2', title: 'Child 2', report: false },
+          interSessionKind: 'notification',
+        },
+        {
           id: 't-1',
           content: [
             {
@@ -2792,6 +2799,7 @@ describe('pendingInterSession read-only task projection (#5015)', () => {
           ],
           at: 200,
           from: { sessionId: 'main-1', title: 'Main Session', hostName: 'Mac Studio' },
+          interSessionKind: 'directive',
         },
         {
           id: 'r-event',

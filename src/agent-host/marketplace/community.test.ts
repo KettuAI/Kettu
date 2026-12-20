@@ -86,6 +86,7 @@ interface Fake {
   sent?: Record<string, string>
   mine?: MineListing[]
   directory?: MarketListing[]
+  directoryTotal?: number
   nextDirectoryPage?: MarketListing[]
 }
 
@@ -119,8 +120,16 @@ function service(
       switch (call.kind) {
         case 'directory':
           return call.cursor
-            ? { items: f.nextDirectoryPage ?? [], next: null }
-            : { items: f.directory ?? [], next: f.nextDirectoryPage ? 'page-2' : null }
+            ? {
+                items: f.nextDirectoryPage ?? [],
+                next: null,
+                ...(f.directoryTotal !== undefined ? { total: f.directoryTotal } : {}),
+              }
+            : {
+                items: f.directory ?? [],
+                next: f.nextDirectoryPage ? 'page-2' : null,
+                ...(f.directoryTotal !== undefined ? { total: f.directoryTotal } : {}),
+              }
         case 'mine':
           return { publisher: null, listings: f.mine ?? [], storage: { bytes: 0, limit: 1 } }
         case 'listing': {
@@ -363,10 +372,11 @@ describe('MarketCommunityService', () => {
   })
 
   it('allows reading public directory while signed out without fetching personal listings', async () => {
-    const f = fake({ directory: [listing({ visibility: 'public' })] })
+    const f = fake({ directory: [listing({ visibility: 'public' })], directoryTotal: 86 })
     const result = await service(f, { account: null }).directory({})
     expect(result.signedIn).toBe(false)
     expect(result.items).toHaveLength(1)
+    expect(result.total).toBe(86)
     expect(result.yours).toEqual([])
     expect(f.calls).toEqual([{ kind: 'directory' }])
   })
@@ -1045,6 +1055,68 @@ steps:
       })
     })
 
+    it('passes MarketThemeSummary and themeImage through private theme listings in directory yours', async () => {
+      const privateImg: MarketIcon = {
+        url: '/api/v1/marketplace/listings/themeprv23/versions/1.0.0/preview',
+        type: 'image/png',
+        sha256: 'b'.repeat(64),
+      }
+      const privateThemeSummary = {
+        modes: ['dark'] as ('light' | 'dark')[],
+        preview: {
+          dark: { 'bg-app': '#101218' },
+        },
+        image: privateImg,
+        parts: ['colors'] as const,
+        contrast: { dark: 0 },
+        css: false,
+      }
+      const community = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => ACCOUNT,
+        kept: () => [],
+        themeImage: async (img) =>
+          img?.sha256 === privateImg.sha256 ? 'data:image/png;base64,BB==' : null,
+        call: (async (call: MarketCall) => {
+          if (call.kind === 'directory') return { items: [], next: null }
+          if (call.kind === 'mine') {
+            return {
+              publisher: { handle: 'amigoer', since: '2026-12-01' },
+              listings: [
+                {
+                  id: 'themeprv23',
+                  handle: 'amigoer',
+                  slug: 'my-private-theme',
+                  name: 'My Private Theme',
+                  kind: 'theme',
+                  description: 'Private theme with promo image',
+                  visibility: 'private',
+                  official: false,
+                  current: '1.0.0',
+                  icon: null,
+                  theme: privateThemeSummary,
+                  versions: [],
+                  installs: { total: 0, week: 0, days: [] },
+                  takenDown: null,
+                  createdAt: '2026-12-01',
+                  updatedAt: '2026-12-01',
+                },
+              ],
+              storage: { bytes: 0, limit: 1000 },
+            }
+          }
+          throw new Error(`unexpected ${call.kind}`)
+        }) as never,
+        installWorkflow: () => Promise.reject(new Error('not used')),
+      })
+
+      const dir = await community.directory({ kind: 'theme' }, true)
+      expect(dir.yours).toHaveLength(1)
+      expect(dir.yours[0]?.theme).toEqual(privateThemeSummary)
+      expect(dir.yours[0]?.themeImage).toBe('data:image/png;base64,BB==')
+    })
+
     it('returns an empty directory without error when an older service rejects kind=theme with 400', async () => {
       const community = new MarketCommunityService({
         userDataPath: root,
@@ -1187,6 +1259,84 @@ steps:
       expect((await service.directory({})).items).toEqual([])
       expect(await service.installed()).toEqual({ plugins: [], standings: {} })
       expect(call).not.toHaveBeenCalled()
+    })
+
+    it('loads and validates avatar-pack sample previews via MarketIcons.waitedAvatarAsset and directory', async () => {
+      const safeSvg = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><circle cx="64" cy="64" r="48" fill="#8b5cf6"/></svg>',
+      )
+      const evilSvg = Buffer.from('<svg><script>alert(1)</script></svg>')
+      const safeUrl =
+        '/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/mochi-idle.svg'
+      const evilUrl =
+        '/api/v1/marketplace/listings/n4kldrvdl6/versions/1.0.0/files/assets/evil-idle.svg'
+
+      const sentCalls: MarketCall[] = []
+      const icons = new MarketIcons({
+        dir: path.join(root, 'avatar-icons'),
+        log,
+        call: async (call) => {
+          sentCalls.push(call)
+          if (call.url === safeUrl)
+            return { data: safeSvg.toString('base64'), sha256: sha(safeSvg) }
+          return { data: evilSvg.toString('base64'), sha256: sha(evilSvg) }
+        },
+      })
+
+      const okDataUrl = await icons.waitedAvatarAsset({
+        url: safeUrl,
+        type: 'image/svg+xml',
+        sha256: sha(safeSvg),
+      })
+      expect(okDataUrl?.startsWith('data:image/svg+xml;base64,')).toBe(true)
+      expect(sentCalls[0]).toEqual({ kind: 'icon', url: safeUrl, avatar: true })
+
+      // Script-bearing SVGs must be refused even when their SHA-256 matches.
+      const blocked = await icons.waitedAvatarAsset({
+        url: evilUrl,
+        type: 'image/svg+xml',
+        sha256: sha(evilSvg),
+      })
+      expect(blocked).toBeNull()
+
+      const packListing: MarketListing = {
+        ...listing({ id: 'n4kldrvdl6', slug: 'clay-buddies', name: 'Clay Buddies' }),
+        kind: 'avatar-pack',
+        avatarPack: {
+          count: 6,
+          states: ['idle', 'working'],
+          modes: ['fullBleed'],
+          sample: [
+            {
+              id: 'mochi',
+              name: 'Mochi',
+              mode: 'fullBleed',
+              states: {
+                idle: { url: safeUrl, type: 'image/svg+xml', sha256: sha(safeSvg) },
+              },
+            },
+          ],
+        },
+      }
+      const community = new MarketCommunityService({
+        userDataPath: root,
+        log,
+        account: () => null,
+        call: (async (req: MarketCall) => {
+          if (req.kind === 'directory' && req.listingKind === 'avatar-pack') {
+            return { items: [packListing], next: null }
+          }
+          throw new Error(`unexpected ${req.kind}`)
+        }) as never,
+        kept: () => [],
+        installWorkflow: () => Promise.reject(new Error('not used')),
+        avatarAsset: (asset) => icons.waitedAvatarAsset(asset),
+      })
+
+      const dir = await community.directory({ kind: 'avatar-pack' }, true)
+      expect(dir.items).toHaveLength(1)
+      expect(dir.items[0]?.avatarPack?.count).toBe(6)
+      expect(dir.items[0]?.avatarPackPreviews?.mochi?.idle).toBe(okDataUrl)
     })
   })
 })

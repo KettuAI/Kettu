@@ -10,6 +10,7 @@ import type {
   RunningWork,
   SessionSummary,
   SessionUsageItem,
+  StillRunning,
   TurnWaitState,
 } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
@@ -31,18 +32,27 @@ import {
 } from '@shared/bots'
 import {
   resolveToolAgentStatus,
+  summarizeReportPendingWork,
   type AgentToolProviderReadiness,
   type HostBridgeTarget,
   type HostTargetProject,
   type RemoteAgentCatalogEntry,
   type RemoteHistoryTurn,
+  type RemoteSessionPermission,
   type RemoteToolMarkReadResult,
+  type RemoteToolSwitchAgentResult,
   type RemoteToolUnarchiveResult,
+  type ReportPendingWork,
 } from '@shared/host-dispatch'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
+import {
+  isReadOnlyModeValue,
+  workflowPermissionForRank,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
+import type { PermissionScope } from '@shared/routines'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -115,12 +125,19 @@ const HISTORY_TURN_BYTES = 24 * 1024
 const HISTORY_PAGE_BYTES = 64 * 1024
 /** Caps idle child summaries returned when hitting the unarchived child limit. */
 const MAX_IDLE_CHILD_SUMMARIES = 20
+const CROSS_PROJECT_ARTIFACT_HINT =
+  ' Note: artifacts are scoped to their project, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.'
+const CROSS_HOST_ARTIFACT_HINT =
+  ' Note: artifacts are scoped to their project and host, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.'
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {
   id: string
   name: string
 }
+
+/** Effective Bot work permission ceiling enforced on a session alongside its native harness mode. */
+export type ToolSessionPermission = RemoteSessionPermission
 
 /** A session's model and effort as the tools show them; null for one it does not list. */
 export interface ToolChoices {
@@ -140,6 +157,10 @@ export interface ToolSession {
   status: SessionStatus
   /** Live model-wait / stream-retry progress when the running turn is waiting on the model. */
   modelWait?: TurnWaitState | null
+  /** Pending requests waiting for user input, approval, or decision (0/omitted when none). */
+  waitingRequests?: number
+  /** Active background work snapshot when detailed `RunningWork` entries are unavailable. */
+  stillRunning?: StillRunning | null
   /** 会话失败或工作树被删除时的具体错误原因。 */
   error?: string | null
   /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
@@ -188,6 +209,12 @@ export interface BotDispatchBridgeResult {
   errorCode?: SessionToolErrorCode
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
+  /** Effective Bot work grant level enforced on the dispatched session. */
+  level?: BotGrantLevel
+  /** Effective Bot work scope level (`read`, `edit`, or `commands`). */
+  scopeLevel?: PermissionScope['level']
+  /** Explicit narrower mode requested at dispatch time, when any. */
+  requestedMode?: string | null
 }
 
 export interface SessionToolsDeps {
@@ -271,6 +298,12 @@ export interface SessionToolsDeps {
    */
   send(sessionId: string, text: string, from: FromSession, now: boolean): Promise<ToolDelivery>
   /**
+   * Switches an idle local session's agent, model, effort, speed tier, or permission mode in place,
+   * preserving its session ID, history, worktree, and parent-child link, and optionally sending a
+   * follow-up prompt right after.
+   */
+  switchAgent?(sessionId: string, params: ToolSwitchAgentParams): Promise<ToolSwitchAgentResult>
+  /**
    * Stops a session's active turn and clears its queued turns; when `cascade` is true, also stops
    * nested subagents, descendant sessions, and running background tasks so archiving can succeed
    * immediately afterward.
@@ -327,6 +360,12 @@ export interface SessionToolsDeps {
   role(ref: string): Promise<KettuRole | null>
   /** A session's permission mode, from memory or its stored thread. */
   mode(sessionId: string): Promise<ToolMode | null>
+  /** Effective Kettu Bot work permission ceiling enforced on a local session, when any. */
+  permission?(
+    sessionId: string,
+  ): Promise<ToolSessionPermission | null> | ToolSessionPermission | null
+  /** Fallback Bot work permission lookup from the Home Host Bot ledger (local or remote session). */
+  botWorkPermission?(sessionId: string, hostId?: string | null): ToolSessionPermission | null
   /** The rank the caller's mode holds the sessions it starts to; null when Kettu cannot rank it. */
   starterRank(sessionId: string): ModeRank | null
   /**
@@ -479,6 +518,21 @@ export interface ToolStopResult {
 
 /** 受控标记会话已读的返回结果。 */
 export type ToolMarkReadResult = RemoteToolMarkReadResult
+
+/** Parameters for switching an existing session's agent or options in place via `switch_session_agent`. */
+export interface ToolSwitchAgentParams {
+  agentId: AgentId
+  options?: Record<string, string | boolean>
+  mode?: string
+  maxRank?: ModeRank
+  summarize?: boolean
+  text?: string
+  from?: FromSession
+  botUserSession?: boolean
+}
+
+/** Result of switching an existing session's agent or options in place via `switch_session_agent`. */
+export type ToolSwitchAgentResult = RemoteToolSwitchAgentResult
 
 /** The tool's view of a status; a session waiting to sign in reads as failed, which needs the user. */
 export type ToolSessionStatus =
@@ -773,6 +827,16 @@ const ROLE: Schema = {
   description: 'Role from list_agents.',
 }
 const MODE_INFO = object({ id: { type: 'string' }, name: { type: 'string' } }, ['id', 'name'])
+const PERMISSION_INFO = object(
+  {
+    level: { type: 'string', enum: [...BOT_GRANT_LEVELS] },
+    scope_level: { type: 'string', enum: ['read', 'edit', 'commands'] },
+    effective_mode: { type: 'string' },
+    requested_mode: { type: 'string' },
+    enforced_by: { type: 'string', enum: ['kettu_ceiling', 'harness_native'] },
+  },
+  ['level', 'scope_level', 'effective_mode', 'enforced_by'],
+)
 const EFFORTS: Schema = { type: ['array', 'null'], items: { type: 'string' } }
 // Kept short: start_session is a core tool under a tool-declaration budget; retryOfArg checks it.
 const RETRY_OF: Schema = {
@@ -816,6 +880,11 @@ const CASCADE: Schema = {
   description:
     'Also stop nested subagents, descendant sessions, and running background work under this ' +
     'session; true by default.',
+}
+const SUMMARIZE: Schema = {
+  type: 'boolean',
+  default: false,
+  description: 'Ask the incoming agent to summarize carried context before answering on handover.',
 }
 const TIME: Schema = { type: 'string', format: 'date-time' }
 
@@ -900,6 +969,16 @@ const INFO: Record<string, Schema> = {
   title: { type: 'string' },
   agent: { type: 'string' },
   status: { type: 'string', enum: [...TOOL_STATUSES] },
+  waiting_requests: {
+    type: 'integer',
+    minimum: 1,
+    description: 'Pending requests waiting for user input, approval, or decision.',
+  },
+  running_work: {
+    type: 'array',
+    items: { type: 'string' },
+    description: 'Active background work or pending user requests keeping this session busy.',
+  },
   error: { type: 'string' },
   worktree_gone: { type: 'boolean' },
   worktree_path: { type: 'string' },
@@ -913,6 +992,8 @@ const INFO: Record<string, Schema> = {
   host_name: { type: 'string' },
   project: { type: 'string' },
   mode: MODE_INFO,
+  native_mode: MODE_INFO,
+  permission: PERMISSION_INFO,
   model: MODE_INFO,
   effort: MODE_INFO,
 }
@@ -1393,6 +1474,51 @@ export const SESSION_TOOLS: Tool[] = [
     }),
     annotations: { destructiveHint: false, openWorldHint: false },
   },
+  {
+    name: 'switch_session_agent',
+    title: 'Switch session agent',
+    description:
+      'Switches an existing idle local or paired-host session to another agent, model, effort, ' +
+      'speed tier, or permission mode in place, preserving its session id, history, worktree, ' +
+      'and parent-child link. Optionally sends a follow-up prompt right after switching (reports ' +
+      'back on turn end by default). Call stop_session first if the target is still running.',
+    inputSchema: object(
+      {
+        id: ID,
+        host: HOST,
+        agent: {
+          type: 'string',
+          description:
+            'Target agent id from list_agents; omit to keep the session’s current agent while ' +
+            'changing model, effort, service_tier, or mode.',
+        },
+        model: MODEL,
+        effort: EFFORT,
+        service_tier: SERVICE_TIER,
+        mode: MODE,
+        summarize: SUMMARIZE,
+        text: {
+          ...TEXT,
+          description: `Optional follow-up prompt to send after switching (max ${TEXT_CHARS} chars).`,
+        },
+        report: REPORT,
+      },
+      ['id'],
+    ),
+    outputSchema: output(
+      {
+        ...INFO,
+        previous_agent: { type: 'string' },
+        switched: { type: 'boolean' },
+        mode_lowered: { type: 'boolean' },
+        delivered: { type: 'string', enum: ['sent', 'queued', 'steered', 'interrupted'] },
+        reason: { type: 'string' },
+        level: { type: 'string', enum: [...BOT_GRANT_LEVELS] },
+      },
+      [...INFO_REQUIRED, 'previous_agent', 'switched'],
+    ),
+    annotations: { destructiveHint: false, openWorldHint: true },
+  },
 ]
 
 const TOOL_NAMES = new Set(SESSION_TOOLS.map((tool) => tool.name))
@@ -1561,7 +1687,7 @@ export function sessionRoleRestrictionNote(params: {
   if (isDerived && origin === 'user') {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
-      'nested child dispatch and coordination tools (`send_message`, `stop_session`, ' +
+      'nested child dispatch and coordination tools (`send_message`, `switch_session_agent`, `stop_session`, ' +
       '`archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) are ' +
       'intentionally unavailable here. Only during a direct human user-prompt turn may you call ' +
       '`start_session` with `detach: true` to create an independent top-level session with no ' +
@@ -1572,7 +1698,7 @@ export function sessionRoleRestrictionNote(params: {
     return (
       'Session scope: this session was started by another session (max nesting depth is 1), so ' +
       'dispatch tools (`start_session`, `list_targets`, `list_agents`, `send_message`, ' +
-      '`stop_session`, `archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) ' +
+      '`switch_session_agent`, `stop_session`, `archive_completed_subsessions`, `unarchive_session`, `mark_session_read`) ' +
       'are intentionally unavailable here; only self-management session tools (`get_session`, ' +
       '`read_session_history`, `list_sessions`, `rename_session`, `archive_session`) are exposed.'
     )
@@ -2009,6 +2135,13 @@ function cascadeArg(o: Args): boolean {
   return value
 }
 
+function summarizeArg(o: Args): boolean {
+  const value = o.summarize
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalid('summarize must be true or false.')
+  return value
+}
+
 function titleOf(session: Pick<ToolSession, 'title'>): string {
   return session.title ?? 'Untitled session'
 }
@@ -2147,6 +2280,77 @@ function modeText(mode: ToolMode | null): string {
   return mode ? ` in ${mode.name} (${mode.id})` : ''
 }
 
+interface ResolvedToolMode {
+  mode: ToolMode | null
+  nativeMode: ToolMode | null
+  permission: {
+    level: BotGrantLevel
+    scope_level: PermissionScope['level']
+    effective_mode: string
+    requested_mode?: string
+    enforced_by: 'kettu_ceiling' | 'harness_native'
+  } | null
+  text: string
+}
+
+/**
+ * Reconciles a session's raw native harness mode with any Kettu-enforced Bot work permission
+ * ceiling so `get_session` and `read_bot_work` report a consistent effective mode and precedence.
+ */
+function resolveToolSessionPermission(
+  nativeMode: ToolMode | null,
+  permission: ToolSessionPermission | null | undefined,
+): ResolvedToolMode {
+  if (!permission) {
+    return {
+      mode: nativeMode,
+      nativeMode: null,
+      permission: null,
+      text: modeText(nativeMode),
+    }
+  }
+  const isReadOnlyCapped =
+    permission.level === 'read' && !isReadOnlyModeValue(nativeMode?.id) && nativeMode?.id !== 'plan'
+  const effectiveMode: ToolMode | null = isReadOnlyCapped
+    ? { id: 'read-only', name: 'Read-only' }
+    : nativeMode
+  const nativeModeOut = isReadOnlyCapped && nativeMode ? nativeMode : null
+  const requestedMode =
+    typeof permission.requestedMode === 'string' && permission.requestedMode.trim() !== ''
+      ? permission.requestedMode.trim()
+      : undefined
+  const enforcedBy: 'kettu_ceiling' | 'harness_native' =
+    permission.level === 'read' ||
+    isReadOnlyCapped ||
+    (permission.level !== 'full' && nativeMode?.id === 'default')
+      ? 'kettu_ceiling'
+      : 'harness_native'
+  const effectiveModeId =
+    effectiveMode?.id ?? (permission.level === 'read' ? 'read-only' : permission.level)
+  const ceilingParts = [
+    `level=${permission.level}`,
+    `scope=${permission.scopeLevel}`,
+    ...(requestedMode ? [`requested=${requestedMode}`] : []),
+  ]
+  const text = effectiveMode
+    ? nativeModeOut
+      ? ` in ${effectiveMode.name} (${effectiveMode.id}; Kettu Bot ceiling: ${ceilingParts.join(', ')}; native agent mode: ${nativeModeOut.name} / ${nativeModeOut.id})`
+      : ` in ${effectiveMode.name} (${effectiveMode.id}; Kettu Bot ceiling: ${ceilingParts.join(', ')})`
+    : ` (Kettu Bot ceiling: ${ceilingParts.join(', ')})`
+  return {
+    mode: effectiveMode,
+    nativeMode: nativeModeOut,
+    permission: {
+      level: permission.level,
+      scope_level: permission.scopeLevel,
+      effective_mode: effectiveModeId,
+      ...(requestedMode ? { requested_mode: requestedMode } : {}),
+      enforced_by: enforcedBy,
+    },
+    text,
+  }
+}
+
 function choicesText(choices: ToolChoices | undefined): string {
   if (!choices) return ''
   const { model, effort } = choices
@@ -2210,14 +2414,102 @@ function modelsText(models: readonly OfferedModel[]): string {
     .join(', ')
 }
 
+interface SessionActiveWork {
+  waitingRequests: number
+  runningWork: string[]
+}
+
+/**
+ * Summarizes pending user requests and active background/descendant work for `get_session` and
+ * `list_sessions`, matching `archive_session`'s `workNames` contract while omitting redundant
+ * `'its turn'` when `session.status` already reports a working status.
+ */
+function sessionActiveWork(
+  session: Pick<ToolSession, 'id' | 'status' | 'waitingRequests' | 'stillRunning'>,
+  work?: readonly RunningWork[],
+): SessionActiveWork {
+  const skipOwnTurn = WORKING.has(session.status)
+  if (work !== undefined) {
+    let ownWaitingFromWork = 0
+    let descendantWaiting = 0
+    const runningWork: string[] = []
+    for (const item of work) {
+      const own = item.sessionId === session.id
+      const where = own ? '' : ` in "${item.title ?? 'Untitled session'}"`
+      if (item.turn && !(own && skipOwnTurn)) runningWork.push(own ? 'its turn' : `a turn${where}`)
+      if (item.waiting > 0) {
+        if (own) ownWaitingFromWork += item.waiting
+        else descendantWaiting += item.waiting
+        runningWork.push(
+          `${count(item.waiting, 'request', 'requests')} waiting for the user${where}`,
+        )
+      }
+      for (const name of item.commands) runningWork.push(`background command "${name}"${where}`)
+      for (const name of item.tasks) runningWork.push(`background task "${name}"${where}`)
+      for (const name of item.subagents) runningWork.push(`subagent "${name}"${where}`)
+      if (item.scheduled > 0) {
+        runningWork.push(`${count(item.scheduled, 'scheduled job', 'scheduled jobs')}${where}`)
+      }
+      if (item.unnamed) runningWork.push(`background work${where}`)
+    }
+    const extraOwnWaiting = Math.max(0, (session.waitingRequests ?? 0) - ownWaitingFromWork)
+    if (extraOwnWaiting > 0) {
+      if (ownWaitingFromWork === 0) {
+        runningWork.unshift(`${count(extraOwnWaiting, 'request', 'requests')} waiting for the user`)
+      } else {
+        const totalOwn = ownWaitingFromWork + extraOwnWaiting
+        const idx = runningWork.findIndex((entry) => entry.endsWith(' waiting for the user'))
+        if (idx >= 0) {
+          runningWork[idx] = `${count(totalOwn, 'request', 'requests')} waiting for the user`
+        }
+      }
+    }
+    const waitingRequests =
+      Math.max(ownWaitingFromWork, session.waitingRequests ?? 0) + descendantWaiting
+    return { waitingRequests, runningWork }
+  }
+  const waitingRequests = Math.max(0, session.waitingRequests ?? 0)
+  const runningWork: string[] = []
+  if (waitingRequests > 0) {
+    runningWork.push(`${count(waitingRequests, 'request', 'requests')} waiting for the user`)
+  }
+  const still = session.stillRunning
+  if (still) {
+    if (still.commands > 0) {
+      runningWork.push(count(still.commands, 'background command', 'background commands'))
+    }
+    if ((still.monitors ?? 0) > 0) {
+      runningWork.push(count(still.monitors!, 'background monitor', 'background monitors'))
+    }
+    if (still.subagents > 0) {
+      runningWork.push(count(still.subagents, 'running subagent', 'running subagents'))
+    }
+    if ((still.scheduled ?? 0) > 0) {
+      runningWork.push(count(still.scheduled!, 'scheduled job', 'scheduled jobs'))
+    }
+    if (still.unnamed) {
+      runningWork.push('background work')
+    }
+  }
+  return { waitingRequests, runningWork }
+}
+
 function sessionLine(
   session: ToolSession,
   callerId: string,
-  extra?: { hostName?: string; showProject?: boolean },
+  extra?: { hostName?: string; showProject?: boolean; activeWork?: SessionActiveWork },
 ): string {
+  const activeWork = extra?.activeWork
+  const nonWaitingWork = activeWork
+    ? activeWork.runningWork.filter((item) => !item.includes('waiting for the user'))
+    : []
   const details = [
     `agent: ${session.agentId}`,
     `status: ${toolStatus(session.status)}`,
+    ...(activeWork && activeWork.waitingRequests > 0
+      ? [`waiting: ${count(activeWork.waitingRequests, 'request', 'requests')}`]
+      : []),
+    ...(nonWaitingWork.length > 0 ? [`running: ${listed(nonWaitingWork)}`] : []),
     ...(extra?.hostName ? [`host: ${extra.hostName}`] : []),
     ...(extra?.showProject && session.projectPath
       ? [`project: ${basenameOf(session.projectPath)}`]
@@ -2263,14 +2555,21 @@ function infoOf(
   choices?: ToolChoices,
   remote?: { hostId: string | null; hostName: string },
   now = Date.now(),
+  resolvedPermission?: Pick<ResolvedToolMode, 'nativeMode' | 'permission'>,
+  activeWork?: SessionActiveWork,
 ): Record<string, unknown> {
   const isRemote = remote !== undefined && remote.hostId !== null
   const wait = session.status === 'running' ? (session.modelWait ?? null) : null
+  const effectiveWork = activeWork ?? sessionActiveWork(session)
   return {
     id: session.id,
     title: titleOf(session),
     agent: session.agentId,
     status: toolStatus(session.status),
+    ...(effectiveWork.waitingRequests > 0
+      ? { waiting_requests: effectiveWork.waitingRequests }
+      : {}),
+    ...(effectiveWork.runningWork.length > 0 ? { running_work: effectiveWork.runningWork } : {}),
     ...(wait
       ? {
           model_wait: {
@@ -2295,6 +2594,8 @@ function infoOf(
     ...(remote ? { host_id: remote.hostId, host_name: remote.hostName } : {}),
     ...(session.projectPath ? { project: session.projectPath } : {}),
     ...(mode ? { mode } : {}),
+    ...(resolvedPermission?.nativeMode ? { native_mode: resolvedPermission.nativeMode } : {}),
+    ...(resolvedPermission?.permission ? { permission: resolvedPermission.permission } : {}),
     ...(choices?.model ? { model: choices.model } : {}),
     ...(choices?.effort ? { effort: choices.effort } : {}),
     ...(lastReply ? { last_reply: lastReply } : {}),
@@ -2328,6 +2629,8 @@ function summaryToToolSession(
     agentId: summary.agentId,
     status: summary.status,
     ...(summary.status === 'running' && summary.modelWait ? { modelWait: summary.modelWait } : {}),
+    ...(summary.permissionCount > 0 ? { waitingRequests: summary.permissionCount } : {}),
+    ...(summary.stillRunning ? { stillRunning: summary.stillRunning } : {}),
     ...(error ? { error } : {}),
     ...(worktreeGone ? { worktreeGone: true } : {}),
     ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
@@ -2404,6 +2707,10 @@ export class SessionTools {
 
   constructor(private readonly deps: SessionToolsDeps) {
     this.now = deps.now ?? Date.now
+  }
+
+  private localWork(sessionId: string): RunningWork[] | undefined {
+    return typeof this.deps.work === 'function' ? this.deps.work(sessionId) : undefined
   }
 
   private startFailureKey(ownerId: string, hostId: string | null, agentId: AgentId): string {
@@ -2652,6 +2959,22 @@ export class SessionTools {
         )
       case 'send_message':
         return this.send(caller, args(input, ['id', 'host', 'text', 'report', 'now']))
+      case 'switch_session_agent':
+        return this.switchAgent(
+          caller,
+          args(input, [
+            'id',
+            'host',
+            'agent',
+            'model',
+            'effort',
+            'service_tier',
+            'mode',
+            'summarize',
+            'text',
+            'report',
+          ]),
+        )
       case 'stop_session':
         return this.stop(caller, args(input, ['id', 'host', 'cascade']))
       case HISTORY_TOOL:
@@ -3666,8 +3989,24 @@ export class SessionTools {
     const matching =
       match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
     const listed = matching.slice(0, limit)
+    const activeWorkById = new Map<string, SessionActiveWork>(
+      listed.map((session) => [
+        session.id,
+        sessionActiveWork(session, remoteMeta ? undefined : this.localWork(session.id)),
+      ]),
+    )
     const sessions = listed.map((session) =>
-      infoOf(session, ownerId, undefined, undefined, undefined, remoteMeta),
+      infoOf(
+        session,
+        ownerId,
+        undefined,
+        undefined,
+        undefined,
+        remoteMeta,
+        undefined,
+        undefined,
+        activeWorkById.get(session.id),
+      ),
     )
     const scopeSuffix = remoteMeta
       ? ` on "${remoteMeta.hostName}"`
@@ -3690,6 +4029,7 @@ export class SessionTools {
               sessionLine(session, ownerId, {
                 ...(remoteMeta ? { hostName: remoteMeta.hostName } : {}),
                 showProject,
+                activeWork: activeWorkById.get(session.id),
               }),
             )
             .join('\n')}`
@@ -3711,9 +4051,11 @@ export class SessionTools {
     let session: ToolSession
     let whole: string | null
     let current: ToolMode | null
+    let sessionPermission: ToolSessionPermission | null
     let choices: ToolChoices
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
     let selfContextUsage: SessionContextUsage | null | undefined
+    let inspectedRunningWork: RunningWork[] | undefined
 
     if (remoteHost && remoteHost.hostId) {
       const rawTargetId = id(o, true)!
@@ -3735,7 +4077,13 @@ export class SessionTools {
       )
       whole = inspected.lastReply
       current = inspected.mode
+      sessionPermission =
+        inspected.permission ??
+        (session.origin === 'bot_work'
+          ? (this.deps.botWorkPermission?.(session.id, remoteHost.hostId) ?? null)
+          : null)
       choices = inspected.choices
+      inspectedRunningWork = inspected.runningWork
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
       const botId = this.callerBot(caller)
       if (botId) await this.guardBot(caller, botId, session, remoteHost, 'read')
@@ -3748,6 +4096,11 @@ export class SessionTools {
       const isSelf = !caller.external && session.id === caller.sessionId
       whole = await this.deps.lastReply(session.id)
       current = await this.deps.mode(session.id)
+      sessionPermission =
+        (await this.deps.permission?.(session.id)) ??
+        (session.origin === 'bot_work'
+          ? (this.deps.botWorkPermission?.(session.id, null) ?? null)
+          : null)
       choices = await this.deps.choices(session.id)
       if (isSelf) {
         let usage: SessionUsage | null = null
@@ -3759,6 +4112,11 @@ export class SessionTools {
       }
     }
 
+    const resolvedMode = resolveToolSessionPermission(current, sessionPermission)
+    const activeWork = sessionActiveWork(
+      session,
+      remoteMeta ? inspectedRunningWork : this.localWork(session.id),
+    )
     const slice = whole === null ? null : sliceReply(whole, replyOffset, replyLimit)
     const cut = slice !== null && slice.nextOffset !== null
     const hostSuffix = remoteMeta ? `, host: ${remoteMeta.hostName}` : ''
@@ -3769,6 +4127,10 @@ export class SessionTools {
       session.worktreeGone && !session.error?.toLowerCase().includes('worktree')
         ? ' Worktree and branch were removed.'
         : ''
+    const activeWorkSuffix =
+      activeWork.runningWork.length > 0
+        ? ` Still runs ${listed(activeWork.runningWork)}${WORKING.has(session.status) ? '' : ' (not idle)'}.`
+        : ''
     const now = this.now()
     const waitSuffix =
       session.status === 'running' && session.modelWait
@@ -3777,8 +4139,8 @@ export class SessionTools {
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${waitSuffix}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
-      `${errorSuffix}${worktreeSuffix}`
+      `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
+      `${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
     if (slice !== null) {
       if (slice.text === '') {
@@ -3805,10 +4167,12 @@ export class SessionTools {
         session,
         ownerId,
         slice && slice.text !== '' ? slice.text : null,
-        current,
+        resolvedMode.mode,
         choices,
         remoteMeta,
         now,
+        resolvedMode,
+        activeWork,
       ),
       ...(selfContextUsage !== undefined ? { context_usage: selfContextUsage } : {}),
       ...(slice !== null
@@ -3855,10 +4219,20 @@ export class SessionTools {
         )
         return result(
           `Renamed session ${updated.id} on "${remoteHost.name}" to "${value}".`,
-          infoOf(updated, ownerId, undefined, undefined, undefined, {
-            hostId: remoteHost.hostId,
-            hostName: remoteHost.name,
-          }),
+          infoOf(
+            updated,
+            ownerId,
+            undefined,
+            undefined,
+            undefined,
+            {
+              hostId: remoteHost.hostId,
+              hostName: remoteHost.name,
+            },
+            undefined,
+            undefined,
+            sessionActiveWork(updated, inspected.runningWork),
+          ),
         )
       } catch (error) {
         mapHostError(error)
@@ -3878,13 +4252,37 @@ export class SessionTools {
     else this.deps.rename(session.id, normalized)
     const updated = this.deps.info(session.id) ?? session
     const actual = titleOf(updated)
+    const updatedWork = sessionActiveWork(updated, this.localWork(updated.id))
     if (!ownSession && actual !== normalized && updated.title !== null) {
       return result(
         `Kept the user's title "${actual}" for session ${updated.id} (user titles take precedence over agent renames of other sessions).`,
-        infoOf(updated, ownerId),
+        infoOf(
+          updated,
+          ownerId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          updatedWork,
+        ),
       )
     }
-    return result(`Renamed session ${updated.id} to "${actual}".`, infoOf(updated, ownerId))
+    return result(
+      `Renamed session ${updated.id} to "${actual}".`,
+      infoOf(
+        updated,
+        ownerId,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        updatedWork,
+      ),
+    )
   }
 
   private async archive(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -5201,6 +5599,14 @@ export class SessionTools {
       lowered && wanted !== undefined ? await this.loweredText(caller, target, wanted, scope) : ''
     const held = this.deps.held(started)
     const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
+    const targetProject = session.projectOwner ?? session.projectPath
+    const crossProject =
+      !external &&
+      caller.project !== '' &&
+      (session.scratch === true ||
+        (targetProject !== '' &&
+          !samePath(targetProject, caller.project, process.platform as Platform)))
+    const artifactHint = crossProject ? CROSS_PROJECT_ARTIFACT_HINT : ''
     return result(
       `Started ${detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
@@ -5217,7 +5623,8 @@ export class SessionTools {
             : external
               ? ' Use get_session or read_session_history to check progress and read the reply.'
               : '') +
-        replaced.textNote,
+        replaced.textNote +
+        artifactHint,
       {
         ...infoOf(session, ownerId, undefined, current, choices),
         ...(detach ? { detached: true } : {}),
@@ -5243,7 +5650,12 @@ export class SessionTools {
       ? 'You already have'
       : `Parent session ${options?.parentId ?? ''} already has`
     const idleAll = localStarted
-      .filter((session) => !session.archived && !WORKING.has(session.status))
+      .filter(
+        (session) =>
+          !session.archived &&
+          !WORKING.has(session.status) &&
+          sessionActiveWork(session, this.localWork(session.id)).runningWork.length === 0,
+      )
       .sort(
         (a, b) =>
           b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id),
@@ -5585,25 +5997,63 @@ export class SessionTools {
         ? ` The role ${resolvedRoleTitle} suggested ${listed(roleLeft)}, which is not available here, ` +
           'so the usual values apply.'
         : '')
-    return result(`${baseMessage}${roleNote}${worktreeNote}${replaced.textNote}`, {
-      id: sessionId,
-      request_id: outcome.requestId,
-      title: dispatchTitle,
-      agent: resolvedAgentId ?? 'auto',
-      status: isPending ? 'starting' : 'running',
-      updated_at: nowIso,
-      parent_id: null,
-      started_by_you: true,
-      is_you: false,
-      archived: false,
-      host_id: targetHost.hostId,
-      host_name: outcome.targetHostName,
-      project: outcome.projectPath ?? projectPath,
-      ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
-      ...(worktreeForced ? { worktree_forced: true } : {}),
-      ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
-      ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
-    })
+    const dispatchPermission: ToolSessionPermission | null = outcome.level
+      ? {
+          level: outcome.level,
+          scopeLevel:
+            outcome.scopeLevel ??
+            (outcome.level === 'read' ? 'read' : outcome.level === 'write' ? 'edit' : 'commands'),
+          ...(outcome.requestedMode ? { requestedMode: outcome.requestedMode } : {}),
+        }
+      : null
+    const nativeDispatchMode =
+      !isPending && outcome.sessionId && targetHost.hostId === null && this.deps.mode
+        ? await this.deps.mode(outcome.sessionId).catch(() => null)
+        : null
+    const resolvedDispatchMode = resolveToolSessionPermission(
+      nativeDispatchMode,
+      dispatchPermission,
+    )
+    const modeNote = resolvedDispatchMode.text ? ` Mode: ${resolvedDispatchMode.text}.` : ''
+    const targetProject = outcome.projectPath ?? projectPath
+    const crossHost = targetHost.hostId !== null
+    const crossProject =
+      !isWorkspaceRun &&
+      caller.project !== '' &&
+      (crossHost ||
+        (targetProject !== '' && !samePath(targetProject, caller.project, targetHost.platform)))
+    const artifactHint = crossProject
+      ? crossHost
+        ? CROSS_HOST_ARTIFACT_HINT
+        : CROSS_PROJECT_ARTIFACT_HINT
+      : ''
+    return result(
+      `${baseMessage}${modeNote}${roleNote}${worktreeNote}${replaced.textNote}${artifactHint}`,
+      {
+        id: sessionId,
+        request_id: outcome.requestId,
+        title: dispatchTitle,
+        agent: resolvedAgentId ?? 'auto',
+        status: isPending ? 'starting' : 'running',
+        updated_at: nowIso,
+        parent_id: null,
+        started_by_you: true,
+        is_you: false,
+        archived: false,
+        host_id: targetHost.hostId,
+        host_name: outcome.targetHostName,
+        project: outcome.projectPath ?? projectPath,
+        ...(resolvedDispatchMode.mode ? { mode: resolvedDispatchMode.mode } : {}),
+        ...(resolvedDispatchMode.nativeMode
+          ? { native_mode: resolvedDispatchMode.nativeMode }
+          : {}),
+        ...(resolvedDispatchMode.permission ? { permission: resolvedDispatchMode.permission } : {}),
+        ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
+        ...(worktreeForced ? { worktree_forced: true } : {}),
+        ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
+        ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
+      },
+    )
   }
 
   /** Starts a session on a paired host, with an inherited or named mode, a worktree and a report. */
@@ -5818,6 +6268,7 @@ export class SessionTools {
       created.id,
       remoteHost,
     )
+    const artifactHint = !external && caller.project !== '' ? CROSS_HOST_ARTIFACT_HINT : ''
     const text =
       `Started ${params.detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}${worktreeText(session)}. ` +
@@ -5826,7 +6277,8 @@ export class SessionTools {
         : external
           ? 'Use get_session or read_session_history to check progress and read the reply.'
           : 'Kettu will report back when its turn ends; do not poll in a loop.') +
-      replaced.textNote
+      replaced.textNote +
+      artifactHint
     return result(text, {
       ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,
@@ -6309,6 +6761,671 @@ export class SessionTools {
     return result(message, { id: session.id, delivered, ...(reason ? { reason } : {}) })
   }
 
+  /** Switches an existing idle local or paired-host session's agent or options in place. */
+  private async switchAgent(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const external = caller.external !== undefined
+    const rawTargetId = id(o, true)!
+    const askedAgent = agent(o)
+    const pick: StartPick = {
+      model: option(o, 'model'),
+      effort: option(o, 'effort'),
+      serviceTier: option(o, 'service_tier'),
+    }
+    const rawWantedMode = mode(o)
+    const summarize = summarizeArg(o)
+    const followUpText = o.text === undefined || o.text === null ? undefined : text(o, 'text')
+    const reported = external ? false : report(o)
+
+    if (
+      askedAgent === undefined &&
+      pick.model === undefined &&
+      pick.effort === undefined &&
+      pick.serviceTier === undefined &&
+      rawWantedMode === undefined
+    ) {
+      throw invalid(
+        'Specify at least one of agent, model, effort, service_tier, or mode to switch.',
+      )
+    }
+
+    const callerInfo = external ? null : this.deps.info(caller.sessionId)
+    if (!external && !callerInfo) throw notFound(caller.sessionId)
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed(
+        'A session started by another session cannot switch another session’s agent or model.',
+      )
+    }
+
+    const botId = this.callerBot(caller)
+    const isProjectBotRoutine =
+      callerInfo?.origin === 'routine' &&
+      botId !== null &&
+      this.deps.botFolderWork?.(caller.sessionId) !== true
+    const isProjectBotWork =
+      callerInfo?.origin === 'bot_work' && this.deps.botFolderWork?.(caller.sessionId) !== true
+    const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
+    if ((isProjectBotWork || isProjectBotRoutine) && remoteHost !== null) {
+      throw notAllowed(
+        "A Bot work session in a project may only switch local sub-sessions inside that project; only work in the Bot's own folder may reach paired computers.",
+      )
+    }
+
+    if (remoteHost && remoteHost.hostId) {
+      return this.switchAgentRemote(caller, ownerId, botId, remoteHost, {
+        rawTargetId,
+        askedAgent,
+        pick,
+        rawWantedMode,
+        summarize,
+        followUpText,
+        reported,
+      })
+    }
+
+    const session = this.localTarget(caller, rawTargetId)
+    this.ensureExternalOwnership(caller, session, 'switch')
+    if (!external && session.id === caller.sessionId) {
+      throw notAllowed('You cannot switch your own session.')
+    }
+    if (session.origin === 'bot_main') {
+      throw notAllowed('You cannot switch a Bot main conversation.')
+    }
+    if (session.origin === 'subagent') {
+      throw notFound(session.id)
+    }
+    if (!external && isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
+      throw notAllowed('You cannot switch an ancestor session.')
+    }
+    if (!botId && session.origin === 'bot_work' && session.botVisibility !== 'project') {
+      throw notAllowed('You cannot switch another Bot’s private work session.')
+    }
+    if ((isProjectBotWork || isProjectBotRoutine) && session.startedBy !== ownerId) {
+      throw notAllowed(
+        'A Bot work session in a project may only switch sub-sessions that it started.',
+      )
+    }
+
+    let botUserLevel: BotGrantLevel | null = null
+    let effectiveBotGrant: BotGrantLevel | null = null
+    if (botId) {
+      const targetRank = this.deps.starterRank(session.id)
+      const wantedLevel = callerLevelOfRank(targetRank)
+      botUserLevel = await this.guardBot(caller, botId, session, null, 'manage', wantedLevel)
+      effectiveBotGrant = botUserLevel ?? this.botLevelFor(caller, session, null) ?? 'commands'
+    }
+
+    if (session.archived) {
+      throw notAllowed(
+        `"${titleOf(session)}" is archived. Call unarchive_session first before switching its agent or model.`,
+      )
+    }
+    if (WORKING.has(session.status)) throw busy(session)
+    if (session.worktreeGone) {
+      throw new SessionToolError(
+        'not_allowed',
+        session.error ??
+          "This session's worktree and its branch were removed, so it cannot be switched.",
+        { worktree_gone: true },
+      )
+    }
+    if (!this.deps.switchAgent) {
+      throw notAllowed('Switching a session agent in place is not available on this host.')
+    }
+
+    const targetAgentId = askedAgent ?? session.agentId
+    this.checkAgent(targetAgentId)
+    const targetHarness = harnessOf(targetAgentId)
+    const targetRanked = this.isRankedTarget(targetHarness)
+    const targetAgentName =
+      this.deps.agents().find((status) => status.id === targetAgentId)?.name ??
+      this.deps.agentLabel?.(targetAgentId) ??
+      targetAgentId
+
+    const scope = this.scopeOf(caller, { projectPath: session.projectPath })
+    const callerStarter = this.deps.starterRank(caller.sessionId)
+    const botGrantRank: ModeRank | null =
+      effectiveBotGrant !== null ? ((grantLevelRank(effectiveBotGrant) + 1) as ModeRank) : null
+    const baseCeiling: ModeRank = targetRanked
+      ? scope === 'same-scope'
+        ? startedCeiling(callerStarter, targetHarness, null, 'same-scope')
+        : startedCeiling(
+            callerStarter,
+            targetHarness,
+            (await this.agentModeOf(targetAgentId, caller.sessionId))?.mode ?? null,
+            'cross-scope',
+          )
+      : unrankedCeiling(callerStarter, scope)
+    const effectiveCeiling: ModeRank =
+      botGrantRank !== null ? (Math.min(baseCeiling, botGrantRank) as ModeRank) : baseCeiling
+    const allowFullAccess =
+      targetRanked &&
+      scope === 'same-scope' &&
+      effectiveCeiling >= FULL_ACCESS_RANK &&
+      this.allowsFullAccess(targetAgentId)
+
+    let resolvedRankedMode: string | undefined
+    let unrankedModeEntry: { optionId: string; value: string } | undefined
+    if (rawWantedMode !== undefined) {
+      const resolved = await this.resolveWantedMode(
+        targetAgentId,
+        rawWantedMode,
+        botGrantRank !== null
+          ? callerStarter !== null
+            ? (Math.min(callerStarter, botGrantRank) as ModeRank)
+            : botGrantRank
+          : callerStarter,
+        scope,
+      )
+      if (resolved.kind === 'ranked') {
+        const allowed = startableModes(targetHarness as RankedHarness, effectiveCeiling, {
+          allowFullAccess,
+        })
+        if (!allowed.includes(resolved.mode)) {
+          const reason =
+            botGrantRank !== null &&
+            (modeRank(targetHarness as RankedHarness, resolved.mode) ?? 1) > botGrantRank
+              ? `exceeds this Bot's ${LEVEL_NAMES[effectiveBotGrant!]} grant ceiling`
+              : scope !== 'same-scope' &&
+                  modeRank(targetHarness as RankedHarness, resolved.mode) === FULL_ACCESS_RANK
+                ? 'full access is not allowed across this scope'
+                : !allowFullAccess &&
+                    modeRank(targetHarness as RankedHarness, resolved.mode) === FULL_ACCESS_RANK
+                  ? `${targetAgentName} does not offer full access in this environment`
+                  : "exceeds your session's permission ceiling"
+          throw notAllowed(
+            `${targetAgentName} mode ${resolved.mode} cannot be set here: ${reason}.`,
+          )
+        }
+        resolvedRankedMode = resolved.mode
+      } else {
+        if (!unrankedModeAllowed(resolved.value, effectiveCeiling)) {
+          throw notAllowed(
+            `${targetAgentName} mode ${resolved.value} exceeds your session's permission ceiling.`,
+          )
+        }
+        unrankedModeEntry = { optionId: resolved.optionId, value: resolved.value }
+      }
+    }
+
+    const currentMode = await this.deps.mode(session.id)
+    const currentChoices = await this.deps.choices(session.id)
+    const currentHarness = harnessOf(session.agentId)
+    const targetCurrentRank: ModeRank | null =
+      this.deps.starterRank(session.id) ??
+      (currentMode && isRanked(currentHarness) ? modeRank(currentHarness, currentMode.id) : null)
+
+    let options: Record<string, string | boolean> = {}
+    const hasPick =
+      pick.model !== undefined || pick.effort !== undefined || pick.serviceTier !== undefined
+    if (hasPick) {
+      let seedCarried: Record<string, string | boolean> = {}
+      let seededModelKey: string | undefined
+      if (targetAgentId === session.agentId && pick.model === undefined && currentChoices.model) {
+        const modelOpt = this.deps
+          .agentOptions(targetAgentId)
+          ?.config.find((opt) => opt.category === 'model' && opt.type === 'select')
+        if (modelOpt) {
+          seedCarried = { [modelOpt.id]: currentChoices.model.id }
+          seededModelKey = modelOpt.id
+        }
+      }
+      options = await this.picked(targetAgentId, seedCarried, pick)
+      if (seededModelKey !== undefined && pick.model === undefined) {
+        delete options[seededModelKey]
+      }
+    }
+    if (unrankedModeEntry) {
+      options = { ...options, [unrankedModeEntry.optionId]: unrankedModeEntry.value }
+    }
+
+    const crossAgent = targetAgentId !== session.agentId
+    let modeLowered = false
+    if (crossAgent && resolvedRankedMode === undefined && targetRanked) {
+      const desiredRank: ModeRank =
+        targetCurrentRank !== null
+          ? (Math.min(targetCurrentRank, effectiveCeiling) as ModeRank)
+          : effectiveCeiling
+      const clampedMode = inheritedMode(targetHarness, desiredRank, {
+        allowFullAccess: desiredRank >= FULL_ACCESS_RANK && allowFullAccess,
+      })
+      resolvedRankedMode = clampedMode
+      const clampedRank = modeRank(targetHarness, clampedMode) ?? 1
+      modeLowered = targetCurrentRank !== null && clampedRank < targetCurrentRank
+    }
+
+    let bot: FromBot | undefined
+    let ownWorkBot: FromBot | undefined
+    let from: FromSession | undefined
+    let botUserSession = false
+    let rearmed: { rollback(): Promise<void> } | null = null
+
+    if (botId && botUserLevel !== null) {
+      bot = this.fromBot(botId, botUserLevel)
+      botUserSession = true
+      from = {
+        sessionId: caller.sessionId,
+        title: this.deps.name(caller.sessionId),
+        ...(reported ? {} : { report: false }),
+        bot,
+      }
+    } else if (followUpText !== undefined) {
+      if (session.origin === 'bot_work') {
+        rearmed = (await this.deps.rearmBotWork?.(null, session.id)) ?? null
+      }
+      const localReportFlag =
+        session.origin === 'bot_work' &&
+        this.deps.botReportsWorkTo?.(null, session.id, ownerId) === true
+          ? false
+          : reported
+      ownWorkBot =
+        botId && session.origin === 'bot_work' && session.botId === botId
+          ? this.fromBot(botId, effectiveBotGrant ?? 'commands')
+          : undefined
+      from = {
+        sessionId: ownerId,
+        title: external ? caller.external!.label : this.deps.name(caller.sessionId),
+        ...(localReportFlag ? {} : { report: false }),
+        ...(ownWorkBot ? { bot: ownWorkBot } : {}),
+      }
+    }
+
+    let outcome: ToolSwitchAgentResult
+    try {
+      outcome = await this.deps.switchAgent(session.id, {
+        agentId: targetAgentId,
+        ...(Object.keys(options).length > 0 ? { options } : {}),
+        ...(resolvedRankedMode !== undefined ? { mode: resolvedRankedMode } : {}),
+        maxRank: effectiveCeiling,
+        ...(summarize ? { summarize: true } : {}),
+        ...(followUpText !== undefined ? { text: followUpText } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(botUserSession ? { botUserSession: true } : {}),
+      })
+    } catch (error) {
+      await rearmed?.rollback().catch(() => {})
+      mapHostError(error, {
+        sessionError: session.error ?? null,
+      })
+    }
+
+    const updated =
+      this.deps.info(session.id) ??
+      summaryToToolSession(outcome.summary, session.startedBy === ownerId, ownerId)
+    return this.formatSwitchAgentResult({
+      updated,
+      ownerId,
+      external,
+      outcome,
+      modeLowered,
+      bot,
+      followUpSent: followUpText !== undefined,
+      reported,
+    })
+  }
+
+  private async switchAgentRemote(
+    caller: Caller,
+    ownerId: string,
+    botId: string | null,
+    remoteHost: HostBridgeTarget,
+    params: {
+      rawTargetId: string
+      askedAgent?: AgentId
+      pick: StartPick
+      rawWantedMode?: string
+      summarize: boolean
+      followUpText?: string
+      reported: boolean
+    },
+  ): Promise<CallToolResult> {
+    const external = caller.external !== undefined
+    const dispatcher = this.deps.dispatcher!
+    let targetId = await this.resolveRemoteExternalTarget(
+      caller,
+      remoteHost,
+      params.rawTargetId,
+      'switch',
+    )
+
+    let inspected: Awaited<ReturnType<SessionDispatcher['inspectRemoteSession']>>
+    try {
+      const res = await this.withRemoteNotFoundFallback(caller, remoteHost, targetId, (sid) =>
+        dispatcher.inspectRemoteSession(remoteHost.hostId!, sid),
+      )
+      targetId = res.id
+      inspected = res.value
+    } catch (error) {
+      mapHostError(error, { host: remoteHost })
+    }
+
+    const remoteSession = summaryToToolSession(
+      inspected.summary,
+      dispatcher.isRemoteStartedBy(ownerId, remoteHost.hostId!, targetId),
+      ownerId,
+    )
+    if (remoteSession.origin === 'bot_main') {
+      throw notAllowed('You cannot switch a Bot main conversation.')
+    }
+    if (remoteSession.origin === 'subagent') {
+      throw notFound(targetId)
+    }
+    if (
+      !botId &&
+      remoteSession.origin === 'bot_work' &&
+      remoteSession.botVisibility !== 'project'
+    ) {
+      throw notAllowed('You cannot switch another Bot’s private work session.')
+    }
+
+    const currentHarness = harnessOf(remoteSession.agentId)
+    const targetCurrentRank: ModeRank | null =
+      inspected.mode && isRanked(currentHarness)
+        ? modeRank(currentHarness, inspected.mode.id)
+        : null
+
+    let botUserLevel: BotGrantLevel | null = null
+    let effectiveBotGrant: BotGrantLevel | null = null
+    if (botId) {
+      const wantedLevel = callerLevelOfRank(targetCurrentRank)
+      botUserLevel = await this.guardBot(
+        caller,
+        botId,
+        remoteSession,
+        remoteHost,
+        'manage',
+        wantedLevel,
+      )
+      effectiveBotGrant =
+        botUserLevel ?? this.botLevelFor(caller, remoteSession, remoteHost) ?? 'commands'
+    }
+
+    if (remoteSession.archived) {
+      throw notAllowed(
+        `"${titleOf(remoteSession)}" on "${remoteHost.name}" is archived. Call unarchive_session first before switching its agent or model.`,
+      )
+    }
+    if (WORKING.has(remoteSession.status)) throw busy(remoteSession)
+    if (remoteSession.worktreeGone) {
+      throw new SessionToolError(
+        'not_allowed',
+        remoteSession.error ??
+          `Session "${titleOf(remoteSession)}" on "${remoteHost.name}" has a removed worktree and cannot be switched.`,
+        { worktree_gone: true, host_id: remoteHost.hostId, host_name: remoteHost.name },
+      )
+    }
+
+    const targetAgentId = params.askedAgent ?? remoteSession.agentId
+    let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
+    try {
+      catalog = await dispatcher.listRemoteAgents(remoteHost.hostId!, targetAgentId)
+    } catch (error) {
+      mapHostError(error, { host: remoteHost })
+    }
+    const chosenAgent = catalog.agents.find((entry) => entry.id === targetAgentId)
+    if (!chosenAgent) {
+      throw new SessionToolError(
+        'not_found',
+        `No agent ${targetAgentId} on "${remoteHost.name}". Call list_agents(host: "${remoteHost.hostId}") to see available agents.`,
+      )
+    }
+    if (chosenAgent.status === 'not_installed') {
+      throw notAllowed(`${chosenAgent.name} is not installed on "${remoteHost.name}".`)
+    }
+
+    const targetHarness = harnessOf(chosenAgent.id)
+    const targetRanked = this.isRankedTarget(targetHarness, chosenAgent)
+    if (
+      targetAgentId === remoteSession.agentId &&
+      params.pick.model === undefined &&
+      params.pick.effort !== undefined &&
+      inspected.choices.model !== null &&
+      chosenAgent.models !== null
+    ) {
+      const currentModelEntry = chosenAgent.models.find((m) => m.id === inspected.choices.model!.id)
+      if (currentModelEntry && currentModelEntry.efforts !== null) {
+        if (currentModelEntry.efforts.length === 0) {
+          throw invalid(
+            `${chosenAgent.name}'s model ${currentModelEntry.id} on "${remoteHost.name}" offers no choice of effort. Leave effort out.`,
+          )
+        }
+        if (!currentModelEntry.efforts.includes(params.pick.effort)) {
+          throw invalid(
+            `${chosenAgent.name}'s model ${currentModelEntry.id} on "${remoteHost.name}" has no effort ${params.pick.effort}. Its efforts: ${currentModelEntry.efforts.join(', ')}.`,
+          )
+        }
+      }
+    }
+    const picked = remotePickedValues(chosenAgent, params.pick, remoteHost.name)
+    if ('error' in picked) throw invalid(picked.error)
+    const options: Record<string, string | boolean> = { ...picked.options }
+
+    const scope = this.scopeOf(caller, {
+      projectPath: remoteSession.projectPath,
+      hostId: remoteHost.hostId,
+    })
+    const callerStarter = this.deps.starterRank(caller.sessionId)
+    const botGrantRank: ModeRank | null =
+      effectiveBotGrant !== null ? ((grantLevelRank(effectiveBotGrant) + 1) as ModeRank) : null
+    const baseCeiling: ModeRank = targetRanked
+      ? scope === 'same-scope'
+        ? (callerStarter ?? FULL_ACCESS_RANK)
+        : chosenAgent.startMode !== undefined
+          ? startedCeiling(callerStarter, targetHarness, chosenAgent.startMode, 'cross-scope')
+          : (Math.min(callerStarter ?? STARTED_MAX, STARTED_MAX) as ModeRank)
+      : unrankedCeiling(callerStarter, scope)
+    const effectiveCeiling: ModeRank =
+      botGrantRank !== null ? (Math.min(baseCeiling, botGrantRank) as ModeRank) : baseCeiling
+    const allowRemoteFull =
+      targetRanked &&
+      scope === 'same-scope' &&
+      effectiveCeiling >= FULL_ACCESS_RANK &&
+      chosenAgent.offersFullAccess
+
+    let resolvedMode: string | undefined
+    if (params.rawWantedMode !== undefined) {
+      if (!targetRanked) {
+        const unrankedModes = chosenAgent.modes ?? []
+        if (unrankedModes.length === 0) {
+          throw notAllowed(
+            `The mode of ${chosenAgent.name} on "${remoteHost.name}" cannot be chosen here. Leave mode out.`,
+          )
+        }
+        const trimmed = params.rawWantedMode.trim()
+        const lower = trimmed.toLowerCase()
+        const matched =
+          unrankedModes.find((m) => m.id === trimmed) ??
+          unrankedModes.find((m) => m.id.toLowerCase() === lower || m.name.toLowerCase() === lower)
+        if (!matched) {
+          throw notAllowed(
+            `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
+          )
+        }
+        if (!unrankedModeAllowed(matched.id, effectiveCeiling)) {
+          throw notAllowed(
+            `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} exceeds your session's permission ceiling.`,
+          )
+        }
+        options.mode = matched.id
+        resolvedMode = matched.id
+      } else {
+        const normalized = normalizeModeAlias(targetHarness, params.rawWantedMode)
+        if (!startableModes(targetHarness, FULL_ACCESS_RANK).includes(normalized)) {
+          throw notAllowed(
+            `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
+          )
+        }
+        const allowed = startableModes(targetHarness, effectiveCeiling, {
+          allowFullAccess: allowRemoteFull,
+        })
+        if (!allowed.includes(normalized)) {
+          const reason =
+            botGrantRank !== null && (modeRank(targetHarness, normalized) ?? 1) > botGrantRank
+              ? `exceeds this Bot's ${LEVEL_NAMES[effectiveBotGrant!]} grant ceiling`
+              : scope !== 'same-scope' && modeRank(targetHarness, normalized) === FULL_ACCESS_RANK
+                ? 'full access is not allowed across this scope'
+                : !allowRemoteFull && modeRank(targetHarness, normalized) === FULL_ACCESS_RANK
+                  ? `${chosenAgent.name} on "${remoteHost.name}" does not offer full access`
+                  : "exceeds your session's permission ceiling"
+          throw notAllowed(
+            `${chosenAgent.name} on "${remoteHost.name}" mode ${normalized} cannot be set here: ${reason}.`,
+          )
+        }
+        resolvedMode = normalized
+      }
+    }
+
+    const crossAgent = targetAgentId !== remoteSession.agentId
+    let modeLowered = false
+    if (crossAgent && resolvedMode === undefined && targetRanked) {
+      const desiredRank: ModeRank =
+        targetCurrentRank !== null
+          ? (Math.min(targetCurrentRank, effectiveCeiling) as ModeRank)
+          : effectiveCeiling
+      const clampedMode = inheritedMode(targetHarness, desiredRank, {
+        allowFullAccess: desiredRank >= FULL_ACCESS_RANK && allowRemoteFull,
+      })
+      resolvedMode = clampedMode
+      const clampedRank = modeRank(targetHarness, clampedMode) ?? 1
+      modeLowered = targetCurrentRank !== null && clampedRank < targetCurrentRank
+    }
+
+    let bot: FromBot | undefined
+    let ownWorkBot: FromBot | undefined
+    let botUserSession = false
+    if (botId && botUserLevel !== null) {
+      bot = this.fromBot(botId, botUserLevel)
+      botUserSession = true
+    } else if (botId && remoteSession.origin === 'bot_work' && remoteSession.botId === botId) {
+      ownWorkBot = this.fromBot(botId, effectiveBotGrant ?? 'commands')
+    }
+
+    const shouldRearm =
+      params.followUpText !== undefined &&
+      !bot &&
+      (!botId || remoteSession.origin === 'bot_work' || remoteSession.origin === undefined)
+    const rearmed = shouldRearm
+      ? ((await this.deps.rearmBotWork?.(remoteHost.hostId, targetId)) ?? null)
+      : null
+    const reportFlag =
+      params.followUpText !== undefined
+        ? this.deps.botReportsWorkTo?.(remoteHost.hostId, targetId, ownerId) === true
+          ? false
+          : params.reported
+        : false
+    const attributedBot = bot ?? ownWorkBot
+
+    let outcome: ToolSwitchAgentResult
+    try {
+      outcome = await dispatcher.switchRemoteSessionAgentFromTool({
+        originSessionId: ownerId,
+        targetHost: remoteHost,
+        targetSessionId: targetId,
+        agentId: chosenAgent.id,
+        agentName: chosenAgent.name,
+        ...(Object.keys(options).length > 0 ? { options } : {}),
+        ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
+        maxRank: effectiveCeiling,
+        ...(params.summarize ? { summarize: true } : {}),
+        ...(params.followUpText !== undefined ? { text: params.followUpText } : {}),
+        report: reportFlag,
+        ...(attributedBot ? { bot: attributedBot } : {}),
+        ...(botUserSession ? { botUserSession: true } : {}),
+      })
+    } catch (error) {
+      await rearmed?.rollback().catch(() => {})
+      mapHostError(error, {
+        host: remoteHost,
+        sessionError: remoteSession.error ?? null,
+      })
+    }
+
+    const updated = summaryToToolSession(
+      outcome.summary,
+      dispatcher.isRemoteStartedBy(ownerId, remoteHost.hostId!, targetId),
+      ownerId,
+    )
+    return this.formatSwitchAgentResult({
+      updated,
+      ownerId,
+      external,
+      outcome,
+      modeLowered,
+      bot,
+      remote: { hostId: remoteHost.hostId!, hostName: remoteHost.name },
+      followUpSent: params.followUpText !== undefined,
+      reported: reportFlag,
+    })
+  }
+
+  private formatSwitchAgentResult(params: {
+    updated: ToolSession
+    ownerId: string
+    external: boolean
+    outcome: ToolSwitchAgentResult
+    modeLowered: boolean
+    bot?: FromBot
+    remote?: { hostId: string | null; hostName: string }
+    followUpSent: boolean
+    reported: boolean
+  }): CallToolResult {
+    const {
+      updated,
+      ownerId,
+      external,
+      outcome,
+      modeLowered,
+      bot,
+      remote,
+      followUpSent,
+      reported,
+    } = params
+    const where = remote ? ` on "${remote.hostName}"` : ''
+    const agentChanged = outcome.previousAgentId !== updated.agentId
+    const lead = agentChanged
+      ? `Switched "${titleOf(updated)}" (id: ${updated.id}${where}) from ${outcome.previousAgentId} to ${updated.agentId}`
+      : outcome.switched
+        ? `Updated "${titleOf(updated)}" (id: ${updated.id}, agent: ${updated.agentId}${where})`
+        : `"${titleOf(updated)}" (id: ${updated.id}, agent: ${updated.agentId}${where}) already matches the requested configuration`
+    const details = `${modeText(outcome.mode)}${choicesText(outcome.choices)}${worktreeText(updated)}.`
+    const loweredNote = modeLowered
+      ? " Permission mode was narrowed to stay within your session's permission ceiling."
+      : ''
+    let followUpNote = ''
+    if (followUpSent && outcome.delivery) {
+      const botNote = bot
+        ? ` Its turn runs at most ${LEVEL_NAMES[bot.level]}, and no wider than the session's own mode.`
+        : ''
+      const reportNote = external
+        ? ' Use get_session or read_session_history to check progress and read the reply.'
+        : reported
+          ? ' Kettu will report back when its turn ends; do not poll in a loop.'
+          : ''
+      followUpNote =
+        outcome.delivery.delivered === 'queued'
+          ? ` Queued the follow-up prompt.${botNote}${reportNote}`
+          : ` Sent the follow-up prompt.${botNote}${reportNote}`
+    }
+    return result(`${lead}${details}${loweredNote}${followUpNote}`, {
+      ...infoOf(updated, ownerId, undefined, outcome.mode, outcome.choices, remote),
+      previous_agent: outcome.previousAgentId,
+      switched: outcome.switched,
+      ...(modeLowered ? { mode_lowered: true } : {}),
+      ...(outcome.delivery
+        ? {
+            delivered: outcome.delivery.delivered,
+            ...(outcome.delivery.reason ? { reason: outcome.delivery.reason } : {}),
+          }
+        : {}),
+      ...(bot ? { level: bot.level } : {}),
+    })
+  }
+
   /** Who the Bot is, for its message in the user's session, and the level it had. */
   private fromBot(botId: string, level: BotGrantLevel): FromBot {
     const sender = this.deps.botSender?.(botId)
@@ -6582,11 +7699,49 @@ export function formatReportFailureSuffix(
     : ` (reason: ${sanitized.reason})`
 }
 
+export { summarizeReportPendingWork, type ReportPendingWork }
+
+/**
+ * Formats a count-only `ReportPendingWork` snapshot into a safe plain-English clause for parent
+ * wake-up reports (never interpolating untrusted titles, commands, or agent prose).
+ */
+function formatReportPendingWork(pending?: ReportPendingWork | null): string {
+  if (!pending) return ''
+  const parts: string[] = []
+  if (pending.waitingRequests > 0) {
+    parts.push(`${count(pending.waitingRequests, 'request', 'requests')} waiting for the user`)
+  }
+  if ((pending.descendantTurns ?? 0) > 0) {
+    parts.push(`${count(pending.descendantTurns!, 'child turn', 'child turns')} still running`)
+  }
+  if ((pending.commands ?? 0) > 0) {
+    parts.push(count(pending.commands!, 'background command', 'background commands'))
+  }
+  if ((pending.tasks ?? 0) > 0) {
+    parts.push(count(pending.tasks!, 'background task', 'background tasks'))
+  }
+  if ((pending.monitors ?? 0) > 0) {
+    parts.push(count(pending.monitors!, 'background monitor', 'background monitors'))
+  }
+  if ((pending.subagents ?? 0) > 0) {
+    parts.push(count(pending.subagents!, 'running subagent', 'running subagents'))
+  }
+  if ((pending.scheduled ?? 0) > 0) {
+    parts.push(count(pending.scheduled!, 'scheduled job', 'scheduled jobs'))
+  }
+  if (pending.unnamed) {
+    parts.push('background work')
+  }
+  return listed(parts)
+}
+
 /**
  * What a session is told when a turn it asked a started session for ends. It goes in as a user
  * message, so it holds nothing another agent wrote, not even the title it may give its session:
  * the reply is read through get_session. When a turn fails with a reliably classified allowlisted
  * reason, only that enum category and an explicit-source RFC 3339 retry-after timestamp are added.
+ * When pending user requests or active background work remain, only count-based summaries are
+ * added so the parent never mistakes a waiting session for an idle one.
  */
 export function reportText(
   agent: string,
@@ -6594,13 +7749,22 @@ export function reportText(
   stopReason: StopReason | null,
   round?: number,
   failure?: SessionEndedFailure | null,
-  options?: { timeZone?: string; now?: number },
+  options?: { timeZone?: string; now?: number; pendingWork?: ReportPendingWork | null },
 ): string {
   const turnLabel =
     typeof round === 'number' && Number.isSafeInteger(round) && round >= 1
       ? `the turn (round ${round})`
       : 'the turn'
+  const pendingSummary = formatReportPendingWork(options?.pendingWork)
   if (stopReason === 'cancelled') {
+    if (pendingSummary !== '') {
+      return (
+        `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete), ` +
+        `and it is not idle: it still has ${pendingSummary}. ` +
+        'Do not treat it as completed or modify shared files until remaining work ends or you stop it with stop_session (cascade: true); ' +
+        'inspect with get_session if relevant.'
+      )
+    }
     return (
       `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for was stopped (cancelled; partial/incomplete). ` +
       'Do not treat it as completed or start duplicate follow-up work unless needed; inspect with get_session if relevant.'
@@ -6614,6 +7778,14 @@ export function reportText(
         : stopReason === null
           ? `failed${formatReportFailureSuffix(failure, options)}`
           : 'ended at a limit'
+  if (pendingSummary !== '') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}, ` +
+      `but it is not idle: it still has ${pendingSummary}. ` +
+      'Do not assume it is finished or modify shared files until that resolves or you stop it with stop_session (cascade: true). ' +
+      'Read its reply with get_session.'
+    )
+  }
   return (
     `Kettu: ${turnLabel} you asked the ${agent} session ${sessionId} for ${how}. ` +
     'Read its reply with get_session.'
@@ -6622,7 +7794,7 @@ export function reportText(
 
 /**
  * Formats a cross-host sub-session completion or failure report using the same allowlisted failure
- * summary rules as local `reportText`.
+ * and count-only pending-work summary rules as local `reportText`.
  */
 export function crossHostReportText(
   params: {
@@ -6633,6 +7805,7 @@ export function crossHostReportText(
     stopReason: StopReason | null
     round?: number
     failure?: SessionEndedFailure | null
+    pendingWork?: ReportPendingWork | null
   },
   options?: { timeZone?: string; now?: number },
 ): string {
@@ -6640,7 +7813,18 @@ export function crossHostReportText(
     typeof params.round === 'number' && Number.isSafeInteger(params.round) && params.round >= 1
       ? `the turn (round ${params.round})`
       : 'the turn'
+  const pendingSummary = formatReportPendingWork(params.pendingWork)
   if (params.stopReason === 'cancelled') {
+    if (pendingSummary !== '') {
+      return (
+        `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+        `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete), ` +
+        `and it is not idle: it still has ${pendingSummary}. ` +
+        'Do not treat it as completed or modify shared files until remaining work ends or you stop it with ' +
+        `stop_session(host: "${params.targetHostId}", id: "${params.targetSessionId}", cascade: true); ` +
+        `inspect with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}") if relevant.`
+      )
+    }
     return (
       `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
       `on host "${params.targetHostName}" (${params.targetHostId}) for was stopped (cancelled; partial/incomplete). ` +
@@ -6656,6 +7840,16 @@ export function crossHostReportText(
         : params.stopReason === null
           ? `failed${formatReportFailureSuffix(params.failure, options)}`
           : 'ended at a limit'
+  if (pendingSummary !== '') {
+    return (
+      `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
+      `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}, ` +
+      `but it is not idle: it still has ${pendingSummary}. ` +
+      'Do not assume it is finished or modify shared files until that resolves or you stop it with ' +
+      `stop_session(host: "${params.targetHostId}", id: "${params.targetSessionId}", cascade: true). ` +
+      `Read its reply with get_session(host: "${params.targetHostId}", id: "${params.targetSessionId}").`
+    )
+  }
   return (
     `Kettu: ${turnLabel} you asked the ${params.targetAgentName} session ${params.targetSessionId} ` +
     `on host "${params.targetHostName}" (${params.targetHostId}) for ${how}. ` +

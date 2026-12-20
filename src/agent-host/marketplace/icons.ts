@@ -7,6 +7,11 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import {
+  isAvatarPackImageMime,
+  validateAvatarAssetBytes,
+  type MarketAvatarPackAsset,
+} from '@shared/avatar-packs'
 import type { MarketCall, MarketIcon, MarketResults } from '@shared/market-publish'
 import type { LogFn } from '../storage'
 import { checkIcon, checkPreviewImage, iconDataUrl } from '../plugins/icon'
@@ -81,6 +86,80 @@ export class MarketIcons {
   /** Theme preview image as a data URL (rectangular dimensions allowed). */
   waitedPreview(image: MarketIcon | null | undefined): Promise<string | null> {
     return this.waited(image, 'preview')
+  }
+
+  /** Avatar-pack sample asset (PNG, WebP, or sanitized SVG) as a checked data URL. */
+  async avatarAssetDataUrl(
+    asset: MarketAvatarPackAsset | null | undefined,
+  ): Promise<string | null> {
+    if (!asset || !isAvatarPackImageMime(asset.type)) return null
+    const hash = asset.sha256.toLowerCase()
+    if (!SHA256.test(hash)) return null
+    const key = `avatar:${hash}`
+    const hit = this.kept.get(key)
+    if (hit) {
+      this.kept.delete(key)
+      this.kept.set(key, hit)
+      return hit
+    }
+    if ((this.retryAt.get(key) ?? 0) > this.now()) return null
+    let loading = this.loading.get(key)
+    if (!loading) {
+      loading = this.loadAvatarAsset(asset, hash, key).finally(() => this.loading.delete(key))
+      this.loading.set(key, loading)
+    }
+    return loading
+  }
+
+  /** As `avatarAssetDataUrl`, bounded by `ICON_WAIT_MS` while letting the download finish in cache. */
+  waitedAvatarAsset(asset: MarketAvatarPackAsset | null | undefined): Promise<string | null> {
+    if (!asset) return Promise.resolve(null)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), ICON_WAIT_MS)
+    })
+    return Promise.race([this.avatarAssetDataUrl(asset), late]).finally(() => clearTimeout(timer))
+  }
+
+  private async loadAvatarAsset(
+    asset: MarketAvatarPackAsset,
+    hash: string,
+    key: string,
+  ): Promise<string | null> {
+    const file = path.join(this.deps.dir, hash)
+    const stored = await readFile(file).catch(() => null)
+    if (stored && sha256(stored) === hash && validateAvatarAssetBytes(stored, asset.type).ok) {
+      return this.keep(key, `data:${asset.type};base64,${stored.toString('base64')}`)
+    }
+    let answer: MarketResults['icon']
+    try {
+      answer = await this.deps.call({
+        kind: 'icon',
+        url: asset.url,
+        avatar: true,
+      })
+    } catch (error) {
+      this.retryAt.set(key, this.now() + RETRY_MS)
+      this.deps.log('warn', `Could not fetch an avatar pack preview: ${(error as Error).message}`)
+      return null
+    }
+    const data = Buffer.from(answer.data, 'base64')
+    const actual = sha256(data)
+    const sent = answer.sha256?.toLowerCase() ?? null
+    const checked = validateAvatarAssetBytes(data, asset.type)
+    const problem =
+      actual !== hash || (sent !== null && sent !== hash)
+        ? 'does not have the SHA-256 its listing gives'
+        : checked.ok
+          ? null
+          : checked.message
+    if (problem) {
+      this.retryAt.set(key, this.now() + REFUSED_MS)
+      this.deps.log('warn', `An avatar pack preview was not shown: it ${problem}.`)
+      return null
+    }
+    await this.store(file, data)
+    return this.keep(key, `data:${asset.type};base64,${data.toString('base64')}`)
   }
 
   private async load(

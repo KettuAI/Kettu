@@ -1739,6 +1739,170 @@ describe('a turn', () => {
     await running
   })
 
+  it('separates CLAUDE_CODE_MAX_CONTEXT_TOKENS from autoCompactWindow across stream, result, and readContext (#7257)', async () => {
+    const custom = await setup()
+    custom.sdk.settings = {
+      autoCompactWindow: 272_000,
+      model: 'group/ds-auto[1m]',
+      modelSettings: {
+        'group/ds-auto': { autoCompactWindow: 160_000 },
+        'group/ds-open': { autoCompactWindow: 'auto' },
+      },
+      env: {
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1048576',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      },
+    }
+    const localTarget = new Target()
+    const { sessionId: localId } = await custom.connection.newSession('/repo')
+    custom.connection.register(localId, localTarget)
+
+    custom.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        stream(query, {
+          type: 'message_start',
+          message: {
+            id: 'msg_1',
+            model: 'group/ds-auto[1m]',
+            usage: { input_tokens: 1_000, cache_read_input_tokens: 24_000 },
+          },
+        }),
+        assistant(query, 'msg_1', [{ type: 'text', text: 'Done' }], {
+          message: {
+            id: 'msg_1',
+            model: 'group/ds-auto[1m]',
+            content: [{ type: 'text', text: 'Done' }],
+            usage: { input_tokens: 1_000, output_tokens: 500, cache_read_input_tokens: 24_000 },
+          },
+        }),
+      )
+      query.finish({
+        usage: { input_tokens: 1_000, output_tokens: 500, cache_read_input_tokens: 24_000 },
+        modelUsage: {
+          'group/ds-auto[1m]': {
+            inputTokens: 1_000,
+            outputTokens: 500,
+            cacheReadInputTokens: 24_000,
+            cacheCreationInputTokens: 0,
+            // Claude Code clamps modelUsage.contextWindow to autoCompactWindow (160k).
+            contextWindow: 160_000,
+          },
+        },
+        total_cost_usd: 0.02,
+      })
+    }
+
+    await custom.connection.prompt(localId, [{ type: 'text', text: 'Hi' }])
+    expect(localTarget.thread.session.usage).toMatchObject({
+      used: 25_500,
+      size: 1_048_576,
+      autoCompactWindow: 160_000,
+    })
+
+    // readContext also separates 1M model max from the 160k autoCompactWindow even when Claude
+    // Code reports maxTokens: 160_000 without rawMaxTokens.
+    custom.sdk.context = {
+      model: 'group/ds-auto[1m]',
+      totalTokens: 25_500,
+      maxTokens: 160_000,
+      categories: [
+        { name: 'Messages', tokens: 25_500 },
+        { name: 'Free space', tokens: 134_500 },
+      ],
+    }
+    const breakdown = await custom.connection.readContext!(localId, '/repo', {})
+    expect(breakdown).toMatchObject({
+      used: 25_500,
+      size: 1_048_576,
+      autoCompactWindow: 160_000,
+    })
+    expect(breakdown!.categories.find((c) => c.name === 'Free space')?.tokens).toBe(
+      1_048_576 - 25_500,
+    )
+
+    // Switching to a model with `autoCompactWindow: "auto"` clears the threshold while keeping 1M max.
+    custom.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_2', [{ type: 'text', text: 'Switched' }], {
+          message: {
+            id: 'msg_2',
+            model: 'group/ds-open[1m]',
+            content: [{ type: 'text', text: 'Switched' }],
+            usage: { input_tokens: 2_000, output_tokens: 100, cache_read_input_tokens: 25_000 },
+          },
+        }),
+      )
+      query.finish({
+        modelUsage: {
+          'group/ds-open[1m]': {
+            inputTokens: 2_000,
+            outputTokens: 100,
+            cacheReadInputTokens: 25_000,
+            cacheCreationInputTokens: 0,
+            contextWindow: 1_048_576,
+          },
+        },
+      })
+    }
+    await custom.connection.prompt(localId, [{ type: 'text', text: 'Next' }])
+    expect(localTarget.thread.session.usage?.size).toBe(1_048_576)
+    expect(localTarget.thread.session.usage?.autoCompactWindow).toBeUndefined()
+  })
+
+  it('retains rawMaxTokens model window when Claude Code clamps modelUsage.contextWindow to autoCompactWindow', async () => {
+    const custom = await setup()
+    custom.sdk.settings = { autoCompactWindow: 500_000 }
+    const localTarget = new Target()
+    const { sessionId: localId } = await custom.connection.newSession('/repo')
+    custom.connection.register(localId, localTarget)
+
+    custom.sdk.context = {
+      model: 'claude-opus-5',
+      totalTokens: 12_000,
+      maxTokens: 500_000,
+      rawMaxTokens: 1_000_000,
+      categories: [
+        { name: 'Messages', tokens: 12_000 },
+        { name: 'Free space', tokens: 988_000 },
+      ],
+    }
+    const snapshot = await custom.connection.readContext!(localId, '/repo', {})
+    expect(snapshot).toMatchObject({ size: 1_000_000, autoCompactWindow: 500_000 })
+
+    custom.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_1', [{ type: 'text', text: 'Ok' }], {
+          message: {
+            id: 'msg_1',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'Ok' }],
+            usage: { input_tokens: 1_000, output_tokens: 20, cache_read_input_tokens: 11_000 },
+          },
+        }),
+      )
+      query.finish({
+        modelUsage: {
+          'claude-opus-5': {
+            inputTokens: 1_000,
+            outputTokens: 20,
+            cacheReadInputTokens: 11_000,
+            cacheCreationInputTokens: 0,
+            contextWindow: 500_000,
+          },
+        },
+      })
+    }
+    await custom.connection.prompt(localId, [{ type: 'text', text: 'Go' }])
+    expect(localTarget.thread.session.usage).toMatchObject({
+      used: 12_020,
+      size: 1_000_000,
+      autoCompactWindow: 500_000,
+    })
+  })
+
   it('keeps the context it knows when a provider counts no tokens', async () => {
     const turn =
       (counts: boolean) =>
@@ -6568,7 +6732,7 @@ describe('subagents', () => {
     return { parent, children, query: () => query, turn }
   }
 
-  it("counts a subagent's context against the auto-compact window set for its model", async () => {
+  it("separates a subagent's model max context window from its model-specific autoCompactWindow", async () => {
     const s = await setup()
     s.sdk.settings = {
       autoCompactWindow: 500_000,
@@ -6578,10 +6742,33 @@ describe('subagents', () => {
       'claude-sonnet-5-5',
       'claude-haiku-5-5',
     ])
-    expect(children[0]!.thread.session.usage).toMatchObject({ used: 10_012, size: 500_000 })
-    expect(children[1]!.thread.session.usage).toMatchObject({ used: 12_012, size: 150_000 })
-    query().finish()
+    // Before result reports each model's max window, default 200k is kept as size; Haiku surfaces
+    // its narrower 150k autoCompactWindow while Sonnet waits for its 1M max window.
+    expect(children[0]!.thread.session.usage).toMatchObject({ used: 10_012, size: 200_000 })
+    expect(children[0]!.thread.session.usage?.autoCompactWindow).toBeUndefined()
+    expect(children[1]!.thread.session.usage).toMatchObject({
+      used: 12_012,
+      size: 200_000,
+      autoCompactWindow: 150_000,
+    })
+    query().finish({
+      modelUsage: {
+        'claude-sonnet-5-5': { contextWindow: 1_000_000 },
+        'claude-haiku-5-5': { contextWindow: 150_000 },
+      } as never,
+    })
     await turn
+    await settle()
+    expect(children[0]!.thread.session.usage).toMatchObject({
+      used: 10_012,
+      size: 1_000_000,
+      autoCompactWindow: 500_000,
+    })
+    expect(children[1]!.thread.session.usage).toMatchObject({
+      used: 12_012,
+      size: 200_000,
+      autoCompactWindow: 150_000,
+    })
   })
 
   it("names the model each subagent ran on, apart from its parent's model", async () => {
@@ -6607,11 +6794,12 @@ describe('subagents', () => {
     await turn
   })
 
-  it("narrows a subagent's window to its model's own once Claude Code reports it", async () => {
+  it("omits a wider autoCompactWindow on a subagent's smaller model window once Claude Code reports it", async () => {
     const s = await setup()
     s.sdk.settings = { autoCompactWindow: 500_000 }
-    const { children, query, turn } = await subagentsOn(s, ['claude-haiku-5-5'])
-    expect(children[0]!.thread.session.usage).toMatchObject({ size: 500_000 })
+    const { children, query, turn } = await subagentsOn(s, ['claude-haiku-5-5', 'claude-opus-5'])
+    expect(children[0]!.thread.session.usage).toMatchObject({ size: 200_000 })
+    expect(children[0]!.thread.session.usage?.autoCompactWindow).toBeUndefined()
     query().finish({
       modelUsage: {
         'claude-opus-5': { contextWindow: 1_000_000 },
@@ -6621,6 +6809,12 @@ describe('subagents', () => {
     await turn
     await settle()
     expect(children[0]!.thread.session.usage).toMatchObject({ used: 10_012, size: 200_000 })
+    expect(children[0]!.thread.session.usage?.autoCompactWindow).toBeUndefined()
+    expect(children[1]!.thread.session.usage).toMatchObject({
+      used: 12_012,
+      size: 1_000_000,
+      autoCompactWindow: 500_000,
+    })
   })
 })
 

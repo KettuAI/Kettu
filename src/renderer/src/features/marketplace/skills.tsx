@@ -47,6 +47,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { useHostAway } from '@renderer/stores/window-host'
 import {
   installSkill,
   openBuiltinMcpGroup,
@@ -75,8 +76,7 @@ import {
   TryAskingSection,
   WorksWithValue,
 } from './item-page-parts'
-import { runBatchHostInstall, useMarketplaceScopeInfo, useMultiHostSkillStatus } from './multi-host'
-import { MultiHostInstallAction } from './multi-host-ui'
+import { useMarketplaceScopeInfo, useMultiHostSkillStatus } from './multi-host'
 import { requestQuickAgents } from './quick-agents'
 import { BUILTIN_SKILL_PREFIX, catalogSkill, itemKey, keptItemKey } from './model'
 import { ListingFrame, ListingSkeleton, Missing } from './parts'
@@ -546,15 +546,16 @@ function ManagedSkillListing({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const { isMultiHost, targetHosts } = useMarketplaceScopeInfo()
+  const offline = useHostAway(scope.hostId) !== null
+  const { hasMultipleComputers, allHosts, selectHost } = useMarketplaceScopeInfo()
   const { useMarketplaceStore, useSettingsStore } = scope
   const loaded = useMarketplaceStore((s) => s.skills)
   const loading = useMarketplaceStore((s) => s.skillsLoading)
   const kept = useSettingsStore((s) => s.settings.marketplace.skills.find((x) => x.id === id))
   const updateInfo = useMarketplaceStore((s) => s.skillUpdates[id])
   const entry = loaded ? catalogSkill(scope, id) : null
-  const showMultiHost = isMultiHost && Boolean(entry)
-  const multi = useMultiHostSkillStatus(id, entry?.name, showMultiHost)
+  const showComputerRail = hasMultipleComputers && Boolean(entry)
+  const multi = useMultiHostSkillStatus(id, entry?.name, showComputerRail)
   const agentsLine = useAgentsLine(kept?.agents ?? 'all')
   const busy = useBusy(busyKey('skill', id))
   const backLabel = backLabelForTab(tab, t)
@@ -655,22 +656,6 @@ function ManagedSkillListing({
     )
   }
 
-  const installSkillAllOnline = (hostIds: (string | null)[]) => {
-    if (!entry) return
-    void runBatchHostInstall(
-      title,
-      targetHosts,
-      hostIds,
-      (targetScope, _host, fail) =>
-        installSkill(targetScope, { kind: 'catalog', id: entry.id }, 'all', entry.id, {
-          silentToast: true,
-          silentError: true,
-          onError: fail,
-        }),
-      { key: thingKey('skills', entry.id), kind: 'skills' },
-    )
-  }
-
   return (
     <ListingFrame back={back} label={backLabel} crumb={title} rise>
       <ItemHero
@@ -681,67 +666,49 @@ function ManagedSkillListing({
         kindLabel={t('kind.skill')}
         description={description}
         actions={
-          showMultiHost ? (
-            <MultiHostInstallAction
-              itemName={title}
-              summary={multi.summary}
-              busy={multi.busy}
-              size="md"
-              heroPrimary
-              hostReason={(hostId) => {
-                const clash = multi.conflictNameForHost(hostId)
-                return clash ? t('multiHost.detail.nameTaken', { name: clash }) : null
-              }}
-              onInstallHost={installSkillOnHost}
-              onInstallAllOnline={installSkillAllOnline}
-            />
-          ) : (
-            <>
-              {kept && updateInfo?.hasUpdate && (
+          <>
+            {kept && updateInfo?.hasUpdate && (
+              <Button
+                size="md"
+                disabled={offline}
+                loading={busy}
+                onClick={() => void updateManagedSkill(scope, kept)}
+              >
+                {t('skills.updateNow')}
+              </Button>
+            )}
+            {kept?.source === 'local' && (
+              <Button
+                size="md"
+                variant="secondary"
+                disabled={offline}
+                loading={busy}
+                icon={<Icon icon={RefreshIcon} size={14} />}
+                onClick={() => void reloadKeptSkill(scope, kept)}
+              >
+                {t('skills.reload')}
+              </Button>
+            )}
+            {kept ? (
+              <KeptSkillControls skill={kept} onRemoved={back} compact={!!updateInfo?.hasUpdate} />
+            ) : (
+              entry && (
                 <Button
                   size="md"
+                  variant="primary"
                   loading={busy}
-                  onClick={() => void updateManagedSkill(scope, kept)}
+                  disabled={Boolean(sameName) || offline}
+                  onClick={() => installSkillOnHost(scope.hostId)}
                 >
-                  {t('skills.updateNow')}
+                  {busy ? t('install.installing') : t('row.install')}
                 </Button>
-              )}
-              {kept?.source === 'local' && (
-                <Button
-                  size="md"
-                  variant="secondary"
-                  loading={busy}
-                  icon={<Icon icon={RefreshIcon} size={14} />}
-                  onClick={() => void reloadKeptSkill(scope, kept)}
-                >
-                  {t('skills.reload')}
-                </Button>
-              )}
-              {kept ? (
-                <KeptSkillControls
-                  skill={kept}
-                  onRemoved={back}
-                  compact={!!updateInfo?.hasUpdate}
-                />
-              ) : (
-                entry && (
-                  <Button
-                    size="md"
-                    variant="primary"
-                    loading={busy}
-                    disabled={Boolean(sameName)}
-                    onClick={() => installSkillOnHost(scope.hostId)}
-                  >
-                    {busy ? t('install.installing') : t('row.install')}
-                  </Button>
-                )
-              )}
-            </>
-          )
+              )
+            )}
+          </>
         }
       />
 
-      {!showMultiHost && sameName && !kept && (
+      {sameName && !kept && (
         <div className="mx-note" data-tone="warn">
           <Icon icon={Alert02Icon} size={15} />
           <span className="mx-note__text">
@@ -790,7 +757,7 @@ function ManagedSkillListing({
         </div>
 
         <aside className="mx-side">
-          {showMultiHost && (
+          {showComputerRail && (
             <ComputerRail
               itemKey={thingKey('skills', id)}
               facts={{}}
@@ -800,7 +767,7 @@ function ManagedSkillListing({
               isBusy={multi.isHostBusy}
               conflicts={
                 new Map(
-                  targetHosts.flatMap((host): [string | null, string][] => {
+                  allHosts.flatMap((host): [string | null, string][] => {
                     const clash = multi.conflictNameForHost(host.id)
                     return clash
                       ? [[host.id, t('multiHost.detail.nameTaken', { name: clash })]]
@@ -809,9 +776,10 @@ function ManagedSkillListing({
                 )
               }
               onInstall={installSkillOnHost}
-              onManage={(hostId) =>
-                openMarketplace({ item: keptItemKey('skill', id), tab, hostId })
-              }
+              onManage={(hostId) => {
+                selectHost(hostId)
+                openMarketplace({ item: keptItemKey('skill', id), tab })
+              }}
             />
           )}
           {kept && <SkillAgentsRailCard skill={kept} />}

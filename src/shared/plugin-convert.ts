@@ -39,4 +39,6 @@ export interface PluginConverted {
   /** The Kettu plugin's name. */
   name: string
   conversion: PluginConversion
+  /** True when the converted output was written into managed temporary publish staging. */
+  staged?: boolean
 }

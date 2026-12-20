@@ -82,12 +82,15 @@ import {
   balanceSpecToDraft,
   catalogGroupOf,
   draftToBalanceSpec,
+  draftToQuotaSpec,
   emptyBalanceSpecDraft,
+  emptyQuotaSpecDraft,
   enabledModelsCount,
   formatCurrencyAmount,
   headersToRecord,
   hostOfEndpoints,
   isBalanceSpecDraftValid,
+  isQuotaSpecDraftValid,
   openExternalUrl,
   presetBadge,
   presetConsoleName,
@@ -98,8 +101,9 @@ import {
   resolveActivePresetRoute,
   searchCatalogPresets,
   type BalanceSpecDraft,
+  type QuotaSpecDraft,
 } from './helpers'
-import { BalanceSpecFields } from './balance-fields'
+import { BalanceSpecFields, QuotaSpecFields } from './balance-fields'
 import { ModelFamilyPicker } from './model-family-picker'
 import { EndpointHintTooltip, ProtocolTestTable, ProviderErrorAlert } from './provider-alert'
 
@@ -313,6 +317,7 @@ export function AddProviderDialog({
   const [balanceDraft, setBalanceDraft] = useState<BalanceSpecDraft>(() =>
     defaultBalanceDraftForScreen(start.kind === 'import' ? { kind: 'pick' } : start),
   )
+  const [quotaDraft, setQuotaDraft] = useState<QuotaSpecDraft>(() => emptyQuotaSpecDraft())
   const [advOpen, setAdvOpen] = useState(false)
 
   const [testing, setTesting] = useState(false)
@@ -594,6 +599,7 @@ export function AddProviderDialog({
         !isLocalTarget && isBalanceSpecDraftValid(balanceDraft)
           ? draftToBalanceSpec(balanceDraft)
           : null
+      const testQuotaSpec = isQuotaSpecDraftValid(quotaDraft) ? draftToQuotaSpec(quotaDraft) : null
       let input: ProviderTestInput
       if (screen.kind === 'custom') {
         const hasManualOverrides = providerProtocols({ endpoints: overrideEndpoints }).length > 0
@@ -611,6 +617,7 @@ export function AddProviderDialog({
           ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
           apiKey: keyVal || null,
           balanceSpec: testBalanceSpec,
+          quotaSpec: testQuotaSpec,
         }
       } else {
         input = {
@@ -626,6 +633,7 @@ export function AddProviderDialog({
           ...(Object.keys(customHdrs).length > 0 ? { headers: customHdrs } : {}),
           apiKey: keyVal || null,
           balanceSpec: testBalanceSpec,
+          quotaSpec: testQuotaSpec,
         }
       }
       const res = await onTest(input)
@@ -714,11 +722,12 @@ export function AddProviderDialog({
 
   const canSaveAfterTest = testPassed || errorKind === 'insufficient_balance'
   const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
+  const quotaValid = isQuotaSpecDraftValid(quotaDraft)
 
   const canSubmit = (() => {
     if (saving || testing || screen.kind === 'pick') return false
     if (pendingBind) return true
-    if (!balanceValid) return false
+    if (!balanceValid || !quotaValid) return false
     if (screen.kind === 'preset') {
       if (providerProtocols({ endpoints: effectiveEndpoints }).length === 0) return false
       if (isLocalTarget) {
@@ -761,6 +770,7 @@ export function AddProviderDialog({
               ? null
               : draftToBalanceSpec(balanceDraft)
           : draftToBalanceSpec(balanceDraft)
+      const finalQuotaSpec = isQuotaSpecDraftValid(quotaDraft) ? draftToQuotaSpec(quotaDraft) : null
       const input: ProviderCreateInput =
         screen.kind === 'preset'
           ? {
@@ -774,6 +784,7 @@ export function AddProviderDialog({
               apiKey: trimmedKey,
               currency: importNotice?.currency ?? screen.preset.currency ?? null,
               balanceSpec: finalBalanceSpec,
+              quotaSpec: finalQuotaSpec,
               models: models.length > 0 ? models : buildInitialModelsFromPreset(screen.preset),
             }
           : {
@@ -785,6 +796,7 @@ export function AddProviderDialog({
               apiKey: trimmedKey,
               ...(importNotice?.currency ? { currency: importNotice.currency } : {}),
               balanceSpec: finalBalanceSpec,
+              quotaSpec: finalQuotaSpec,
               models,
             }
       const shouldDisableOfficial =
@@ -1745,6 +1757,30 @@ export function AddProviderDialog({
                           if (testResult) setTestResult(null)
                         }}
                       />
+                    )}
+
+                    <QuotaSpecFields
+                      draft={quotaDraft}
+                      endpoints={effectiveEndpoints}
+                      baseUrl={screen.kind === 'custom' ? customAddress : undefined}
+                      onChange={(next) => {
+                        if (creationLocked) return
+                        setQuotaDraft(next)
+                        if (testResult) setTestResult(null)
+                      }}
+                    />
+
+                    {testResult?.quotaProbe && (
+                      <p className="kmp-m5-next">
+                        <Icon icon={InformationCircleIcon} size={13} />
+                        {testResult.quotaProbe.ok
+                          ? t('providers.add.quotaProbeOk', {
+                              count: testResult.quotaProbe.cardCount,
+                            })
+                          : t('providers.add.quotaProbeError', {
+                              error: testResult.quotaProbe.error ?? t('providers.test.failedShort'),
+                            })}
+                      </p>
                     )}
                   </div>
                 </CollapsibleContent>

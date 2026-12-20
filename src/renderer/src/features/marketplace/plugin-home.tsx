@@ -14,6 +14,7 @@ import {
   CloudUploadIcon,
   CommandLineIcon,
   Copy01Icon,
+  DashboardSpeed02Icon,
   Download01Icon,
   FlashIcon,
   Link01Icon,
@@ -57,6 +58,7 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { setUsageView } from '@renderer/stores/usage'
 import {
   openBotEditor,
   openBotManage,
@@ -64,6 +66,7 @@ import {
   openPluginPane,
   openSession,
   openSettingsRow,
+  openUsage,
   setMarketplaceTab,
   useViewStore,
   type MarketplaceTab,
@@ -112,6 +115,7 @@ const WHERE_ICON = {
   tools: AiBrain01Icon,
   bots: Message01Icon,
   sync: CloudUploadIcon,
+  quota: DashboardSpeed02Icon,
 } as const satisfies Record<string, IconSvgElement>
 
 /** One place the plugin shows up: where, what it adds there, and a way to it. */
@@ -159,7 +163,14 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
   const [choosing, setChoosing] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
-  if (!contents.script && !contents.memoryBackend && !contents.syncBackend) return null
+  if (
+    !contents.script &&
+    !contents.memoryBackend &&
+    !contents.syncBackend &&
+    !contents.quotaSource
+  ) {
+    return null
+  }
   const rows: ReactNode[] = []
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
@@ -276,6 +287,32 @@ function WhereSection({ plugin }: { plugin: InstalledKettuPlugin }) {
               {t('plugin.where.openSync')}
             </button>
           )
+        }
+      />,
+    )
+  }
+  if (contents.quotaSource) {
+    const qs = contents.quotaSource
+    const qsTitle = languageText(qs.title, locale) || qs.id
+    const qsDesc = qs.description ? languageText(qs.description, locale) : null
+    rows.push(
+      <WhereRow
+        key="quotaSource"
+        icon={WHERE_ICON.quota}
+        place={t('plugin.where.quota')}
+        title={t('plugin.where.quotaSource')}
+        note={qsDesc ? `${qsTitle} · ${qsDesc}` : qsTitle}
+        end={
+          <button
+            type="button"
+            className="k-plug-go"
+            onClick={() => {
+              setUsageView('quota')
+              openUsage()
+            }}
+          >
+            {t('plugin.where.openQuota')}
+          </button>
         }
       />,
     )

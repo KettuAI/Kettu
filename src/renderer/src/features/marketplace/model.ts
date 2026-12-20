@@ -45,6 +45,7 @@ export interface Listing {
   repository: string | null
   website: string | null
   brand: string | null
+  keywords?: readonly string[]
   spec: McpSpec
   source: MarketServer['source']
 }
@@ -75,6 +76,7 @@ export function fromCatalog(server: CatalogServer): Listing {
     repository: server.repository,
     website: server.website,
     brand: server.brand,
+    ...(server.keywords?.length ? { keywords: server.keywords } : {}),
     spec: server.spec,
     source: 'registry',
   }
@@ -262,11 +264,17 @@ export function skillFromAnthropic(skill: CatalogSkill): boolean {
   return /anthropic/i.test(skill.publisher) || skill.id.startsWith('anthropics/skills')
 }
 
-/** Whether a listing matches what the search field holds, by its name, maker and line. */
+/** Whether a listing matches what the search field holds, by its name, maker, aliases and line. */
 export function matchesQuery(listing: Listing, query: string): boolean {
   const needle = query.trim().toLocaleLowerCase()
   if (!needle) return true
-  return [listing.title, listing.publisher, listing.description, listing.id]
+  return [
+    listing.title,
+    listing.publisher,
+    listing.description,
+    listing.id,
+    ...(listing.keywords ?? []),
+  ]
     .filter(Boolean)
     .join(' ')
     .toLocaleLowerCase()

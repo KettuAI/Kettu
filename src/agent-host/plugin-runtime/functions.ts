@@ -24,6 +24,8 @@ import {
 } from './network'
 import { ownCalls, type PluginOwnDeps } from './own-api'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
+import { providersCalls, type PluginProvidersDeps } from './providers-api'
+import { quotaCalls, type PluginQuotaInvalidateDeps } from './quota-source'
 import { remoteCalls, type PluginRemoteDeps } from './remote-api'
 import { sessionCalls, type PluginSessionsDeps } from './sessions-api'
 import { usageCalls, type PluginUsageDeps } from './usage-api'
@@ -90,6 +92,10 @@ export interface PluginApiDeps {
   remote?: PluginRemoteDeps
   /** Read-only cached per-account subscription quota snapshots (`usage.limits.list`). */
   usage?: PluginUsageDeps
+  /** Read-only sanitized Model Provider metadata (`providers.list`). */
+  providers?: PluginProvidersDeps
+  /** Throttled refresh invalidation for `quotaSource` plugins (`quota.invalidate`). */
+  quota?: PluginQuotaInvalidateDeps
   /** User-confirmed local folder project registration (`projects.add`). */
   projects?: PluginProjectsDeps
 }
@@ -169,6 +175,8 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...connectorCalls,
     ...remoteCalls(deps.remote, deps.files),
     ...usageCalls(deps.usage),
+    ...providersCalls(deps.providers),
+    ...quotaCalls(deps.quota),
     ...projectCalls(deps.projects),
   })
 }

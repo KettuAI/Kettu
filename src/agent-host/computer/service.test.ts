@@ -19,6 +19,8 @@ import type { ComputerUseView } from '@shared/thread'
 import {
   ComputerDriver,
   ComputerDriverCrashError,
+  DRIVER_MCP_ARGS,
+  driverEnv,
   isDriverCrashError,
   type DriverCallOptions,
   type DriverClientLike,
@@ -1479,6 +1481,19 @@ function makeFakeDriverConnection(
   }
   return handle
 }
+
+describe('cua-driver MCP launch protocol', () => {
+  it('requests direct legacy per-tool MCP surface with embedded and offline env switches', () => {
+    expect(DRIVER_MCP_ARGS).toEqual(['mcp', '--direct', '--legacy-mcp'])
+    expect(driverEnv({ DISPLAY: ':0', CUA_DRIVER_PERMISSION_MODE: 'unrestricted' })).toEqual({
+      DISPLAY: ':0',
+      CUA_DRIVER_EMBEDDED: '1',
+      DO_NOT_TRACK: '1',
+      CUA_DRIVER_RS_UPDATE_CHECK: 'false',
+      CUA_DRIVER_DISABLE_UNRESTRICTED: '1',
+    })
+  })
+})
 
 describe('cua-driver crash resilience (#6121)', () => {
   const TEXTEDIT = [{ id: 'com.apple.textedit', name: 'TextEdit' }]

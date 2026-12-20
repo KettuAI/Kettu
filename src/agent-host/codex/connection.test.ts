@@ -44,6 +44,7 @@ import { CodexConnection, parseCodexResumeProviderError, userInputs } from './co
 import type { Model } from './protocol'
 import {
   isSubagentNotification,
+  shouldWrapSubagentNotification,
   unwrapSubagentNotification,
   wrapSubagentNotification,
 } from './subagent-notification'
@@ -367,7 +368,7 @@ describe('sessions', () => {
     })
   })
 
-  it('starts a thread with the default mode, the folder untrusted and Kettu’s MCP server', async () => {
+  it('starts a thread following Codex config by default, with the folder untrusted and Kettu’s MCP server', async () => {
     const { server, connection } = await connect()
     const opened = await connection.newSession('/project', {
       mcpServers: [
@@ -384,9 +385,6 @@ describe('sessions', () => {
     expect(opened.sessionId).toBe('thread-1')
     expect(server.sent('thread/start')[0]).toEqual({
       cwd: '/project',
-      approvalPolicy: 'on-request',
-      approvalsReviewer: 'auto_review',
-      sandbox: 'workspace-write',
       config: {
         projects: { '/project': { trust_level: 'untrusted' } },
         features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
@@ -437,9 +435,17 @@ describe('sessions', () => {
     })
     expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
 
-    // Hidden probes never enter Full access even if fullAccess is passed.
+    // Hidden options probes follow local Codex config (ignoring fullAccess: true), while
+    // operational hidden tasks (titles, limits, etc.) always send safe explicit overrides.
     await connection.newSession('/project', { hidden: 'options', fullAccess: true })
-    expect(server.sent('thread/start')[1]).toMatchObject({
+    const optionsStart = server.sent('thread/start')[1]
+    expect(optionsStart).toMatchObject({ ephemeral: true })
+    expect(optionsStart).not.toHaveProperty('approvalPolicy')
+    expect(optionsStart).not.toHaveProperty('approvalsReviewer')
+    expect(optionsStart).not.toHaveProperty('sandbox')
+
+    await connection.newSession('/project', { hidden: 'titles', fullAccess: true })
+    expect(server.sent('thread/start')[2]).toMatchObject({
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
       sandbox: 'workspace-write',
@@ -6648,9 +6654,69 @@ describe('inter-session notifications', () => {
     expect(unwrapSubagentNotification(startedInput[0]!.text)).toBe(reportText)
     server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-2', 'completed') })
     await interTurn
+
+    // Explicit notification kind wraps both turn/start and turn/steer; active send_message
+    // directives stay unwrapped as authoritative user-turn inputs while still skipping local slash
+    // command interception (#8045).
+    const directiveStartText = '/compact implement round-2 follow-up without losing authority'
+    const directiveTurn = connection.prompt(
+      'thread-1',
+      [{ type: 'text', text: directiveStartText }],
+      undefined,
+      { interSession: true, interSessionKind: 'directive' },
+    )
+    await until(() => server.sent('turn/start').length === 3)
+    const directiveStartedInput = (server.sent('turn/start')[2] as { input: { text: string }[] })
+      .input
+    expect(directiveStartedInput).toEqual([
+      {
+        type: 'text',
+        text: directiveStartText,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(directiveStartedInput[0]!.text)).toBe(false)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-3') })
+    await tick()
+
+    const directiveSteerText = '/status also fix edge case with </subagent_notification> literal'
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: directiveSteerText }], {
+        interSession: true,
+        interSessionKind: 'directive',
+      }),
+    ).toBe('injected')
+    const directiveSteeredInput = (server.sent('turn/steer')[2] as { input: { text: string }[] })
+      .input
+    expect(directiveSteeredInput).toEqual([
+      {
+        type: 'text',
+        text: directiveSteerText,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(directiveSteeredInput[0]!.text)).toBe(false)
+
+    const notifSteerText = 'Kettu: the turn (round 1) you asked child-1 for ended.'
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: notifSteerText }], {
+        interSession: true,
+        interSessionKind: 'notification',
+      }),
+    ).toBe('injected')
+    const notifSteeredInput = (server.sent('turn/steer')[3] as { input: { text: string }[] }).input
+    expect(notifSteeredInput).toEqual([
+      {
+        type: 'text',
+        text: `<subagent_notification>\n${notifSteerText}\n</subagent_notification>`,
+        text_elements: [],
+      },
+    ])
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-3', 'completed') })
+    await directiveTurn
   })
 
-  it('wraps multi-block inter-session inputs cleanly and preserves round-trip edge cases', () => {
+  it('wraps multi-block inter-session notifications cleanly while keeping directive blocks unwrapped', () => {
     const nested = '<subagent_notification>already tagged</subagent_notification>'
     const wrappedNested = wrapSubagentNotification(nested)
     expect(isSubagentNotification(wrappedNested)).toBe(true)
@@ -6660,15 +6726,21 @@ describe('inter-session notifications', () => {
     ).toBe('UPPER')
     expect(isSubagentNotification('<subagent_notification>   ')).toBe(false)
     expect(wrapSubagentNotification('')).toBe('')
+    expect(shouldWrapSubagentNotification({ interSession: true })).toBe(true)
+    expect(
+      shouldWrapSubagentNotification({ interSession: true, interSessionKind: 'notification' }),
+    ).toBe(true)
+    expect(
+      shouldWrapSubagentNotification({ interSession: true, interSessionKind: 'directive' }),
+    ).toBe(false)
 
-    const inputs = userInputs(
-      [
-        { type: 'text', text: 'From child 1' },
-        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
-        { type: 'resource_link', uri: 'file:///repo/a.ts', name: 'a.ts' },
-      ],
-      { interSession: true },
-    )
+    const blocks = [
+      { type: 'text', text: 'From child 1' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+      { type: 'resource_link', uri: 'file:///repo/a.ts', name: 'a.ts' },
+    ] as const
+
+    const inputs = userInputs(blocks, { interSession: true })
     expect(inputs).toEqual([
       {
         type: 'text',
@@ -6681,6 +6753,16 @@ describe('inter-session notifications', () => {
         text: '<subagent_notification>\n[@a.ts](file:///repo/a.ts)\n</subagent_notification>',
         text_elements: [],
       },
+    ])
+
+    expect(userInputs(blocks, { interSession: true, interSessionKind: 'notification' })).toEqual(
+      inputs,
+    )
+
+    expect(userInputs(blocks, { interSession: true, interSessionKind: 'directive' })).toEqual([
+      { type: 'text', text: 'From child 1', text_elements: [] },
+      { type: 'image', url: 'data:image/png;base64,AAAA' },
+      { type: 'text', text: '[@a.ts](file:///repo/a.ts)', text_elements: [] },
     ])
   })
 
@@ -8800,5 +8882,392 @@ describe('hidden reply-tail next-message marker stripping for Codex (#7560)', ()
     const sideResult = await sidePromise
     expect(sideResult.text).toBe('It is in foo.ts.')
     connection.close()
+  })
+})
+
+describe('Follow Codex local config inheritance and permission enforcement (#7378)', () => {
+  it('omits permission overrides on thread/start and turn/start when following Codex config and reflects resolved mode', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thread-follow-full', {
+        cwd: params.cwd as string,
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    const startParams = server.sent('thread/start')[0]
+    expect(startParams).not.toHaveProperty('approvalPolicy')
+    expect(startParams).not.toHaveProperty('approvalsReviewer')
+    expect(startParams).not.toHaveProperty('sandbox')
+    expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+
+    const t = threadTarget()
+    connection.register('thread-follow-full', t.target)
+    const turnDone = connection.prompt('thread-follow-full', [{ type: 'text', text: 'hello' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const turnParams = server.sent('turn/start')[0]
+    expect(turnParams).not.toHaveProperty('approvalPolicy')
+    expect(turnParams).not.toHaveProperty('approvalsReviewer')
+    expect(turnParams).not.toHaveProperty('sandboxPolicy')
+
+    server.notify('turn/started', { threadId: 'thread-follow-full', turn: turn('turn-1') })
+    server.notify('turn/completed', {
+      threadId: 'thread-follow-full',
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+
+    const status = await connection.prompt('thread-follow-full', [
+      { type: 'text', text: '/status' },
+    ])
+    expect(status.stopReason).toBe('end_turn')
+    const statusText = t
+      .entries()
+      .flatMap((entry) => (entry.kind === 'agent' ? [entry.markdown] : []))
+      .join('\n')
+    expect(statusText).toContain('**Approval:** never')
+    expect(statusText).toContain('**Sandbox:** danger-full-access')
+  })
+
+  it('preserves local workspaceWrite flags when augmenting additionalDirectories while following Codex config', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thread-follow-net', {
+        cwd: params.cwd as string,
+        approvalPolicy: 'untrusted',
+        approvalsReviewer: 'user',
+        sandbox: {
+          type: 'workspaceWrite',
+          writableRoots: ['/project'],
+          networkAccess: true,
+          excludeTmpdirEnvVar: true,
+          excludeSlashTmp: false,
+        },
+      }),
+    )
+
+    const opened = await connection.newSession('/project', {
+      additionalDirectories: ['/extra-dir'],
+    })
+    expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
+    const startParams = server.sent('thread/start')[0]
+    expect(startParams).not.toHaveProperty('approvalPolicy')
+    expect(startParams).not.toHaveProperty('approvalsReviewer')
+    expect(startParams).not.toHaveProperty('sandbox')
+
+    const t = threadTarget()
+    connection.register('thread-follow-net', t.target)
+    const turnDone = connection.prompt('thread-follow-net', [{ type: 'text', text: 'check' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const turnParams = server.sent('turn/start')[0]
+    expect(turnParams).not.toHaveProperty('approvalPolicy')
+    expect(turnParams).not.toHaveProperty('approvalsReviewer')
+    expect(turnParams?.sandboxPolicy).toEqual({
+      type: 'workspaceWrite',
+      writableRoots: ['/project', '/extra-dir'],
+      networkAccess: true,
+      excludeTmpdirEnvVar: true,
+      excludeSlashTmp: false,
+    })
+
+    server.notify('turn/started', { threadId: 'thread-follow-net', turn: turn('turn-1') })
+    server.notify('turn/completed', {
+      threadId: 'thread-follow-net',
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+  })
+
+  it('keeps omitting overrides across resume/fork when following Codex config and sends explicit overrides after setConfigOption', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thread-follow', {
+        cwd: params.cwd as string,
+        approvalPolicy: 'untrusted',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'readOnly', networkAccess: false },
+      }),
+    )
+    server.on('thread/resume', (params) =>
+      threadResponse(params.threadId as string, {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+    server.on('thread/fork', () =>
+      threadResponse('thread-fork-follow', {
+        approvalPolicy: 'never',
+        approvalsReviewer: 'user',
+        sandbox: { type: 'dangerFullAccess' },
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(opened.config.find((o) => o.id === 'mode')?.value).toBe('read-only')
+
+    // Warm resume keeps following local config and updates resolved mode.
+    const resumed = await connection.resumeSession('thread-follow', '/project')
+    expect(server.sent('thread/resume')[0]).not.toHaveProperty('approvalPolicy')
+    expect(server.sent('thread/resume')[0]).not.toHaveProperty('approvalsReviewer')
+    expect(server.sent('thread/resume')[0]).not.toHaveProperty('sandbox')
+    expect(resumed.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+
+    // Fork without explicit mode also omits overrides.
+    const forked = await connection.forkSession('thread-follow', '/project')
+    expect(server.sent('thread/fork')[0]).not.toHaveProperty('approvalPolicy')
+    expect(server.sent('thread/fork')[0]).not.toHaveProperty('approvalsReviewer')
+    expect(server.sent('thread/fork')[0]).not.toHaveProperty('sandbox')
+    expect(forked.config.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+
+    // Switching mode mid-session disables follow-config and sends explicit overrides on turn/start.
+    const updated = await connection.setConfigOption('thread-follow', 'mode', 'read-only')
+    expect(updated.find((o) => o.id === 'mode')?.value).toBe('read-only')
+    expect(server.sent('thread/settings/update').at(-1)).toMatchObject({
+      threadId: 'thread-follow',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+
+    const t = threadTarget()
+    connection.register('thread-follow', t.target)
+    const turnDone = connection.prompt('thread-follow', [{ type: 'text', text: 'after switch' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      threadId: 'thread-follow',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    server.notify('turn/started', { threadId: 'thread-follow', turn: turn('turn-1') })
+    server.notify('turn/completed', {
+      threadId: 'thread-follow',
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+  })
+
+  it('sends explicit overrides for explicit initialMode and enforces strict ceilings on start, resume, fork, and turn', async () => {
+    const { server, connection } = await connect()
+    // Simulate a permissive local config.toml (dangerFullAccess + never) whenever overrides are omitted.
+    const sandboxFromParam = (
+      param: unknown,
+    ):
+      | { type: 'readOnly'; networkAccess: boolean }
+      | {
+          type: 'workspaceWrite'
+          writableRoots: string[]
+          networkAccess: boolean
+          excludeTmpdirEnvVar: boolean
+          excludeSlashTmp: boolean
+        }
+      | { type: 'dangerFullAccess' } =>
+      param === 'read-only'
+        ? { type: 'readOnly', networkAccess: false }
+        : param === 'workspace-write'
+          ? {
+              type: 'workspaceWrite',
+              writableRoots: [],
+              networkAccess: false,
+              excludeTmpdirEnvVar: false,
+              excludeSlashTmp: false,
+            }
+          : { type: 'dangerFullAccess' }
+    server.on('thread/start', (params) => {
+      const id = `thread-strict-${server.sent('thread/start').length}`
+      return threadResponse(id, {
+        cwd: params.cwd as string,
+        approvalPolicy: (params.approvalPolicy as 'on-request' | 'never') ?? 'never',
+        approvalsReviewer: (params.approvalsReviewer as 'user' | 'auto_review') ?? 'user',
+        sandbox: sandboxFromParam(params.sandbox),
+      })
+    })
+    server.on('thread/resume', (params) =>
+      threadResponse(params.threadId as string, {
+        approvalPolicy: (params.approvalPolicy as 'on-request' | 'never') ?? 'never',
+        approvalsReviewer: (params.approvalsReviewer as 'user' | 'auto_review') ?? 'user',
+        sandbox: sandboxFromParam(params.sandbox),
+      }),
+    )
+    server.on('thread/fork', (params) =>
+      threadResponse('thread-strict-fork', {
+        approvalPolicy: (params.approvalPolicy as 'on-request' | 'never') ?? 'never',
+        approvalsReviewer: (params.approvalsReviewer as 'user' | 'auto_review') ?? 'user',
+        sandbox: sandboxFromParam(params.sandbox),
+      }),
+    )
+
+    // 1. Explicit Kettu start mode ('read-only') always overrides permissive local config.
+    const explicitReadOnly = await connection.newSession('/project', { initialMode: 'read-only' })
+    expect(server.sent('thread/start')[0]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'read-only',
+    })
+    expect(explicitReadOnly.config.find((o) => o.id === 'mode')?.value).toBe('read-only')
+
+    const t = threadTarget()
+    connection.register(explicitReadOnly.sessionId, t.target)
+    const turnDone = connection.prompt(explicitReadOnly.sessionId, [{ type: 'text', text: 'hi' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    server.notify('turn/started', { threadId: explicitReadOnly.sessionId, turn: turn('turn-1') })
+    server.notify('turn/completed', {
+      threadId: explicitReadOnly.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await turnDone
+
+    // 2. Enforced workflow ceiling ('accept-edits') clamps attempted escalation (agent-full-access / fullAccess).
+    const clampedTier = await connection.newSession('/project', {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'accept-edits',
+      initialMode: 'agent-full-access',
+      fullAccess: true,
+    })
+    expect(server.sent('thread/start')[1]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+    })
+    expect(clampedTier.config.find((o) => o.id === 'mode')?.value).toBe('workspace-write')
+
+    // 3. Scope-gated enforcement (no enforcedPermissionMode) fails closed to read-only when omitted
+    // and clamps explicit escalation to workspace-write.
+    await connection.newSession('/project', {
+      enforcePermissions: true,
+      fullAccess: true,
+    })
+    expect(server.sent('thread/start')[2]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'read-only',
+    })
+    await connection.newSession('/project', {
+      enforcePermissions: true,
+      initialMode: 'agent-full-access',
+    })
+    expect(server.sent('thread/start')[3]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+    })
+
+    // 4. Resume and fork under enforcePermissions also send explicit clamped overrides.
+    await connection.resumeSession('thread-ext', '/project', {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'ask',
+      fullAccess: true,
+    })
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'read-only',
+    })
+
+    await connection.forkSession('thread-ext', '/project', {
+      enforcePermissions: true,
+      enforcedPermissionMode: 'accept-edits',
+      fullAccess: true,
+    })
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandbox: 'workspace-write',
+    })
+  })
+
+  it('disables default_mode_request_user_input when disableDefaultModeRequestUserInput is set while keeping top-level sessions enabled (#8042)', async () => {
+    const { server, connection } = await connect()
+
+    // 1. Delegated child sessions explicitly turn off `default_mode_request_user_input` across
+    //    start, resume, and fork while keeping `mcp_tool_list_changed` enabled.
+    const child = await connection.newSession('/project', {
+      disableDefaultModeRequestUserInput: true,
+    })
+    await connection.resumeSession('thread-child', '/project', {
+      disableDefaultModeRequestUserInput: true,
+    })
+    await connection.forkSession(child.sessionId, '/project', {
+      disableDefaultModeRequestUserInput: true,
+    })
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      expect(server.sent(method)[0]).toMatchObject({
+        config: {
+          features: {
+            default_mode_request_user_input: false,
+            mcp_tool_list_changed: true,
+          },
+        },
+      })
+    }
+
+    // 2. Top-level interactive sessions (option omitted/false) keep `default_mode_request_user_input: true`.
+    const topLevel = await connection.newSession('/project', {})
+    await connection.resumeSession('thread-top', '/project', {})
+    await connection.forkSession(topLevel.sessionId, '/project', {})
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      expect(server.sent(method)[1]).toMatchObject({
+        config: {
+          features: {
+            default_mode_request_user_input: true,
+            mcp_tool_list_changed: true,
+          },
+        },
+      })
+    }
+  })
+
+  it('resolves defaultMode from config/read while ignoring untrusted project layers', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        sandbox_mode: 'danger-full-access',
+        approval_policy: 'never',
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            sandbox_mode: 'read-only',
+            approval_policy: 'on-request',
+            approvals_reviewer: 'user',
+          },
+        },
+        {
+          name: { type: 'project', dotCodexFolder: '/project/.codex' },
+          config: {
+            sandbox_mode: 'danger-full-access',
+            approval_policy: 'never',
+          },
+        },
+      ],
+    }))
+    await expect(connection.defaultMode('/project')).resolves.toBe('read-only')
+
+    server.on('config/read', () => ({
+      config: {
+        sandbox_mode: 'danger-full-access',
+        approval_policy: 'never',
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            sandbox_mode: 'danger-full-access',
+            approval_policy: 'never',
+          },
+        },
+      ],
+    }))
+    await expect(connection.defaultMode('/project')).resolves.toBe('agent-full-access')
   })
 })

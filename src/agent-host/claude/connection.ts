@@ -72,9 +72,10 @@ import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
 import { versionAtLeast } from '../versions'
 import {
   compactWindows,
-  contextWindow,
-  NO_COMPACT_WINDOWS,
+  hasOneMillionContextSuffix,
+  resolveContextWindow,
   type CompactWindows,
+  type ResolvedContextWindow,
 } from './compact-window'
 import {
   allowsBypassPermissions,
@@ -486,8 +487,10 @@ interface Session {
   resumed: boolean
   /** The latest running totals by model; undefined until the query's first result. */
   totals: Record<string, ModelUsage> | undefined
-  /** The auto-compact windows its settings and environment set. */
+  /** The auto-compact windows and explicit max-context settings of this session. */
   compact: CompactWindows
+  /** Raw model context windows reported by `getContextUsage().rawMaxTokens`, keyed by model id. */
+  rawWindows: Map<string, number>
   /** Whether Claude Code sends its state changes, which end a turn. */
   states: boolean
   /** Claude Code has not gone idle since it last ran, as while background agents hold it. */
@@ -1579,8 +1582,8 @@ export class ClaudeConnection implements AgentConnection {
         ? 'bypassPermissions'
         : defaultModeFromSettings(settings.values, allowBypass)
     const input = new Input()
-    const windowOf = (model: string): number | null =>
-      contextWindow(session.compact, model, ownWindow(session.totals, model))
+    const windowOf = (model: string, main: boolean): ResolvedContextWindow =>
+      this.resolveWindow(session, model, main)
     const session: Session = {
       id: sessionId,
       cwd,
@@ -1603,7 +1606,8 @@ export class ClaudeConnection implements AgentConnection {
       turn: null,
       resumed: how.resume,
       totals: undefined,
-      compact: settings.known ? compactWindows(settings.values, this.env) : NO_COMPACT_WINDOWS,
+      compact: compactWindows(settings.known ? settings.values : {}, this.env, cliPlatform),
+      rawWindows: new Map(),
       states: false,
       busy: false,
       jobs: 0,
@@ -1679,6 +1683,7 @@ export class ClaudeConnection implements AgentConnection {
         session.compact = compactWindows(
           { ...settings.values, env: { ...own, ...withheld } },
           this.env,
+          cliPlatform,
         )
       }
     }
@@ -1702,6 +1707,7 @@ export class ClaudeConnection implements AgentConnection {
       session.compact = compactWindows(
         { ...settings.values, env: { ...own, ...existingFlagEnv, ...providerFlagEnv } },
         env as Env,
+        cliPlatform,
       )
     }
     // A page's question, a limits read, and hidden title/translation sessions take none of the
@@ -2561,10 +2567,11 @@ export class ClaudeConnection implements AgentConnection {
         ? new Map([[session.model ?? 'claude', tokenTotals(result.usage ?? {})]])
         : spentSince(totals, session.totals ?? {})
     session.totals = totals
-    const window = (session.model && totals[session.model]?.contextWindow) || undefined
+    const mainModel = mainModelWithSuffix(session, session.model)
+    const resolved = mainModel ? this.resolveWindow(session, mainModel, true) : null
     this.deliver({
       sessionId: session.id,
-      map: (ctx) => usageOutput(ctx, result.total_cost_usd, window),
+      map: (ctx) => usageOutput(ctx, result.total_cost_usd, resolved),
     })
     for (const delivery of session.mapper.resized()) this.deliver(delivery)
     if (!turn) return
@@ -4129,6 +4136,19 @@ export class ClaudeConnection implements AgentConnection {
     })
   }
 
+  private resolveWindow(
+    session: Session,
+    model: string,
+    main: boolean,
+    reportedOverride?: number | null,
+  ): ResolvedContextWindow {
+    const effective = main ? (mainModelWithSuffix(session, model) ?? model) : model
+    const reported =
+      reportedOverride !== undefined ? reportedOverride : ownWindow(session.totals, effective)
+    const rawWindow = session.rawWindows.get(effective.toLowerCase()) ?? null
+    return resolveContextWindow(session.compact, effective, reported, rawWindow)
+  }
+
   async readContext(
     sessionId: string,
     cwd: string,
@@ -4139,13 +4159,35 @@ export class ClaudeConnection implements AgentConnection {
     const temporary = live
       ? null
       : await this.temporary(cwd, { ...options, hidden: 'context' }, sessionId)
-    const query = (live ?? temporary)!.query!
+    const active = (live ?? temporary)!
+    const query = active.query!
     try {
       if (temporary) await this.serversConnected(query)
-      return mapContextUsage(await query.getContextUsage({ detail: 'summary' }), Date.now(), {
-        cwd,
-        home: os.homedir(),
-      })
+      const answer = await query.getContextUsage({ detail: 'summary' })
+      const observedModel = answer.model ?? active.model
+      const effectiveModel = mainModelWithSuffix(active, observedModel)
+      const raw =
+        typeof answer.rawMaxTokens === 'number' &&
+        Number.isFinite(answer.rawMaxTokens) &&
+        answer.rawMaxTokens > 0
+          ? answer.rawMaxTokens
+          : null
+      if (live && effectiveModel && raw !== null) {
+        const key = effectiveModel.toLowerCase()
+        const prev = live.rawWindows.get(key)
+        if (prev === undefined || raw > prev) live.rawWindows.set(key, raw)
+      }
+      const reported =
+        raw ??
+        (typeof answer.maxTokens === 'number' &&
+        Number.isFinite(answer.maxTokens) &&
+        answer.maxTokens > 0
+          ? answer.maxTokens
+          : null)
+      const resolved: ResolvedContextWindow = effectiveModel
+        ? this.resolveWindow(active, effectiveModel, true, reported)
+        : { size: active.compact.maxContext ?? reported, autoCompactWindow: null }
+      return mapContextUsage(answer, Date.now(), { cwd, home: os.homedir() }, resolved)
     } finally {
       if (temporary) await this.closeSession(temporary.id)
     }
@@ -4188,22 +4230,64 @@ export class ClaudeConnection implements AgentConnection {
   }
 }
 
+/**
+ * Resolves the main thread's effective model id, preserving a `[1m]` suffix from the selected
+ * model choice when the API's response echoes only the bare canonical model id.
+ */
+function mainModelWithSuffix(session: Session, observed: string | null): string | null {
+  const choice =
+    session.choices.model !== DEFAULT_MODEL
+      ? (modelInfo(session.models, session.choices.model)?.resolvedModel ?? session.choices.model)
+      : (modelInfo(session.models, DEFAULT_MODEL)?.resolvedModel ?? null)
+  if (!observed) return choice
+  if (
+    !hasOneMillionContextSuffix(observed) &&
+    choice &&
+    hasOneMillionContextSuffix(choice) &&
+    canonicalClaudeModel(choice) === canonicalClaudeModel(observed)
+  ) {
+    return choice
+  }
+  return observed
+}
+
+function positiveContextWindow(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
 /** The window Claude Code reported for a model of the session's, under any spelling of it. */
 function ownWindow(totals: Record<string, ModelUsage> | undefined, model: string): number | null {
   if (!totals) return null
-  const exact = totals[model]?.contextWindow
-  if (exact) return exact
+  const exact = positiveContextWindow(totals[model]?.contextWindow)
+  if (exact !== null) return exact
+  const lower = model.toLowerCase()
   const canonical = canonicalClaudeModel(model)
+  const wanted1m = hasOneMillionContextSuffix(model)
+  let suffixMatch: number | null = null
+  let canonicalFallback: number | null = null
   for (const [key, usage] of Object.entries(totals)) {
-    if (usage.contextWindow && canonicalClaudeModel(key) === canonical) return usage.contextWindow
+    const size = positiveContextWindow(usage.contextWindow)
+    if (size === null) continue
+    if (key.toLowerCase() === lower) return size
+    if (canonicalClaudeModel(key) !== canonical) continue
+    if (hasOneMillionContextSuffix(key) === wanted1m && suffixMatch === null) suffixMatch = size
+    else if (canonicalFallback === null) canonicalFallback = size
   }
-  return null
+  return suffixMatch ?? canonicalFallback
 }
 
 /** The session's cost so far and its context window, after a result. */
-function usageOutput(ctx: MapperContext, cost: number, window: number | undefined): MapperOutput {
+function usageOutput(
+  ctx: MapperContext,
+  cost: number,
+  window: ResolvedContextWindow | null,
+): MapperOutput {
   const previous = ctx.thread.session.usage
-  const size = window ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+  const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+  const rawCompact =
+    window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
+  const autoCompactWindow =
+    rawCompact !== null && rawCompact > 0 && rawCompact < size ? rawCompact : undefined
   return {
     patches: [
       {
@@ -4212,6 +4296,7 @@ function usageOutput(ctx: MapperContext, cost: number, window: number | undefine
           usage: {
             used: previous?.used ?? 0,
             size,
+            ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
             cost: Number.isFinite(cost)
               ? { amount: cost, currency: 'USD' }
               : (previous?.cost ?? null),

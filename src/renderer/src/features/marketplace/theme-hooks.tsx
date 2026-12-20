@@ -14,6 +14,7 @@ import { useReason } from '@renderer/features/settings/theme-reason'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import {
   getInstalledThemesForHost,
   installMarketplaceThemeOnHost,
@@ -24,7 +25,7 @@ import {
 } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useThemesStore } from '@renderer/stores/themes'
+import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { updateFor } from './model'
 
 const SHAPE_TOKEN = /^(?:radius(?:$|[-])|hairline$|border-width|elevation-|blur-)/
@@ -258,5 +259,61 @@ export function useMarketplaceThemeAction(listingId: string, name: string) {
         onReplace={(token) => void replace(token)}
       />
     ),
+  }
+}
+
+/**
+ * Uninstalls a Marketplace-installed theme immediately without a confirmation dialog and offers an
+ * Undo toast that reinstalls it from the Marketplace (and re-applies it if it was active).
+ */
+export async function uninstallMarketplaceTheme({
+  id,
+  name,
+  listingId,
+  formatReason,
+  onRemoved,
+}: {
+  id: string
+  name: string
+  listingId: string
+  formatReason: ReturnType<typeof useReason>
+  onRemoved?: () => void
+}): Promise<void> {
+  const wasChosen = useThemesStore.getState().state.chosen === id
+  try {
+    await window.kettu.themes.remove(id)
+    receiveThemes(await window.kettu.themes.get())
+    void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
+    onRemoved?.()
+    toast(i18n.t('settings:appearance.theme.removed', { name }), {
+      label: i18n.t('common:actions.undo'),
+      onClick: () => {
+        void window.kettu.themes
+          .installMarketplace(listingId, { use: wasChosen })
+          .then(async (result) => {
+            receiveThemes(await window.kettu.themes.get())
+            void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
+            if (result.status === 'failed') {
+              toast(
+                i18n.t('marketplace:themes.installFailed', {
+                  name,
+                  reason: formatReason(result.error),
+                }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          })
+          .catch((error: unknown) => {
+            toast(
+              i18n.t('marketplace:themes.installFailed', { name, reason: errorMessage(error) }),
+              undefined,
+              { tone: 'warning' },
+            )
+          })
+      },
+    })
+  } catch (error) {
+    toast(errorMessage(error), undefined, { tone: 'warning' })
   }
 }

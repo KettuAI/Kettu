@@ -38,7 +38,14 @@ import {
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
@@ -864,49 +871,25 @@ export function WorkflowBlueprint({
         )}
       </div>
 
-      {/* 全屏大图审配弹窗（⤢ Expand）：左侧超大自由缩放平移全景 DAG + 右侧常驻配置栏 */}
+      {/* Expanded DAG inspector dialog */}
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent
+          size="viewer"
           showCloseButton={false}
-          className="flex h-[min(86dvh,820px)] w-[min(94vw,1260px)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+          className="flex h-[min(86dvh,820px)] flex-col overflow-hidden"
         >
-          <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-(--thread-line) bg-surface px-4">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="grid size-6 shrink-0 place-items-center rounded-md bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)">
-                <Glyph icon={FlowIcon} size={13} />
-              </span>
-              <div className="min-w-0">
-                <div className="truncate text-ui font-semibold text-primary">{workflowLabel}</div>
-                <div className="truncate text-small text-tertiary">
-                  {t('newSession.workflow.expandedSubtitle', {
-                    steps: workflow.steps.length,
-                    agents: summaryStats.agents.length,
-                    pauses: summaryStats.pauses,
-                  })}
-                </div>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {workflowId && (
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  onClick={() => {
-                    setExpanded(false)
-                    openWorkflowEditor(workflowId, hostId)
-                  }}
-                >
-                  <Glyph icon={PencilEdit02Icon} size={12} />
-                  <span>{t('newSession.workflow.editSchema')}</span>
-                </Button>
-              )}
-              <Button size="xs" onClick={() => setExpanded(false)}>
-                {t('common:actions.done')}
-              </Button>
-            </div>
-          </div>
+          <DialogHeader>
+            <DialogTitle className="truncate">{workflowLabel}</DialogTitle>
+            <DialogDescription className="truncate">
+              {t('newSession.workflow.expandedSubtitle', {
+                steps: workflow.steps.length,
+                agents: summaryStats.agents.length,
+                pauses: summaryStats.pauses,
+              })}
+            </DialogDescription>
+          </DialogHeader>
 
-          <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[1fr_320px]">
+          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-lg border border-(--thread-line) md:grid-cols-[1fr_320px]">
             <DagViewport
               layout={layout}
               metrics={metrics}
@@ -953,6 +936,26 @@ export function WorkflowBlueprint({
               )}
             </aside>
           </div>
+
+          <DialogFooter>
+            {workflowId && (
+              <Button
+                size="md"
+                variant="outline"
+                className="sm:mr-auto"
+                onClick={() => {
+                  setExpanded(false)
+                  openWorkflowEditor(workflowId, hostId)
+                }}
+              >
+                <Glyph icon={PencilEdit02Icon} size={13} />
+                <span>{t('newSession.workflow.editSchema')}</span>
+              </Button>
+            )}
+            <Button size="md" onClick={() => setExpanded(false)}>
+              {t('common:actions.done')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>

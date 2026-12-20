@@ -12,6 +12,7 @@ import { pathKey } from '../paths'
 import { convertFolder, convertHarnessPlugin, harnessOf, writeConverted } from '../plugins/convert'
 import type { PackageFile } from '../plugins/package'
 import { checkFileList, matches, modeOf } from './community'
+import type { PublishStaging } from './publish-staging'
 import { MarketCallError, hostFailure } from './publish-tools'
 
 const PARALLEL = 4
@@ -25,6 +26,8 @@ export interface PluginConverterDeps {
   /** Where a listing's conversion is written, in a folder of its own for each. */
   folder: string
   platform?: Platform
+  /** Managed temporary staging for GitHub/archive publishes; staged sources convert into staging. */
+  staging?: Pick<PublishStaging, 'isStagedPath' | 'stageFiles' | 'discard'>
 }
 
 export class PluginConverter {
@@ -46,8 +49,20 @@ export class PluginConverter {
     return this.made.get(this.keyOf(folder)) ?? null
   }
 
-  /** Writes a Kettu plugin next to a harness plugin's folder, which stays as it is. */
+  /**
+   * Writes a Kettu plugin from a harness plugin's folder. Sources inside managed publish staging
+   * are converted into a fresh tracked staging directory (and the superseded staging root is
+   * discarded); regular user folders write `<dir>-kettu` next to the source as before.
+   */
   async folder(source: string): Promise<PluginConverted> {
+    const staging = this.deps.staging
+    if (staging?.isStagedPath(source)) {
+      const converted = await convertFolder(source, this.deps.appVersion, {
+        write: (files) => staging.stageFiles(files),
+      })
+      await staging.discard(source)
+      return this.remember({ ...converted, staged: true })
+    }
     return this.remember(await convertFolder(source, this.deps.appVersion))
   }
 

@@ -1454,4 +1454,61 @@ describe('downloadVerifiedPackage short-write and on-disk verification (#7683)',
     expect(closed).toBe(true)
     expect(readdirSync(tmpDir)).toEqual([])
   })
+
+  it('does not delete resumeDir out from under a replacement download when a prior download is aborted', async () => {
+    const tmpDir = makeTmpRoot()
+    const abortFirst = new AbortController()
+    let firstFetchStarted = false
+    let callCount = 0
+
+    const mockFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      callCount++
+      if (callCount === 1) {
+        firstFetchStarted = true
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(init.signal?.reason ?? new Error('Aborted')),
+            { once: true },
+          )
+        })
+      }
+      return new Response(PAYLOAD, {
+        status: 200,
+        headers: { 'content-length': String(PAYLOAD.byteLength) },
+      })
+    }) as typeof fetch
+
+    const first = downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [SOURCE_A],
+      userAgent: 'test',
+      fetch: mockFetch,
+      tmpDir,
+      signal: abortFirst.signal,
+    })
+
+    while (!firstFetchStarted) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+
+    // Abort the first download and start the replacement immediately without awaiting teardown.
+    abortFirst.abort(new Error('Superseded'))
+    const second = downloadVerifiedPackage({
+      version: '0.2.0',
+      fileName: FILE_NAME,
+      expectedSha256: PAYLOAD_SHA256,
+      sources: [SOURCE_A],
+      userAgent: 'test',
+      fetch: mockFetch,
+      tmpDir,
+    })
+
+    await expect(first).rejects.toThrow(/Superseded/)
+    const result = await second
+    expect(result.sha256).toBe(PAYLOAD_SHA256)
+    expect(existsSync(path.join(tmpDir, RESUME_CACHE_DIR_NAME))).toBe(false)
+  })
 })

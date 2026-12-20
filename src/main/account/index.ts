@@ -60,6 +60,10 @@ import {
 export const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 /** 账号头像拉取失败后的默认重试冷却时间（毫秒），避免窗口频繁聚焦反复发起请求。 */
 export const AVATAR_RETRY_COOLDOWN_MS = 30_000
+/** Short backoff delays (ms) when retrying a failed atomic write of a rotated refresh token. */
+const PERSIST_RETRY_DELAYS_MS: readonly number[] = [50, 150]
+/** Default upper bound (ms) for waiting on an in-flight refresh/persist during shutdown. */
+const DEFAULT_FLUSH_TIMEOUT_MS = 3_000
 
 export interface AccountOptions {
   file: string
@@ -93,6 +97,14 @@ export interface AccountOptions {
   refreshCooldownMs?: readonly number[]
   /** 返回当前已知的代理配置阻断原因（例如 Electron 不支持的带账密 SOCKS 代理），用于精确归因刷新失败。 */
   proxyWarning?: () => 'socks-proxy-auth' | null
+  /** Last passive sign-out reason persisted from a previous run (applied when signed out on load). */
+  initialSignedOutReason?: SignedOutReason | null
+  /** Notifies the host to persist or clear the last passive sign-out reason across restarts. */
+  onSignedOutReasonChanged?: (reason: SignedOutReason | null) => void
+  /** Optional `writeAccount` override for deterministic persistence-failure tests. */
+  writeAccount?: (path: string, stored: StoredAccount) => Promise<void>
+  /** Backoff delays (ms) when retrying a failed `writeAccount` during refresh rotation. */
+  persistRetryDelaysMs?: readonly number[]
   /** Optional loopback listener override, mainly for observing server lifecycle in tests. */
   listenLoopback?: typeof listenLoopback
 }
@@ -229,6 +241,11 @@ export class Account {
     this.now = options.now ?? Date.now
     this.client = options.client ?? DESKTOP_CLIENT
     this.lastPersistedToken = stored?.token ?? null
+    if (!stored && options.initialSignedOutReason) {
+      this.signedOut = { reason: options.initialSignedOutReason, failure: null }
+    } else if (stored && options.initialSignedOutReason) {
+      options.onSignedOutReasonChanged?.(null)
+    }
   }
 
   /** Reads the stored sign-in, without the network or decrypting its token. */
@@ -754,6 +771,10 @@ export class Account {
         this.lastCheckFailed = false
         this.refreshProblem = null
         this.relayGroupsCache = null
+        if (stored) {
+          this.signedOut = { reason: null, failure: null }
+          this.options.onSignedOutReasonChanged?.(null)
+        }
         this.resetRefreshCooldown()
         this.resetClientNameSync()
         this.emit()
@@ -786,6 +807,36 @@ export class Account {
     this.refreshBackoffAbort?.abort()
     this.resetClientNameSync()
     this.cancelSignIn()
+  }
+
+  /**
+   * Aborts any scheduled retry backoff and waits (up to `timeoutMs`) for an in-flight refresh
+   * exchange and pending `account.json` write to finish so shutdown or update restarts do not
+   * strand a rotated refresh token in memory.
+   */
+  async flush(timeoutMs = DEFAULT_FLUSH_TIMEOUT_MS): Promise<void> {
+    this.refreshBackoffAbort?.abort()
+    const drain = async (): Promise<void> => {
+      await this.reloadPending?.catch(() => undefined)
+      await this.refreshing?.catch(() => undefined)
+      await this.persisting.catch(() => undefined)
+    }
+    if (timeoutMs <= 0) {
+      await drain()
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null
+    try {
+      await Promise.race([
+        drain(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
   }
 
   private async cameBack(
@@ -897,7 +948,7 @@ export class Account {
     if (!isActive()) throw new SignedOut()
     const generation = await this.enqueuePersist(async () => {
       if (!isActive()) return null
-      await writeAccount(this.options.file, stored)
+      await this.writeStoredAccount(stored)
       if (!isActive()) {
         if (!this.stored) {
           await removeAccount(this.options.file).catch((error: unknown) =>
@@ -917,6 +968,8 @@ export class Account {
       this.avatarFailed = null
       this.lastCheckFailed = false
       this.refreshProblem = null
+      this.signedOut = { reason: null, failure: null }
+      this.options.onSignedOutReasonChanged?.(null)
       this.resetRefreshCooldown()
       this.resetClientNameSync()
       this.signingIn = null
@@ -966,7 +1019,7 @@ export class Account {
       }
       this.stored = next
       let persisted = true
-      await writeAccount(this.options.file, next).catch((error: unknown) => {
+      await this.writeStoredAccount(next).catch((error: unknown) => {
         persisted = false
         this.options.log.error(`Could not write ${this.options.file}`, error)
       })
@@ -993,9 +1046,11 @@ export class Account {
       }
     } catch (error) {
       if (error instanceof SignedOut) return { ok: false, reason: 'signed_out' }
-      const ended = error instanceof TokenUnreadable || isRevokedRefreshError(error)
-      if (ended) await this.failed(error)
-      else this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
+      if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) {
+        await this.failed(error)
+      } else {
+        this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
+      }
       return { ok: false, reason: submitFailure(error) }
     }
   }
@@ -1166,26 +1221,40 @@ export class Account {
       }
       const sealed = await sealToken(tokens.refreshToken, this.options.cipher)
       const committed = await this.enqueuePersist(async () => {
-        if (generation !== this.generation || !this.stored) return null
+        if (generation !== this.generation || !this.stored) return { kind: 'stale' as const }
         const next: StoredAccount = { ...this.stored, ...sealed }
         // Persist the rotated refresh token atomically before exposing the new access token or
-        // releasing the single-flight lock, so subsequent callers and restarts never reuse the old
-        // refresh token.
-        let persisted = true
-        await writeAccount(this.options.file, next).catch((error: unknown) => {
-          persisted = false
-          this.options.log.error(`Could not write ${this.options.file}`, error)
-        })
-        if (generation !== this.generation || !this.stored) return null
+        // releasing the single-flight lock, so subsequent callers and restarts never diverge from
+        // disk. If persistence fails even after retries, withhold the new access token so neither
+        // the rotated refresh token nor its access token is consumed before disk catches up.
+        try {
+          await this.persistAccountWithRetry(next)
+        } catch (error) {
+          this.options.log.error(
+            `Could not persist rotated refresh token to ${this.options.file}; withholding new access token to keep disk and memory consistent`,
+            error,
+          )
+          return { kind: 'failed' as const, error }
+        }
+        if (generation !== this.generation || !this.stored) return { kind: 'stale' as const }
         this.stored = next
-        if (persisted) this.lastPersistedToken = next.token
-        return next
+        this.lastPersistedToken = next.token
+        return { kind: 'ok' as const, stored: next }
       })
-      if (!committed) {
+      if (committed.kind === 'stale') {
         if (this.options.cloud()) {
           void this.options.api.revoke(this.client, tokens.refreshToken).catch(() => undefined)
         }
         throw new SignedOut()
+      }
+      if (committed.kind === 'failed') {
+        const persistError = new AccountNetworkError(
+          `Could not save refreshed credentials to ${this.options.file}: ${(committed.error as Error).message}`,
+        )
+        if (generation === this.generation && this.stored) {
+          this.recordTransientRefreshFailure(persistError)
+        }
+        throw persistError
       }
       this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
       this.resetRefreshCooldown()
@@ -1194,29 +1263,53 @@ export class Account {
     })
   }
 
+  private writeStoredAccount(stored: StoredAccount): Promise<void> {
+    return (this.options.writeAccount ?? writeAccount)(this.options.file, stored)
+  }
+
+  private async persistAccountWithRetry(stored: StoredAccount): Promise<void> {
+    const delays = this.options.persistRetryDelaysMs ?? PERSIST_RETRY_DELAYS_MS
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.writeStoredAccount(stored)
+        return
+      } catch (error) {
+        if (attempt >= delays.length) throw error
+        const delay = delays[attempt]!
+        if (delay > 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, delay)
+            timer.unref?.()
+          })
+        }
+      }
+    }
+  }
+
   private async failed(error: unknown): Promise<void> {
     if (error instanceof SignedOut) return
     if (error instanceof TokenUnreadable) {
-      this.options.log.error(`The sign-in in ${this.options.file} cannot be decrypted`, error)
-      await this.forget('invalid')
+      // Keep the stored sign-in intact: OS keychain / DPAPI decryption can fail transiently after
+      // wake, lock screen, or early startup, and will recover once unlocked.
+      this.options.log.error(
+        `The sign-in in ${this.options.file} could not be decrypted; keeping saved credentials for retry`,
+        error,
+      )
+      if (this.stored) this.setRefreshProblem('keychain')
       return
     }
     if (isRevokedRefreshError(error)) {
       if (error.code === 'account_disabled') {
+        this.options.log.warn(
+          `The account service ended the sign-in (code=${error.code}, status=${error.status}, reason=${error.reason ?? 'none'}): ${error.message}`,
+        )
         await this.forget('disabled')
         return
       }
-      this.options.log.warn(`The account service ended the sign-in: ${error.message}`)
+      this.options.log.warn(
+        `The account service ended the sign-in (code=${error.code}, status=${error.status}, reason=${error.reason ?? 'none'}): ${error.message}`,
+      )
       await this.forget(signedOutReason(error.reason))
-      return
-    }
-    // Refused right after a refresh: the service no longer knows this sign-in.
-    if (
-      error instanceof AccountServiceError &&
-      error.code === 'invalid_token' &&
-      error.status === 401
-    ) {
-      await this.forget('invalid')
       return
     }
     if (isTransientRefreshError(error) && this.stored) {
@@ -1259,6 +1352,7 @@ export class Account {
     this.limits = { plan: null, usage: null, points: null }
     this.relayGroupsCache = null
     this.signedOut = { reason, failure: null }
+    this.options.onSignedOutReasonChanged?.(reason)
     this.emit()
     await this.enqueuePersist(() =>
       removeAccount(this.options.file).catch((error: unknown) =>

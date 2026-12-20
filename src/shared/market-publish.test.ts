@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   LISTING_DESCRIPTION_CHARS,
   LISTING_LINE_CHARS,
+  isPublishedReadyForAccount,
   lineLength,
   lineProblem,
+  marketAccountIdentity,
+  sameMarketAccount,
+  type MarketAccount,
+  type MarketPublished,
 } from './market-publish'
 
 const fits = 'x'.repeat(LISTING_LINE_CHARS)
@@ -68,5 +73,102 @@ describe('lineProblem', () => {
   it('takes another limit when asked', () => {
     expect(lineProblem('abcd', null, 3)).toBe('long')
     expect(lineProblem('abc', null, 3)).toBeNull()
+  })
+})
+
+const ALICE: MarketAccount = { name: 'Alice', email: 'alice@example.com' }
+const BOB: MarketAccount = { name: 'Bob', email: 'bob@example.com' }
+
+function makePublished(account: MarketAccount | null): MarketPublished {
+  return {
+    account,
+    mine: null,
+    error: null,
+    drafts: [],
+    origins: {},
+  }
+}
+
+describe('sameMarketAccount', () => {
+  it('matches identical accounts and case-insensitive emails', () => {
+    expect(sameMarketAccount(ALICE, { name: 'Alice', email: 'alice@example.com' })).toBe(true)
+    expect(sameMarketAccount(ALICE, { name: 'Alice Renamed', email: '  ALICE@example.com ' })).toBe(
+      true,
+    )
+    expect(sameMarketAccount(null, null)).toBe(true)
+    expect(sameMarketAccount(undefined, undefined)).toBe(true)
+  })
+
+  it('distinguishes signed-out, unknown, and different accounts', () => {
+    expect(sameMarketAccount(undefined, null)).toBe(false)
+    expect(sameMarketAccount(undefined, ALICE)).toBe(false)
+    expect(sameMarketAccount(null, ALICE)).toBe(false)
+    expect(sameMarketAccount(ALICE, null)).toBe(false)
+    expect(sameMarketAccount(ALICE, BOB)).toBe(false)
+    expect(sameMarketAccount({ name: 'A', email: '' }, { name: 'B', email: '' })).toBe(false)
+  })
+})
+
+describe('isPublishedReadyForAccount', () => {
+  it('rejects null published, signed-out snapshots, and mismatched accounts', () => {
+    expect(isPublishedReadyForAccount(ALICE, null)).toBe(false)
+    expect(isPublishedReadyForAccount(ALICE, makePublished(null))).toBe(false)
+    expect(isPublishedReadyForAccount(null, makePublished(null))).toBe(false)
+    expect(isPublishedReadyForAccount(null, makePublished(ALICE))).toBe(false)
+    expect(isPublishedReadyForAccount(undefined, makePublished(ALICE))).toBe(false)
+    expect(isPublishedReadyForAccount(BOB, makePublished(ALICE))).toBe(false)
+  })
+
+  it('accepts published snapshots matching the current signed-in account', () => {
+    expect(isPublishedReadyForAccount(ALICE, makePublished(ALICE))).toBe(true)
+    expect(
+      isPublishedReadyForAccount(
+        { name: 'Alice', email: 'ALICE@EXAMPLE.COM' },
+        makePublished(ALICE),
+      ),
+    ).toBe(true)
+  })
+})
+
+describe('marketAccountIdentity', () => {
+  it('returns a safe signed-out identity when account is null or undefined', () => {
+    expect(marketAccountIdentity(null)).toEqual({
+      signedIn: false,
+      name: null,
+      email: null,
+      initial: null,
+      avatar: null,
+    })
+    expect(marketAccountIdentity(undefined)).toEqual({
+      signedIn: false,
+      name: null,
+      email: null,
+      initial: null,
+      avatar: null,
+    })
+  })
+
+  it('derives name and uppercase initial with safe fallbacks', () => {
+    expect(marketAccountIdentity({ name: '  alice ', email: 'a@example.com' })).toEqual({
+      signedIn: true,
+      name: 'alice',
+      email: 'a@example.com',
+      initial: 'A',
+      avatar: null,
+    })
+    expect(marketAccountIdentity({ name: null, email: 'bob@example.com' })).toEqual({
+      signedIn: true,
+      name: 'bob@example.com',
+      email: 'bob@example.com',
+      initial: 'B',
+      avatar: null,
+    })
+    expect(marketAccountIdentity({ name: '   ', email: '   ' })).toEqual({
+      signedIn: true,
+      name: null,
+      email: '   ',
+      initial: null,
+      avatar: null,
+    })
   })
 })

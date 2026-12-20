@@ -14,7 +14,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
-import { resolveHostLabel } from '@renderer/stores/hosts'
+import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
@@ -154,7 +154,10 @@ export async function addCommunityWorkflow(
       currentLocale(),
     )
     if (!how.silentSuccess) {
-      const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
+      const targetHost =
+        scope.hostId !== null || otherHosts(useHostsStore.getState()).length > 0
+          ? resolveHostLabel(scope.hostId)
+          : null
       const undoAction = !how.update
         ? {
             label: tm('redesign.toast.undo'),
@@ -176,11 +179,11 @@ export async function addCommunityWorkflow(
         how.update
           ? tm('toast.workflowUpdated', { name: displayName, version })
           : how.approve && entry.approval === 'approved'
-            ? remoteHost
-              ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: remoteHost })
+            ? targetHost
+              ? tm('multiHost.toast.workflowInstalledOn', { name: displayName, host: targetHost })
               : tm('toast.workflowInstalledApproved', { name: displayName })
-            : remoteHost
-              ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: remoteHost })
+            : targetHost
+              ? tm('multiHost.toast.workflowAddedOn', { name: displayName, host: targetHost })
               : tm('toast.workflowAdded', { name: displayName }),
         undoAction,
         { tone: 'success' },

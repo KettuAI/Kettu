@@ -4,6 +4,7 @@
 
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { collectLocalSkillFolders } from '@shared/local-skill-batch'
 import type { BundlePlan } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { ThemeInstallResult } from '@shared/themes'
@@ -51,7 +52,7 @@ export function useMarketAddController(): MarketAddController {
     initialText: '',
   })
   const [importHostId, setImportHostId] = useState<string | null | undefined>(undefined)
-  const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
+  const [localSkillFolders, setLocalSkillFolders] = useState<string[]>([])
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
   const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
 
@@ -158,9 +159,10 @@ export function useMarketAddController(): MarketAddController {
     (items: MarketInspectItem[]) => {
       void (async () => {
         const single = items.length === 1
+        const skillFolders = collectLocalSkillFolders(items)
         for (const item of items) {
           const target = item.localPath
-          if (!target) continue
+          if (!target || item.kind === 'skill') continue
           if (item.kind === 'agent-plugin') {
             await pluginInstall.start(
               { kind: 'local', path: target },
@@ -184,8 +186,6 @@ export function useMarketAddController(): MarketAddController {
                 { tone: 'warning' },
               )
             }
-          } else if (item.kind === 'skill') {
-            setLocalSkillFolder(target)
           } else if (item.kind === 'workflow' && item.workflowText) {
             try {
               const entry = await scope.request('workflows.add', {
@@ -223,6 +223,9 @@ export function useMarketAddController(): MarketAddController {
             }
           }
         }
+        if (skillFolders.length > 0) {
+          setLocalSkillFolders(skillFolders)
+        }
       })()
     },
     [handleThemeInstallResult, pluginInstall, scope, t],
@@ -255,8 +258,8 @@ export function useMarketAddController(): MarketAddController {
       onImportHostIdChange={setImportHostId}
       mcpDialog={mcpDialog}
       onMcpDialogChange={setMcpDialog}
-      localSkillFolder={localSkillFolder}
-      onLocalSkillFolderChange={setLocalSkillFolder}
+      localSkillFolders={localSkillFolders}
+      onLocalSkillFoldersChange={setLocalSkillFolders}
       localBundlePlan={localBundlePlan}
       onLocalBundlePlanChange={setLocalBundlePlan}
       themeConflict={themeConflict}

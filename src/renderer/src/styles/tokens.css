@@ -200,6 +200,26 @@
   --bot-figure-paper-2: #efe5da;
   --bot-figure-spout: #8fb5ff;
   --bot-figure-beak: #f5b000;
+  /* Declarative Bot avatar rig facial paints (features/bots/bot-rig.tsx). */
+  --bot-rig-white: #ffffff;
+  --bot-rig-screen-ink: #f8fafc;
+  --bot-rig-screen-mouth: #e2e8f0;
+  --bot-rig-ink: #1c2230;
+  --bot-rig-clay-ink: #1e2433;
+  --bot-rig-visor-bg: #1e293b;
+  --bot-rig-scanline: #3b4966;
+  --bot-rig-cyan: #38bdf8;
+  --bot-rig-cyan-deep: #0ea5e9;
+  --bot-rig-green: #4ade80;
+  --bot-rig-green-deep: #16a34a;
+  --bot-rig-orange: #fa5615;
+  --bot-rig-blush: #fb7185;
+  --bot-rig-felt-0: #fffdf6;
+  --bot-rig-felt-1: #f4ecd8;
+  --bot-rig-felt-2: #dfcfaf;
+  --bot-rig-felt-3: #c8b28e;
+  --bot-rig-felt-rim: rgb(255 253 246 / 48%);
+  --bot-rig-felt-shadow: rgb(12 34 30 / 30%);
   /* Kettu's own MCP server's tile in Settings, in the fox's orange. */
   --brand-kettu-tile: linear-gradient(180deg, #ff7a3d, #e8540f);
   /* Running work, in the ink's grays: blue is kept for data and code. */
@@ -334,6 +354,12 @@
   --primary-foreground: #0a59cc;
   /* White on the red of a filled destructive button. */
   --destructive-foreground: #ffffff;
+  /* Destructive button tint: danger ink on a faint danger wash, shared by both button components. */
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: color-mix(in srgb, var(--danger) 8%, transparent);
+  --button-danger-hover-bg: color-mix(in srgb, var(--danger) 12%, transparent);
+  /* Recessed well for ledgers, lists, option rows and code blocks inside dialogs. */
+  --dialog-well: rgb(0 0 0 / 3.5%);
 
   /* On, checked and chosen controls in affectUI's blue: a switch, a check box, a radio, an option
      tile. Each reaches 3:1 on the page; the tint, which follows it, fills a chosen tile. */
@@ -1220,6 +1246,10 @@
     --primary-foreground: #a3c6ff;
     /* On the dark page's lighter red the ink reads, where white falls to 2.4:1. */
     --destructive-foreground: #121213;
+    --button-danger-fg: var(--danger);
+    --button-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+    --button-danger-hover-bg: color-mix(in srgb, var(--danger) 19%, transparent);
+    --dialog-well: rgb(255 255 255 / 4.5%);
 
     --control-on: #5b9aff;
     --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
@@ -1864,6 +1894,10 @@
   --primary-foreground: #a3c6ff;
   /* On the dark page's lighter red the ink reads, where white falls to 2.4:1. */
   --destructive-foreground: #121213;
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: color-mix(in srgb, var(--danger) 13%, transparent);
+  --button-danger-hover-bg: color-mix(in srgb, var(--danger) 19%, transparent);
+  --dialog-well: rgb(255 255 255 / 4.5%);
 
   --control-on: #5b9aff;
   --control-on-tint: color-mix(in srgb, var(--control-on) 11%, transparent);
@@ -2475,6 +2509,16 @@
     var(--button-destructive-bg) 88%,
     var(--text-primary)
   );
+  --button-danger-fg: var(--danger);
+  --button-danger-bg: light-dark(
+    color-mix(in srgb, var(--danger) 8%, transparent),
+    color-mix(in srgb, var(--danger) 13%, transparent)
+  );
+  --button-danger-hover-bg: light-dark(
+    color-mix(in srgb, var(--danger) 12%, transparent),
+    color-mix(in srgb, var(--danger) 19%, transparent)
+  );
+  --dialog-well: color-mix(in srgb, var(--fill-ink) 4%, transparent);
   --tab-active-bg: var(--pane-tab-card);
   --subagent-bg: var(--thread-card);
   --subagent-shadow: 0 0 0 var(--hairline) var(--subagent-border), var(--elevation-card);

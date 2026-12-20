@@ -148,11 +148,16 @@ import {
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
 import { DaemonHostPool } from './host-pool'
 import { PluginHost } from './plugin-host'
-import { ForkedHost, type HostTimings } from './forked-host'
+import { ForkedHost, type HostState, type HostTimings } from './forked-host'
 import { daemonUserAgent } from './update'
 
 type Attention = Extract<HostToMain, { type: 'host:attention' }>
 type ReportParams = Omit<Extract<MainToHost, { type: 'host:report-request' }>, 'type' | 'requestId'>
+
+/** Host states with no live child process where empty busy work is confirmed rather than unknown. */
+function isInactiveHostState(state: HostState): boolean {
+  return state === 'idle' || state === 'stopped' || state === 'failed'
+}
 
 const log = createLogger('daemon')
 // What each host logs carries its own name, as in the app's log.
@@ -254,7 +259,7 @@ export interface HostsOptions {
   /** Makes a Marketplace API call of the agent host's with the account's access token. */
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
   /** An agent's settings tool reads or changes the daemon's settings. */
-  settingsCall?(call: unknown): SettingsCallAnswer
+  settingsCall?(call: unknown): SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
   themeCall?(call: unknown): Promise<ThemeCallAnswer>
   /** The installed protocol converter's binary, downloaded first when missing. */
@@ -411,7 +416,10 @@ export class Hosts {
   private nextCode = 1
   private readonly reportRequests = new Map<number, (result: ReportBuildResult) => void>()
   private nextReport = 1
-  private readonly agentBusyRequests = new Map<number, (sessions: BusySession[]) => void>()
+  private readonly agentBusyRequests = new Map<
+    number,
+    (result: { sessions: BusySession[]; covered: boolean }) => void
+  >()
   private nextAgentBusy = 1
   private readonly externalMcpRequests = new Map<
     number,
@@ -1490,20 +1498,32 @@ export class Hosts {
     })
   }
 
-  /** Working sessions on the agent host, or none when unavailable or silent past `timeoutMs`. */
-  busySessions(timeoutMs: number): Promise<BusySession[]> {
-    if (this.agent.state !== 'ready') return Promise.resolve([])
+  /** 查询 agent-host 上的活跃会话，并标明本次探测是否完整确认（超时、过渡态或宿主退出时 covered 为 false）。 */
+  busySessionsChecked(timeoutMs: number): Promise<{ sessions: BusySession[]; covered: boolean }> {
+    if (isInactiveHostState(this.agent.state)) {
+      return Promise.resolve({ sessions: [], covered: true })
+    }
+    if (this.agent.state !== 'ready') {
+      return Promise.resolve({ sessions: [], covered: false })
+    }
     const requestId = this.nextAgentBusy++
     return new Promise((resolve) => {
-      const done = (sessions: BusySession[]): void => {
+      const done = (result: { sessions: BusySession[]; covered: boolean }): void => {
         clearTimeout(timer)
         this.agentBusyRequests.delete(requestId)
-        resolve(sessions)
+        resolve(result)
       }
-      const timer = setTimeout(() => done([]), timeoutMs)
+      const timer = setTimeout(() => done({ sessions: [], covered: false }), timeoutMs)
       this.agentBusyRequests.set(requestId, done)
-      if (!this.agent.post({ type: 'host:busy-request', requestId })) done([])
+      if (!this.agent.post({ type: 'host:busy-request', requestId })) {
+        done({ sessions: [], covered: false })
+      }
     })
+  }
+
+  /** Working sessions on the agent host, or none when unavailable or silent past `timeoutMs`. */
+  busySessions(timeoutMs: number): Promise<BusySession[]> {
+    return this.busySessionsChecked(timeoutMs).then((result) => result.sessions)
   }
 
   /** Busy foreground terminals and shell background children on the terminal host. */
@@ -1511,11 +1531,14 @@ export class Hosts {
     return this.busyTerminalsChecked(timeoutMs, excludePids).then((result) => result.terminals)
   }
 
-  /** 查询终端宿主上的活跃终端与后台子进程，并标明终端宿主是否已就绪应答（便于 cgroup 扫描去重）。 */
+  /** 查询终端宿主上的活跃终端与后台子进程，并标明本次探测是否完整覆盖（超时、过渡态或宿主退出时 covered 为 false）。 */
   busyTerminalsChecked(
     timeoutMs: number,
     excludePids?: readonly number[],
   ): Promise<{ terminals: BusyTerminal[]; covered: boolean }> {
+    if (isInactiveHostState(this.terminal.state)) {
+      return Promise.resolve({ terminals: [], covered: true })
+    }
     if (this.terminal.state !== 'ready') return Promise.resolve({ terminals: [], covered: false })
     const requestId = this.nextTerminalBusy++
     return new Promise((resolve) => {
@@ -2463,6 +2486,9 @@ export class Hosts {
     ])
     this.terminalExited()
     this.deviceHostExited()
+    for (const answer of [...this.agentBusyRequests.values()]) {
+      answer({ sessions: [], covered: false })
+    }
   }
 
   private setRemoteStatus(status: RemoteHostStatus | null): void {
@@ -2777,12 +2803,21 @@ export class Hosts {
         break
       case 'host:settings-call':
         if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
           const run = this.options.settingsCall
-          this.agent.post({
-            type: 'settings-result',
-            callId: message.callId,
-            answer: run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
-          })
+          void Promise.resolve(
+            run ? run(message.call) : { error: 'The daemon keeps no settings for agents.' },
+          )
+            .catch((error: unknown): SettingsCallAnswer => ({
+              error: error instanceof Error ? error.message : String(error),
+            }))
+            .then((answer) =>
+              this.agent.post({
+                type: 'settings-result',
+                callId,
+                answer,
+              }),
+            )
         }
         break
       case 'host:theme-call':
@@ -2994,11 +3029,10 @@ export class Hosts {
         this.reportRequests.get(message.requestId)?.(reportBuildResult(message.result))
         break
       case 'host:busy': {
-        const resolve = this.agentBusyRequests.get(message.requestId)
-        if (resolve) {
-          this.agentBusyRequests.delete(message.requestId)
-          resolve(Array.isArray(message.sessions) ? message.sessions : [])
-        }
+        this.agentBusyRequests.get(message.requestId)?.({
+          sessions: Array.isArray(message.sessions) ? message.sessions : [],
+          covered: true,
+        })
         break
       }
       case 'host:external-mcp-status': {
@@ -3109,7 +3143,9 @@ export class Hosts {
     for (const answer of [...this.reportRequests.values()]) {
       answer({ ok: false, reason: 'failed', message: t('agentHost.exited') })
     }
-    for (const answer of [...this.agentBusyRequests.values()]) answer([])
+    for (const answer of [...this.agentBusyRequests.values()]) {
+      answer({ sessions: [], covered: false })
+    }
     for (const answer of [...this.externalMcpRequests.values()]) answer(null)
     for (const answer of [...this.syncSnapshotRequests.values()]) answer(null)
     this.syncSnapshotRequests.clear()

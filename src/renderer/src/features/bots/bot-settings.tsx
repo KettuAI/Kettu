@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -34,8 +35,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { ExtraProps } from 'streamdown'
 import {
+  sanitizeBotHandleInput,
+  validateBotHandle,
+  type BotMutationErrorDescriptor,
+} from '@shared/bot-handle'
+import {
   BOT_GRANT_LEVELS,
-  BOT_HANDLE_RE,
   BOT_NAME_CHARS,
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
@@ -58,6 +63,7 @@ import {
   type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
+import { routineBelongsToBot } from '@shared/routine-bot'
 import {
   BOT_SETTINGS_SECTIONS,
   pickActiveSettingsSection,
@@ -77,6 +83,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { minutesLabel } from '@renderer/features/routines/model'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
@@ -84,7 +91,6 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useEntry } from '@renderer/features/session/use-thread'
 import {
-  CONFIRM,
   DangerButton,
   Pill,
   SetButton,
@@ -93,7 +99,7 @@ import {
 } from '@renderer/features/settings/controls'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { EmptyRow, GroupLabel, GroupNote, Notice, RowGroup } from '@renderer/features/settings/rows'
-import { ensureBotHostRoute } from '@renderer/lib/bot-ui-state'
+import { ensureBotHostRoute, formatBotHostError } from '@renderer/lib/bot-ui-state'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
 import { botHost, errorMessage, host, routineHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
@@ -555,19 +561,20 @@ function SettingsAnchorSection({
 
 /** 立即提交单项修改到 Bot，失败时以 Toast 提示。 */
 function useSave(botId: string) {
-  const { t } = useTranslation('bots')
   const update = useBotsStore((s) => s.update)
-  return async (changes: BotChanges): Promise<BotView | null> => {
+  return async (
+    changes: BotChanges,
+    options?: {
+      onError?: (detail: { message: string; descriptor: BotMutationErrorDescriptor | null }) => void
+    },
+  ): Promise<BotView | null> => {
     ensureBotHostRoute(botId)
     try {
       return await update(botId, changes)
     } catch (error) {
-      const data = error instanceof Error ? (error as { data?: { reason?: unknown } }).data : null
-      const message =
-        data?.reason === 'role_conflict'
-          ? t('changeCard.failed_role_conflict')
-          : errorMessage(error)
-      toast(message, undefined, { tone: 'warning' })
+      const detail = formatBotHostError(error, changes.handle)
+      options?.onError?.(detail)
+      toast(detail.message, undefined, { tone: 'warning' })
       return null
     }
   }
@@ -587,7 +594,9 @@ function useBotRoutines(botId: string | undefined, home: string | null) {
   return useMemo(
     () =>
       botId
-        ? Object.values(routinesById).filter((r) => r.botId === botId && routineHost(r.id) === home)
+        ? Object.values(routinesById).filter((r) =>
+            routineBelongsToBot(routineHost(r.id), r.botId, home, botId),
+          )
         : [],
     [routinesById, botId, home],
   )
@@ -690,17 +699,27 @@ function BotIdentity({
   const { t, i18n } = useTranslation('bots')
   const save = useSave(bot.id)
   const botsById = useBotsStore((s) => s.byId)
+  const botHomes = useBotsStore((s) => s.homes)
   const setPaused = useBotsStore((s) => s.setPaused)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
   const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
+  const home = botHomes[bot.id] ?? botHost(bot.id)
+  const handleHintId = useId()
   const [name, setName] = useState(bot.name)
   const [seenName, setSeenName] = useState(bot.name)
   const [handle, setHandle] = useState(bot.handle)
   const [seenHandle, setSeenHandle] = useState(bot.handle)
+  const [seenBotId, setSeenBotId] = useState(bot.id)
+  const [handleSubmitError, setHandleSubmitError] = useState<string | null>(null)
+  const skipHandleBlurRef = useRef(false)
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
   const provenance = formatBotCreator(bot, botsById, t, i18n.language)
 
+  if (bot.id !== seenBotId) {
+    setSeenBotId(bot.id)
+    setHandleSubmitError(null)
+  }
   if (bot.name !== seenName) {
     setSeenName(bot.name)
     setName(bot.name)
@@ -708,7 +727,21 @@ function BotIdentity({
   if (bot.handle !== seenHandle) {
     setSeenHandle(bot.handle)
     setHandle(bot.handle)
+    setHandleSubmitError(null)
   }
+
+  const handleValidation = validateBotHandle(handle, botsById, {
+    hostId: home,
+    homes: botHomes,
+    excludeBotId: bot.id,
+  })
+  const liveHandleError =
+    handleValidation.status === 'invalid'
+      ? t('errors.invalidHandle')
+      : handleValidation.status === 'taken'
+        ? t('errors.handleTaken', { handle: handleValidation.normalized })
+        : null
+  const handleError = liveHandleError ?? handleSubmitError
 
   const saveName = () => {
     const next = name.trim()
@@ -716,18 +749,55 @@ function BotIdentity({
     void save({ name: next })
   }
   const saveHandle = () => {
-    const next = handle.trim().toLowerCase()
-    if (next === bot.handle) return
-    if (!BOT_HANDLE_RE.test(next)) {
-      toast(t('create.badHandle'), undefined, { tone: 'warning' })
-      return setHandle(bot.handle)
+    if (skipHandleBlurRef.current) {
+      skipHandleBlurRef.current = false
+      return
     }
-    void save({ handle: next }).then((ok) => {
-      if (!ok) setHandle(bot.handle)
+    const next = handleValidation.normalized
+    if (next === bot.handle) {
+      setHandle(bot.handle)
+      setHandleSubmitError(null)
+      return
+    }
+    if (liveHandleError) {
+      toast(liveHandleError, undefined, { tone: 'warning' })
+      setHandleSubmitError(liveHandleError)
+      setHandle(bot.handle)
+      return
+    }
+    void save(
+      { handle: next },
+      {
+        onError: ({ message, descriptor }) => {
+          if (descriptor?.field === 'handle') setHandleSubmitError(message)
+        },
+      },
+    ).then((ok) => {
+      if (ok) setHandleSubmitError(null)
+      else setHandle(bot.handle)
     })
   }
   const blurOnEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+  }
+  const onHandleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      skipHandleBlurRef.current = true
+      setHandle(bot.handle)
+      setHandleSubmitError(null)
+      event.currentTarget.blur()
+      return
+    }
+    if (event.key === 'Enter') {
+      if (liveHandleError) {
+        event.preventDefault()
+        toast(liveHandleError, undefined, { tone: 'warning' })
+        return
+      }
+      event.currentTarget.blur()
+    }
   }
   const dot = (
     <span className="kbn-ident__dot" aria-hidden>
@@ -802,7 +872,11 @@ function BotIdentity({
             onKeyDown={blurOnEnter}
           />
           <div className="kbn-ident__meta">
-            <label className="kbn-ident__handle">
+            <label
+              className="kbn-ident__handle"
+              data-bad={handleError !== null || undefined}
+              title={t('create.handleHint')}
+            >
               @
               <input
                 value={handle}
@@ -810,9 +884,14 @@ function BotIdentity({
                 spellCheck={false}
                 autoComplete="off"
                 aria-label={t('manage.handle')}
-                onChange={(e) => setHandle(e.target.value.replace(/^@/, '').toLowerCase())}
+                aria-invalid={handleError !== null || undefined}
+                aria-describedby={handleHintId}
+                onChange={(e) => {
+                  setHandle(sanitizeBotHandleInput(e.target.value))
+                  setHandleSubmitError(null)
+                }}
                 onBlur={saveHandle}
-                onKeyDown={blurOnEnter}
+                onKeyDown={onHandleKeyDown}
               />
             </label>
             {dot}
@@ -831,6 +910,14 @@ function BotIdentity({
               </span>
             )}
           </div>
+          <p
+            id={handleHintId}
+            className="kbn-ident__hint"
+            data-bad={handleError !== null || undefined}
+            role={handleError ? 'alert' : undefined}
+          >
+            {handleError ?? t('create.handleHint')}
+          </p>
         </div>
         <div className="kbs-ident__acts">
           <SetButton
@@ -1855,7 +1942,7 @@ function ComputerSection({
     try {
       await updateBot(bot.id, { syncMode: nextMode })
     } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
+      toast(formatBotHostError(error).message, undefined, { tone: 'warning' })
     } finally {
       setSavingSyncMode(false)
     }
@@ -1870,18 +1957,20 @@ function ComputerSection({
   )
 
   const move = async () => {
-    if (!moveTo?.hostId || moving) return
+    const dest = moveTo
+    const destName = moveToName
+    if (!dest?.hostId || moving) return
+    setMoveTo(null)
     setMoving(true)
     try {
-      await moveHome(bot.id, moveTo.hostId)
-      setMoveTo(null)
+      await moveHome(bot.id, dest.hostId)
       closeBotManage()
       openNewSession(null, null)
-      toast(t('manage.movedToast', { name: bot.name, host: moveToName }), undefined, {
+      toast(t('manage.movedToast', { name: bot.name, host: destName }), undefined, {
         tone: 'success',
       })
     } catch (error) {
-      toast(errorMessage(error), undefined, { tone: 'warning' })
+      toast(formatBotHostError(error, bot.handle).message, undefined, { tone: 'warning' })
     } finally {
       setMoving(false)
     }
@@ -1913,7 +2002,7 @@ function ComputerSection({
               <SetButton
                 aria-haspopup="menu"
                 aria-expanded={open}
-                disabled={busyWork || homes.length === 0}
+                disabled={busyWork || moving || homes.length === 0}
                 title={homes.length === 0 ? t('manage.moveHomeNone') : undefined}
                 iconRight={<Icon icon={ArrowDown01Icon} size={13} />}
                 onClick={toggle}
@@ -1953,22 +2042,35 @@ function ComputerSection({
         </PlainRow>
       </RowGroup>
       <AlertDialog open={moveTo !== null} onOpenChange={(open) => !open && setMoveTo(null)}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
             </AlertDialogTitle>
-            <AlertDialogDescription>{t('manage.moveConfirmBody')}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t('manage.moveConfirmBody', { host: moveToName })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
+          <DialogLedger
+            rows={[
+              {
+                label: t('manage.moveLedgerMove'),
+                items: [t('manage.moveLedgerMoveItem')],
+              },
+              {
+                label: t('manage.moveLedgerClean'),
+                tone: 'gone',
+                items: [t('manage.moveLedgerCleanItem')],
+              },
+              {
+                label: t('delete.stays'),
+                items: [t('manage.moveLedgerStaysItem', { name: bot.name })],
+              },
+            ]}
+          />
           <AlertDialogFooter>
             <AlertDialogCancel>{t('create.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={moving}
-              onClick={(e) => {
-                e.preventDefault()
-                void move()
-              }}
-            >
+            <AlertDialogAction onClick={() => void move()}>
               {t('manage.moveConfirm')}
             </AlertDialogAction>
           </AlertDialogFooter>

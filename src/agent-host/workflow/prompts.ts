@@ -254,6 +254,22 @@ function whereText(round: RoundRecord, folder: string, branch: string | null): s
   return lines.join(' ')
 }
 
+function stepConstraintsText(step: WorkflowStep): string | null {
+  const lines: string[] = []
+  if (step.permission === 'read-only') {
+    lines.push(
+      'This step is constrained to read-only access: inspect and analyze without editing files or running mutating commands.',
+    )
+  }
+  if (step.allowedPaths && step.allowedPaths.length > 0) {
+    lines.push(
+      'File edit allowlist (keep all file modifications strictly within these paths): ' +
+        step.allowedPaths.map((entry) => `\`${entry}\``).join(', '),
+    )
+  }
+  return lines.length > 0 ? lines.join('\n') : null
+}
+
 /** The first message of a step's session. */
 export function stepPrompt(
   task: TaskRecord,
@@ -274,6 +290,8 @@ export function stepPrompt(
         ? '\n\nThe user reviews what you hand in before the task goes on, and may send it back.'
         : ''),
   ]
+  const constraints = stepConstraintsText(step)
+  if (constraints) sections.push(`## Scope constraints\n\n${constraints}`)
   const before = earlierText(task, round, options?.resolveAttachment)
   if (before) sections.push(`## Earlier steps\n\n${before}`)
   if (step.reviewOf.length > 0) {
@@ -301,8 +319,10 @@ export function againPrompt(
   options?: StepPromptOptions,
 ): string {
   const step = stepOf(task.workflow, round.stepId)!
+  const constraints = stepConstraintsText(step)
   const parts = [
     `The step "${step.name}" starts again (round ${round.n}). ${howText(step)}`,
+    ...(constraints ? [`## Scope constraints\n\n${constraints}`] : []),
     ...roundContextSections(task, round, options?.resolveAttachment),
     `## Where you work\n\n${whereText(round, where.folder, where.branch)}`,
   ]

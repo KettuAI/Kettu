@@ -15,6 +15,8 @@ export interface Listing {
   brand?: string
   /** Shown when the entry has no title of its own. */
   title?: string
+  /** Extra search aliases (e.g. localized names or romanizations) matched alongside title and id. */
+  keywords?: readonly string[]
   /** Overrides the registry description when the curated spec needs extra setup instructions. */
   description?: string
   /** Overrides the registry transport/spec when a curated server connects differently. */
@@ -321,6 +323,7 @@ export function catalogServer(entry: unknown, listing?: Listing): CatalogServer 
     repository,
     website: httpsUrl(server.websiteUrl),
     brand: listing?.brand ?? null,
+    ...(listing?.keywords?.length ? { keywords: [...listing.keywords] } : {}),
     spec,
   }
 }

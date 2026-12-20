@@ -19,6 +19,7 @@ import {
 } from '@shared/marketplace-computers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { toast } from '@renderer/components/ui/toast'
@@ -26,10 +27,27 @@ import { SettingsDialogContent } from '@renderer/features/settings/settings-dial
 import { currentLocale } from '@renderer/lib/i18n'
 import { useComputerThings, type ThingRead } from './computer-things'
 import { useRouteText, useWhyText } from './computer-text'
-import { HostTile } from './computers'
-import { AgentsNote } from './install-picker'
+import { useChoosableAgents } from './hooks'
+import { HostTile } from './host-tile'
 import type { ThingInstaller } from './thing-install'
 import { ThingTile } from './thing-parts'
+
+/** The agent marks and the line beside them: who gets the item on the target computer. */
+function AgentsNote({ label, max = 4 }: { label: string; max?: number }) {
+  const agents = useChoosableAgents()
+  return (
+    <span className="mx-pick__note">
+      <span className="mx-who" aria-hidden="true">
+        {agents.slice(0, max).map((agent) => (
+          <span key={agent.id} className="mx-who__mark">
+            <AgentMark agent={agent.id} size={14} dot={null} />
+          </span>
+        ))}
+      </span>
+      <span>{label}</span>
+    </span>
+  )
+}
 
 type Pair = { from: string | null; to: string | null }
 
@@ -249,34 +267,35 @@ function SetUpLikeBody({
             value={fromFacts}
             subtitle={t('marketplace:computers.setup.has', { count: fromThings.length })}
             computers={computers.filter((computer) => computer.id !== toFacts.id)}
-            disabledWhy={() => null}
+            disabledWhy={(computer) =>
+              whyText(
+                !computer.thisComputer && !computer.online
+                  ? [{ kind: 'offline', lastOnlineAt: computer.lastOnlineAt }]
+                  : [],
+              )
+            }
             onChange={(id) => change({ from: id, to: pair.to })}
           />
           <span className="mx-setup-pair__arrow" aria-hidden="true">
             <Icon icon={ArrowRight01Icon} size={14} />
           </span>
-          <ComputerMenu
-            label={t('marketplace:computers.setup.toLabel')}
-            value={toFacts}
-            subtitle={
-              whyText(
-                !toFacts.online ? [{ kind: 'offline', lastOnlineAt: toFacts.lastOnlineAt }] : [],
-              ) ?? t('marketplace:computers.setup.hasOfThem', { count: sharedCount })
-            }
-            computers={computers.filter((computer) => computer.id !== fromFacts.id)}
-            disabledWhy={(computer) =>
-              whyText(
-                !computer.owned
-                  ? [{ kind: 'not-yours' }]
-                  : computer.connecting
-                    ? [{ kind: 'connecting' }]
-                    : !computer.online
-                      ? [{ kind: 'offline', lastOnlineAt: computer.lastOnlineAt }]
-                      : [],
-              )
-            }
-            onChange={(id) => change({ from: pair.from, to: id })}
-          />
+          <div
+            className="mx-pcard"
+            data-static=""
+            aria-label={t('marketplace:computers.setup.toLabel')}
+          >
+            <HostTile facts={toFacts} showDot />
+            <span className="mx-pcard__text">
+              <span className="mx-pcard__n">{toFacts.name}</span>
+              <span className="mx-pcard__s">
+                {whyText(
+                  !toFacts.thisComputer && !toFacts.online
+                    ? [{ kind: 'offline', lastOnlineAt: toFacts.lastOnlineAt }]
+                    : [],
+                ) ?? t('marketplace:computers.setup.hasOfThem', { count: sharedCount })}
+              </span>
+            </span>
+          </div>
         </div>
 
         <div className="mx-sheet-sec">

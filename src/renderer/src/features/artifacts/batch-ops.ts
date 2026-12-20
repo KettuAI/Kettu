@@ -1,5 +1,6 @@
 // Executes multi-artifact soft delete (with Undo), restore, and permanent deletion across hosts.
 
+import { Delete02Icon } from '@hugeicons/core-free-icons'
 import { CLOUDFLARE_FREE_WORKERS } from '@shared/sharing'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -56,10 +57,14 @@ export async function runBatchSoftDelete(
       const single = succeededItems[0]!
       deletedToast(single.id, single.title)
     } else {
-      toast(i18n.t('artifacts:batch.movedToTrash', { count: succeededItems.length }), {
-        label: i18n.t('artifacts:menu.undo'),
-        onClick: () => void runBatchRestore(succeededItems),
-      })
+      toast(
+        i18n.t('artifacts:batch.movedToTrash', { count: succeededItems.length }),
+        {
+          label: i18n.t('artifacts:menu.undo'),
+          onClick: () => void runBatchRestore(succeededItems),
+        },
+        { icon: Delete02Icon },
+      )
     }
   } else if (result.succeededIds.length > 0 && result.failedIds.length > 0) {
     toast(

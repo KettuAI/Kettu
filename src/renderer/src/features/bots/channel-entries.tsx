@@ -58,7 +58,6 @@ import { toast } from '@renderer/components/ui/toast'
 import { openPluginPage as openMarketplacePluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import {
-  CONFIRM,
   DangerButton,
   IconAction,
   Pill,
@@ -845,7 +844,7 @@ export function ChannelEntryPage({
       </Dialog>
 
       <AlertDialog open={leaving} onOpenChange={setLeaving}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('channel.leave', { name: bot.name, channel: name })}

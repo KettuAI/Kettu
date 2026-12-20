@@ -32,6 +32,7 @@ export function isPermissionAllowed(
 ): boolean {
   if (!context.isMainFrame || !isOwnUrl(context.url)) return false
   if (ALLOWED_PERMISSIONS.has(permission)) return true
+  if (permission === 'display-capture') return capturing
   return permission === 'media' && capturing && context.mediaTypes?.length === 0
 }
 
