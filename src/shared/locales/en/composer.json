@@ -189,6 +189,7 @@
       "title": "Context",
       "used": "Context used",
       "summary": "{{percent}}% used · {{used}} / {{size}}",
+      "autoCompactAt": "Auto-compacts at {{size}}",
       "session": "This session",
       "input": "Input",
       "output": "Output",

@@ -70,6 +70,7 @@
     "gitChanges_one": "{{count}} uncommitted change",
     "gitChanges_other": "{{count}} uncommitted changes",
     "contextDetail": "{{percent}}% ({{used}} / {{cap}})",
+    "contextAutoCompact": "Auto-compacts at {{size}}",
     "openGit": "Open Git",
     "openTerminal": "Terminal",
     "copyPath": "Copy path",

@@ -13,7 +13,19 @@ export function shownUsage(
   breakdown: ContextBreakdown | null,
 ): SessionUsage | null {
   if (!usage || usage.pending || usage.used > 0 || !breakdown || breakdown.size <= 0) return usage
-  return { ...usage, used: breakdown.used, size: breakdown.size }
+  const { autoCompactWindow: prevCompact, ...rest } = usage
+  const autoCompactWindow =
+    breakdown.autoCompactWindow !== undefined
+      ? breakdown.autoCompactWindow
+      : prevCompact !== undefined && prevCompact < breakdown.size
+        ? prevCompact
+        : undefined
+  return {
+    ...rest,
+    used: breakdown.used,
+    size: breakdown.size,
+    ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
+  }
 }
 
 /** What a part of the context is: a source with its color (1 to 7), the buffer, or what is left. */
@@ -85,6 +97,8 @@ export interface ContextSummary {
   used: number
   reserved: number
   cap: number
+  /** Auto-compact threshold in tokens when configured strictly below `cap`, else null. */
+  autoCompactWindow: number | null
   free: number
   over: number
   share: number
@@ -98,10 +112,18 @@ export interface ContextSummary {
  * without being counted as actively used context.
  */
 export function contextSummary(
-  usage: Pick<SessionUsage, 'used' | 'size'>,
+  usage: Pick<SessionUsage, 'used' | 'size' | 'autoCompactWindow'>,
   rows: readonly ContextRow[] | null,
 ): ContextSummary {
   const cap = Number.isFinite(usage.size) ? Math.max(0, usage.size) : 0
+  const rawCompact = usage.autoCompactWindow
+  const autoCompactWindow =
+    typeof rawCompact === 'number' &&
+    Number.isFinite(rawCompact) &&
+    rawCompact > 0 &&
+    rawCompact < cap
+      ? rawCompact
+      : null
   let used: number
   let reserved = 0
   if (rows) {
@@ -120,7 +142,7 @@ export function contextSummary(
   const free = Math.max(0, cap - used - reserved)
   const over = Math.max(0, used - cap)
   const level = percent >= 95 ? 'full' : percent >= 80 ? 'warn' : 'ok'
-  return { used, reserved, cap, free, over, share, percent, level }
+  return { used, reserved, cap, autoCompactWindow, free, over, share, percent, level }
 }
 
 export interface ContextBarSegment {

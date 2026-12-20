@@ -3,6 +3,8 @@ export interface ContextBreakdown {
   model: string | null
   used: number
   size: number
+  /** Auto-compact threshold in tokens when configured strictly below `size`. */
+  autoCompactWindow?: number
   /** In the report's order, free space and the autocompact buffer included. */
   categories: { name: string; tokens: number; share: number | null }[]
   lists: ContextList[]

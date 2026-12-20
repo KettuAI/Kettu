@@ -1126,6 +1126,8 @@ export interface SessionUsageCost {
 export interface SessionUsage {
   used: number // tokens in the context window now
   size: number // the context window
+  /** Auto-compact threshold in tokens when configured strictly below `size`. */
+  autoCompactWindow?: number
   cost: SessionUsageCost | null
   tokens: TokenTotals | null // session totals, when the agent reports them
   cache?: PromptCache // the main thread's prompt cache, from its first request on

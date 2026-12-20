@@ -339,21 +339,45 @@ function shortPath(path: string, { cwd, home }: ContextPlaces): string {
   return inHome ? `~${sep}${inHome}` : path
 }
 
+const FREE_SPACE = /^free space$/i
+
 /** What fills a session's context, from Claude Code's summary of it. */
 export function mapContextUsage(
   answer: ContextUsageAnswer,
   now: number,
   places?: ContextPlaces,
+  override?: { size?: number | null; autoCompactWindow?: number | null },
 ): ContextBreakdown {
-  const size = answer.rawMaxTokens ?? answer.maxTokens
+  const reportedSize = answer.rawMaxTokens ?? answer.maxTokens
+  const size =
+    override?.size != null && Number.isFinite(override.size) && override.size > 0
+      ? override.size
+      : reportedSize
+  const autoCompactWindow =
+    override?.autoCompactWindow != null &&
+    Number.isFinite(override.autoCompactWindow) &&
+    override.autoCompactWindow > 0 &&
+    override.autoCompactWindow < size
+      ? override.autoCompactWindow
+      : undefined
   const share = (tokens: number): number | null => (size > 0 ? tokens / size : null)
-  const categories = answer.categories
-    .filter((category) => !category.isDeferred)
-    .map((category) => ({
+  const visible = answer.categories.filter((category) => !category.isDeferred)
+  const resized = size !== reportedSize
+  const occupied = resized
+    ? visible.reduce(
+        (sum, category) => sum + (FREE_SPACE.test(category.name) ? 0 : category.tokens),
+        0,
+      )
+    : 0
+  const categories = visible.map((category) => {
+    const tokens =
+      resized && FREE_SPACE.test(category.name) ? Math.max(0, size - occupied) : category.tokens
+    return {
       name: category.name,
-      tokens: category.tokens,
-      share: share(category.tokens),
-    }))
+      tokens,
+      share: share(tokens),
+    }
+  })
   const lists: ContextList[] = []
   const list = (name: string, items: ContextList['items']): void => {
     if (items.length > 0) lists.push({ name, items })
@@ -396,6 +420,7 @@ export function mapContextUsage(
     model: answer.model ?? null,
     used: answer.totalTokens,
     size,
+    ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
     categories,
     lists,
     observedAt: now,
