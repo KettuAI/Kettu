@@ -17,7 +17,12 @@ import {
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { FILE_READ_LIMIT, HTML_PREVIEW_LIMIT, isDirectoryReadError } from '@shared/files'
+import {
+  FILE_MATCH_CHARS,
+  FILE_READ_LIMIT,
+  HTML_PREVIEW_LIMIT,
+  isDirectoryReadError,
+} from '@shared/files'
 import {
   copyName,
   createMacosExtendedAttributesOps,
@@ -2478,5 +2483,130 @@ describe('FilesService atomic batch copy, move, and rename validation (#7267)', 
 
     await rejectsWith(files.rename(root, 'z', 'alias/newsub/z'), 'invalid_params')
     expect(await exists(path.join(root, 'z/newsub'))).toBe(false)
+  })
+})
+
+describe('FilesService search preview windowing (#7251)', () => {
+  async function createSearchRepo(withGit: boolean, limits?: { matchChars?: number }) {
+    const exec = withGit ? createExec(() => process.env).exec : noGit
+    const base = await realpath(await tempFolder('kettu-files-search-'))
+    const root = path.join(base, 'project')
+    await mkdir(root)
+    if (withGit) {
+      const init = await exec('git', ['init', '-q'], { cwd: root, timeoutMs: 10_000 })
+      expect(init.code).toBe(0)
+    }
+    const files = new FilesService({
+      exec,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      limits,
+    })
+    return { root, files }
+  }
+
+  for (const mode of ['git grep', 'non-git fallback'] as const) {
+    const withGit = mode === 'git grep'
+
+    it(`windows long lines around the first match in ${mode}`, async () => {
+      const { root, files } = await createSearchRepo(withGit)
+      const okLine = `${' '.repeat(294)}needle`
+      await writeFile(path.join(root, 'lost.txt'), `${' '.repeat(300)}needle\n`)
+      await writeFile(path.join(root, 'ok.txt'), `${okLine}\n`)
+      await writeFile(path.join(root, 'prefix-end.txt'), `${'a'.repeat(320)}needle\n`)
+      await writeFile(
+        path.join(root, 'middle.txt'),
+        `${'a'.repeat(300)}needle${'b'.repeat(300)}\r\n`,
+      )
+      await writeFile(path.join(root, 'start.txt'), `  const needle = ${'z'.repeat(350)}\n`)
+      await writeFile(path.join(root, 'cased.txt'), `${' '.repeat(310)}NeEdLeTail\n`)
+      await writeFile(
+        path.join(root, 'emoji.txt'),
+        `x${'😀'.repeat(160)}🚀needle🚀${'🎉'.repeat(160)}\n`,
+      )
+
+      const result = await files.search(root, 'NEEDLE')
+      const byPath = new Map(result.matches.map((m) => [m.path, m]))
+
+      expect(byPath.get('lost.txt')).toEqual({ path: 'lost.txt', line: 1, text: '…needle' })
+      expect(byPath.get('lost.txt')!.text.trim()).toBe('…needle')
+      expect(byPath.get('ok.txt')).toEqual({ path: 'ok.txt', line: 1, text: okLine })
+
+      expect(byPath.get('prefix-end.txt')?.text).toBe(`…${'a'.repeat(24)}needle`)
+
+      const middle = byPath.get('middle.txt')?.text
+      expect(middle).toBe(`…${'a'.repeat(24)}needle${'b'.repeat(268)}…`)
+      expect(middle).toHaveLength(FILE_MATCH_CHARS)
+      expect(middle).not.toContain('\r')
+
+      const start = byPath.get('start.txt')?.text
+      expect(start?.startsWith('  const needle = ')).toBe(true)
+      expect(start?.endsWith('…')).toBe(true)
+      expect(start).toHaveLength(FILE_MATCH_CHARS)
+
+      expect(byPath.get('cased.txt')?.text).toBe('…NeEdLeTail')
+
+      const emoji = byPath.get('emoji.txt')?.text
+      expect(emoji).toBeDefined()
+      expect(emoji!.length).toBeLessThanOrEqual(FILE_MATCH_CHARS)
+      expect(emoji!.isWellFormed()).toBe(true)
+      expect(emoji!.toLowerCase()).toContain('needle')
+      expect(emoji!.startsWith('…')).toBe(true)
+      expect(emoji!.endsWith('…')).toBe(true)
+    })
+
+    it(`matches literal regex metacharacters and multi-byte text on long lines in ${mode}`, async () => {
+      const { root, files } = await createSearchRepo(withGit, { matchChars: 40 })
+      await writeFile(
+        path.join(root, 'regex.txt'),
+        `${'p'.repeat(60)}foo.*bar[0]+(x)${'q'.repeat(60)}\n`,
+      )
+      await writeFile(
+        path.join(root, 'cjk.txt'),
+        `${'中文前缀'.repeat(20)}关键词${'后续文本'.repeat(20)}\n`,
+      )
+
+      const regexResult = await files.search(root, 'foo.*bar[0]+(x)')
+      expect(regexResult.matches).toHaveLength(1)
+      const regexText = regexResult.matches[0]!.text
+      expect(regexText.length).toBeLessThanOrEqual(40)
+      expect(regexText).toContain('foo.*bar[0]+(x)')
+      expect(regexText.startsWith('…')).toBe(true)
+      expect(regexText.endsWith('…')).toBe(true)
+
+      const cjkResult = await files.search(root, '关键词')
+      expect(cjkResult.matches).toHaveLength(1)
+      const cjkText = cjkResult.matches[0]!.text
+      expect(cjkText.length).toBeLessThanOrEqual(40)
+      expect(cjkText).toContain('关键词')
+      expect(cjkText.startsWith('…')).toBe(true)
+      expect(cjkText.endsWith('…')).toBe(true)
+    })
+  }
+
+  it('windows matches on truncated git grep max-buffer output', async () => {
+    const root = await realpath(await tempFolder('kettu-files-grep-buf-'))
+    const fakeGit: Exec = async () => ({
+      code: null,
+      stdout: `long.txt\x001\x00${' '.repeat(320)}needle\n`,
+      stderr: '',
+      failure: 'max-buffer',
+      message: 'stdout maxBuffer length exceeded',
+    })
+    const files = new FilesService({
+      exec: fakeGit,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+    })
+
+    const result = await files.search(root, 'needle')
+    expect(result).toEqual({
+      matches: [{ path: 'long.txt', line: 1, text: '…needle' }],
+      truncated: true,
+    })
   })
 })
