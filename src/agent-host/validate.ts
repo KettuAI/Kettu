@@ -291,7 +291,9 @@ import {
   ROLE_FILE_BYTES,
   ROLE_SUGGESTION_CHARS,
   ROLE_TITLE_CHARS,
-} from './roles/format'
+  countRoleChars,
+  normalizeRoleOneLine,
+} from '@shared/role-editor-draft'
 import {
   PLUGIN_CHANNEL_ID,
   PLUGIN_NOTICE_KINDS,
@@ -3023,13 +3025,19 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
   const slug = roleSlug(o, 'slug')
   const previousSlug = o.previousSlug === undefined ? undefined : roleSlug(o, 'previousSlug')
   if (typeof o.title !== 'string') throw invalidParams('title must be a string')
-  if (o.title.length > ROLE_TITLE_CHARS * 2) {
+  if (
+    o.title.length > ROLE_FILE_BYTES ||
+    countRoleChars(normalizeRoleOneLine(o.title)) > ROLE_TITLE_CHARS
+  ) {
     throw invalidParams(t('validate.tooLong', { key: 'title', max: ROLE_TITLE_CHARS }))
   }
   let description: string | undefined
   if (o.description !== undefined) {
     if (typeof o.description !== 'string') throw invalidParams('description must be a string')
-    if (o.description.length > ROLE_DESCRIPTION_CHARS * 2) {
+    if (
+      o.description.length > ROLE_FILE_BYTES ||
+      countRoleChars(normalizeRoleOneLine(o.description)) > ROLE_DESCRIPTION_CHARS
+    ) {
       throw invalidParams(
         t('validate.tooLong', { key: 'description', max: ROLE_DESCRIPTION_CHARS }),
       )
@@ -3044,7 +3052,10 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
       const value = raw[key]
       if (value === undefined || value === null) continue
       if (typeof value !== 'string') throw invalidParams(`suggests.${key} must be a string`)
-      if (value.length > ROLE_SUGGESTION_CHARS) {
+      if (
+        value.length > ROLE_FILE_BYTES ||
+        countRoleChars(normalizeRoleOneLine(value)) > ROLE_SUGGESTION_CHARS
+      ) {
         throw invalidParams(
           t('validate.tooLong', { key: `suggests.${key}`, max: ROLE_SUGGESTION_CHARS }),
         )
@@ -3062,8 +3073,12 @@ function roleSave(params: unknown): HostParams<'roles.save'> {
     }
   }
   if (typeof o.body !== 'string') throw invalidParams('body must be a string')
-  if (o.body.trim() === '') throw invalidParams(t('roles.noInstructions'))
-  if (Buffer.byteLength(o.body, 'utf8') > ROLE_FILE_BYTES) {
+  if (Buffer.byteLength(o.body, 'utf8') > ROLE_FILE_BYTES * 2) {
+    throw invalidParams(t('roles.tooLarge', { bytes: ROLE_FILE_BYTES }))
+  }
+  const normalizedBody = o.body.replace(/\r\n?/g, '\n').trim()
+  if (normalizedBody === '') throw invalidParams(t('roles.noInstructions'))
+  if (Buffer.byteLength(normalizedBody, 'utf8') > ROLE_FILE_BYTES) {
     throw invalidParams(t('roles.tooLarge', { bytes: ROLE_FILE_BYTES }))
   }
   return {

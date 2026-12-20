@@ -1907,7 +1907,7 @@ export interface EditableKettuRole {
 /** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
 export interface SaveKettuRoleParams {
   slug: string
-  /** Previous slug when renaming an existing user role; omitted when creating or saving in place. */
+  /** Existing slug being updated (equal to `slug` for in-place edits, different for renames); omitted when creating a new role. */
   previousSlug?: string
   title: string
   description?: string
@@ -2995,7 +2995,10 @@ export interface HostContract {
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
   'roles.list': { params: void; result: { roles: KettuRole[] } }
   // Full role definitions (including instructions and dependencies) for Settings > Roles.
-  'roles.listEditable': { params: void; result: { roles: EditableKettuRole[]; rolesDir: string } }
+  'roles.listEditable': {
+    params: void
+    result: { roles: EditableKettuRole[]; rolesDir: string; occupiedSlugs?: string[] }
+  }
   // Creates or updates a user-authored role Markdown file under marketplace/roles/<slug>.md.
   'roles.save': { params: SaveKettuRoleParams; result: { role: EditableKettuRole } }
   // Deletes a user-authored role Markdown file under marketplace/roles/<slug>.md.

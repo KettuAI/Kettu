@@ -17,6 +17,7 @@
 // `{{name}}` is an argument's value and `{{arguments}}` everything typed after the command.
 
 import { parse } from 'yaml'
+import { normalizeRoleOneLine, sliceRoleChars } from '@shared/role-editor-draft'
 
 /** The skills and MCP servers a command names, by the names the Marketplace keeps them under. */
 export interface CommandNeeds {
@@ -55,7 +56,7 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 export const oneLine = (value: string, max: number): string =>
-  value.replace(/\s+/g, ' ').trim().slice(0, max)
+  sliceRoleChars(normalizeRoleOneLine(value), max)
 
 /** A list of names from front matter, or what is wrong with it. */
 export function names(value: unknown, field: string): string[] | string {

@@ -11430,10 +11430,17 @@ export class AgentHost {
         this.pluginProjectAdds.answer(requestId, allow, portId),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
-      'roles.listEditable': async () => ({
-        roles: await this.roles.listEditable(),
-        rolesDir: this.roles.userDir,
-      }),
+      'roles.listEditable': async () => {
+        const [roles, occupiedSlugs] = await Promise.all([
+          this.roles.listEditable(),
+          this.roles.listOccupiedUserSlugs(),
+        ])
+        return {
+          roles,
+          rolesDir: this.roles.userDir,
+          occupiedSlugs,
+        }
+      },
       'roles.save': async (params) => ({ role: await this.roles.save(params) }),
       'roles.delete': async ({ slug }) => {
         await this.roles.delete(slug)
