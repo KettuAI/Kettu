@@ -903,17 +903,20 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
   }
   if (file.changedOnDisk) {
     const canKeepMine = file.diskVersion !== null
+    const isDirectory = file.diskKind === 'directory'
     const notice = canKeepMine
       ? file.diskKind === 'binary'
         ? t('preview.changedOnDiskBinary')
         : file.diskKind === 'too-large'
           ? t('preview.changedOnDiskTooLarge')
           : t('preview.changedOnDisk')
-      : file.diskKind === 'binary'
-        ? t('preview.changedOnDiskBinaryUnverifiable')
-        : file.diskKind === 'too-large'
-          ? t('preview.changedOnDiskTooLargeUnverifiable')
-          : t('preview.changedOnDiskUnverifiable')
+      : isDirectory
+        ? t('preview.changedOnDiskDirectory')
+        : file.diskKind === 'binary'
+          ? t('preview.changedOnDiskBinaryUnverifiable')
+          : file.diskKind === 'too-large'
+            ? t('preview.changedOnDiskTooLargeUnverifiable')
+            : t('preview.changedOnDiskUnverifiable')
     const extraSaveError = file.saveError && file.saveError !== notice ? file.saveError : null
     return (
       <>
@@ -929,7 +932,7 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
               discardEdits(projectPath, file.path)
             }}
           >
-            {t('preview.reload')}
+            {isDirectory ? t('preview.discardEdits') : t('preview.reload')}
           </button>
           {canKeepMine ? (
             <button

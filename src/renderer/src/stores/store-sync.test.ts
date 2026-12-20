@@ -3733,6 +3733,700 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('files store keepEdits undo and disk version sync (#7087)', () => {
+    it('clears kept overwrite version on keyboard undo and external reload so saves carry the latest disk version', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'notes.txt'
+      let diskText = 'A'
+      let diskVersion = 'v-A'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(path, diskText, diskVersion))
+          }
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskText = params?.text ?? ''
+            diskVersion = `v-saved-${writes.length}`
+            return Promise.resolve({ version: diskVersion, size: diskText.length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      const baseA = EditorState.create({ doc: 'A' })
+      const buffer: import('./files').Buffer = {
+        path,
+        version: 'v-A',
+        base: baseA.doc,
+        state: EditorState.create({ doc: 'A-local' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, path, true)
+
+      // External process writes B -> conflict bar appears -> user clicks "Keep mine".
+      diskText = 'B'
+      diskVersion = 'v-B'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: true,
+        diskVersion: 'v-B',
+      })
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: false,
+        kept: 'v-B',
+      })
+
+      // Keyboard Cmd/Ctrl+Z undoes back to clean A before saving.
+      buffer.state = baseA
+      filesMod.setDirty(project, path, false)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: false,
+        changedOnDisk: false,
+        diskVersion: null,
+        kept: null,
+      })
+
+      // External process writes C; clean file loads C and CodeEditor syncs buffer baseline to C.
+      diskText = 'C'
+      diskVersion = 'v-C'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+
+      const reloaded = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(reloaded?.content).toEqual(makeTextContent(path, 'C', 'v-C'))
+      expect(reloaded?.kept).toBeNull()
+
+      const baseC = EditorState.create({ doc: 'C' })
+      buffer.version = 'v-C'
+      buffer.base = baseC.doc
+      buffer.state = EditorState.create({ doc: 'C-manual' })
+      filesMod.setDirty(project, path, true)
+
+      // Manual save sends v-C (never stale v-B) and succeeds.
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(writes).toEqual([{ text: 'C-manual', version: 'v-C' }])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: false,
+        kept: null,
+        saveError: null,
+      })
+
+      // Subsequent edit + auto-save carries the latest saved version and succeeds.
+      buffer.state = EditorState.create({ doc: 'C-auto' })
+      filesMod.setDirty(project, path, true)
+      expect(await filesMod.autoSaveFile(project, path)).toBe(true)
+      expect(writes).toEqual([
+        { text: 'C-manual', version: 'v-C' },
+        { text: 'C-auto', version: 'v-saved-1' },
+      ])
+    })
+
+    it('clears stale kept token on disk changes and re-evaluates conflict retries against the baseline', async () => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const path = 'recover.txt'
+      let diskText = 'A'
+      let diskVersion = 'v-A'
+      const writes: Array<{ text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(path, diskText, diskVersion))
+          }
+          if (method === 'files.write') {
+            writes.push({ text: params?.text, version: params?.version })
+            if (params?.version !== diskVersion) {
+              return Promise.reject(
+                Object.assign(new Error('changed on disk'), { code: 'conflict' }),
+              )
+            }
+            diskText = params?.text ?? ''
+            diskVersion = `v-saved-${writes.length}`
+            return Promise.resolve({ version: diskVersion, size: diskText.length })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path,
+        version: 'v-A',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'local-1' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, path, true)
+
+      // Keep mine for B, then external writes C while dirty -> kept clears and conflict bar shows C.
+      diskText = 'B'
+      diskVersion = 'v-B'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+
+      diskText = 'C'
+      diskVersion = 'v-C'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: true,
+        diskVersion: 'v-C',
+        kept: null,
+      })
+
+      // Keep mine for C, then disk reverts to baseline A before save without an intervening read:
+      // save hits conflict on v-C, clears kept, re-reads A matching buffer.version, and retries with v-A.
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+      diskText = 'A'
+      diskVersion = 'v-A'
+      expect(await filesMod.saveFile(project, path)).toBe(true)
+      expect(writes).toEqual([
+        { text: 'local-1', version: 'v-C' },
+        { text: 'local-1', version: 'v-A' },
+      ])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: false,
+        kept: null,
+        changedOnDisk: false,
+        saveError: null,
+      })
+
+      // Keep mine for D, then disk moves to E without an intervening read:
+      // save hits conflict on v-D, clears kept, re-reads E, and resurfaces the conflict bar for E.
+      writes.length = 0
+      const savedVersion = diskVersion
+      buffer.state = EditorState.create({ doc: 'local-2' })
+      filesMod.setDirty(project, path, true)
+
+      diskText = 'D'
+      diskVersion = 'v-D'
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.keepEdits(project, path)).toBe(true)
+
+      diskText = 'E'
+      diskVersion = 'v-E'
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+      expect(writes).toEqual([{ text: 'local-2', version: 'v-D' }])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: true,
+        changedOnDisk: true,
+        diskVersion: 'v-E',
+        kept: null,
+      })
+      expect(buffer.version).toBe(savedVersion)
+    })
+  })
+
+  describe('files store mid-save parent directory rename (#7086)', () => {
+    it('migrates in-flight save across parent rename, retries remapped path on not_found, and keeps later saves working', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const project = '/project'
+      const panel = 's1'
+      const oldPath = 'parent/notes.txt'
+      const newPath = 'moved/notes.txt'
+      const firstWrite = deferred<{ version: string; size: number }>()
+      const writeCalls: Array<{ path?: string; text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { path?: string; text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(params?.path ?? oldPath, 'v0', 'v0'))
+          }
+          if (method === 'files.write') {
+            writeCalls.push({
+              path: params?.path,
+              text: params?.text,
+              version: params?.version,
+            })
+            if (writeCalls.length === 1) return firstWrite.promise
+            return Promise.resolve({
+              version: `v-${writeCalls.length}`,
+              size: (params?.text ?? '').length,
+            })
+          }
+          if (method === 'files.rename') return Promise.resolve(undefined)
+          if (method === 'files.list') {
+            return Promise.resolve({
+              paths: [newPath],
+              folders: [],
+              truncated: false,
+            })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: oldPath })
+      filesMod.showOpenFile(project, { kind: 'file', id: oldPath, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path: oldPath,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edited-1' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, oldPath, true)
+
+      // Start saving parent/notes.txt and pause its write request.
+      const savePromise = filesMod.saveFile(project, oldPath)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: oldPath,
+        saving: true,
+        dirty: true,
+      })
+
+      // Rename parent -> moved while the write is still in flight.
+      expect(await opsMod.renameEntry(project, 'parent', 'moved')).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: newPath,
+        saving: true,
+        dirty: true,
+      })
+
+      // Resume original write with not_found (old parent folder no longer exists on disk).
+      firstWrite.reject(Object.assign(new Error('not found'), { code: 'not_found' }))
+      expect(await savePromise).toBe(true)
+
+      expect(writeCalls).toEqual([
+        { path: oldPath, text: 'edited-1', version: 'v0' },
+        { path: newPath, text: 'edited-1', version: 'v0' },
+      ])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: newPath,
+        saving: false,
+        dirty: false,
+        saveError: null,
+        content: { kind: 'text', path: newPath, text: 'edited-1', version: 'v-2' },
+      })
+
+      // Subsequent manual save and auto-save on moved/notes.txt both work normally.
+      buffer.state = EditorState.create({ doc: 'edited-2' })
+      filesMod.setDirty(project, newPath, true)
+      expect(await filesMod.saveFile(project, newPath)).toBe(true)
+
+      buffer.state = EditorState.create({ doc: 'edited-3' })
+      filesMod.setDirty(project, newPath, true)
+      expect(await filesMod.autoSaveFile(project, newPath)).toBe(true)
+
+      expect(writeCalls.slice(2)).toEqual([
+        { path: newPath, text: 'edited-2', version: 'v-2' },
+        { path: newPath, text: 'edited-3', version: 'v-3' },
+      ])
+    })
+
+    it('clears saving on remapped path when mid-save write fails so manual and auto retries succeed', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const project = '/project'
+      const panel = 's1'
+      const oldPath = 'parent/notes.txt'
+      const newPath = 'moved/notes.txt'
+      const firstWrite = deferred<{ version: string; size: number }>()
+      const writeCalls: Array<{ path?: string; text?: string }> = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string; text?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? oldPath, 'v0', 'v0'))
+        }
+        if (method === 'files.write') {
+          writeCalls.push({ path: params?.path, text: params?.text })
+          if (writeCalls.length === 1) return firstWrite.promise
+          return Promise.resolve({
+            version: `v-${writeCalls.length}`,
+            size: (params?.text ?? '').length,
+          })
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [newPath], folders: [], truncated: false })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: oldPath })
+      filesMod.showOpenFile(project, { kind: 'file', id: oldPath, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path: oldPath,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'unsaved-draft' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, oldPath, true)
+
+      const firstSave = filesMod.saveFile(project, oldPath)
+      expect(await opsMod.renameEntry(project, 'parent', 'moved')).toBe(true)
+
+      // Fail original write with a non-not_found error after rename.
+      firstWrite.reject(new Error('temporary write failure'))
+      expect(await firstSave).toBe(false)
+
+      const afterFailure = filesMod.useFilesStore.getState().open[project]?.[0]
+      expect(afterFailure).toMatchObject({
+        path: newPath,
+        saving: false,
+        dirty: true,
+        saveError: 'temporary write failure',
+      })
+      expect(filesMod.getBuffer(project, newPath)?.state.sliceDoc()).toBe('unsaved-draft')
+
+      // Manual save retry succeeds on the new path.
+      expect(await filesMod.saveFile(project, newPath)).toBe(true)
+      expect(writeCalls).toEqual([
+        { path: oldPath, text: 'unsaved-draft' },
+        { path: newPath, text: 'unsaved-draft' },
+      ])
+
+      // Further edit + auto-save on blur also writes to the new path.
+      buffer.state = EditorState.create({ doc: 'after-blur' })
+      filesMod.setDirty(project, newPath, true)
+      expect(await filesMod.autoSaveFile(project, newPath)).toBe(true)
+      expect(writeCalls.at(-1)).toEqual({ path: newPath, text: 'after-blur' })
+    })
+
+    it('finishes in-flight write on remapped path, flushes concurrent typing, and clears copy-save flag on rename', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const opsMod = await import('@renderer/features/files/operations')
+
+      const project = '/project'
+      const panel = 's1'
+      const oldPath = 'parent/notes.txt'
+      const newPath = 'moved/notes.txt'
+      const write1 = deferred<{ version: string; size: number }>()
+      const write2 = deferred<{ version: string; size: number }>()
+      const writeCalls: Array<{ path?: string; text?: string }> = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string; text?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? oldPath, 'v0', 'v0'))
+        }
+        if (method === 'files.write') {
+          writeCalls.push({ path: params?.path, text: params?.text })
+          if (writeCalls.length === 1) return write1.promise
+          return write2.promise
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [newPath], folders: [], truncated: false })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: oldPath })
+      filesMod.showOpenFile(project, { kind: 'file', id: oldPath, preview: false })
+      await flushMicrotasks()
+
+      const buffer: import('./files').Buffer = {
+        path: oldPath,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edit-1' }),
+        scroll: null,
+        jumped: 0,
+      }
+      filesMod.putBuffer(project, buffer)
+      filesMod.setDirty(project, oldPath, true)
+
+      const firstSave = filesMod.saveFile(project, oldPath)
+      // User keeps typing while write1 is still pending, then renames the parent folder.
+      buffer.state = EditorState.create({ doc: 'edit-2' })
+      expect(await opsMod.renameEntry(project, 'parent', 'moved')).toBe(true)
+
+      // Concurrent autoSaveFile on the remapped path awaits the migrated save rather than failing.
+      const concurrentAuto = filesMod.autoSaveFile(project, newPath)
+
+      write1.resolve({ version: 'v1', size: 6 })
+      await flushMicrotasks()
+      expect(writeCalls).toEqual([
+        { path: oldPath, text: 'edit-1' },
+        { path: newPath, text: 'edit-2' },
+      ])
+
+      write2.resolve({ version: 'v2', size: 6 })
+      expect(await firstSave).toBe(true)
+      expect(await concurrentAuto).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: newPath,
+        saving: false,
+        dirty: false,
+        content: { kind: 'text', path: newPath, text: 'edit-2', version: 'v2' },
+      })
+
+      // Mid-saveEditsAsCopy parent rename also clears saving on the remapped path.
+      const createDeferred = deferred<void>()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.create') return createDeferred.promise
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: ['moved2/notes.txt'], folders: [], truncated: false })
+        }
+        return Promise.resolve(undefined)
+      })
+      const copyPromise = filesMod.saveEditsAsCopy(project, newPath)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.saving).toBe(true)
+      expect(await opsMod.renameEntry(project, 'moved', 'moved2')).toBe(true)
+      createDeferred.reject(new Error('copy failed'))
+      expect(await copyPromise).toBeNull()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path: 'moved2/notes.txt',
+        saving: false,
+        saveError: 'copy failed',
+      })
+    })
+  })
+
+  describe('files store directory replacement of open file (#7081)', () => {
+    const makeDirReadError = (path: string) =>
+      Object.assign(new Error(`${path} is not a file`), {
+        code: 'invalid_params',
+        data: { reason: 'is_directory' },
+      })
+
+    it('preserves dirty tab, buffer, and unsaved state on refresh when file becomes a directory and allows saving a copy', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'config'
+      let isDir = false
+      const createdPaths: string[] = []
+      const writes: Array<{ path?: string; text?: string; version?: string | null }> = []
+
+      hostMock.mockImplementation(
+        (method: string, params?: { path?: string; text?: string; version?: string | null }) => {
+          if (method === 'files.read') {
+            if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+            return Promise.resolve(makeTextContent(params?.path ?? path, 'port=8080', 'v0'))
+          }
+          if (method === 'files.create') {
+            if (params?.path) createdPaths.push(params.path)
+            return Promise.resolve(undefined)
+          }
+          if (method === 'files.write') {
+            writes.push({ path: params?.path, text: params?.text, version: params?.version })
+            if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+            return Promise.resolve({ version: 'v-copy', size: (params?.text ?? '').length })
+          }
+          if (method === 'files.list') {
+            return Promise.resolve({ paths: [], folders: [path], truncated: false })
+          }
+          return Promise.resolve(undefined)
+        },
+      )
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: path })
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'port=8080' }).doc,
+        state: EditorState.create({ doc: 'port=9090' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // External process replaces `config` with a same-name directory and auto-refresh runs.
+      isDir = true
+      filesMod.refreshFiles(project)
+      await flushMicrotasks()
+
+      // Tab, buffer, and unsaved list remain intact; folder is not force-revealed over the editor.
+      expect(viewMod.useViewStore.getState().sideDocs[panel]?.map((t) => t.id)).toContain(path)
+      expect(filesMod.useFilesStore.getState().revealedFolder[panel]).toBeUndefined()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path }])
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path,
+        dirty: true,
+        changedOnDisk: true,
+        diskVersion: null,
+        diskKind: 'directory',
+        kept: null,
+        error: null,
+        missing: false,
+      })
+
+      // Repeated refreshes still preserve the dirty tab and buffer.
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path }])
+
+      // autoSaveFile skips writing and keepEdits refuses without clearing the warning.
+      expect(await filesMod.autoSaveFile(project, path)).toBe(false)
+      expect(writes).toEqual([])
+      expect(filesMod.keepEdits(project, path)).toBe(false)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        changedOnDisk: true,
+        diskKind: 'directory',
+        kept: null,
+      })
+
+      // Batch close blocks on conflict instead of silently closing the dirty tab.
+      const batch = await filesMod.closeFileTabsBatch(panel, project, [path])
+      expect(batch.closed).toEqual([])
+      expect(batch.blocked).toHaveLength(1)
+      expect(batch.blocked[0]).toMatchObject({ path, reason: 'conflict' })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+
+      // Save a copy writes user edits to a sibling file without dropping the dirty buffer.
+      const copyPath = await filesMod.saveEditsAsCopy(project, path)
+      expect(copyPath).toBe('config copy')
+      expect(createdPaths).toEqual(['config copy'])
+      expect(writes).toEqual([
+        {
+          path: 'config copy',
+          text: 'port=9090',
+          version: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        },
+      ])
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+    })
+
+    it('handles direct saveFile hitting is_directory, recovers if file returns, and closes clean/discarded directory tabs', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+
+      const project = '/project'
+      const panel = 's1'
+      const path = 'config'
+      let isDir = false
+
+      hostMock.mockImplementation((method: string, params?: { path?: string; text?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+          return Promise.resolve(makeTextContent(params?.path ?? path, 'port=8080', 'v0'))
+        }
+        if (method === 'files.write') {
+          if (params?.path === path && isDir) return Promise.reject(makeDirReadError(path))
+          return Promise.resolve({ version: 'v1', size: (params?.text ?? '').length })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      viewMod.openFileTab(panel, { kind: 'file', id: path })
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'port=8080' }).doc,
+        state: EditorState.create({ doc: 'port=9090' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      // Direct saveFile before refresh sees is_directory -> preserves dirty tab with directory conflict.
+      isDir = true
+      expect(await filesMod.saveFile(project, path)).toBe(false)
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        saving: false,
+        dirty: true,
+        changedOnDisk: true,
+        diskVersion: null,
+        diskKind: 'directory',
+      })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('port=9090')
+
+      // If the original file returns on disk, refresh clears the directory conflict cleanly.
+      isDir = false
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        dirty: true,
+        changedOnDisk: false,
+        diskKind: null,
+        saveError: null,
+      })
+
+      // If it becomes a directory again and user explicitly discards edits, tab closes and reveals folder.
+      isDir = true
+      filesMod.readAgain(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]?.diskKind).toBe('directory')
+
+      filesMod.discardEdits(project, path)
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]).toBeUndefined()
+      expect(
+        viewMod.useViewStore.getState().sideDocs[panel]?.find((t) => t.id === path),
+      ).toBeUndefined()
+      expect(filesMod.useFilesStore.getState().revealedFolder[panel]).toMatchObject({
+        root: project,
+        path,
+      })
+
+      // Control: opening a clean path that is actually a directory closes the tab and reveals the folder.
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') return Promise.reject(makeDirReadError('subdir'))
+        return Promise.resolve(undefined)
+      })
+      viewMod.openFileTab(panel, { kind: 'file', id: 'subdir' })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'subdir', preview: false })
+      await flushMicrotasks()
+      expect(filesMod.useFilesStore.getState().open[project]).toBeUndefined()
+      expect(filesMod.useFilesStore.getState().revealedFolder[panel]).toMatchObject({
+        root: project,
+        path: 'subdir',
+      })
+    })
+  })
+
   describe('file tabbar batch close conflict & autosave failure handling (#6483)', () => {
     it('focuses and prompts conflicted dirty tabs instead of silently skipping them', async () => {
       const filesMod = await import('./files')

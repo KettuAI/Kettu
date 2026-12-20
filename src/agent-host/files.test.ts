@@ -2895,4 +2895,80 @@ describe('FilesService binary and too-large version conflict handling (#7247)', 
     await rejectsWith(files.write(root, 'sample.txt', 'B', snap2.version), 'conflict')
     expect(await readFile(target, 'utf8')).toBe('C')
   })
+
+  it('serializes concurrent file write and parent directory rename without leaving temp files (#7086)', async () => {
+    const base = await realpath(await tempFolder('kettu-files-'))
+    const root = path.join(base, 'project')
+    await mkdir(path.join(root, 'parent'), { recursive: true })
+    await writeFile(path.join(root, 'parent/notes.txt'), 'old')
+
+    let enteredWrite!: () => void
+    const writeEntered = new Promise<void>((resolve) => {
+      enteredWrite = resolve
+    })
+    let releaseWrite!: () => void
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve
+    })
+
+    const files = new FilesService({
+      exec: noGit,
+      platform: process.platform === 'darwin' ? 'darwin' : 'linux',
+      media: async () => null,
+      describeMedia: async () => null,
+      trash: async () => {},
+      chmodHandle: async (handle, mode) => {
+        enteredWrite()
+        await writeGate
+        if (process.platform !== 'win32') await handle.chmod(mode)
+      },
+    })
+
+    const initial = await files.read(root, 'parent/notes.txt', true)
+    expect(initial.kind).toBe('text')
+    if (initial.kind !== 'text') return
+
+    const writePromise = files.write(root, 'parent/notes.txt', 'new', initial.version)
+    await writeEntered
+
+    let renameDone = false
+    const renamePromise = files.rename(root, 'parent', 'moved').then(() => {
+      renameDone = true
+    })
+
+    // Parent rename waits for the in-flight descendant write instead of racing its temp file.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(renameDone).toBe(false)
+    expect(await exists(path.join(root, 'parent'))).toBe(true)
+    expect(await exists(path.join(root, 'moved'))).toBe(false)
+
+    releaseWrite()
+    const [written] = await Promise.all([writePromise, renamePromise])
+    expect(written.size).toBe(3)
+    expect(await exists(path.join(root, 'parent'))).toBe(false)
+    expect(await readFile(path.join(root, 'moved/notes.txt'), 'utf8')).toBe('new')
+    expect(await readdir(path.join(root, 'moved'))).toEqual(['notes.txt'])
+  })
+
+  it('reports is_directory on both read and write when a file is replaced by a same-name directory (#7081)', async () => {
+    const { root, files } = await setup()
+    const target = path.join(root, 'config')
+    await writeFile(target, 'port=8080')
+
+    const initial = await files.read(root, 'config', true)
+    expect(initial.kind).toBe('text')
+    if (initial.kind !== 'text') return
+
+    await rm(target)
+    await mkdir(target)
+
+    await expect(files.read(root, 'config', true)).rejects.toSatisfy(
+      (err: unknown) =>
+        (err as { code?: string })?.code === 'invalid_params' && isDirectoryReadError(err),
+    )
+    await expect(files.write(root, 'config', 'port=9090', initial.version)).rejects.toSatisfy(
+      (err: unknown) =>
+        (err as { code?: string })?.code === 'invalid_params' && isDirectoryReadError(err),
+    )
+  })
 })
