@@ -220,6 +220,8 @@
       "empty": "{{field}}：至少选择一天。"
     },
     "unvalid": "未保存。定时任务仍按上一个有效计划运行：{{schedule}}",
+    "remoteChanged": "已在其他设备更新",
+    "remoteChangedDetail": "当前已保存的计划为：{{schedule}}。你尚未保存的修改已保留。",
     "runs": "运行",
     "runsOnce": "只运行一次",
     "dstNote": "夏令时调整时钟时，运行会顺延一小时，但不会被跳过。",
