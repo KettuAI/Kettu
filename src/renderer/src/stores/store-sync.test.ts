@@ -14191,6 +14191,527 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('editFromMessage and putBackRewound draft quote & metadata restore (#7143)', () => {
+    const ART_SPEC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D8'
+    const ART_OLD = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D9'
+
+    const makeAttachment = (id: string, name: string): Attachment => ({
+      id,
+      type: 'image',
+      name,
+      uri: null,
+      mimeType: 'image/png',
+      size: 256,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+
+    const makeAnnotation = (
+      id: string,
+      selector: string,
+      text: string,
+    ): import('@shared/browser').BrowserElementAnnotation => ({
+      id,
+      url: 'http://localhost:3000/page',
+      pageTitle: 'Page',
+      selector,
+      tag: 'button',
+      domId: null,
+      role: 'button',
+      accessibleName: text,
+      text,
+      attributes: {},
+      rect: { x: 0, y: 0, width: 80, height: 32 },
+      viewport: { width: 1280, height: 720 },
+    })
+
+    it('preserves 0, 1, and 2 inline quotes across editFromMessage -> putBackRewound, persisted storage, and send serialization', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      const stashedBySession = new Map<string, UserContent[]>()
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          const sid = String(params?.sessionId)
+          if (!stashedBySession.has(sid)) {
+            stashedBySession.set(sid, (params?.draft as UserContent[]) ?? [])
+          }
+          return Promise.resolve({
+            content: [{ type: 'text', text: 'Previous user message' }],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          const sid = String(params?.sessionId)
+          const draft = stashedBySession.get(sid) ?? []
+          stashedBySession.delete(sid)
+          return Promise.resolve({ draft })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // 1. Control case: 0 quotes (plain text draft) — no metadata block injected, plain text restored.
+      const s0 = 'sess-7143-zero'
+      draftsMod.writeDraft(s0, 'Plain unsent note')
+      draftsMod.flushDraft(s0)
+      await actionsMod.editFromMessage(s0, 'u-1')
+      expect(stashedBySession.get(s0)).toEqual([{ type: 'text', text: 'Plain unsent note' }])
+      expect(draftsMod.readDraft(s0)).toBe('Previous user message\n\nPlain unsent note')
+      await actionsMod.putBackRewound(s0)
+      expect(draftsMod.readDraft(s0)).toBe('Plain unsent note')
+      expect(quotesMod.draftQuotes(s0)).toEqual([])
+      expect(draftsMod.readDraftQuotes(s0)).toEqual([])
+
+      // 2. Single inline quote + user text (exact #7143 scenario).
+      const s1 = 'sess-7143-one'
+      const q1 = quotesMod.addDraftQuote(s1, '', {
+        text: 'PASSAGE 1',
+        entryId: 'e-agent-1',
+        start: 5,
+        end: 14,
+        turnNumber: 1,
+      })!
+      const rawOne = `${quotesMod.quoteToken(q1.id)} Explain this`
+      draftsMod.writeDraft(s1, rawOne)
+      draftsMod.flushDraft(s1)
+
+      expect(
+        quotesMod.serializeComposerQuotes(draftsMod.readDraft(s1), quotesMod.draftQuotes(s1)),
+      ).toBe('> PASSAGE 1\n\nExplain this')
+
+      await actionsMod.editFromMessage(s1, 'u-1')
+      expect(draftsMod.readDraft(s1)).toBe(`Previous user message\n\n${rawOne}`)
+      expect(quotesMod.draftQuotes(s1)).toEqual([q1])
+
+      await actionsMod.putBackRewound(s1)
+      expect(draftsMod.readDraft(s1)).toBe(rawOne)
+      expect(quotesMod.draftQuotes(s1)).toEqual([q1])
+      expect(draftsMod.readDraftQuotes(s1)).toEqual([q1])
+      expect(
+        quotesMod.serializeComposerQuotes(draftsMod.readDraft(s1), quotesMod.draftQuotes(s1)),
+      ).toBe('> PASSAGE 1\n\nExplain this')
+
+      // 3. Two inline quotes + multiline passage.
+      const s2 = 'sess-7143-two'
+      const q2a = quotesMod.addDraftQuote(s2, '', {
+        text: 'PASSAGE 1\n\nSecond paragraph',
+        entryId: 'e-agent-1',
+        turnNumber: 1,
+      })!
+      const textAfterFirst = `${quotesMod.quoteToken(q2a.id)} compare with `
+      const q2b = quotesMod.addDraftQuote(s2, textAfterFirst, {
+        text: 'PASSAGE 2',
+        entryId: 'e-agent-2',
+        turnNumber: 2,
+      })!
+      const rawTwo = `${textAfterFirst}${quotesMod.quoteToken(q2b.id)} please`
+      draftsMod.writeDraft(s2, rawTwo)
+      draftsMod.flushDraft(s2)
+
+      await actionsMod.editFromMessage(s2, 'u-1')
+      await actionsMod.putBackRewound(s2)
+
+      expect(draftsMod.readDraft(s2)).toBe(rawTwo)
+      expect(quotesMod.draftQuotes(s2)).toEqual([q2a, q2b])
+      expect(draftsMod.readDraftQuotes(s2)).toEqual([q2a, q2b])
+      expect(
+        quotesMod.serializeComposerQuotes(draftsMod.readDraft(s2), quotesMod.draftQuotes(s2)),
+      ).toBe('> PASSAGE 1\n>\n> Second paragraph\n\ncompare with\n\n> PASSAGE 2\n\nplease')
+
+      // 4. Reload from persisted localStorage confirms quote records survived flush.
+      vi.resetModules()
+      const reloadedDrafts = await import('@renderer/features/session/composer/drafts')
+      const reloadedQuotes = await import('@renderer/features/session/composer/draft-quotes')
+      reloadedQuotes.hydrateDraftQuotes(s1)
+      reloadedQuotes.hydrateDraftQuotes(s2)
+      expect(reloadedDrafts.readDraftQuotes(s1)).toEqual([q1])
+      expect(reloadedDrafts.readDraftQuotes(s2)).toEqual([q2a, q2b])
+      expect(
+        reloadedQuotes.serializeComposerQuotes(
+          reloadedDrafts.readDraft(s1),
+          reloadedQuotes.draftQuotes(s1),
+        ),
+      ).toBe('> PASSAGE 1\n\nExplain this')
+      expect(
+        reloadedQuotes.serializeComposerQuotes(
+          reloadedDrafts.readDraft(s2),
+          reloadedQuotes.draftQuotes(s2),
+        ),
+      ).toBe('> PASSAGE 1\n>\n> Second paragraph\n\ncompare with\n\n> PASSAGE 2\n\nplease')
+    })
+
+    it('recovers pre-edit quotes even when the composer is edited, cleared, given new quotes, or reloaded before putBackRewound', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      let stashedDraft: UserContent[] = []
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          if (stashedDraft.length === 0) stashedDraft = (params?.draft as UserContent[]) ?? []
+          return Promise.resolve({
+            content: [{ type: 'text', text: 'Turn 2 prompt' }],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({ draft: stashedDraft })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const sessionId = 'sess-7143-edited-reloaded'
+      const origQuote = quotesMod.addDraftQuote(sessionId, '', {
+        text: 'ORIGINAL PASSAGE',
+        entryId: 'e-1',
+        start: 0,
+        end: 16,
+        turnNumber: 1,
+      })!
+      const origText = `${quotesMod.quoteToken(origQuote.id)} `
+      draftsMod.writeDraft(sessionId, origText)
+      draftsMod.flushDraft(sessionId)
+
+      // Enter rewound state.
+      await actionsMod.editFromMessage(sessionId, 'u-2')
+
+      // While rewound: user deletes the original quote, adds a different quote, clears & flushes
+      // (simulating editing/stashing/sending & failing before clicking Put back), and adds another.
+      const tempQuote = quotesMod.addDraftQuote(sessionId, 'Temporary edit ', {
+        text: 'TEMP QUOTE WHILE REWOUND',
+      })!
+      draftsMod.writeDraft(sessionId, `Temporary edit ${quotesMod.quoteToken(tempQuote.id)}`)
+      draftsMod.flushDraft(sessionId)
+      // Simulate full window reload while rewound (in-memory stores empty, localStorage only has tempQuote).
+      vi.resetModules()
+      const freshActions = await import('@renderer/app/actions')
+      const freshDrafts = await import('@renderer/features/session/composer/drafts')
+      const freshQuotes = await import('@renderer/features/session/composer/draft-quotes')
+
+      freshQuotes.hydrateDraftQuotes(sessionId)
+      expect(freshQuotes.draftQuotes(sessionId)).toEqual([tempQuote])
+
+      // Click "Put back" after reload: original quote returns and temporary quote is removed.
+      await freshActions.putBackRewound(sessionId)
+
+      expect(freshDrafts.readDraft(sessionId)).toBe(origText)
+      expect(freshQuotes.draftQuotes(sessionId)).toEqual([origQuote])
+      expect(freshDrafts.readDraftQuotes(sessionId)).toEqual([origQuote])
+      expect(
+        freshQuotes.serializeComposerQuotes(
+          freshDrafts.readDraft(sessionId),
+          freshQuotes.draftQuotes(sessionId),
+        ),
+      ).toBe('> ORIGINAL PASSAGE')
+    })
+
+    it('preserves full rich unsent draft (quotes, model/session/plugin mentions, artifacts, browser annotations, attachments, delegate target) and discards rewound-message items on Put back', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+      const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+      const pluginsMod = await import('@renderer/features/session/composer/plugin-mentions')
+      const artifactsMod = await import('@renderer/features/session/composer/artifact-attachments')
+      const browserMod = await import('@renderer/features/session/composer/browser-annotations')
+      const delegateMod = await import('@renderer/features/session/composer/delegation')
+      const attachmentsMod = await import('@renderer/features/session/composer/attachments')
+      const attachmentsStore = await import('@renderer/stores/attachments')
+
+      const sessionId = 'sess-7143-rich'
+      const draftAtt = makeAttachment('att-draft-1', 'draft.png')
+      const oldMsgAtt = makeAttachment('att-old-1', 'old.png')
+      const draftArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_SPEC,
+        title: 'Draft Spec',
+        kind: 'document',
+      }
+      const oldArt: import('@shared/prompt-stash').AttachedArtifact = {
+        id: ART_OLD,
+        title: 'Old Msg Spec',
+        kind: 'slides',
+      }
+      const draftAnn = makeAnnotation('ba-draft', 'button#submit', 'Submit')
+      const oldAnn = makeAnnotation('ba-old', 'header > a', 'Home')
+      const pluginMention: import('@shared/plugin-refs').PluginMentionRef = {
+        pluginId: 'p0123456789ab',
+        source: 'linear',
+        item: 'ENG-42',
+        word: 'ENG-42',
+        name: 'Fix rewind quote loss',
+      }
+      const modelRef: import('@shared/model-mentions').ModelMentionRef = {
+        kind: 'model',
+        id: 'm11223344',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        harnessId: 'claude-code',
+        modelId: 'claude-opus-4-6',
+        modelName: 'Opus 4.6',
+        effort: 'high',
+        effortLabel: 'High',
+      }
+      const sessionRef: import('@shared/bot-session-mentions').SessionMentionRef = {
+        kind: 'session',
+        id: 's11223344',
+        sessionId: 'sess-linked-1',
+        hostId: null,
+        projectPath: '/repo/kettu',
+        projectName: 'kettu',
+        title: 'Linked session',
+      }
+      const delegateTarget: import('@shared/prompt-stash').DelegateTarget = {
+        agentId: 'codex',
+        name: 'Codex',
+      }
+
+      const quote = quotesMod.addDraftQuote(sessionId, '', {
+        text: 'QUOTED SNIPPET',
+        entryId: 'e-5',
+        turnNumber: 2,
+      })!
+      const rawText = `${quotesMod.quoteToken(quote.id)} ask [[model:${modelRef.id}]] about [[session:${sessionRef.id}]] and @${pluginMention.word}`
+
+      draftsMod.writeDraft(sessionId, rawText)
+      modelsMod.setDraftModelMentions(sessionId, [modelRef])
+      sessionsMod.setDraftSessionMentions(sessionId, [sessionRef])
+      pluginsMod.setDraftMentions(sessionId, [pluginMention])
+      artifactsMod.setDraftArtifactAttachments(sessionId, [draftArt])
+      browserMod.setDraftBrowserAnnotations(sessionId, [draftAnn])
+      delegateMod.setDraftDelegateTarget(sessionId, delegateTarget)
+      attachmentsMod.restoreAttachments(
+        sessionId,
+        [{ type: 'ref', ref: { kind: 'attachment', attachment: draftAtt } }],
+        null,
+      )
+      draftsMod.flushDraft(sessionId)
+
+      let stashedDraft: UserContent[] = []
+      const removedAttachments: string[] = []
+      const oldMsgWire = artifactsMod.formatAttachedArtifactsPrompt(
+        browserMod.formatBrowserAnnotationsPrompt('Old turn prompt', [oldAnn]),
+        [oldArt],
+      )
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          stashedDraft = (params?.draft as UserContent[]) ?? []
+          return Promise.resolve({
+            content: [
+              { type: 'text', text: oldMsgWire },
+              { type: 'ref', ref: { kind: 'attachment', attachment: oldMsgAtt } },
+            ],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({ draft: stashedDraft })
+        }
+        if (method === 'attachments.remove') {
+          removedAttachments.push(String(params?.id))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      // Rewind merges old message above the unsent draft.
+      await actionsMod.editFromMessage(sessionId, 'u-old')
+      expect(draftsMod.readDraft(sessionId)).toBe(`Old turn prompt\n\n${rawText}`)
+      expect(artifactsMod.draftArtifactAttachments(sessionId).map((a) => a.id)).toEqual([
+        oldArt.id,
+        draftArt.id,
+      ])
+      expect(attachmentsStore.draftAttachments(sessionId).map((a) => a.attachment?.id)).toEqual([
+        oldMsgAtt.id,
+        draftAtt.id,
+      ])
+
+      // Put back restores the exact pre-edit draft and discards items brought in by the historical message.
+      await actionsMod.putBackRewound(sessionId)
+
+      expect(draftsMod.readDraft(sessionId)).toBe(rawText)
+      expect(quotesMod.draftQuotes(sessionId)).toEqual([quote])
+      expect(modelsMod.draftModelMentions(sessionId)).toEqual([modelRef])
+      expect(sessionsMod.draftSessionMentions(sessionId)).toEqual([sessionRef])
+      expect(pluginsMod.draftMentions(sessionId)).toEqual([pluginMention])
+      expect(artifactsMod.draftArtifactAttachments(sessionId)).toEqual([draftArt])
+      expect(browserMod.draftBrowserAnnotations(sessionId).map((a) => a.selector)).toEqual([
+        draftAnn.selector,
+      ])
+      expect(delegateMod.draftDelegateTarget(sessionId)).toEqual(delegateTarget)
+      expect(attachmentsStore.draftAttachments(sessionId).map((a) => a.attachment?.id)).toEqual([
+        draftAtt.id,
+      ])
+      expect(removedAttachments).toEqual([oldMsgAtt.id])
+    })
+
+    it('keeps first pre-edit quotes across consecutive rewinds, falls back gracefully for legacy rewound drafts, and survives failed RPCs', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      // 1. Consecutive rewinds where host keeps `prior.draft`, plus a failed putBack retry.
+      const sConsec = 'sess-7143-consecutive'
+      const firstQuote = quotesMod.addDraftQuote(sConsec, '', { text: 'FIRST QUOTE' })!
+      const firstDraftText = `${quotesMod.quoteToken(firstQuote.id)} original`
+      draftsMod.writeDraft(sConsec, firstDraftText)
+      draftsMod.flushDraft(sConsec)
+
+      let hostStoredDraft: UserContent[] | null = null
+      let failPutBackOnce = true
+      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
+        if (method === 'sessions.rewind') {
+          if (hostStoredDraft === null) hostStoredDraft = (params?.draft as UserContent[]) ?? []
+          const entryId = String(params?.entryId)
+          return Promise.resolve({
+            content: [{ type: 'text', text: entryId === 'u-3' ? 'Turn 3' : 'Turn 1' }],
+          })
+        }
+        if (method === 'sessions.putBack') {
+          if (failPutBackOnce) {
+            failPutBackOnce = false
+            return Promise.reject(new Error('host busy'))
+          }
+          return Promise.resolve({ draft: hostStoredDraft ?? [] })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.editFromMessage(sConsec, 'u-3')
+      // Add a second quote while rewound, then rewind even further to u-1.
+      const secondQuote = quotesMod.addDraftQuote(sConsec, draftsMod.readDraft(sConsec), {
+        text: 'SECOND QUOTE ADDED WHILE REWOUND',
+      })!
+      draftsMod.writeDraft(
+        sConsec,
+        `${draftsMod.readDraft(sConsec)} ${quotesMod.quoteToken(secondQuote.id)}`,
+      )
+      await actionsMod.editFromMessage(sConsec, 'u-1')
+
+      // Failed putBack must not wipe the draft or break retry.
+      await expect(actionsMod.putBackRewound(sConsec)).rejects.toThrow('host busy')
+      expect(quotesMod.draftQuotes(sConsec)).toEqual([firstQuote, secondQuote])
+
+      // Retry succeeds and restores ONLY the original pre-first-rewind draft and quote.
+      await actionsMod.putBackRewound(sConsec)
+      expect(draftsMod.readDraft(sConsec)).toBe(firstDraftText)
+      expect(quotesMod.draftQuotes(sConsec)).toEqual([firstQuote])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sConsec),
+          quotesMod.draftQuotes(sConsec),
+        ),
+      ).toBe('> FIRST QUOTE\n\noriginal')
+
+      // 2. Legacy rewound draft (no `<kettu-rewound-draft>` footer) still preserves referenced quotes.
+      const sLegacy = 'sess-7143-legacy'
+      const legacyQuote = quotesMod.addDraftQuote(sLegacy, '', { text: 'LEGACY PASSAGE' })!
+      const extraQuote = quotesMod.addDraftQuote(sLegacy, quotesMod.quoteToken(legacyQuote.id), {
+        text: 'EXTRA UNREFERENCED',
+      })!
+      expect(extraQuote.id).not.toBe(legacyQuote.id)
+      const legacyText = `${quotesMod.quoteToken(legacyQuote.id)} keep me`
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.putBack') {
+          return Promise.resolve({ draft: [{ type: 'text', text: legacyText }] })
+        }
+        return Promise.resolve(undefined)
+      })
+      await actionsMod.putBackRewound(sLegacy)
+      expect(draftsMod.readDraft(sLegacy)).toBe(legacyText)
+      expect(quotesMod.draftQuotes(sLegacy)).toEqual([legacyQuote])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sLegacy),
+          quotesMod.draftQuotes(sLegacy),
+        ),
+      ).toBe('> LEGACY PASSAGE\n\nkeep me')
+
+      // 3. Failed sessions.rewind leaves existing draft text and quotes untouched.
+      const sFailRewind = 'sess-7143-fail-rewind'
+      const keptQuote = quotesMod.addDraftQuote(sFailRewind, '', { text: 'KEEP ON FAIL' })!
+      const keptText = `${quotesMod.quoteToken(keptQuote.id)} intact`
+      draftsMod.writeDraft(sFailRewind, keptText)
+      hostMock.mockRejectedValueOnce(new Error('rewind busy'))
+      await expect(actionsMod.editFromMessage(sFailRewind, 'u-1')).rejects.toThrow('rewind busy')
+      expect(draftsMod.readDraft(sFailRewind)).toBe(keptText)
+      expect(quotesMod.draftQuotes(sFailRewind)).toEqual([keptQuote])
+    })
+
+    it('preserves unsent draft quotes across sibling restore paths (editQueuedMessage, takeReturnedMessages, restoreDraftQuotes + putBackDraft)', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+
+      // 1. editQueuedMessage keeps existing draft quote intact when restoring a queued message.
+      const sQueue = 'sess-7143-sibling-queue'
+      const qQueue = quotesMod.addDraftQuote(sQueue, '', { text: 'QUEUE DRAFT PASSAGE' })!
+      draftsMod.writeDraft(sQueue, `${quotesMod.quoteToken(qQueue.id)} draft`)
+      hostMock.mockResolvedValue(undefined)
+
+      await actionsMod.editQueuedMessage(
+        sQueue,
+        { id: 'q-1', content: [{ type: 'text', text: 'Queued follow-up' }] },
+        null,
+      )
+      expect(draftsMod.readDraft(sQueue)).toBe(
+        `${quotesMod.quoteToken(qQueue.id)} draft\n\nQueued follow-up`,
+      )
+      expect(quotesMod.draftQuotes(sQueue)).toEqual([qQueue])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sQueue),
+          quotesMod.draftQuotes(sQueue),
+        ),
+      ).toBe('> QUEUE DRAFT PASSAGE\n\ndraft\n\nQueued follow-up')
+
+      // 2. takeReturnedMessages keeps existing draft quote intact when appending returned messages.
+      const sReturned = 'sess-7143-sibling-returned'
+      const qReturned = quotesMod.addDraftQuote(sReturned, '', { text: 'RETURNED PASSAGE' })!
+      draftsMod.writeDraft(sReturned, `${quotesMod.quoteToken(qReturned.id)} draft`)
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.takeReturned') {
+          return Promise.resolve([
+            { sessionId: sReturned, content: [{ type: 'text', text: 'Returned message' }] },
+          ])
+        }
+        return Promise.resolve(undefined)
+      })
+      await actionsMod.takeReturnedMessages(sReturned, null)
+      expect(draftsMod.readDraft(sReturned)).toBe(
+        `${quotesMod.quoteToken(qReturned.id)} draft\n\nReturned message`,
+      )
+      expect(quotesMod.draftQuotes(sReturned)).toEqual([qReturned])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sReturned),
+          quotesMod.draftQuotes(sReturned),
+        ),
+      ).toBe('> RETURNED PASSAGE\n\ndraft\n\nReturned message')
+
+      // 3. Failed-send putBackDraft + restoreDraftQuotes preserves both failed-send and newly written quotes.
+      const sFailed = 'sess-7143-sibling-failed'
+      const qFailed = quotesMod.addDraftQuote(sFailed, '', { text: 'FAILED SEND QUOTE' })!
+      const failedText = `${quotesMod.quoteToken(qFailed.id)} sent`
+      quotesMod.setDraftQuotes(sFailed, [])
+      draftsMod.clearDraft(sFailed)
+
+      const qNew = quotesMod.addDraftQuote(sFailed, '', { text: 'NEW TYPED QUOTE' })!
+      draftsMod.writeDraft(sFailed, `${quotesMod.quoteToken(qNew.id)} typed since`)
+
+      quotesMod.restoreDraftQuotes(sFailed, [qFailed])
+      actionsMod.putBackDraft(sFailed, failedText, [])
+
+      expect(draftsMod.readDraft(sFailed)).toBe(
+        `${failedText}\n\n${quotesMod.quoteToken(qNew.id)} typed since`,
+      )
+      expect(quotesMod.draftQuotes(sFailed)).toEqual([qFailed, qNew])
+      expect(
+        quotesMod.serializeComposerQuotes(
+          draftsMod.readDraft(sFailed),
+          quotesMod.draftQuotes(sFailed),
+        ),
+      ).toBe('> FAILED SEND QUOTE\n\nsent\n\n> NEW TYPED QUOTE\n\ntyped since')
+    })
+  })
+
   describe('pending session retry preserves worktree and start configuration (#7515)', () => {
     beforeEach(() => {
       vi.doMock('@renderer/features/session/markdown/preload', () => ({

@@ -251,7 +251,11 @@ function dedupeMentions(items: readonly PluginMentionRef[], text: string): Plugi
   return out
 }
 
-function referencedQuotesInText(text: string, quotes: readonly DraftQuote[]): DraftQuote[] {
+/**
+ * Deduplicated list of draft `DraftQuote` items referenced by `[[quote:<id>]]` tokens in `text`,
+ * in order of appearance.
+ */
+export function referencedDraftQuotes(text: string, quotes: readonly DraftQuote[]): DraftQuote[] {
   if (quotes.length === 0 || !text.includes('[[quote:')) return []
   const byId = new Map<string, DraftQuote>()
   for (const quote of quotes) {
@@ -346,7 +350,7 @@ export function normalizeStashedPromptInput(
   const text = normalizeLineBreaks(input.text)
   const attachments = dedupeAttachments(input.attachments)
   const mentions = dedupeMentions(input.mentions, text)
-  const quotes = referencedQuotesInText(text, input.quotes)
+  const quotes = referencedDraftQuotes(text, input.quotes)
   const sessionMentions = referencedDraftSessionMentions(text, input.sessionMentions ?? [])
   const modelMentions = referencedModelMentions(text, input.modelMentions ?? [])
   const artifacts = dedupeArtifacts(input.artifacts)
@@ -393,7 +397,7 @@ function parseEntry(value: unknown): StashedPrompt | null {
         return true
       })
     : []
-  const quotes = referencedQuotesInText(text, rawQuotes)
+  const quotes = referencedDraftQuotes(text, rawQuotes)
   const rawSessionMentions = Array.isArray(value.sessionMentions)
     ? value.sessionMentions.filter(isSessionMentionRef)
     : []
