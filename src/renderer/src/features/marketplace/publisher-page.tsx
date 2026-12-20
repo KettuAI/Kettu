@@ -66,9 +66,9 @@ export function PublisherPage({
     () => (page?.items ?? []).filter((item) => item.kind !== 'plugin'),
     [page?.items],
   )
-  const isOfficial =
-    handle === 'kettu-labs' || items.some((item) => item.official && item.handle === handle)
-  const displayName = formatPublisherLabel(handle, isOfficial)
+  const isVerified = items.some((item) => item.official && item.handle === handle)
+  const isKettuPublisher = isVerified && (handle === 'kettu-labs' || handle === 'kettu')
+  const displayName = formatPublisherLabel(handle, isVerified)
   const totalInstalls = useMemo(
     () => items.reduce((sum, item) => sum + (item.installs ?? 0), 0),
     [items],
@@ -111,7 +111,7 @@ export function PublisherPage({
   return (
     <ListingFrame back={back} label={backLabel} crumb={displayName} rise>
       <header className="mx-profile">
-        {isOfficial ? (
+        {isKettuPublisher ? (
           <span className="mx-av" data-size="lg" data-tone="kettu" aria-hidden="true">
             <BrandIcon icon="kettu" size={38} />
           </span>
@@ -123,11 +123,11 @@ export function PublisherPage({
         <div className="mx-profile__text">
           <h1>
             <span>{displayName}</span>
-            {isOfficial && <VerifiedBadge />}
+            {isVerified && <VerifiedBadge />}
           </h1>
           <p>
             <span className="mx-mono">@{handle}</span>
-            {isOfficial && ` · ${t('redesign.publisher.kettuOfficialTagline')}`}
+            {isVerified && ` · ${t('itemPage.verifiedPublisher')}`}
           </p>
         </div>
       </header>

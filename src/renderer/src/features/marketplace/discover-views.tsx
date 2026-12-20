@@ -1,12 +1,13 @@
 // Discover presentation components: quiet GetPill, 3-up Featured cards, borderless 2-column
 // column-first rows, Skills scenario page, and relevance-ranked Search results with Best matches.
 
-import { useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   InformationCircleIcon,
+  LaptopIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -31,40 +32,39 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { installServer, installSkill, updateCommunitySkill, updateManagedSkill } from './actions'
 import {
+  MCP_CATEGORY_ORDER,
   SKILL_SCENARIO_ORDER,
+  buildMcpPageModel,
+  buildPluginsPageModel,
   buildSkillsPageModel,
+  buildWorkflowsPageModel,
   entryDescription,
   entryFeaturedWhy,
   formatCatalogPublisher,
   formatPublisherLabel,
   inferSkillScenario,
   splitHighlightSegments,
+  type CatalogSort,
   type DiscoverEntry,
   type DiscoverKind,
   type DiscoverSources,
+  type McpCategory,
   type SearchBuckets,
   type SkillScenario,
-  type SkillSort,
 } from './discover-model'
 import { summarizeListDescription } from '@shared/marketplace-discover'
-import {
-  useBusy,
-  useConnectFlow,
-  useInstalling,
-  useInstallsLabel,
-  useKeptSkill,
-  useMatchedServer,
-} from './hooks'
+import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
 import { SearchInstalledSection } from './search-installed'
 import type { InstalledSearchMatches } from './search-installed-hooks'
-import { VerifiedBadge } from './market-card'
+import { PublisherField } from './market-card'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import {
   runBatchHostInstall,
@@ -87,7 +87,14 @@ import {
 import { PluginUpdateDialog } from './plugin-install'
 import { requestQuickAgents } from './quick-agents'
 import { useMarketplaceThemeAction } from './theme-hooks'
-import { communitySubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
+import {
+  communitySubject,
+  featuredCoverArt,
+  serverSubject,
+  skillSubject,
+  workflowSubject,
+  type FeaturedCoverArt,
+} from './tile-art'
 import { ItemTile } from './tiles'
 import { NativePluginSessionGuardDialog } from './update-dialogs'
 import { addCommunityWorkflow, useListingWorkflow, useWorkflowStanding } from './workflow-actions'
@@ -129,8 +136,8 @@ const SEARCH_GROUP_ORDER: readonly Exclude<DiscoverKind, 'all'>[] = [
   'themes',
 ]
 
-const SKILLS_PAGE_INITIAL = 12
-const SKILLS_PAGE_STEP = 24
+const KIND_PAGE_INITIAL = 12
+const KIND_PAGE_STEP = 24
 const SEARCH_GROUP_PREVIEW = 4
 
 /** Highlights case-insensitive occurrences of `query` in `text` without altering casing. */
@@ -190,12 +197,11 @@ type PresentationVariant = 'featured' | 'row' | 'hit'
 interface PresentationFrameProps {
   variant: PresentationVariant
   tile: ReactNode
+  cover?: FeaturedCoverArt
   name: string
   verified: boolean
-  isCommunity: boolean
   publisher: string
   kindLabel: string | null
-  installsText?: string | null
   description: string | null
   whyText?: string | null
   query?: string
@@ -205,46 +211,64 @@ interface PresentationFrameProps {
 }
 
 function MetaLine({
-  isCommunity,
   publisher,
+  verified,
   kindLabel,
-  installsText,
 }: {
-  isCommunity: boolean
   publisher: string
+  verified: boolean
   kindLabel: string | null
-  installsText?: string | null
 }) {
-  const { t } = useTranslation('marketplace')
-  const parts: ReactNode[] = []
-  if (isCommunity) {
-    parts.push(<b key="community">{t('discover.communityLabel')}</b>)
-  }
-  if (publisher) parts.push(<span key="pub">{publisher}</span>)
-  if (kindLabel) parts.push(<span key="kind">{kindLabel}</span>)
-  if (isCommunity && installsText) parts.push(<span key="inst">{installsText}</span>)
-
+  if (!publisher && !kindLabel) return null
   return (
     <>
-      {parts.map((part, idx) => (
-        <span key={idx}>
-          {idx > 0 && ' · '}
-          {part}
-        </span>
-      ))}
+      {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
+      {publisher && kindLabel && <span> · </span>}
+      {kindLabel && <span>{kindLabel}</span>}
     </>
+  )
+}
+
+function FeaturedCover({
+  cover,
+  kindLabel,
+}: {
+  cover?: FeaturedCoverArt
+  kindLabel: string | null
+}) {
+  return (
+    <div className="mk4-fc__cover">
+      {cover && (
+        <span className="mk4-fc__glyph" aria-hidden="true">
+          {cover.type === 'mark' ? (
+            <svg
+              width={118}
+              height={118}
+              viewBox={cover.mark.viewBox ?? '0 0 24 24'}
+              fill="currentColor"
+            >
+              {cover.mark.paths.map((path) => (
+                <path key={path.d} d={path.d} />
+              ))}
+            </svg>
+          ) : (
+            <Icon icon={cover.icon} size={118} />
+          )}
+        </span>
+      )}
+      {kindLabel && <span className="mk4-fc__tag">{kindLabel}</span>}
+    </div>
   )
 }
 
 function EntryPresentationFrame({
   variant,
   tile,
+  cover,
   name,
   verified,
-  isCommunity,
   publisher,
   kindLabel,
-  installsText,
   description: rawDescription,
   whyText,
   query,
@@ -263,35 +287,38 @@ function EntryPresentationFrame({
 
   if (variant === 'featured') {
     return (
-      <article className="mx-fcard" tabIndex={0} role="link" onClick={onOpen} onKeyDown={onKeyDown}>
-        <div className="mx-fcard__top">
-          {tile}
-          <div className="mx-fcard__head">
-            <div className="mx-fcard__name">{name}</div>
-            <div className="mx-fcard__meta">
-              <MetaLine
-                isCommunity={isCommunity}
-                publisher={publisher}
-                kindLabel={kindLabel}
-                installsText={installsText}
-              />
-            </div>
-          </div>
+      <article
+        className="mk4-fc"
+        style={{ '--c': cover?.color ?? 'var(--tile-slate)' } as CSSProperties}
+        tabIndex={0}
+        role="link"
+        onClick={onOpen}
+        onKeyDown={onKeyDown}
+      >
+        <FeaturedCover cover={cover} kindLabel={kindLabel} />
+        <span className="mk4-fc__tile">{tile}</span>
+        <div className="mk4-fc__body">
           <div
-            className="mx-drow__end"
+            className="mk4-fc__top"
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
             {action}
           </div>
+          <div className="mk4-fc__name">{name}</div>
+          {publisher && (
+            <div className="mk4-fc__meta">
+              <PublisherField name={publisher} verified={verified} size={12} />
+            </div>
+          )}
+          {description && <p className="mk4-fc__desc">{description}</p>}
+          {whyText && (
+            <div className="mk4-fc__why">
+              <Icon icon={InformationCircleIcon} size={13} />
+              <span>{whyText}</span>
+            </div>
+          )}
         </div>
-        {description && <p className="mx-fcard__desc">{description}</p>}
-        {whyText && (
-          <div className="mx-fcard__why">
-            <Icon icon={InformationCircleIcon} size={13} />
-            <span>{whyText}</span>
-          </div>
-        )}
       </article>
     )
   }
@@ -302,32 +329,22 @@ function EntryPresentationFrame({
         {tile}
         <div className="mx-hit__head">
           <div className="mx-hit__name">
-            <span>
-              <HighlightedText text={name} query={query} />
-            </span>
-            {verified && <VerifiedBadge />}
+            <HighlightedText text={name} query={query} />
           </div>
           <div className="mx-hit__meta">
-            <MetaLine
-              isCommunity={isCommunity}
-              publisher={publisher}
-              kindLabel={kindLabel}
-              installsText={installsText}
-            />
+            <MetaLine publisher={publisher} verified={verified} kindLabel={kindLabel} />
           </div>
         </div>
+        <p className="mx-hit__desc">
+          {description ? <HighlightedText text={description} query={query} /> : null}
+        </p>
         <div
-          className="mx-drow__end"
+          className="mx-hit__act"
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
         >
           {action}
         </div>
-        {description && (
-          <p className="mx-hit__desc">
-            <HighlightedText text={description} query={query} />
-          </p>
-        )}
       </article>
     )
   }
@@ -352,12 +369,7 @@ function EntryPresentationFrame({
           </div>
         )}
         <div className="mx-drow__meta">
-          <MetaLine
-            isCommunity={isCommunity}
-            publisher={publisher}
-            kindLabel={kindLabel}
-            installsText={installsText}
-          />
+          <MetaLine publisher={publisher} verified={verified} kindLabel={kindLabel} />
         </div>
       </div>
       <div
@@ -379,12 +391,14 @@ export function DiscoverRowPreview({
   tile,
   name,
   publisher,
+  verified = false,
   kindLabel,
   description,
 }: {
   tile: ReactNode
   name: string
   publisher: string
+  verified?: boolean
   kindLabel: string
   description: string
 }) {
@@ -395,8 +409,7 @@ export function DiscoverRowPreview({
         first
         tile={tile}
         name={name}
-        verified={false}
-        isCommunity
+        verified={verified}
         publisher={publisher}
         kindLabel={kindLabel}
         description={description}
@@ -520,14 +533,16 @@ function McpDiscoverItem({
     )
   }
 
+  const subject = serverSubject(server)
+
   return (
     <>
       <EntryPresentationFrame
         variant={variant}
-        tile={<ItemTile subject={serverSubject(server)} />}
+        tile={<ItemTile subject={subject} />}
+        cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
         name={server.title}
         verified={server.official}
-        isCommunity={!server.official}
         publisher={formatCatalogPublisher(server.publisher, server.id)}
         kindLabel={hideKind ? null : t('kind.mcp')}
         description={server.description || null}
@@ -645,13 +660,15 @@ function SkillDiscoverItem({
     )
   }
 
+  const subject = skillSubject(skill.name, inferSkillScenario(skill))
+
   return (
     <EntryPresentationFrame
       variant={variant}
-      tile={<ItemTile subject={skillSubject(skill.name, inferSkillScenario(skill))} />}
+      tile={<ItemTile subject={subject} />}
+      cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
       name={title}
       verified={verified}
-      isCommunity={!verified}
       publisher={formatCatalogPublisher(skill.publisher)}
       kindLabel={hideKind ? null : t('kind.skill')}
       description={skill.description || null}
@@ -739,13 +756,15 @@ function WorkflowDiscoverItem({
       : openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab })
   const { update } = useWorkflowStanding(entry)
 
+  const subject = workflowSubject(entry)
+
   return (
     <EntryPresentationFrame
       variant={variant}
-      tile={<ItemTile subject={workflowSubject(entry)} />}
+      tile={<ItemTile subject={subject} />}
+      cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
       name={name}
       verified={kettu !== null}
-      isCommunity={kettu === null}
       publisher={publisher}
       kindLabel={hideKind ? null : t('kind.workflow')}
       description={entryDescription(
@@ -874,25 +893,20 @@ function CommunityThemeDiscoverItem({
   const name = communityName(item, locale)
   const description = communityDescription(item, locale)
   const publisher = formatPublisherLabel(item.handle, item.official)
-  const installsLabel = useInstallsLabel()
-  const installsText =
-    !item.official && item.installs !== null && item.installs > 0
-      ? installsLabel(item.installs)
-      : null
   // A theme follows the account to every computer, so it has no picker of computers.
   const action = useMarketplaceThemeAction(item.id, name)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
+  const subject = communitySubject(item)
 
   return (
     <EntryPresentationFrame
       variant={variant}
       tile={<CommunityThemeCompactTile item={item} installedTheme={action.installed?.theme} />}
+      cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
       name={name}
       verified={item.official}
-      isCommunity={!item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t('kind.theme')}
-      installsText={installsText}
       description={description}
       whyText={whyText}
       query={query}
@@ -1018,25 +1032,20 @@ function CommunityNonThemeDiscoverItem({
     item.kind === 'workflow'
       ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
       : communityDescription(localizedItem, locale)
-  const installsLabel = useInstallsLabel()
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
   const kindKey = COMMUNITY_KIND_KEY[item.kind]
-  const installsText =
-    !item.official && item.installs !== null && item.installs > 0
-      ? installsLabel(item.installs)
-      : null
+  const subject = communitySubject(item)
 
   return (
     <EntryPresentationFrame
       variant={variant}
-      tile={<ItemTile subject={communitySubject(item)} />}
+      tile={<ItemTile subject={subject} />}
+      cover={variant === 'featured' ? featuredCoverArt(subject) : undefined}
       name={name}
       verified={item.official}
-      isCommunity={!item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t(`kind.${kindKey}`)}
-      installsText={installsText}
       description={description}
       whyText={whyText}
       query={query}
@@ -1482,9 +1491,13 @@ function NativePluginDiscoverItem({
       <EntryPresentationFrame
         variant={variant}
         tile={<NativePluginIcon id={plugin.id} size="row" />}
+        cover={
+          variant === 'featured'
+            ? { color: 'var(--tile-sky)', type: 'glyph', icon: LaptopIcon }
+            : undefined
+        }
         name={text.title}
         verified={plugin.manifest.official}
-        isCommunity={!plugin.manifest.official}
         publisher={
           plugin.manifest.official ? 'Kettu' : formatCatalogPublisher(plugin.manifest.publisher)
         }
@@ -1637,15 +1650,17 @@ export function FeaturedRow({
       ))}
       {entries.length === 0 &&
         Array.from({ length: pending }, (_, idx) => (
-          <div key={idx} className="mx-fcard mx-fcard--skeleton" aria-hidden="true">
-            <div className="mx-fcard__top">
+          <div key={idx} className="mk4-fc mk4-fc--skeleton" aria-hidden="true">
+            <div className="mk4-fc__cover" />
+            <span className="mk4-fc__tile">
               <Skeleton className="k-mkt-skeleton__tile" />
-              <div className="mx-fcard__head">
-                <Skeleton className="k-mkt-skeleton__name" />
-                <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
-              </div>
+            </span>
+            <div className="mk4-fc__body">
+              <div className="mk4-fc__top" />
+              <Skeleton className="k-mkt-skeleton__name" />
+              <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 6 }} />
+              <Skeleton className="k-mkt-skeleton__line" style={{ marginTop: 10 }} />
             </div>
-            <Skeleton className="k-mkt-skeleton__line" />
           </div>
         ))}
     </div>
@@ -1742,16 +1757,267 @@ export function DiscoverRowColumns({
   )
 }
 
+/** Shared Popular / A–Z sort menu used in kind page headers. */
+export function SortDropdown({
+  sort,
+  onChange,
+}: {
+  sort: CatalogSort
+  onChange: (next: CatalogSort) => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const [open, setOpen] = useState(false)
+  const label = (option: CatalogSort) => t(`skillsPage.sort.${option}`)
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger render={<button type="button" className="mx-drop" aria-expanded={open} />}>
+        <span>{t('skillsPage.sortLabel')}</span>
+        <b>{label(sort)}</b>
+        <Icon icon={ArrowDown01Icon} size={14} />
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={6} className="mx-menu">
+        <div role="menu" aria-label={t('skillsPage.sortLabel')}>
+          {(['popular', 'az'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="menuitemradio"
+              aria-checked={sort === option}
+              className="mx-mi"
+              data-selected={sort === option || undefined}
+              onClick={() => {
+                onChange(option)
+                setOpen(false)
+              }}
+            >
+              <span>{label(option)}</span>
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** MCP servers kind page: Sort menu, use filter chips with counts, one 2-col list, pagination. */
+export function McpKindPage({ src }: { src: DiscoverSources }) {
+  const { t, i18n } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const [category, setCategory] = useState<McpCategory | 'all'>('all')
+  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
+
+  const model = buildMcpPageModel(src, { category, sort }, i18n.language)
+  const shown = model.entries.slice(0, visibleCount)
+  const remaining = Math.max(0, model.entries.length - shown.length)
+
+  const selectCategory = (next: McpCategory | 'all') => {
+    setCategory(next)
+    setVisibleCount(KIND_PAGE_INITIAL)
+  }
+
+  const selectSort = (next: CatalogSort) => {
+    setSort(next)
+    setVisibleCount(KIND_PAGE_INITIAL)
+  }
+
+  return (
+    <>
+      <MarketPageHead
+        title={t('sections.mcp')}
+        subtitle={t('kindIntro.mcp')}
+        showScope
+        end={<SortDropdown sort={sort} onChange={selectSort} />}
+      />
+
+      <div
+        className="mx-filters"
+        style={{ marginTop: 20 }}
+        role="group"
+        aria-label={t('mcpPage.categoriesLabel')}
+      >
+        <button
+          type="button"
+          className="mx-fchip"
+          aria-pressed={category === 'all'}
+          onClick={() => selectCategory('all')}
+        >
+          <span>{t('page.tabs.all')}</span>
+          <small>{model.categoryCounts.all}</small>
+        </button>
+        {MCP_CATEGORY_ORDER.map((id) => {
+          const count = model.categoryCounts[id]
+          if (count === 0 && category !== id) return null
+          return (
+            <button
+              key={id}
+              type="button"
+              className="mx-fchip"
+              aria-pressed={category === id}
+              onClick={() => selectCategory(id)}
+            >
+              <span>{t(`mcpPage.categories.${id}`)}</span>
+              <small>{count}</small>
+            </button>
+          )
+        })}
+      </div>
+
+      {!model.pending && model.entries.length === 0 ? (
+        <div className="ui-as-rise ui-as-int-empty">
+          <EmptyState title={t('catalog.emptyTitle')} text={t('catalog.emptyText')} />
+        </div>
+      ) : (
+        <section className="mx-dsec" style={{ marginTop: 22 }}>
+          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="mcp" />
+          {(remaining > 0 || model.hasMorePages) && (
+            <div className="mx-loadmore">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (remaining > 0) {
+                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
+                  }
+                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
+                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                  }
+                }}
+              >
+                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+/** Plugins kind page: one unified 2-column list with Sort and Show N more. */
+export function PluginsKindPage({ src }: { src: DiscoverSources }) {
+  const { t, i18n } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
+
+  const model = buildPluginsPageModel(src, { sort }, i18n.language)
+  const shown = model.entries.slice(0, visibleCount)
+  const remaining = Math.max(0, model.entries.length - shown.length)
+
+  const selectSort = (next: CatalogSort) => {
+    setSort(next)
+    setVisibleCount(KIND_PAGE_INITIAL)
+  }
+
+  return (
+    <>
+      <MarketPageHead
+        title={t('page.tabs.plugins')}
+        subtitle={t('kindIntro.plugins')}
+        showScope
+        end={<SortDropdown sort={sort} onChange={selectSort} />}
+      />
+
+      {!model.pending && model.entries.length === 0 ? (
+        <div className="ui-as-rise ui-as-int-empty">
+          <EmptyState
+            title={t('empty.pluginsTitle')}
+            text={t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')}
+          />
+        </div>
+      ) : (
+        <section className="mx-dsec" style={{ marginTop: 22 }}>
+          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="plugins" />
+          {(remaining > 0 || model.hasMorePages) && (
+            <div className="mx-loadmore">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (remaining > 0) {
+                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
+                  }
+                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
+                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                  }
+                }}
+              >
+                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+/** Workflows kind page: one unified 2-column list with Sort and Show N more. */
+export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
+  const { t, i18n } = useTranslation('marketplace')
+  const { useMarketplaceStore } = useHostScope()
+  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
+
+  const model = buildWorkflowsPageModel(src, { sort }, i18n.language)
+  const shown = model.entries.slice(0, visibleCount)
+  const remaining = Math.max(0, model.entries.length - shown.length)
+
+  const selectSort = (next: CatalogSort) => {
+    setSort(next)
+    setVisibleCount(KIND_PAGE_INITIAL)
+  }
+
+  return (
+    <>
+      <MarketPageHead
+        title={t('page.tabs.workflow')}
+        subtitle={t('redesign.workflows.intro')}
+        showScope
+        end={<SortDropdown sort={sort} onChange={selectSort} />}
+      />
+
+      {!model.pending && model.entries.length === 0 ? (
+        <div className="ui-as-rise ui-as-int-empty">
+          <EmptyState title={t('page.tabs.workflow')} text={t('workflow.communityEmpty')} />
+        </div>
+      ) : (
+        <section className="mx-dsec" style={{ marginTop: 22 }}>
+          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="workflow" />
+          {(remaining > 0 || model.hasMorePages) && (
+            <div className="mx-loadmore">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  if (remaining > 0) {
+                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
+                  }
+                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
+                    void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
+                  }
+                }}
+              >
+                {remaining > 0 ? t('skillsPage.showMore', { count: remaining }) : t('more.load')}
+              </Button>
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
 /** Skills kind page: title + intro, Publisher/Sort dropdowns, 6 scenario chips, 2-col rows, pagination. */
 export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   const { t, i18n } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const [scenario, setScenario] = useState<SkillScenario | 'all'>('all')
   const [publisher, setPublisher] = useState<string>('all')
-  const [sort, setSort] = useState<SkillSort>('popular')
-  const [visibleCount, setVisibleCount] = useState(SKILLS_PAGE_INITIAL)
+  const [sort, setSort] = useState<CatalogSort>('popular')
+  const [visibleCount, setVisibleCount] = useState(KIND_PAGE_INITIAL)
   const [pubOpen, setPubOpen] = useState(false)
-  const [sortOpen, setSortOpen] = useState(false)
 
   const model = buildSkillsPageModel(src, { scenario, publisher, sort }, i18n.language)
   const shown = model.entries.slice(0, visibleCount)
@@ -1759,25 +2025,22 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
 
   const selectScenario = (next: SkillScenario | 'all') => {
     setScenario(next)
-    setVisibleCount(SKILLS_PAGE_INITIAL)
+    setVisibleCount(KIND_PAGE_INITIAL)
   }
 
   const selectPublisher = (next: string) => {
     setPublisher(next)
     setPubOpen(false)
-    setVisibleCount(SKILLS_PAGE_INITIAL)
+    setVisibleCount(KIND_PAGE_INITIAL)
   }
 
-  const selectSort = (next: SkillSort) => {
+  const selectSort = (next: CatalogSort) => {
     setSort(next)
-    setSortOpen(false)
-    setVisibleCount(SKILLS_PAGE_INITIAL)
+    setVisibleCount(KIND_PAGE_INITIAL)
   }
 
   const scenarioLabel = (id: SkillScenario | 'all'): string =>
     id === 'all' ? t('skillsPage.scenarios.all') : t(`skillsPage.scenarios.${id}`)
-
-  const sortLabel = (id: SkillSort): string => t(`skillsPage.sort.${id}`)
 
   const headingLabel =
     scenario === 'all' ? t('skillsPage.allSkillsHeading') : scenarioLabel(scenario)
@@ -1828,39 +2091,14 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
               </PopoverContent>
             </Popover>
 
-            <Popover open={sortOpen} onOpenChange={setSortOpen}>
-              <PopoverTrigger
-                render={<button type="button" className="mx-drop" aria-expanded={sortOpen} />}
-              >
-                <span>{t('skillsPage.sortLabel')}</span>
-                <b>{sortLabel(sort)}</b>
-                <Icon icon={ArrowDown01Icon} size={14} />
-              </PopoverTrigger>
-              <PopoverContent align="end" sideOffset={6} className="mx-menu">
-                <div role="menu" aria-label={t('skillsPage.sortLabel')}>
-                  {(['popular', 'official', 'az'] as const).map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={sort === option}
-                      className="mx-mi"
-                      data-selected={sort === option || undefined}
-                      onClick={() => selectSort(option)}
-                    >
-                      <span>{sortLabel(option)}</span>
-                    </button>
-                  ))}
-                </div>
-              </PopoverContent>
-            </Popover>
+            <SortDropdown sort={sort} onChange={selectSort} />
           </>
         }
       />
 
       <div
         className="mx-filters"
-        style={{ marginTop: 18 }}
+        style={{ marginTop: 20 }}
         role="group"
         aria-label={t('skillsPage.scenariosLabel')}
       >
@@ -1901,17 +2139,12 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
           <EmptyState title={t('empty.skillsTitle')} text={t('empty.skills')} />
         </div>
       ) : (
-        <section className="mx-dsec">
+        <section className="mx-dsec" style={{ marginTop: 22 }}>
           <div className="mx-sechead">
             <h2>{headingLabel}</h2>
             {!model.pending && <span className="mx-sechead__n">{model.entries.length}</span>}
           </div>
-          <DiscoverRowColumns
-            entries={shown}
-            pending={model.pending ? 6 : 0}
-            tab="skills"
-            hideKind
-          />
+          <DiscoverRowColumns entries={shown} pending={model.pending ? 6 : 0} tab="skills" />
           {(remaining > 0 || model.hasMorePages) && (
             <div className="mx-loadmore">
               <Button
@@ -1919,9 +2152,9 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
                 variant="secondary"
                 onClick={() => {
                   if (remaining > 0) {
-                    setVisibleCount((prev) => prev + SKILLS_PAGE_STEP)
+                    setVisibleCount((prev) => prev + KIND_PAGE_STEP)
                   }
-                  if (remaining <= SKILLS_PAGE_STEP && model.hasMorePages) {
+                  if (remaining <= KIND_PAGE_STEP && model.hasMorePages) {
                     void useMarketplaceStore.getState().loadMoreCommunity(model.communityScope)
                   }
                 }}
@@ -2062,9 +2295,6 @@ export function DiscoverSearchView({
                 <div className="mx-sechead">
                   <h2>{kindTitle(groupKind)}</h2>
                   <span className="mx-sechead__n">{totalForKind}</span>
-                  {groupKind === 'mcp' && buckets.hasUnreviewedRegistryMcp && (
-                    <span className="mx-sechead__sub">{t('search.registryNote')}</span>
-                  )}
                   {showAllBtn && (
                     <div className="mx-sechead__end">
                       <button type="button" className="mx-more" onClick={() => setKind(groupKind)}>
@@ -2074,12 +2304,7 @@ export function DiscoverSearchView({
                     </div>
                   )}
                 </div>
-                <DiscoverRowColumns
-                  entries={preview}
-                  tab={groupKind}
-                  hideKind={groupKind !== 'mcp'}
-                  query={query}
-                />
+                <DiscoverRowColumns entries={preview} tab={groupKind} query={query} />
               </section>
             )
           })}
@@ -2089,16 +2314,8 @@ export function DiscoverSearchView({
           <div className="mx-sechead">
             <h2>{kindTitle(effectiveKind)}</h2>
             <span className="mx-sechead__n">{activeEntries.length}</span>
-            {effectiveKind === 'mcp' && buckets.hasUnreviewedRegistryMcp && (
-              <span className="mx-sechead__sub">{t('search.registryNote')}</span>
-            )}
           </div>
-          <DiscoverRowColumns
-            entries={activeEntries}
-            tab={effectiveKind}
-            hideKind={effectiveKind !== 'mcp'}
-            query={query}
-          />
+          <DiscoverRowColumns entries={activeEntries} tab={effectiveKind} query={query} />
         </section>
       )}
 

@@ -405,18 +405,28 @@
     },
     "scenarios": {
       "all": "全部",
-      "docs": "文档与办公",
-      "frontend": "前端与设计",
-      "backend": "后端与云",
+      "docs": "文档",
+      "frontend": "设计",
+      "backend": "后端",
       "mobile": "移动端",
       "dev": "开发工程",
       "security": "安全"
     }
   },
+  "mcpPage": {
+    "categoriesLabel": "按用途筛选 MCP 服务器",
+    "categories": {
+      "development": "开发",
+      "design": "设计",
+      "data": "文档与数据",
+      "productivity": "效率工具",
+      "bots": "Bot 与通知"
+    }
+  },
   "kindIntro": {
     "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
-    "mcp": "将你的智能体连接到外部工具、数据库和在线服务的服务器。",
-    "themes": "为浅色与深色模式精心调校的配色与排版方案。"
+    "mcp": "为你的智能体提供工具、数据与在线服务。Kettu 只运行一次，将密钥安全保存在钥匙串中，并共享给每个智能体。",
+    "themes": "自定义 Kettu 外观的主题与 Bot 头像包。"
   },
   "notes": {
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
@@ -2469,7 +2479,7 @@
       "keysCount": "已配置 {{set}} / {{total}}",
       "changeKeys": "修改密钥",
       "versionLabel": "版本 {{version}}",
-      "fromRegistry": "来自官方 MCP Registry",
+      "fromRegistry": "来自 MCP Registry",
       "fromKettu": "来自 Kettu 市场",
       "viewInDiscover": "在发现页查看",
       "uninstallDesc": "从 {{computer}} 上的所有智能体中移除",
@@ -2656,6 +2666,22 @@
   },
   "themes": {
     "inUse": "使用中",
+    "gallery": {
+      "modeFilterLabel": "按明暗模式筛选主题",
+      "filterBoth": "浅色与深色",
+      "filterLight": "浅色",
+      "filterDark": "深色",
+      "builtInFact": "内置",
+      "lightOnly": "仅浅色",
+      "darkOnly": "仅深色",
+      "lightAndDarkFact": "浅色与深色",
+      "makeTitle": "自己做一个",
+      "makeDesc": "凭一张图、几种颜色或一句话就能做。",
+      "newTheme": "新主题",
+      "startsPrivate": "默认仅自己可见",
+      "makeAction": "制作主题",
+      "makePrompt": "帮我从零制作一个全新的 Kettu 主题。先问我想从图片、几种颜色还是一句话的风格描述开始，然后生成一个私密主题包并安装好方便我试用。"
+    },
     "use": "使用",
     "installAndUse": "安装并使用",
     "reinstall": "重新安装",

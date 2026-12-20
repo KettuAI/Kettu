@@ -38,6 +38,7 @@ import {
   SmartPhone01Icon,
   SparklesIcon,
   TestTube01Icon,
+  WorkflowSquare03Icon,
   Wrench01Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
@@ -382,6 +383,72 @@ function inferBrandFromSite(site: string | null | undefined): Mark | null {
     if (found) return found
   }
   return null
+}
+
+export type FeaturedCoverArt =
+  | { color: string; type: 'mark'; mark: Mark }
+  | { color: string; type: 'glyph'; icon: IconSvgElement }
+
+const DARK_MONOCHROME_TILES = new Set([
+  'var(--brand-github)',
+  'var(--brand-vercel)',
+  'var(--brand-supabase-tile)',
+  'var(--brand-clickhouse-tile)',
+])
+
+function markCoverColor(mark: Mark): string {
+  if (mark.tile && !DARK_MONOCHROME_TILES.has(mark.tile)) return mark.tile
+  if (mark.ink && mark.ink !== 'currentColor' && mark.ink !== 'var(--brand-tile-ink)') {
+    return mark.ink
+  }
+  const pathFill = mark.paths.find((p) => p.fill && p.fill !== 'var(--brand-chrome-ring)')?.fill
+  if (pathFill) return pathFill
+  return 'var(--fill-ink)'
+}
+
+/** Accent color and faint background watermark glyph for a Discover Featured card cover. */
+export function featuredCoverArt(subject: TileSubject): FeaturedCoverArt {
+  const art = tileArt(subject)
+  if (art.type === 'mark') {
+    return { color: markCoverColor(art.mark), type: 'mark', mark: art.mark }
+  }
+  if (art.type === 'glyph') {
+    const icon = subject.kind === 'workflow' ? WorkflowSquare03Icon : art.icon
+    const color = art.neutral ? 'var(--tile-slate)' : art.color
+    return { color, type: 'glyph', icon }
+  }
+  if (subject.kind === 'kettu-plugin') {
+    if (subject.marks) {
+      const mark = brandMark(subject.name) ?? inferBrandToken(subject.name)
+      if (mark) return { color: markCoverColor(mark), type: 'mark', mark }
+    }
+    const lower = subject.name.toLowerCase()
+    if (/telegram|feishu|lark|discord|slack|wechat|wecom|qq|channel|bot/.test(lower)) {
+      return { color: 'var(--tile-sky)', type: 'glyph', icon: Message01Icon }
+    }
+    if (/pulse|usage|island|monitor|metric/.test(lower)) {
+      return { color: 'var(--tile-cyan)', type: 'glyph', icon: Analytics01Icon }
+    }
+  }
+  const fallbackName =
+    subject.kind === 'kettu-plugin'
+      ? subject.name
+      : subject.kind === 'mcp'
+        ? subject.id
+        : subject.kind === 'theme'
+          ? subject.name
+          : 'item'
+  const fallbackIcon =
+    subject.kind === 'kettu-plugin' || subject.kind === 'plugin'
+      ? PuzzleIcon
+      : subject.kind === 'mcp'
+        ? PlugSocketIcon
+        : subject.kind === 'workflow'
+          ? WorkflowSquare03Icon
+          : subject.kind === 'theme'
+            ? PaintBoardIcon
+            : SparklesIcon
+  return { color: nameColor(fallbackName), type: 'glyph', icon: fallbackIcon }
 }
 
 export function tileArt(subject: TileSubject): Art {

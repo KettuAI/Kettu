@@ -32,6 +32,7 @@ import { THEME_MODES, themeVariant, type ThemeColors, type ThemeMode } from '@sh
 import { resolvePreviewStageColors } from '@shared/theme-style'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { BrandIcon } from '@renderer/components/brand'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   AlertDialog,
@@ -609,9 +610,15 @@ export function ThemeListingPage({
           <PublisherBox
             name={publisherName}
             verified={listing.official}
+            avatar={
+              listing.official &&
+              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
+                <BrandIcon icon="kettu" size={32} />
+              ) : undefined
+            }
             subtitle={
               listing.official
-                ? `@${listing.handle} · ${t('marketplace:itemPage.officialPublisher')}`
+                ? `@${listing.handle} · ${t('marketplace:itemPage.verifiedPublisher')}`
                 : `@${listing.handle}`
             }
             onOpenPublisher={() =>

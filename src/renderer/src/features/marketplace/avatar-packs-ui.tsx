@@ -44,7 +44,9 @@ import {
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openBotEditor, setMarketplaceTab } from '@renderer/stores/view'
+import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
+import { PublisherField } from './market-card'
 import { matchesText } from './model'
 import './avatar-packs.css'
 
@@ -296,7 +298,12 @@ export function CommunityAvatarPackCard({
         {item.description && <div className="mx-ap-card__desc">{item.description}</div>}
         <div className="mx-ap-card__meta">
           <span>
-            {item.official ? 'Kettu' : `@${item.handle}`} ·{' '}
+            <PublisherField
+              name={formatPublisherLabel(item.handle, item.official)}
+              verified={item.official}
+              size={12}
+            />
+            {' · '}
             {t('appearance.packFacts', { avatars: sampleCount, states: stateCount })}
           </span>
         </div>
@@ -712,17 +719,21 @@ export function InstalledAvatarPacksSection({
   )
 }
 
-type AppearanceFilter = 'all' | 'themes' | 'avatars'
+export type AppearanceFilter = 'all' | 'themes' | 'avatars'
 
 /** Discover › Appearance view with All / Themes / Bot avatars sub-filter bar. */
 export function AppearanceDiscoverView({
   communityAvatarPacks,
   themesCount,
   themesContent,
+  filter,
+  onFilterChange,
 }: {
   communityAvatarPacks: CommunityItem[]
   themesCount: number
   themesContent: ReactNode
+  filter?: AppearanceFilter
+  onFilterChange?: (next: AppearanceFilter) => void
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -730,7 +741,12 @@ export function AppearanceDiscoverView({
   const installedPacks = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
   const refresh = useAvatarPacksStore((s) => s.refresh)
   const installMarketplace = useAvatarPacksStore((s) => s.installMarketplace)
-  const [sub, setSub] = useState<AppearanceFilter>('all')
+  const [localSub, setLocalSub] = useState<AppearanceFilter>('all')
+  const sub = filter ?? localSub
+  const setSub = (next: AppearanceFilter) => {
+    setLocalSub(next)
+    onFilterChange?.(next)
+  }
   const [busyId, setBusyId] = useState<string | null>(null)
   const [detailPack, setDetailPack] = useState<InstalledAvatarPack | null>(null)
   const [applyTarget, setApplyTarget] = useState<{
@@ -801,6 +817,8 @@ export function AppearanceDiscoverView({
         <span className="mx-ap-subnote">{t('appearance.subNote')}</span>
       </div>
 
+      {showThemes && themesContent}
+
       {showAvatars && (
         <section className="mx-dsec">
           <div className="mx-sechead">
@@ -851,8 +869,6 @@ export function AppearanceDiscoverView({
           )}
         </section>
       )}
-
-      {showThemes && themesContent}
 
       <AvatarPackDetailDialog
         pack={detailPack}

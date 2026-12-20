@@ -62,6 +62,7 @@ import {
   useMcpToolChanges,
 } from './hooks'
 import { cleanItemCopy } from '@shared/marketplace-item'
+import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import { InstalledStatePill } from './item-page-parts'
 import { VerifiedBadge } from './market-card'
 import { McpConnectionStage } from './mcp-connection-stage'
@@ -448,7 +449,8 @@ export function McpInstalledPage({
           ? t('marketplace:plugin.from.source')
           : t('marketplace:listing.manual')
 
-  const effectivePublisher = publisherLabel ?? listing.publisher
+  const effectivePublisher =
+    publisherLabel ?? (formatCatalogPublisher(listing.publisher, listing.id) || listing.publisher)
   const effectiveVerified = verified ?? listing.official
   const computerName = hostName(scope.hostId)
   const showProminentOAuth = hasOAuth && (Boolean(connectFlow) || connection?.state !== 'connected')

@@ -27,12 +27,16 @@ import { scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { installServer, installSkill } from './actions'
-import { entryDescription, formatPublisherLabel, type DiscoverEntry } from './discover-model'
+import {
+  entryDescription,
+  formatCatalogPublisher,
+  formatPublisherLabel,
+  type DiscoverEntry,
+} from './discover-model'
 import {
   useBusy,
   useConnectFlow,
   useInstalling,
-  useInstallsLabel,
   useKept,
   useKeptSkill,
   useMatchedServer,
@@ -73,13 +77,31 @@ import {
   workflowName,
 } from './workflow-model'
 
-/** Blue verified badge shown beside a verified publisher's item name. */
-export function VerifiedBadge() {
+/** Blue verified check shown after a verified publisher's name. */
+export function VerifiedBadge({ size = 14 }: { size?: number }) {
   const { t } = useTranslation('marketplace')
-  const label = t('listing.verified')
+  const label = t('itemPage.verifiedPublisher')
   return (
     <span className="mx-ok" title={label} aria-label={label}>
-      <Icon icon={CheckmarkBadge01Icon} size={14} />
+      <Icon icon={CheckmarkBadge01Icon} size={size} />
+    </span>
+  )
+}
+
+/** Unified publisher field: publisher name followed by the blue verified check when verified. */
+export function PublisherField({
+  name,
+  verified,
+  size = 12,
+}: {
+  name: string
+  verified: boolean
+  size?: number
+}) {
+  return (
+    <span className="mk4-pub">
+      <span title={name}>{name}</span>
+      {verified && <VerifiedBadge size={size} />}
     </span>
   )
 }
@@ -102,7 +124,6 @@ export function MarketCardFrame({
   verified,
   publisher,
   kindLabel,
-  communityInstalls,
   description,
   action,
   onOpen,
@@ -111,10 +132,7 @@ export function MarketCardFrame({
   name: string
   verified: boolean
   publisher: string | null
-  /** Omitted inside a kind-filtered list per design. */
   kindLabel: string | null
-  /** Only passed for unverified community items (D2: never alongside verified badge). */
-  communityInstalls?: string | null
   description: string | null
   action: ReactNode
   onOpen: () => void
@@ -134,12 +152,10 @@ export function MarketCardFrame({
         <div className="mx-id">
           <span className="mx-id__name">
             <span title={name}>{name}</span>
-            {verified && <VerifiedBadge />}
           </span>
           <span className="mx-id__by">
-            {publisher && <span title={publisher}>{publisher}</span>}
+            {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
             {kindLabel && <span>{kindLabel}</span>}
-            {!verified && communityInstalls && <span>{communityInstalls}</span>}
           </span>
         </div>
         <div
@@ -306,7 +322,7 @@ export function McpDiscoverCard({
         tile={<ItemTile subject={serverSubject(server)} />}
         name={server.title}
         verified={server.official}
-        publisher={server.publisher || null}
+        publisher={formatCatalogPublisher(server.publisher, server.id) || null}
         kindLabel={hideKind ? null : t('kind.mcp')}
         description={server.description || null}
         onOpen={open}
@@ -415,7 +431,7 @@ export function SkillDiscoverCard({
       tile={<ItemTile subject={skillSubject(skill.name)} />}
       name={title}
       verified={verified}
-      publisher={skill.publisher}
+      publisher={formatCatalogPublisher(skill.publisher) || null}
       kindLabel={hideKind ? null : t('kind.skill')}
       description={skill.description || null}
       onOpen={open}
@@ -613,15 +629,9 @@ function CommunityItemCard({
     item.kind === 'workflow'
       ? communityWorkflowDescription(item, addedWorkflow?.workflow, locale)
       : communityDescription(localizedItem, locale)
-  const installsLabel = useInstallsLabel()
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
   const publisher = formatPublisherLabel(item.handle, item.official)
   const kindKey = COMMUNITY_KIND_KEY[item.kind]
-  // D2: install count is shown only for unverified community items.
-  const installsText =
-    !item.official && item.installs !== null && item.installs > 0
-      ? installsLabel(item.installs)
-      : null
 
   return (
     <MarketCardFrame
@@ -630,7 +640,6 @@ function CommunityItemCard({
       verified={item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t(`kind.${kindKey}`)}
-      communityInstalls={installsText}
       description={description}
       onOpen={open}
       action={<CommunityCardAction item={item} name={name} tab={tab} onOpen={open} />}

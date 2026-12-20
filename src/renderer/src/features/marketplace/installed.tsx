@@ -1908,7 +1908,6 @@ function InstalledMcpCard({ server, listing }: { server: MarketServer; listing: 
 }
 
 function skillPublisherInfo(skill: MarketSkill): {
-  community: boolean
   publisher: string | null
   fallbackKey: 'kind.skill' | 'kind.plugin' | 'skill.source.local'
 } {
@@ -1916,30 +1915,29 @@ function skillPublisherInfo(skill: MarketSkill): {
     const parsed = catalogSkillId(skill.id)
     const owner = parsed?.repository.split('/')[0] ?? ''
     const formatted = formatCatalogPublisher(owner)
-    return { community: false, publisher: formatted || owner || null, fallbackKey: 'kind.skill' }
+    return { publisher: formatted || owner || null, fallbackKey: 'kind.skill' }
   }
   if (skill.source === 'kettu') {
     const match = /^@([^/]+)/.exec(skill.origin)
     const handle = match?.[1] ?? ''
     if (handle === 'kettu-labs' || handle === 'kettu') {
-      return { community: false, publisher: 'Kettu', fallbackKey: 'kind.skill' }
+      return { publisher: 'Kettu', fallbackKey: 'kind.skill' }
     }
-    if (handle) return { community: true, publisher: `@${handle}`, fallbackKey: 'kind.skill' }
-    return { community: false, publisher: 'Kettu', fallbackKey: 'kind.skill' }
+    if (handle) return { publisher: `@${handle}`, fallbackKey: 'kind.skill' }
+    return { publisher: 'Kettu', fallbackKey: 'kind.skill' }
   }
   if (skill.source === 'github') {
     const match = /github\.com\/([^/]+)/i.exec(skill.origin)
     const owner = match?.[1] ?? ''
     return {
-      community: false,
       publisher: formatCatalogPublisher(owner) || 'GitHub',
       fallbackKey: 'kind.skill',
     }
   }
   if (skill.source === 'plugin') {
-    return { community: false, publisher: skill.origin || null, fallbackKey: 'kind.plugin' }
+    return { publisher: skill.origin || null, fallbackKey: 'kind.plugin' }
   }
-  return { community: false, publisher: null, fallbackKey: 'skill.source.local' }
+  return { publisher: null, fallbackKey: 'skill.source.local' }
 }
 
 function InstalledSkillCard({ skill }: { skill: MarketSkill }) {
@@ -1961,7 +1959,6 @@ function InstalledSkillCard({ skill }: { skill: MarketSkill }) {
   const open = () => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' })
 
   const pubInfo = skillPublisherInfo(skill)
-  const community = pubInfo.community
   const publisher = pubInfo.publisher ?? t(pubInfo.fallbackKey)
   const restricted =
     skill.agents !== 'all' &&
@@ -1973,10 +1970,7 @@ function InstalledSkillCard({ skill }: { skill: MarketSkill }) {
       ? updateCommunitySkill(scope, skill)
       : updateManagedSkill(scope, skill))
 
-  const prefixParts: string[] = []
-  if (community) prefixParts.push(t('discover.communityLabel'))
-  prefixParts.push(publisher)
-  const prefix = prefixParts.join(' · ')
+  const prefix = publisher
 
   return (
     <div

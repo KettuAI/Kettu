@@ -27,8 +27,6 @@ import { addCommunityWorkflow } from './workflow-actions'
 /** `asks`: a sheet opens for the person to decide. */
 export type InstallOutcome = 'done' | 'asks' | 'failed'
 
-const OFFICIAL_HANDLES = new Set(['kettu', 'kettu-labs'])
-
 /** The agents a copy keeps on another computer: the ones it has there, else all of them. */
 export function agentsOn(scope: HostScope, agents: AgentChoice): AgentChoice {
   if (agents === 'all') return 'all'
@@ -64,7 +62,7 @@ export function serverAsks(server: MarketServer): boolean {
 
 function pluginMeta(origin: string | null): PluginMeta {
   const handle = /^@([^/]+)/.exec(origin ?? '')?.[1]
-  return handle ? { publisher: handle, official: OFFICIAL_HANDLES.has(handle) } : {}
+  return handle ? { publisher: handle } : {}
 }
 
 interface AskItem {

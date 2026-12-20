@@ -397,7 +397,7 @@
     "publisherLabel": "Publisher",
     "sortLabel": "Sort",
     "scenariosLabel": "Filter Skills by scenario",
-    "allSkillsHeading": "All skills",
+    "allSkillsHeading": "All Skills",
     "showMore": "Show {{count}} more",
     "sort": {
       "popular": "Popular",
@@ -406,17 +406,27 @@
     },
     "scenarios": {
       "all": "All",
-      "docs": "Docs & office",
-      "frontend": "Frontend & design",
-      "backend": "Backend & cloud",
+      "docs": "Documents",
+      "frontend": "Design",
+      "backend": "Backend",
       "mobile": "Mobile",
       "dev": "Dev craft",
       "security": "Security"
     }
   },
+  "mcpPage": {
+    "categoriesLabel": "Filter MCP servers by category",
+    "categories": {
+      "development": "Development",
+      "design": "Design",
+      "data": "Docs and data",
+      "productivity": "Productivity",
+      "bots": "Bots and alerts"
+    }
+  },
   "kindIntro": {
     "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
-    "mcp": "Servers that connect your agents to tools, databases, and external services.",
+    "mcp": "Tools, data and services for your agents. Kettu runs each server once, keeps its keys in the Keychain and shares it with every agent.",
     "themes": "Themes and Bot avatar packs for customizing Kettu’s look."
   },
   "notes": {
@@ -2511,7 +2521,7 @@
       "keysCount": "{{set}} of {{total}} set",
       "changeKeys": "Change keys",
       "versionLabel": "Version {{version}}",
-      "fromRegistry": "From the official MCP Registry",
+      "fromRegistry": "From MCP Registry",
       "fromKettu": "From Kettu Marketplace",
       "viewInDiscover": "View in Discover",
       "uninstallDesc": "Removes it from every agent on {{computer}}",
@@ -2709,6 +2719,22 @@
   },
   "themes": {
     "inUse": "In use",
+    "gallery": {
+      "modeFilterLabel": "Filter themes by appearance mode",
+      "filterBoth": "Light and dark",
+      "filterLight": "Light",
+      "filterDark": "Dark",
+      "builtInFact": "built in",
+      "lightOnly": "light only",
+      "darkOnly": "dark only",
+      "lightAndDarkFact": "light and dark",
+      "makeTitle": "Make your own",
+      "makeDesc": "From a photo, a few colors or a sentence.",
+      "newTheme": "New theme",
+      "startsPrivate": "Starts private",
+      "makeAction": "Make a theme",
+      "makePrompt": "Help me create a new Kettu theme from scratch. Ask whether I want to start from a photo, a few colors, or a mood, then create a private theme package and install it so I can try it."
+    },
     "use": "Use",
     "installAndUse": "Install & use",
     "reinstall": "Reinstall",
