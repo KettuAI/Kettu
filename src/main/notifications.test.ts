@@ -1,22 +1,56 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
+import type { HostAttention } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 
 const mockNotificationShow = vi.fn()
 const mockNotificationOn = vi.fn()
+const mockNotificationOptions: unknown[] = []
 const mockPlayFile = vi.fn<(...args: unknown[]) => Promise<boolean>>()
 const mockPreview = vi.fn<(...args: unknown[]) => Promise<boolean>>()
 const mockPlay = vi.fn<(...args: unknown[]) => Promise<boolean>>()
+
+class FakeBrowserWindow {
+  static focused: FakeBrowserWindow | null = null
+  static all: FakeBrowserWindow[] = []
+  static getFocusedWindow = () => FakeBrowserWindow.focused
+  static getAllWindows = () => FakeBrowserWindow.all
+
+  private destroyed = false
+  private webContentsDestroyed = false
+  readonly webContents = {
+    send: vi.fn(),
+    isDestroyed: () => this.webContentsDestroyed,
+    isOffscreen: () => false,
+  }
+
+  constructor() {
+    FakeBrowserWindow.all.push(this)
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed
+  }
+
+  destroyWebContents(): void {
+    this.webContentsDestroyed = true
+  }
+}
 
 class FakeNotification {
   static isSupported = () => true
   on = mockNotificationOn
   show = mockNotificationShow
   close = vi.fn()
+
+  constructor(options?: unknown) {
+    mockNotificationOptions.push(options)
+  }
 }
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp' },
-  BrowserWindow: { getFocusedWindow: () => null },
+  BrowserWindow: FakeBrowserWindow,
   Notification: FakeNotification,
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
@@ -30,8 +64,15 @@ vi.mock('./notification-sound', () => ({
   },
 }))
 
-const { configureThemeSoundResolver, notifyTest, previewNotificationSound } =
-  await import('./notifications')
+const { createDevToolsWindow, markPanel } = await import('./window')
+const {
+  configureThemeSoundResolver,
+  notifyAttention,
+  notifyDiscovery,
+  notifyNotice,
+  notifyTest,
+  previewNotificationSound,
+} = await import('./notifications')
 
 function settingsWith(overrides: Partial<SettingsFile['notifications']> = {}): SettingsFile {
   return {
@@ -43,10 +84,39 @@ function settingsWith(overrides: Partial<SettingsFile['notifications']> = {}): S
   }
 }
 
+function discoveryConfirmEvent(requestId: number): DiscoveryRequestEvent {
+  const now = Date.now()
+  return {
+    requestId,
+    request: {
+      state: 'confirm',
+      code: '123456',
+      device: {
+        name: 'My Phone',
+        model: 'iPhone 16',
+        kind: 'phone',
+        platform: 'ios',
+        known: false,
+      },
+      startedAt: now,
+      expiresAt: now + 60_000,
+      deviceConfirmed: false,
+      transcript: {
+        hash: 'hash',
+        hostNonce: 'host-nonce',
+        deviceNonce: 'device-nonce',
+      },
+    },
+  }
+}
+
 afterEach(() => {
   configureThemeSoundResolver(null)
+  FakeBrowserWindow.focused = null
+  FakeBrowserWindow.all = []
   mockNotificationShow.mockReset()
   mockNotificationOn.mockReset()
+  mockNotificationOptions.length = 0
   mockPlayFile.mockReset()
   mockPreview.mockReset()
   mockPlay.mockReset()
@@ -117,5 +187,310 @@ describe('previewNotificationSound and notifyTest theme audio integration', () =
       })
     })
     expect(mockPreview).not.toHaveBeenCalled()
+  })
+})
+
+describe('notification focus detection against auxiliary panel windows (#7516)', () => {
+  it('emits app:attention, treats sound as focused, and suppresses OS notification when a main window is focused', () => {
+    const mainWindow = new FakeBrowserWindow()
+    FakeBrowserWindow.focused = mainWindow
+    mockPlay.mockResolvedValue(true)
+
+    const message: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'sess-focused',
+      title: 'Build finished',
+      body: 'All checks passed',
+    }
+
+    notifyAttention(
+      message,
+      settingsWith({ turnEnded: true, sound: true, soundTiming: 'background' }),
+      () => false,
+    )
+
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:attention', {
+      sessionId: 'sess-focused',
+      kind: 'turn-ended',
+      title: 'Build finished',
+      body: 'All checks passed',
+    })
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    // soundTiming: 'background' suppresses playback only when { focused: true } is passed.
+    expect(mockPlay).not.toHaveBeenCalled()
+
+    // With soundTiming: 'always', focused playback still runs.
+    notifyAttention(
+      message,
+      settingsWith({ turnEnded: true, sound: true, soundTiming: 'always' }),
+      () => false,
+    )
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).toHaveBeenCalledWith('pop')
+  })
+
+  it('shows OS notification and plays background sound when a detached DevTools window is focused', () => {
+    const mainWindow = new FakeBrowserWindow()
+    const devtoolsWindow = createDevToolsWindow('DevTools') as unknown as FakeBrowserWindow
+    FakeBrowserWindow.focused = devtoolsWindow
+    mockPlay.mockResolvedValue(true)
+
+    const message: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'sess-devtools',
+      title: 'Session completed',
+      body: 'Ready for review',
+    }
+
+    notifyAttention(
+      message,
+      settingsWith({ turnEnded: true, sound: true, soundTiming: 'background' }),
+      () => false,
+    )
+
+    expect(FakeBrowserWindow.getFocusedWindow()).toBe(devtoolsWindow)
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled()
+    expect(devtoolsWindow.webContents.send).not.toHaveBeenCalled()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockNotificationOptions[0]).toMatchObject({
+      title: 'Session completed',
+      body: 'Ready for review',
+      silent: true,
+    })
+    // soundTiming: 'background' plays only when { focused: false } is passed.
+    expect(mockPlay).toHaveBeenCalledWith('pop')
+  })
+
+  it('shows OS notification and plays background sound when a tray panel window is focused', () => {
+    const mainWindow = new FakeBrowserWindow()
+    const trayPanel = new FakeBrowserWindow()
+    markPanel(trayPanel as unknown as Electron.BrowserWindow)
+    FakeBrowserWindow.focused = trayPanel
+    mockPlay.mockResolvedValue(true)
+
+    const message: HostAttention = {
+      kind: 'permission',
+      sessionId: 'sess-tray-panel',
+      title: 'Approval required',
+      body: 'Run pnpm test',
+      allowOnce: { requestId: 'req-1', optionId: 'opt-allow' },
+    }
+
+    notifyAttention(
+      message,
+      settingsWith({ permission: true, sound: true, soundTiming: 'background' }),
+      () => true,
+    )
+
+    expect(FakeBrowserWindow.getFocusedWindow()).toBe(trayPanel)
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled()
+    expect(trayPanel.webContents.send).not.toHaveBeenCalled()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockNotificationOptions[0]).toMatchObject({
+      title: 'Approval required',
+      body: 'Run pnpm test',
+      silent: true,
+      actions: expect.any(Array),
+    })
+    expect(mockPlay).toHaveBeenCalledWith('glass')
+  })
+
+  it('shows OS notification and plays background sound when no window is focused', () => {
+    const mainWindow = new FakeBrowserWindow()
+    FakeBrowserWindow.focused = null
+    mockPlay.mockResolvedValue(true)
+
+    const message: HostAttention = {
+      kind: 'error',
+      sessionId: 'sess-unfocused',
+      title: 'Command failed',
+      body: 'Exit code 1',
+    }
+
+    notifyAttention(
+      message,
+      settingsWith({ error: true, sound: true, soundTiming: 'background' }),
+      () => false,
+    )
+
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockNotificationOptions[0]).toMatchObject({
+      title: 'Command failed',
+      body: 'Exit code 1',
+      silent: true,
+    })
+    expect(mockPlay).toHaveBeenCalledWith('basso')
+  })
+
+  it('falls back to OS notification when the focused main window webContents is destroyed', () => {
+    const mainWindow = new FakeBrowserWindow()
+    mainWindow.destroyWebContents()
+    FakeBrowserWindow.focused = mainWindow
+    mockPlay.mockResolvedValue(true)
+
+    notifyAttention(
+      {
+        kind: 'turn-ended',
+        sessionId: 'sess-destroyed-wc',
+        title: 'Task done',
+        body: 'Finished in background',
+      },
+      settingsWith({ turnEnded: true, sound: true, soundTiming: 'background' }),
+      () => false,
+    )
+
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('pop')
+  })
+
+  it('suppresses OS notification for non-toast kinds when main window is focused, but notifies when a panel is focused', () => {
+    const mainWindow = new FakeBrowserWindow()
+    const devtoolsWindow = createDevToolsWindow('DevTools') as unknown as FakeBrowserWindow
+    mockPlay.mockResolvedValue(true)
+
+    const limitMessage: HostAttention = {
+      kind: 'plan-limit',
+      agentId: 'codex',
+      key: 'codex:5h',
+      level: 'reached',
+      usedPercent: 100,
+      title: 'Limit reached',
+      body: '5h quota exhausted',
+    }
+
+    FakeBrowserWindow.focused = mainWindow
+    notifyAttention(
+      limitMessage,
+      settingsWith({ planLimits: true, sound: true, soundTiming: 'background' }),
+      () => false,
+    )
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled()
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).not.toHaveBeenCalled()
+
+    FakeBrowserWindow.focused = devtoolsWindow
+    notifyAttention(
+      limitMessage,
+      settingsWith({ planLimits: true, sound: true, soundTiming: 'background' }),
+      () => false,
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('basso')
+  })
+
+  it('applies main-window-only focus checks in notifyDiscovery', () => {
+    const mainWindow = new FakeBrowserWindow()
+    const devtoolsWindow = createDevToolsWindow('DevTools') as unknown as FakeBrowserWindow
+    const trayPanel = new FakeBrowserWindow()
+    markPanel(trayPanel as unknown as Electron.BrowserWindow)
+    mockPlay.mockResolvedValue(true)
+
+    // Main window focused -> suppresses OS notification and treats sound as focused.
+    FakeBrowserWindow.focused = mainWindow
+    notifyDiscovery(
+      discoveryConfirmEvent(101),
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).not.toHaveBeenCalled()
+
+    // Detached DevTools focused -> shows OS notification and plays approval sound as unfocused.
+    FakeBrowserWindow.focused = devtoolsWindow
+    notifyDiscovery(
+      discoveryConfirmEvent(102),
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('glass')
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // Tray panel focused -> shows OS notification and plays approval sound as unfocused.
+    FakeBrowserWindow.focused = trayPanel
+    notifyDiscovery(
+      discoveryConfirmEvent(103),
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('glass')
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // No window focused -> shows OS notification and plays approval sound as unfocused.
+    FakeBrowserWindow.focused = null
+    notifyDiscovery(
+      discoveryConfirmEvent(104),
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('glass')
+  })
+
+  it('applies main-window-only focus checks in notifyNotice', () => {
+    const mainWindow = new FakeBrowserWindow()
+    const devtoolsWindow = createDevToolsWindow('DevTools') as unknown as FakeBrowserWindow
+    const trayPanel = new FakeBrowserWindow()
+    markPanel(trayPanel as unknown as Electron.BrowserWindow)
+    mockPlay.mockResolvedValue(true)
+
+    const words = { title: 'Update ready', body: 'Restart to install' }
+
+    // Main window focused -> suppresses OS notification and treats sound as focused.
+    FakeBrowserWindow.focused = mainWindow
+    notifyNotice(
+      'update:focused',
+      words,
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).not.toHaveBeenCalled()
+
+    // Detached DevTools focused -> shows OS notification and plays sound as unfocused.
+    FakeBrowserWindow.focused = devtoolsWindow
+    notifyNotice(
+      'update:devtools',
+      words,
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('pop')
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // Tray panel focused -> shows OS notification and plays sound as unfocused.
+    FakeBrowserWindow.focused = trayPanel
+    notifyNotice(
+      'update:tray-panel',
+      words,
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('pop')
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // No window focused -> shows OS notification and plays sound as unfocused.
+    FakeBrowserWindow.focused = null
+    notifyNotice(
+      'update:unfocused',
+      words,
+      settingsWith({ sound: true, soundTiming: 'background' }),
+      vi.fn(),
+    )
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledWith('pop')
   })
 })

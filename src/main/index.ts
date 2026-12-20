@@ -293,6 +293,7 @@ import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-l
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
+  appFocused,
   applyAlwaysOnTop,
   applyTheme,
   applyWindowTheme,
@@ -1169,7 +1170,7 @@ async function start(): Promise<void> {
       kind === 'update'
         ? settings.get().notifications.updates
         : settings.get().notifications[ATTENTION_SETTING[kind]],
-    windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    windowFocused: appFocused,
     colorMode,
     style: () => settings.get().notifications.islandStyle,
     version: app.getVersion(),

@@ -1,4 +1,4 @@
-import { BrowserWindow, Notification } from 'electron'
+import { Notification, type BrowserWindow } from 'electron'
 import type { HostToMain } from '@shared/host-control'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
@@ -113,10 +113,22 @@ export async function previewNotificationSound(
 }
 
 /**
- * An OS notification for what needs the user, on this computer or on another host, shown only
- * when no window is focused. A request that can be allowed once offers that and Open; clicking
+ * Returns the focused main app window when it is alive and can render in-app UI, or null when
+ * focus is outside the app or on an auxiliary panel (e.g. detached DevTools or the tray panel).
+ */
+function focusedAppWindow(): BrowserWindow | null {
+  if (!appFocused()) return null
+  const window = currentWindow()
+  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return null
+  return window
+}
+
+/**
+ * An OS notification for what needs the user, on this computer or on another host, shown whenever
+ * no main app window is focused (including when focus is on an auxiliary panel such as detached
+ * DevTools or the tray panel). A request that can be allowed once offers that and Open; clicking
  * it, or Open, opens its session, as does Allow once when the answer cannot be sent. While one of
- * the app's windows is focused, a session's turn goes to that window instead, which shows it
+ * the app's main windows is focused, a session's turn goes to that window instead, which shows it
  * unless the session is on screen.
  */
 export function notifyAttention(
@@ -134,10 +146,10 @@ export function notifyAttention(
   const title = host
     ? t('notifications.onHost', { host: host.name, title: message.title })
     : message.title
-  if (BrowserWindow.getFocusedWindow()) {
-    const notice = appFocused() ? attentionNotice(message, title) : null
-    const window = notice && currentWindow()
-    if (notice && window) sendEvent(window.webContents, 'app:attention', notice)
+  const window = focusedAppWindow()
+  if (window) {
+    const notice = attentionNotice(message, title)
+    if (notice) sendEvent(window.webContents, 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
     return
   }
@@ -204,8 +216,8 @@ let discovery: { requestId: number; notification: Notification } | null = null
 let notifiedRequest: number | null = null
 
 /**
- * A device of the account asks to be added: an OS notification while no window is focused, whose
- * click shows the window that asks the owner. It goes once the request ends.
+ * A device of the account asks to be added: an OS notification while no main app window is
+ * focused, whose click shows the window that asks the owner. It goes once the request ends.
  */
 export function notifyDiscovery(
   event: DiscoveryRequestEvent,
@@ -222,7 +234,7 @@ export function notifyDiscovery(
   // The same request again, now that its device confirmed the code, is no new notice, even when
   // the first one was dismissed or failed.
   if (notifiedRequest === event.requestId) return
-  if (BrowserWindow.getFocusedWindow()) {
+  if (focusedAppWindow()) {
     playScenarioSound('approval', settings, { focused: true })
     return
   }
@@ -292,8 +304,8 @@ export function notifyJoined(
 }
 
 /**
- * A notice of Kettu's own, such as its update, as an OS notification while no window is focused;
- * a newer one of the same key replaces it, and its click does `open`.
+ * A notice of Kettu's own, such as its update, as an OS notification while no main app window is
+ * focused; a newer one of the same key replaces it, and its click does `open`.
  */
 export function notifyNotice(
   key: string,
@@ -301,7 +313,7 @@ export function notifyNotice(
   settings: SettingsFile,
   open: () => void,
 ): void {
-  if (BrowserWindow.getFocusedWindow()) {
+  if (focusedAppWindow()) {
     playScenarioSound('turnEnded', settings, { focused: true })
     return
   }
