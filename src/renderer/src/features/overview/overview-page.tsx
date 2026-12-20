@@ -2394,6 +2394,7 @@ export default function OverviewPage() {
                     }}
                   >
                     <DecisionFullCard
+                      key={enlargedBlockingDecision.item.key}
                       sessionId={enlargedBlockingDecision.item.sessionId}
                       entry={enlargedBlockingDecision.entry}
                       agentName={enlargedBlockingDecision.agentDisplay}
