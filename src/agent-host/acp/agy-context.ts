@@ -290,18 +290,36 @@ async function readHead(file: string): Promise<string | null> {
 }
 
 /** 回退方案：扫描磁盘上 agy 约定的内置、用户和工作区技能目录。 */
-export async function scanAgySkillsOnDisk(cwd: string, home: string): Promise<AgySkillEntry[]> {
+export async function scanAgySkillsOnDisk(
+  cwd: string,
+  home: string,
+  geminiDir?: string,
+): Promise<AgySkillEntry[]> {
   const roots = [
-    path.join(cwd, '.agents', 'skills'),
-    path.join(cwd, '.gemini', 'skills'),
-    path.join(home, '.agents', 'skills'),
-    path.join(home, '.gemini', 'skills'),
-    path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'skills'),
+    ...new Set([
+      path.join(cwd, '.agents', 'skills'),
+      path.join(cwd, '.agent', 'skills'),
+      path.join(cwd, '.gemini', 'skills'),
+      path.join(cwd, '.gemini', 'config', 'skills'),
+      ...(geminiDir
+        ? [
+            path.join(geminiDir, 'skills'),
+            path.join(geminiDir, 'config', 'skills'),
+            path.join(geminiDir, 'antigravity-cli', 'builtin', 'skills'),
+          ]
+        : []),
+      path.join(home, '.agents', 'skills'),
+      path.join(home, '.agent', 'skills'),
+      path.join(home, '.gemini', 'skills'),
+      path.join(home, '.gemini', 'config', 'skills'),
+      path.join(home, '.gemini', 'antigravity-cli', 'builtin', 'skills'),
+    ]),
   ]
   const seen = new Set<string>()
   const out: AgySkillEntry[] = []
   for (const root of roots) {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
       if (entry.name.startsWith('.')) continue
