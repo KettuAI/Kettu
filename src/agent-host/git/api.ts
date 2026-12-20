@@ -5,6 +5,7 @@ import type {
   BranchGraphPage,
   BranchList,
   ChangedFile,
+  ChangeTarget,
   CommitDetails,
   FileDiff,
   GitOperation,
@@ -97,8 +98,12 @@ export interface GitServiceApi {
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
    */
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
-  /** Puts the changed files at `paths` back as HEAD has them; new files are deleted. */
-  discardChanges(projectPath: string, paths: string[]): Promise<GitOperation>
+  /**
+   * Puts the changed files named by `targets` back as HEAD has them; new files are deleted.
+   * Each target may be a repository-relative path (refused if multiple change records share it)
+   * or an explicit `{ path, status }` selection.
+   */
+  discardChanges(projectPath: string, targets: readonly ChangeTarget[]): Promise<GitOperation>
   /** Lists stash entries for the repository, newest first (`stash@{0}` first). */
   stashes(projectPath: string): Promise<StashEntry[]>
   /** Saves working tree changes onto the stash stack. */

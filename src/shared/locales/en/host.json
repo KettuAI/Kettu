@@ -756,6 +756,8 @@
     "operationInProgress": "Finish the merge or rebase in progress first",
     "conflicts": "Resolve the conflicts first",
     "notAChange": "{{path}} has no uncommitted changes",
+    "ambiguousChange": "{{path}} matches multiple change entries; specify which entry to act on or refresh and try again",
+    "changeStatusChanged": "{{path}} changed state since it was selected; refresh and try again",
     "nestedRepository": "{{path}} is a repository of its own; handle it from the terminal",
     "alreadyPublished": "The branch already tracks {{upstream}}",
     "remoteNotFound": "This repository has no remote named {{remote}}",

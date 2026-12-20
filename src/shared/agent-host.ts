@@ -298,6 +298,7 @@ import type {
   BranchGraphPage,
   BranchList,
   ChangedFile,
+  ChangeSelection,
   CommitDetails,
   FileDiff,
   GitOperation,
@@ -3727,7 +3728,13 @@ export interface HostContract {
     result: GitOperation
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
-  'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
+  // `entries` identifies exact `(path, status)` records so same-path entries such as a staged
+  // deletion paired with an untracked file are never confused; `paths` alone is refused when
+  // ambiguous.
+  'git.discardChanges': {
+    params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
+    result: GitOperation
+  }
   // Lists stash entries, newest first (`stash@{0}` first).
   'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
   // Saves working tree changes onto the stash stack.

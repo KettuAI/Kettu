@@ -262,6 +262,36 @@ export type ChangeStatus =
   | 'untracked'
   | 'conflicted'
 
+const CHANGE_STATUSES: ReadonlySet<string> = new Set<ChangeStatus>([
+  'added',
+  'modified',
+  'deleted',
+  'renamed',
+  'copied',
+  'typechange',
+  'untracked',
+  'conflicted',
+])
+
+/** True when `value` is a known `ChangeStatus`. */
+export function isChangeStatus(value: unknown): value is ChangeStatus {
+  return typeof value === 'string' && CHANGE_STATUSES.has(value)
+}
+
+/** A specific working-tree change entry, disambiguating same-path records (e.g. `D ` + `??`). */
+export interface ChangeSelection {
+  path: string
+  status: ChangeStatus
+}
+
+/** Identifies a working-tree change by path alone (must match unambiguously) or by path and status. */
+export type ChangeTarget = string | ChangeSelection
+
+/** Stable key distinguishing change entries that share the same repository-relative path. */
+export function changeEntryKey(file: Pick<ChangedFile, 'path' | 'status'>): string {
+  return `${file.status}\0${file.path}`
+}
+
 /** A file changed in the working tree or by a commit; paths are relative to the repository root. */
 export interface ChangedFile {
   path: string
