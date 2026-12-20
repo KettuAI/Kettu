@@ -18281,4 +18281,338 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
   })
+
+  describe('agents store load lifecycle and onboarding retry/skip recovery (#7193)', () => {
+    const makeRunnableAgent = (id: AgentId, overrides: Record<string, unknown> = {}): AgentStatus =>
+      ({
+        id,
+        harnessId: id,
+        name: id === 'codex' ? 'Codex' : 'Claude Code',
+        harnessName: id === 'codex' ? 'Codex' : 'Claude Code',
+        isDefault: true,
+        registered: true,
+        state: 'ready',
+        installed: true,
+        disabled: false,
+        hidden: false,
+        signIn: 'signed-in',
+        limits: [],
+        update: null,
+        cli: null,
+        task: null,
+        ...overrides,
+      }) as unknown as AgentStatus
+
+    const makeEnvironment = (resolvedAt = 1_700_000_000_000) => ({
+      resolvedAt,
+      path: '/usr/local/bin:/usr/bin',
+      shell: '/bin/zsh',
+      node: null,
+      npm: null,
+      brew: null,
+      bun: null,
+      uv: null,
+    })
+
+    it('tracks idle, loading, failed, and loaded (including empty list) without conflating environment failures or stale refreshes', async () => {
+      const { createAgentsStore } = await import('./agents')
+
+      const list1 = deferred<AgentStatus[]>()
+      const env1 = deferred<ReturnType<typeof makeEnvironment>>()
+      const list2 = deferred<AgentStatus[]>()
+      const env2 = deferred<ReturnType<typeof makeEnvironment>>()
+      const list3 = deferred<AgentStatus[]>()
+      const env3 = deferred<ReturnType<typeof makeEnvironment>>()
+      let listCalls = 0
+      let envCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'agents.list') {
+          listCalls += 1
+          if (listCalls === 1) return list1.promise
+          if (listCalls === 2) return list2.promise
+          if (listCalls === 3) return list3.promise
+          return Promise.reject(new Error('background list failed'))
+        }
+        if (method === 'agents.environment') {
+          envCalls += 1
+          if (envCalls === 1) return env1.promise
+          if (envCalls === 2) return env2.promise
+          if (envCalls === 3) return env3.promise
+          return Promise.resolve(makeEnvironment(400))
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createAgentsStore(request as never)
+
+      // Initial idle state before any read starts.
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'idle',
+        loadError: null,
+      })
+
+      // First refresh: environment succeeds while agents.list fails.
+      const p1 = store.getState().refresh()
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'loading',
+        loadError: null,
+      })
+
+      const firstEnv = makeEnvironment(100)
+      env1.resolve(firstEnv)
+      await flushMicrotasks()
+      expect(store.getState().environment).toEqual(firstEnv)
+      expect(store.getState().loadStatus).toBe('loading')
+
+      list1.reject(new Error('agents.list timeout'))
+      await expect(p1).rejects.toThrow('agents.list timeout')
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'failed',
+        loadError: 'agents.list timeout',
+        environment: firstEnv,
+      })
+
+      // Overlapping refresh guard: if refresh #3 starts before #2 settles, a late rejection from #2
+      // must not overwrite #3's loading or loaded state.
+      const p2 = store.getState().refresh()
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'loading',
+        loadError: null,
+      })
+      const p3 = store.getState().refresh()
+
+      list2.reject(new Error('stale failure'))
+      env2.resolve(makeEnvironment(200))
+      await expect(p2).rejects.toThrow('stale failure')
+      expect(store.getState()).toMatchObject({
+        loaded: false,
+        loadStatus: 'loading',
+        loadError: null,
+      })
+
+      // Refresh #3 succeeds with an empty list even though its environment read fails:
+      // empty list is distinct from failed/loading and environment failure does not flip loadStatus.
+      list3.resolve([])
+      env3.reject(new Error('env probe failed'))
+      await expect(p3).rejects.toThrow('env probe failed')
+      expect(store.getState()).toMatchObject({
+        loaded: true,
+        loadStatus: 'loaded',
+        loadError: null,
+        order: [],
+      })
+
+      // Once loaded, a subsequent background agents.list failure keeps the loaded list intact.
+      const p4 = store.getState().refresh()
+      expect(store.getState().loadStatus).toBe('loaded')
+      await expect(p4).rejects.toThrow('background list failed')
+      expect(store.getState()).toMatchObject({
+        loaded: true,
+        loadStatus: 'loaded',
+        loadError: null,
+      })
+    })
+
+    it('exposes Retry and Skip on initial agents.list failure, recovers on Retry, and auto-retries on Back -> Forward', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const {
+        loadOnboardingAgents,
+        resolveOnboardingAgentsStep,
+        selectOnboardingAgents,
+        shouldLoadOnboardingAgents,
+      } = await import('@renderer/features/onboarding/agents-step')
+
+      const readStep = (store: ReturnType<typeof createAgentsStore>) => {
+        const s = store.getState()
+        return resolveOnboardingAgentsStep(
+          s.loaded,
+          s.loadStatus,
+          s.loadError,
+          selectOnboardingAgents(s),
+        )
+      }
+
+      const list1 = deferred<AgentStatus[]>()
+      const list2 = deferred<AgentStatus[]>()
+      const list3 = deferred<AgentStatus[]>()
+      let listCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'agents.list') {
+          listCalls += 1
+          if (listCalls === 1) return list1.promise
+          if (listCalls === 2) return list2.promise
+          return list3.promise
+        }
+        if (method === 'agents.environment') return Promise.resolve(makeEnvironment())
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const store = createAgentsStore(request as never)
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        // 1. Bootstrap starts agents.list; entering the Agents step while in flight does not duplicate it.
+        const bootstrapRead = store
+          .getState()
+          .refresh()
+          .catch(() => {})
+        expect(listCalls).toBe(1)
+        expect(readStep(store)).toMatchObject({
+          phase: 'loading',
+          canRetry: false,
+          canSkip: false,
+          canStart: false,
+        })
+        expect(await loadOnboardingAgents(store)).toBe(false)
+        expect(listCalls).toBe(1)
+
+        // 2. Initial agents.list fails while environment succeeded -> failed phase enables Retry and Skip.
+        list1.reject(new Error('host unavailable'))
+        await bootstrapRead
+        expect(readStep(store)).toMatchObject({
+          phase: 'failed',
+          error: 'host unavailable',
+          canRetry: true,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // 3. Skip fallback is actionable while in failed state.
+        let finished = false
+        if (readStep(store).canSkip) finished = true
+        expect(finished).toBe(true)
+
+        // 4. Clicking Retry while backend still fails coalesces concurrent clicks and returns to failed.
+        const retry1 = loadOnboardingAgents(store)
+        expect(listCalls).toBe(2)
+        expect(readStep(store)).toMatchObject({
+          phase: 'loading',
+          canRetry: false,
+          canSkip: false,
+          canStart: false,
+        })
+        // Duplicate click while loading is ignored.
+        expect(await loadOnboardingAgents(store)).toBe(false)
+        expect(listCalls).toBe(2)
+
+        list2.reject(new Error('still failing'))
+        expect(await retry1).toBe(true)
+        expect(readStep(store)).toMatchObject({
+          phase: 'failed',
+          error: 'still failing',
+          canRetry: true,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // 5. Backend recovers; clicking Retry recovers to ready and enables Start.
+        const retry2 = loadOnboardingAgents(store)
+        expect(listCalls).toBe(3)
+        list3.resolve([makeRunnableAgent('codex'), makeRunnableAgent('fake-agent')])
+        expect(await retry2).toBe(true)
+        expect(readStep(store)).toMatchObject({
+          phase: 'ready',
+          error: null,
+          canRetry: false,
+          canSkip: false,
+          canStart: true,
+        })
+        expect(readStep(store).agents.map((a) => a.id)).toEqual(['codex'])
+        expect(shouldLoadOnboardingAgents(store.getState())).toBe(false)
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+
+    it('auto-retries when re-entering onboarding Agents step after Back -> Forward and handles empty-list recovery and idle direct entry', async () => {
+      const { createAgentsStore } = await import('./agents')
+      const { loadOnboardingAgents, resolveOnboardingAgentsStep, selectOnboardingAgents } =
+        await import('@renderer/features/onboarding/agents-step')
+
+      const readStep = (store: ReturnType<typeof createAgentsStore>) => {
+        const s = store.getState()
+        return resolveOnboardingAgentsStep(
+          s.loaded,
+          s.loadStatus,
+          s.loadError,
+          selectOnboardingAgents(s),
+        )
+      }
+
+      let mode: 'fail' | 'empty' | 'ready' = 'fail'
+      let listCalls = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'agents.list') {
+          listCalls += 1
+          if (mode === 'fail') return Promise.reject(new Error('temporary outage'))
+          if (mode === 'empty') return Promise.resolve([])
+          return Promise.resolve([makeRunnableAgent('claude-code')])
+        }
+        if (method === 'agents.environment') return Promise.resolve(makeEnvironment())
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        // Scenario A: idle direct entry triggers initial load; failure -> Back -> Forward after recovery.
+        const store = createAgentsStore(request as never)
+        expect(readStep(store).phase).toBe('loading')
+
+        // Entering Agents step from idle initiates attempt #1 (which fails).
+        expect(await loadOnboardingAgents(store)).toBe(true)
+        expect(listCalls).toBe(1)
+        expect(readStep(store)).toMatchObject({
+          phase: 'failed',
+          error: 'temporary outage',
+          canRetry: true,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // User goes Back, backend recovers with an empty list, user goes Forward -> re-entering retries.
+        mode = 'empty'
+        expect(await loadOnboardingAgents(store)).toBe(true)
+        expect(listCalls).toBe(2)
+        expect(readStep(store)).toMatchObject({
+          phase: 'empty',
+          error: null,
+          canRetry: false,
+          canSkip: true,
+          canStart: false,
+        })
+
+        // Re-entering once loaded does not fire redundant requests.
+        expect(await loadOnboardingAgents(store)).toBe(false)
+        expect(listCalls).toBe(2)
+
+        // Scenario B: Back -> Forward recovery directly to runnable agents.
+        const store2 = createAgentsStore(request as never)
+        mode = 'fail'
+        await store2
+          .getState()
+          .refresh()
+          .catch(() => {})
+        expect(listCalls).toBe(3)
+        expect(readStep(store2).phase).toBe('failed')
+
+        mode = 'ready'
+        expect(await loadOnboardingAgents(store2)).toBe(true)
+        expect(listCalls).toBe(4)
+        expect(readStep(store2)).toMatchObject({
+          phase: 'ready',
+          error: null,
+          canRetry: false,
+          canSkip: false,
+          canStart: true,
+        })
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
+  })
 })
