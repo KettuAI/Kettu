@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -20948,7 +20957,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
   function toolRequest(
     toolEntryId: string,
     extra: {
-      toolKind?: 'execute' | 'edit' | 'read' | 'other'
+      toolKind?: 'execute' | 'edit' | 'delete' | 'move' | 'read' | 'other'
       rawInput?: string
       risk?: 'safe' | 'risky' | 'destructive'
       locations?: { path: string }[]
@@ -21981,6 +21990,342 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
       expect(resumeCalls.some((c) => c.agentId === 'claude-code' && c.fullAccess === true)).toBe(
         true,
       )
+    })
+    await optionsStore.flush()
+  })
+
+  it('enforces allowedPaths on paired-host sessions.create and persists them across reload and resume (#8064)', async () => {
+    const repo = path.join(dir, 'repo-remote-allowed-paths')
+    await mkdir(path.join(repo, 'docs', 'sub'), { recursive: true })
+    await mkdir(path.join(repo, 'src'), { recursive: true })
+    await writeFile(path.join(repo, 'docs', 'guide.md'), '# guide\n')
+    await writeFile(path.join(repo, 'src', 'app.ts'), 'export const x = 1\n')
+    let symlinkCreated = false
+    try {
+      await symlink(path.join(repo, 'src', 'app.ts'), path.join(repo, 'docs', 'sub', 'escape.ts'))
+      symlinkCreated = true
+    } catch {
+      // Symlinks may be unavailable in restricted environments.
+    }
+
+    let seq = 0
+    const configs = new Map<string, ConfigOption[]>()
+    const targets = new Map<string, SessionTarget>()
+    const connectionFor = (agentId: 'claude-code' | 'opencode') => ({
+      newSession: vi.fn(async (_cwd: string, opts?: SessionOptions) => {
+        const sessionId = `${agentId}-remote-${++seq}`
+        const config: ConfigOption[] =
+          agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'default',
+                  choices: [
+                    { value: 'default', name: 'Default' },
+                    { value: 'build', name: 'Build' },
+                  ],
+                },
+              ]
+            : [makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')]
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      resumeSession: vi.fn(async (sessionId: string, _cwd: string, opts?: SessionOptions) => {
+        const config =
+          configs.get(sessionId) ??
+          (agentId === 'opencode'
+            ? [
+                {
+                  id: 'mode',
+                  name: 'Mode',
+                  category: 'mode',
+                  type: 'select',
+                  value: 'default',
+                  choices: [
+                    { value: 'default', name: 'Default' },
+                    { value: 'build', name: 'Build' },
+                  ],
+                },
+              ]
+            : [makeClaudeMode(opts?.fullAccess ? 'bypassPermissions' : 'default')])
+        configs.set(sessionId, config)
+        return { sessionId, config }
+      }),
+      setConfigOption: vi.fn(async (sessionId: string, optionId: string, value: string) => {
+        const next = (configs.get(sessionId) ?? []).map((o) =>
+          o.id === optionId ? { ...o, value } : o,
+        )
+        configs.set(sessionId, next)
+        return next
+      }),
+      prompt: vi.fn(() => new Promise(() => {})),
+      cancel: async () => {},
+      closeSession: async () => {},
+      deleteSession: async () => {},
+      reopen: () => {},
+      register: (sessionId: string, target: SessionTarget) => {
+        targets.set(sessionId, target)
+      },
+      unregister: (sessionId: string) => {
+        targets.delete(sessionId)
+      },
+      isClosed: false,
+    })
+
+    const connections = {
+      'claude-code': connectionFor('claude-code'),
+      opencode: connectionFor('opencode'),
+    }
+    const agents = {
+      has: (id: string) => id === 'claude-code' || id === 'opencode',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: (id: string) => (id === 'opencode' ? 'OpenCode' : 'Claude Code'),
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: null, limits: [] }),
+      runtime: (id: 'claude-code' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+      ensureReady: async (id: 'claude-code' | 'opencode') => ({
+        agentId: id,
+        init: { capabilities: { resumeSession: true, closeSession: true, deleteSession: true } },
+        connection: connections[id],
+      }),
+    }
+    const optionsStore = new AgentOptionsStore({
+      file: agentOptionsFile(dir, log),
+      changed: () => {},
+    })
+    await optionsStore.load()
+
+    const storedThreads = new Map<string, StoredThread>()
+    const threads: Partial<ThreadStore> = {
+      write: async (id, change) => {
+        const prev = storedThreads.get(id)
+        const session = change.session ?? prev?.session
+        if (!session) return
+        storedThreads.set(id, {
+          head: structuredClone(change.head),
+          session: structuredClone(session),
+          entries: structuredClone(change.entries),
+          setAside: structuredClone(change.setAside ?? prev?.setAside ?? []),
+        })
+      },
+      load: async (id) => structuredClone(storedThreads.get(id) ?? null),
+      putOrigin: async () => undefined,
+    }
+
+    const { sessions } = manager({}, { agents, options: optionsStore, threads })
+    await sessions.load()
+
+    const expectBlocked = async (
+      mgr: SessionManager,
+      sessionId: string,
+      target: SessionTarget,
+      toolId: string,
+      extra: Parameters<typeof toolRequest>[1],
+    ) => {
+      const pending = target.requestPermission(
+        toolRequest(toolId, extra),
+        new AbortController().signal,
+      )
+      const snap = await mgr.snapshot(sessionId)
+      const entry = snap?.entries.find((e) => e.id === toolId)
+      expect(entry?.kind === 'tool' && entry.permission !== null).toBe(true)
+      if (entry?.kind !== 'tool' || !entry.permission) {
+        throw new Error(`Expected ${toolId} to wait for manual approval`)
+      }
+      await mgr.respond(sessionId, entry.permission.requestId, { optionId: 'reject' })
+      expect(await pending).toEqual({ optionId: 'reject' })
+    }
+
+    // 1. Remote sessions.create on OpenCode with permissionMode: 'auto' and allowedPaths
+    //    auto-approves in-scope edits & reads while blocking out-of-scope edits, deletes, moves, and symlink escapes.
+    const remoteAuto = await sessions.create({
+      agentId: 'opencode',
+      projectPath: repo,
+      permissionMode: 'auto',
+      allowedPaths: ['./docs/guide.md', 'docs/sub/'],
+      remoteStartedBy: { hostId: 'host-local', hostName: 'Local', sessionId: 'task-8064' },
+    })
+    const remoteAutoTarget = targets.get(
+      (await sessions.open(remoteAuto.id)).session.acpSessionId!,
+    )!
+
+    expect(
+      await remoteAutoTarget.requestPermission(
+        toolRequest('remote-in-exact', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'docs/guide.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    expect(
+      await remoteAutoTarget.requestPermission(
+        toolRequest('remote-in-dir', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'docs/sub/intro.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    expect(
+      await remoteAutoTarget.requestPermission(
+        toolRequest('remote-read-outside', {
+          toolKind: 'read',
+          locations: [{ path: path.join(repo, 'src/app.ts') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    await expectBlocked(sessions, remoteAuto.id, remoteAutoTarget, 'remote-edit-outside', {
+      toolKind: 'edit',
+      locations: [{ path: path.join(repo, 'src/app.ts') }],
+    })
+    await expectBlocked(sessions, remoteAuto.id, remoteAutoTarget, 'remote-delete-outside', {
+      toolKind: 'delete',
+      locations: [{ path: path.join(repo, 'src/app.ts') }],
+    })
+    await expectBlocked(sessions, remoteAuto.id, remoteAutoTarget, 'remote-move-outside', {
+      toolKind: 'move',
+      locations: [
+        { path: path.join(repo, 'docs/guide.md') },
+        { path: path.join(repo, 'src/app.ts') },
+      ],
+    })
+    if (symlinkCreated) {
+      await expectBlocked(sessions, remoteAuto.id, remoteAutoTarget, 'remote-symlink-escape', {
+        toolKind: 'edit',
+        locations: [{ path: path.join(repo, 'docs/sub/escape.ts') }],
+      })
+    }
+
+    // 2. Remote sessions.create on Claude Code in full-access still blocks out-of-scope edits.
+    const remoteFull = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      options: { mode: 'bypassPermissions' },
+      permissionMode: 'full-access',
+      allowedPaths: ['docs/guide.md'],
+      remoteStartedBy: { hostId: 'host-local', hostName: 'Local', sessionId: 'task-8064-full' },
+    })
+    const remoteFullTarget = targets.get(
+      (await sessions.open(remoteFull.id)).session.acpSessionId!,
+    )!
+    expect(
+      await remoteFullTarget.requestPermission(
+        toolRequest('full-in', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'docs/guide.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+    await expectBlocked(sessions, remoteFull.id, remoteFullTarget, 'full-out', {
+      toolKind: 'edit',
+      locations: [{ path: path.join(repo, 'src/app.ts') }],
+    })
+
+    // 3. Backward compatibility: remote sessions.create without allowedPaths auto-approves edits normally.
+    const remoteUnscoped = await sessions.create({
+      agentId: 'opencode',
+      projectPath: repo,
+      permissionMode: 'auto',
+      remoteStartedBy: { hostId: 'host-local', hostName: 'Local', sessionId: 'task-8064-unscoped' },
+    })
+    const unscopedTarget = targets.get(
+      (await sessions.open(remoteUnscoped.id)).session.acpSessionId!,
+    )!
+    expect(
+      await unscopedTarget.requestPermission(
+        toolRequest('unscoped-edit', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'src/app.ts') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+
+    // 4. Fail-closed direct validation: invalid allowedPaths rejected on sessions.create.
+    await expect(
+      sessions.create({
+        agentId: 'opencode',
+        projectPath: repo,
+        permissionMode: 'auto',
+        allowedPaths: ['../escape.ts'],
+      }),
+    ).rejects.toThrow(/allowedPaths\[0\]/)
+
+    // 5. Persistence/reload/resume consistency for both local createStep and remote sessions.create.
+    const localStep = await sessions.createStep({
+      agentId: 'opencode',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'auto' },
+      allowedPaths: ['docs/guide.md'],
+      prompt: 'Edit docs locally',
+      title: 'Task · Local Scoped',
+      task: { taskId: 't-8064-local', stepId: 'docs', roundId: 'r1' },
+    })
+
+    sessions.shutdown()
+    await sessions.flush()
+    targets.clear()
+
+    const { sessions: reloaded } = manager({}, { agents, options: optionsStore, threads })
+    await reloaded.load()
+
+    const remoteAutoAcpId = (await reloaded.open(remoteAuto.id)).session.acpSessionId!
+    await reloaded.prompt(remoteAuto.id, [{ type: 'text', text: 'Follow up after reload' }])
+    await vi.waitFor(() => {
+      expect(targets.get(remoteAutoAcpId)).toBeDefined()
+    })
+    const reloadedRemoteTarget = targets.get(remoteAutoAcpId)!
+    expect(
+      await reloadedRemoteTarget.requestPermission(
+        toolRequest('reloaded-remote-in', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'docs/guide.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+    await expectBlocked(reloaded, remoteAuto.id, reloadedRemoteTarget, 'reloaded-remote-out', {
+      toolKind: 'edit',
+      locations: [{ path: path.join(repo, 'src/app.ts') }],
+    })
+
+    const localStepAcpId = (await reloaded.open(localStep.id)).session.acpSessionId!
+    await reloaded.sendFromKettu(localStep.id, 'Continue local step after reload')
+    await vi.waitFor(() => {
+      expect(targets.get(localStepAcpId)).toBeDefined()
+    })
+    const reloadedLocalTarget = targets.get(localStepAcpId)!
+    expect(
+      await reloadedLocalTarget.requestPermission(
+        toolRequest('reloaded-local-in', {
+          toolKind: 'edit',
+          locations: [{ path: path.join(repo, 'docs/guide.md') }],
+        }),
+        new AbortController().signal,
+      ),
+    ).toEqual({ optionId: 'allow-once' })
+    await expectBlocked(reloaded, localStep.id, reloadedLocalTarget, 'reloaded-local-out', {
+      toolKind: 'edit',
+      locations: [{ path: path.join(repo, 'src/app.ts') }],
     })
     await optionsStore.flush()
   })

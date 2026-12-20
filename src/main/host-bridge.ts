@@ -461,10 +461,12 @@ export async function handleHostBridgeCall(params: {
           )) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
-          // 兼容尚未支持 from / remoteStartedBy / permissionMode 字段的旧版目标主机。
+          // Retry without newer fields on older hosts that reject them, but never strip
+          // `allowedPaths` or retry without permission restrictions when an allowlist is set.
           if (
             isPortError(error) &&
             error.code === 'invalid_params' &&
+            call.params.allowedPaths === undefined &&
             (call.params.from !== undefined ||
               call.params.remoteStartedBy !== undefined ||
               call.params.permissionMode !== undefined)

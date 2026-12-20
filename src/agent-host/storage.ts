@@ -53,7 +53,7 @@ import {
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
-import { isStepMode, type SessionTaskRef } from '@shared/workflow'
+import { isStepMode, parseStepAllowedPaths, type SessionTaskRef } from '@shared/workflow'
 import {
   isAgentId,
   isQueuedComments,
@@ -637,6 +637,8 @@ export interface SessionRecord {
    * session inherit the right ceiling even after an idle release or host restart.
    */
   permissionPolicy?: TaskPermissionPolicy
+  /** Persisted relative file/folder allowlist constraining auto-approved edits in a workflow step session. */
+  stepAllowedPaths?: string[]
   /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
   routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
@@ -2019,6 +2021,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...botTurnRestoreOf(item.botTurnRestore),
       ...(isTaskPermissionPolicy(item.permissionPolicy)
         ? { permissionPolicy: item.permissionPolicy }
+        : {}),
+      ...(parseStepAllowedPaths(item.stepAllowedPaths)
+        ? { stepAllowedPaths: parseStepAllowedPaths(item.stepAllowedPaths)! }
         : {}),
       ...(typeof item.routineAllowSubsessions === 'boolean'
         ? { routineAllowSubsessions: item.routineAllowSubsessions }

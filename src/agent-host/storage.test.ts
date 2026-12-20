@@ -1328,6 +1328,35 @@ describe('the host files', () => {
         sessions: [session],
       })
     }
+
+    // Persisted stepAllowedPaths normalizes valid relative paths, drops invalid ones, and stays omitted when empty.
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            stepAllowedPaths: [
+              './docs/guide.md',
+              'docs\\sub\\',
+              'docs/guide.md',
+              '../escape.ts',
+              '/etc/passwd',
+              '',
+              42,
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, stepAllowedPaths: ['docs/guide.md', 'docs/sub/'] }],
+    })
+    for (const stepAllowedPaths of [null, 'docs/guide.md', [], ['../escape.ts', '/abs']]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, stepAllowedPaths }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
   })
 
   it("keeps a project's worktree settings key by key", () => {

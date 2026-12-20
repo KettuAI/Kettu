@@ -198,11 +198,13 @@ import { REPORT_ERROR_MAX, REPORT_ORIGINS, type ReportOrigin } from '@shared/rep
 import {
   AUTO_MODEL_ID_CHARS,
   MAX_AUTO_MODEL_POOL,
+  MAX_STEP_ALLOWED_PATHS,
   MAX_STEP_INPUT_ATTACHMENTS,
   MAX_WORKFLOW_DURATION_MINUTES,
   MAX_WORKFLOW_ROUNDS,
   MAX_WORKFLOW_STEPS,
   PICK_REASON_CHARS,
+  STEP_ALLOWED_PATH_CHARS,
   STEP_INPUT_CHOICE_CHARS,
   WORKFLOW_FILE_BYTES,
   WORKFLOW_ID_CHARS,
@@ -213,6 +215,7 @@ import {
   isStepInputAttachment,
   isStepPick,
   normalizeAutoModelPool,
+  normalizeStepAllowedPath,
   type AutoModelCandidate,
   type StepInputAttachment,
   type StepPick,
@@ -4385,6 +4388,26 @@ export function createValidators(platform: Platform): Validators {
           throw invalidParams('permissionMode must be ask, accept-edits, auto, full-access or null')
         }
       }
+      let allowedPaths: string[] | undefined
+      if (o.allowedPaths !== undefined) {
+        if (!Array.isArray(o.allowedPaths)) {
+          throw invalidParams('allowedPaths must be a list of relative file or directory paths')
+        }
+        if (o.allowedPaths.length > MAX_STEP_ALLOWED_PATHS) {
+          throw invalidParams(`allowedPaths may have at most ${MAX_STEP_ALLOWED_PATHS} entries`)
+        }
+        const normalized: string[] = []
+        o.allowedPaths.forEach((item, index) => {
+          const clean = normalizeStepAllowedPath(item)
+          if (clean === null) {
+            throw invalidParams(
+              `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
+            )
+          }
+          if (!normalized.includes(clean)) normalized.push(clean)
+        })
+        if (normalized.length > 0) allowedPaths = normalized
+      }
       let bot: import('@shared/bots').BotSessionRef | undefined
       if (o.bot !== undefined) {
         if (!isBotSessionRef(o.bot) || o.bot.role !== 'work') {
@@ -4440,6 +4463,7 @@ export function createValidators(platform: Platform): Validators {
         ...(language !== undefined ? { language } : {}),
         ...(scope !== undefined ? { scope } : {}),
         ...(permissionMode !== undefined ? { permissionMode } : {}),
+        ...(allowedPaths !== undefined ? { allowedPaths } : {}),
         ...(bot !== undefined ? { bot } : {}),
         ...(botContext ? { botContext } : {}),
         ...(registerProject !== undefined ? { registerProject } : {}),

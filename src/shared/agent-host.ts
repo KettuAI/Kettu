@@ -2521,6 +2521,8 @@ export interface HostContract {
       scope?: PermissionScope
       // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
       permissionMode?: WorkflowPermissionMode | null
+      // Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps).
+      allowedPaths?: string[]
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
       // What a remote Bot work session is told about delivering its change, as its home would.

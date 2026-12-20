@@ -578,6 +578,8 @@ export interface HostBridgeCreateSessionParams {
   remoteStartedBy?: RemoteStarterRef
   /** Optional cross-harness permission mode propagated to the remote session. */
   permissionMode?: WorkflowPermissionMode | null
+  /** Optional relative file/folder allowlist constraining auto-approved edits on the remote session. */
+  allowedPaths?: string[]
 }
 
 /** A cross-host bridge call from the agent host to main or the daemon. */

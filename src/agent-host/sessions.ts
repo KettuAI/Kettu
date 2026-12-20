@@ -169,6 +169,11 @@ import { foldBulk, longEnough, queryWords } from '@shared/search-fold'
 import { findSkillTokens, mentionedSkills } from '@shared/slash'
 import { originLabel, type BrowserOriginAnswer, type BrowserOriginDecision } from '@shared/browser'
 import {
+  MAX_STEP_ALLOWED_PATHS,
+  STEP_ALLOWED_PATH_CHARS,
+  normalizeStepAllowedPath,
+} from '@shared/workflow'
+import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
@@ -740,7 +745,12 @@ import {
   type PluginDenial,
   type RequestFacts,
 } from './plugin-runtime/hooks'
-import { askingModeForScope, resolvedScopeAnswer, withinResolvedScope } from './routines/scope'
+import {
+  askingModeForScope,
+  prepareScopeCheck,
+  resolvedScopeAnswer,
+  withinResolvedScope,
+} from './routines/scope'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { ScratchFolders } from './scratch'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
@@ -2691,6 +2701,27 @@ export interface OriginTarget {
  */
 export function workDir(record: Pick<SessionRecord, 'projectPath' | 'worktree'>): string {
   return record.worktree ? (record.worktree.cwd ?? record.worktree.path) : record.projectPath
+}
+
+function validateStepAllowedPaths(paths: readonly string[] | undefined): string[] | undefined {
+  if (paths === undefined) return undefined
+  if (!Array.isArray(paths)) {
+    throw invalidParams('allowedPaths must be a list of relative file or directory paths')
+  }
+  if (paths.length > MAX_STEP_ALLOWED_PATHS) {
+    throw invalidParams(`allowedPaths may have at most ${MAX_STEP_ALLOWED_PATHS} entries`)
+  }
+  const out: string[] = []
+  paths.forEach((item, index) => {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean === null) {
+      throw invalidParams(
+        `allowedPaths[${index}] must be a relative path without .. or absolute roots, up to ${STEP_ALLOWED_PATH_CHARS} characters`,
+      )
+    }
+    if (!out.includes(clean)) out.push(clean)
+  })
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -12181,6 +12212,7 @@ export class SessionManager {
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
       'interrupted',
       'sessionAlwaysAllow',
       'waitingDecisions',
@@ -12299,6 +12331,7 @@ export class SessionManager {
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
       'configDir',
       'cache',
       'model',
@@ -15600,6 +15633,9 @@ export class SessionManager {
       botTurn: false,
       startedMode: null,
       taskPermission: record.permissionPolicy ? { ...record.permissionPolicy } : null,
+      ...(record.stepAllowedPaths && record.stepAllowedPaths.length > 0
+        ? { stepAllowedPaths: [...record.stepAllowedPaths] }
+        : {}),
       stepStructuredReport: false,
       stepFallbackPrompt: null,
       sessionAlwaysAllow: record.sessionAlwaysAllow === true,
@@ -19517,6 +19553,8 @@ export class SessionManager {
       scope?: PermissionScope
       /** Optional permission preset for remote Bot work sessions (`main`, or `full-access` for trusted `handoff`). */
       permissionMode?: WorkflowPermissionMode | null
+      /** Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps). */
+      allowedPaths?: string[]
       /** Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`). */
       bot?: BotSessionRef
       /** What a remote Bot work session is told about delivering its change. */
@@ -19558,6 +19596,7 @@ export class SessionManager {
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
+    const stepAllowedPaths = validateStepAllowedPaths(params.allowedPaths)
     const preSendSwitch = this.resolveCreatePreSendSwitch(params)
     if (preSendSwitch) {
       params = {
@@ -19785,6 +19824,7 @@ export class SessionManager {
     }
     if (params.startedBy !== undefined) record.startedBy = params.startedBy
     if (params.remoteStartedBy !== undefined) record.remoteStartedBy = params.remoteStartedBy
+    if (stepAllowedPaths) record.stepAllowedPaths = [...stepAllowedPaths]
     const kept = joinNeeds(commandTools, roleTools)
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
@@ -20140,6 +20180,7 @@ export class SessionManager {
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
     agents.assertEnabled(params.agentId)
+    const stepAllowedPaths = validateStepAllowedPaths(params.allowedPaths)
     const projectPath = await projects.resolveDirectory(params.projectPath)
     const role = params.role === undefined ? null : await this.resolveRole(params.role)
     const roleTools = role ? this.deps.commands?.extra(params.agentId, role.needs) : undefined
@@ -20170,6 +20211,7 @@ export class SessionManager {
       parentId: null,
       origin: 'task',
       task: { ...params.task },
+      ...(stepAllowedPaths ? { stepAllowedPaths: [...stepAllowedPaths] } : {}),
       description: null,
       branch: null,
       ...(resolvedProvider.provider ? { provider: resolvedProvider.provider } : {}),
@@ -20209,9 +20251,6 @@ export class SessionManager {
         : givenResolved
     live.taskPermission = effectivePermission ? { ...effectivePermission } : null
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
-    if (params.allowedPaths && params.allowedPaths.length > 0) {
-      live.stepAllowedPaths = [...params.allowedPaths]
-    }
     if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
     if (effectivePermission?.readOnly === true && BOT_GATED_HARNESSES.has(harness)) {
       live.routineScope = scopeOfLevel('read')
@@ -21826,13 +21865,20 @@ export class SessionManager {
       from?: FromSession
       scope?: PermissionScope
       bot?: BotSessionRef
+      allowedPaths?: string[]
     },
     portId?: string,
   ):
     | { preparedId: string; explicit: true }
     | { preparedId: string; explicit: false; options?: Record<string, string | boolean> }
     | null {
-    if (params.worktree !== undefined || params.existingWorktree !== undefined) return null
+    if (
+      params.worktree !== undefined ||
+      params.existingWorktree !== undefined ||
+      (params.allowedPaths && params.allowedPaths.length > 0)
+    ) {
+      return null
+    }
     const resolved = this.resolveInitialProvider(params.agentId, params.provider, params.options)
     if (params.preparedId !== undefined) {
       const held = this.live.get(params.preparedId)
@@ -33856,6 +33902,7 @@ export class SessionManager {
         delete record.leftSubSessions
         delete record.routine
         delete record.task
+        delete record.stepAllowedPaths
         delete record.interrupted
         delete record.sessionAlwaysAllow
         delete record.waitingDecisions
@@ -33999,6 +34046,7 @@ export class SessionManager {
     delete forkRecord.remoteStartedBy
     delete forkRecord.routine
     delete forkRecord.task
+    delete forkRecord.stepAllowedPaths
     // Drop inherited frozen prompt prefix when moving to a new worktree or leaving a non-user/Bot
     // origin so workspace blocks and guides rebuild for the forked session.
     if (own || baseRecord.origin !== 'user' || baseRecord.bot !== undefined) {
@@ -34165,6 +34213,7 @@ export class SessionManager {
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
       'interrupted',
       'sessionAlwaysAllow',
       'waitingDecisions',
@@ -34277,6 +34326,7 @@ export class SessionManager {
       'leftSubSessions',
       'routine',
       'task',
+      'stepAllowedPaths',
       'configDir',
       'cache',
       'model',
@@ -42400,23 +42450,25 @@ export class SessionManager {
   /** Whether a workflow step's `allowed_paths` constraint blocks auto-approving this tool write. */
   private isOutsideStepAllowedPaths(live: Live, entry: ThreadEntry | undefined): boolean {
     const allowed = live.stepAllowedPaths
-    if (live.record.origin !== 'task' || !allowed || allowed.length === 0) return false
+    if (!allowed || allowed.length === 0) return false
     if (entry?.kind !== 'tool') return false
     if (entry.toolKind !== 'edit' && entry.toolKind !== 'delete' && entry.toolKind !== 'move') {
       return false
     }
     if (entry.locations.length === 0) return false
     const root = workDir(live.record)
-    return entry.locations.some((loc) => {
-      const resolved = path.isAbsolute(loc.path)
-        ? path.resolve(loc.path)
-        : path.resolve(root, loc.path)
-      const rel = path.relative(root, resolved)
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return true
-      const normRel = rel.replace(/\\/g, '/')
-      const fold =
-        this.deps.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
-      const target = fold(normRel)
+    const prepared = prepareScopeCheck(
+      root,
+      entry.locations.map((loc) => loc.path),
+      this.deps.platform,
+    )
+    if (prepared === null) return true
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const fold = this.deps.platform === 'win32' ? (s: string) => s.toLowerCase() : (s: string) => s
+    return prepared.locations.some((resolved) => {
+      const rel = p.relative(prepared.projectPath, resolved)
+      if (!rel || rel === '..' || rel.startsWith(`..${p.sep}`) || p.isAbsolute(rel)) return true
+      const target = fold(rel.replace(/\\/g, '/'))
       return !allowed.some((pattern) => {
         const clean = fold(pattern.replace(/\/+$/, ''))
         return target === clean || target.startsWith(`${clean}/`)
@@ -42531,6 +42583,7 @@ export class SessionManager {
     // 外部文件夹或其子目录时，仅对工作区之外且落在已授权 readRoots / writeRoots 内的非高危操作自动放行，
     // 绝不绕过工作区内部原有的敏感文件或用户 ask 规则。
     if (
+      !blockedByStepPaths &&
       live.record.bot &&
       live.routineScope === null &&
       request.plan === undefined &&

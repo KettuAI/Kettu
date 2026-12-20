@@ -1315,6 +1315,47 @@ export function stepPermissionCapMode(cap: StepPermissionCap): WorkflowPermissio
   return cap === 'read-only' ? 'ask' : cap
 }
 
+/**
+ * Validates and normalizes one relative file/folder entry for a workflow step's `allowed_paths`.
+ * Rejects non-strings, empty or overly long entries, NUL/line breaks, absolute roots, and `..`.
+ */
+export function normalizeStepAllowedPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (
+    !raw ||
+    raw.length > STEP_ALLOWED_PATH_CHARS ||
+    raw.includes('\0') ||
+    /[\r\n\u2028\u2029]/u.test(raw) ||
+    raw.startsWith('/') ||
+    raw.startsWith('\\') ||
+    raw.startsWith('~') ||
+    /^[A-Za-z]:/.test(raw)
+  ) {
+    return null
+  }
+  const normalized = raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  const segments = normalized.split('/').filter((segment) => segment.length > 0 && segment !== '.')
+  if (segments.length === 0 || segments.some((segment) => segment === '..')) {
+    return null
+  }
+  return normalized.endsWith('/') ? `${segments.join('/')}/` : segments.join('/')
+}
+
+/**
+ * Normalizes and deduplicates a persisted `allowed_paths` list, dropping invalid entries.
+ * Returns undefined when no valid relative paths remain.
+ */
+export function parseStepAllowedPaths(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  for (const item of value.slice(0, MAX_STEP_ALLOWED_PATHS)) {
+    const clean = normalizeStepAllowedPath(item)
+    if (clean && !out.includes(clean)) out.push(clean)
+  }
+  return out.length > 0 ? out : undefined
+}
+
 const STEP_INPUT_ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,128}$/
 
 export function isStepInputAttachment(value: unknown): value is StepInputAttachment {
