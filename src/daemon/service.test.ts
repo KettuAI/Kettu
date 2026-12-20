@@ -368,13 +368,91 @@ describeUnix('Linux systemd service operations', () => {
     expect(await readFile(unit, 'utf8')).toBe('[Unit]\n')
   })
 
-  it('systemdUnit configures an explicit TimeoutStopSec shorter than the stop tool timeout', () => {
+  it('systemdUnit configures OOMPolicy=continue and an explicit TimeoutStopSec inside [Service]', () => {
     const unit = systemdUnit(COMMAND)
-    expect(unit).toContain('KillMode=mixed')
-    expect(unit).toContain(`TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s`)
+    const serviceSectionMatch = /\[Service\]\n([\s\S]*?)\n\[Install\]/.exec(unit)
+    expect(serviceSectionMatch).not.toBeNull()
+    const serviceLines = serviceSectionMatch![1]!.split('\n')
+
+    expect(serviceLines).toContain('Restart=always')
+    expect(serviceLines).toContain('KillMode=mixed')
+    expect(serviceLines).toContain('OOMPolicy=continue')
+    expect(serviceLines).toContain(`TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s`)
     expect(SERVICE_STOP_TIMEOUT_MS).toBeGreaterThan(SYSTEMD_STOP_TIMEOUT_S * 1000)
     // Also exceeds systemd's 90s default in case an older unit or drop-in overrides TimeoutStopSec.
     expect(SERVICE_STOP_TIMEOUT_MS).toBeGreaterThan(90_000)
+  })
+
+  it('installService rewrites legacy kettu.service units with OOMPolicy=continue before daemon-reload and restart', async () => {
+    const legacyCommand: ServiceCommand = {
+      program: '/home/alice/.local/share/kettu/versions/0.1.84/bin/node',
+      args: ['/home/alice/.local/share/kettu/versions/0.1.84/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: '/srv/kettu data' },
+    }
+    const upgradedCommand: ServiceCommand = {
+      program: '/home/alice/.local/share/kettu/versions/0.1.86/bin/node',
+      args: ['/home/alice/.local/share/kettu/versions/0.1.86/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: '/srv/kettu data' },
+    }
+    const legacyUnit = `[Unit]
+Description=Kettu daemon
+Documentation=https://github.com/KettuAI/Kettu
+
+[Service]
+Type=simple
+ExecStart="${legacyCommand.program}" "${legacyCommand.args[0]}" "run"
+Environment="KETTU_DAEMON_SERVICE=1" "KETTU_DAEMON_DATA=/srv/kettu data"
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s
+
+[Install]
+WantedBy=default.target
+`
+
+    let unitAtDaemonReload = ''
+    let unitFile = ''
+    const { deps, calls } = makeDeps({}, async ({ command, args }) => {
+      if (command === 'systemctl' && args.includes('daemon-reload')) {
+        unitAtDaemonReload = await readFile(unitFile, 'utf8')
+      }
+      return OK
+    })
+    unitFile = serviceFile(deps)
+    await mkdir(path.dirname(unitFile), { recursive: true })
+    await writeFile(unitFile, legacyUnit)
+
+    const installed = await installService(deps, upgradedCommand, path.join(root, 'data'))
+    expect(installed.file).toBe(unitFile)
+    expect(installed.warning).toBeNull()
+
+    const expectedUnit = systemdUnit(upgradedCommand)
+    expect(unitAtDaemonReload).toBe(expectedUnit)
+    expect(await readFile(unitFile, 'utf8')).toBe(expectedUnit)
+    expect(expectedUnit).toContain('OOMPolicy=continue')
+    expect(expectedUnit).toContain(upgradedCommand.program)
+    expect(expectedUnit).toContain('KETTU_DAEMON_DATA=/srv/kettu data')
+    expect(calls.filter((call) => call.command === 'systemctl').map((call) => call.args)).toEqual([
+      ['--user', 'daemon-reload'],
+      ['--user', 'enable', SYSTEMD_UNIT],
+      ['--user', 'restart', SYSTEMD_UNIT],
+    ])
+
+    // Re-running installService with the same binary over a legacy unit also rewrites and reloads it.
+    calls.length = 0
+    unitAtDaemonReload = ''
+    await writeFile(unitFile, legacyUnit)
+    await installService(deps, legacyCommand, path.join(root, 'data'))
+    const expectedSameVersionUnit = systemdUnit(legacyCommand)
+    expect(unitAtDaemonReload).toBe(expectedSameVersionUnit)
+    expect(await readFile(unitFile, 'utf8')).toBe(expectedSameVersionUnit)
+    expect(expectedSameVersionUnit).toContain('OOMPolicy=continue')
+    expect(calls.filter((call) => call.command === 'systemctl').map((call) => call.args)).toEqual([
+      ['--user', 'daemon-reload'],
+      ['--user', 'enable', SYSTEMD_UNIT],
+      ['--user', 'restart', SYSTEMD_UNIT],
+    ])
   })
 
   it('passes SERVICE_STOP_TIMEOUT_MS to systemctl restart and disable --now calls', async () => {
