@@ -34996,6 +34996,150 @@ describe('toolSkills and dsh slash commands', () => {
     expect(removedHidden.length).toBeGreaterThan(removedBeforeDrop)
     sessions.shutdown()
   })
+
+  it('probes and pre-warms Antigravity Bot workspaces with plugin-provided skills tagged as kind=skill on the first read (#7234)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kettu-bot-agy-plugin-7234-'))
+    const botWorkspace = path.join(root, 'bot-workspace')
+    const home = path.join(root, 'home')
+    const pluginDir = path.join(home, '.gemini', 'config', 'plugins', 'bot-plugin')
+    await mkdir(botWorkspace, { recursive: true })
+    await mkdir(path.join(pluginDir, 'skills', 'release-check'), { recursive: true })
+    await writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'bot-plugin' }))
+    await writeFile(
+      path.join(pluginDir, 'skills', 'release-check', 'SKILL.md'),
+      '---\nname: release-check\ndescription: Verify release readiness\n---\nBody',
+    )
+
+    let nextId = 0
+    const fakeAgy = agent({ name: 'agy' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.1' },
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, resume: {} } },
+      }))
+      .onRequest(methods.agent.session.new, async (ctx) => {
+        const sessionId = `agy-bot-${++nextId}`
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [
+              { name: 'compact', description: 'Compact conversation' },
+              { name: 'release-check', description: 'Verify release readiness' },
+            ],
+          },
+        })
+        return { sessionId }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+
+    const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      env: { HOME: home },
+      log: () => {},
+      traffic: () => {},
+      ignored: () => {},
+      account: () => {},
+      agyTailReader: null,
+      agyCleaner: async () => {},
+    })
+    try {
+      const init = await connection.initialize('1.0.0')
+      const runtime = {
+        agentId: 'antigravity' as const,
+        connection,
+        init,
+        kettu: true,
+      } as unknown as AgentRuntime
+
+      const { sessions } = manager(
+        {},
+        {
+          agents: {
+            has: (id: AgentId) => id === 'antigravity',
+            ids: () => ['antigravity' as const],
+            ensureReady: async () => runtime,
+            start: async () => runtime,
+            runtime: () => runtime,
+            name: () => 'Google Antigravity',
+            signedIn: () => {},
+            status: () => ({
+              disabled: false,
+              state: 'ready',
+              signIn: 'ok',
+              capabilities: init.capabilities,
+            }),
+          },
+          toolSkills: () => [
+            {
+              name: 'kettu-market-skill',
+              description: 'Kettu Marketplace skill',
+              dir: '/kettu/skills/kettu-market-skill',
+            },
+          ],
+        },
+      )
+      await sessions.load()
+
+      // Cold bots.listCommands probe must receive plugin skills already tagged `kind: 'skill'`.
+      const listed = await sessions.listCommandsForFolder({
+        agentId: 'antigravity',
+        projectPath: botWorkspace,
+        bot: {
+          botId: 'bot-agy-7234',
+          role: 'main',
+          homeHostId: null,
+          botName: 'Release Bot',
+          botHandle: 'release-bot',
+        },
+      })
+      expect(listed).toEqual([
+        { name: 'compact', description: 'Compact conversation' },
+        { name: 'release-check', description: 'Verify release readiness', kind: 'skill' },
+        {
+          name: 'kettu-market-skill',
+          description: 'Kettu Marketplace skill',
+          kind: 'skill',
+          source: { kind: 'kettu' },
+        },
+      ])
+
+      // Pre-warmed blank Bot chat summary carries the same tagged plugin skills immediately.
+      const prepared = await sessions.prepareBotMainSession(
+        {
+          bot: {
+            id: 'bot-agy-7234',
+            name: 'Release Bot',
+            handle: 'release-bot',
+            agentId: 'antigravity' as const,
+            model: null,
+            effort: null,
+            description: '',
+            instructions: '',
+            grants: [],
+            limits: { maxConcurrent: 2, maxDaily: null, maxUnattendedRounds: 6 },
+            paused: false,
+            mainSessionId: null,
+            createdAt: 1,
+            updatedAt: 1,
+          } as never,
+          workspaceDir: botWorkspace,
+          workspaceScoped: false,
+          level: 'commands',
+          inheritAgentMode: true,
+          autoTitle: true,
+        },
+        'port-7234',
+      )
+      expect(prepared.prepared?.commands).toEqual(listed)
+      await sessions.dropPreparedForBot('bot-agy-7234')
+      sessions.shutdown()
+    } finally {
+      connection.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('session.beforeSend slash command handling', () => {

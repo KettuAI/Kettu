@@ -4084,7 +4084,7 @@ describe('DualAcpConnection protocol negotiation', () => {
         await conn.resumeSession('s-2', cwd)
         expect(appliedSnapshots).toEqual([
           [
-            { name: 'cached-skill', description: 'skill' },
+            { name: 'cached-skill', description: 'skill', kind: 'skill' },
             { name: 'plan', description: 'cmd' },
           ],
           [
@@ -4095,6 +4095,79 @@ describe('DualAcpConnection protocol negotiation', () => {
         expect(secondTarget.context().thread.session.commands).toEqual([
           { name: 'cached-skill', description: 'skill', kind: 'skill' },
           { name: 'plan', description: 'cmd' },
+        ])
+      } finally {
+        conn.close()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('tags plugin-provided agy skills and _meta skill commands in ACP v2 without scan race (#7234)', async () => {
+    const mappedMeta = mapV2Commands(
+      [
+        { name: 'compact', description: 'Compact', type: 'command' },
+        {
+          name: 'meta-skill',
+          description: 'Meta skill',
+          type: 'command',
+          _meta: { kind: 'skill' },
+        } as unknown as Parameters<typeof mapV2Commands>[0] extends
+          readonly (infer U)[] | null | undefined
+          ? U
+          : never,
+        { name: 'dup-skill', description: 'First copy', type: 'command' },
+        { name: 'dup-skill', description: 'Second copy', type: 'skill' },
+      ],
+      undefined,
+    )
+    expect(mappedMeta).toEqual([
+      { name: 'compact', description: 'Compact' },
+      { name: 'meta-skill', description: 'Meta skill', kind: 'skill' },
+      { name: 'dup-skill', description: 'First copy', kind: 'skill' },
+    ])
+
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-v2-plugin-skills-'))
+    try {
+      const cwd = path.join(root, 'bot-workspace')
+      const home = path.join(root, 'home')
+      const pluginDir = path.join(home, '.gemini', 'config', 'plugins', 'team-kit')
+      await mkdir(cwd, { recursive: true })
+      await mkdir(path.join(pluginDir, 'skills', 'triage-s'), { recursive: true })
+      await writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'team-kit' }))
+      await writeFile(
+        path.join(pluginDir, 'skills', 'triage-s', 'SKILL.md'),
+        '---\nname: issue-triage\ndescription: Triage issues\n---\nBody',
+      )
+
+      const app = v2Agent({ name: 'antigravity' })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'antigravity', version: '2.0.0' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 's-v2-plug',
+          availableCommands: [
+            { name: 'compact', description: 'Compact', type: 'command' },
+            { name: 'issue-triage', description: 'Triage issues', type: 'command' },
+            { name: 'team-kit:issue-triage', description: 'Qualified triage', type: 'command' },
+          ],
+        }))
+
+      const { hooks } = makeHooks({ agentId: 'antigravity', env: { HOME: home } })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('2.0.0')
+        const { sessionId } = await conn.newSession(cwd)
+        const { target, context } = makeTarget()
+        conn.register(sessionId, target)
+        // Cold newSession already awaited the disk scan, so commands are tagged immediately on register.
+        expect(context().thread.session.commands).toEqual([
+          { name: 'compact', description: 'Compact' },
+          { name: 'issue-triage', description: 'Triage issues', kind: 'skill' },
+          { name: 'team-kit:issue-triage', description: 'Qualified triage', kind: 'skill' },
         ])
       } finally {
         conn.close()
