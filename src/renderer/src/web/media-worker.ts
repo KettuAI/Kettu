@@ -3,7 +3,13 @@
 // Web Push.
 
 import '@shared/url-parse-polyfill'
-import { mediaToken, respondMedia, type Part, type PartAsk } from './media-ranges'
+import {
+  mediaToken,
+  respondMedia,
+  type MediaTransferUpdate,
+  type Part,
+  type PartAsk,
+} from './media-ranges'
 import { handlePush, type PushWorkerScope } from './push-worker'
 
 // The DOM library has no service worker types, and the WebWorker one clashes with it; these are
@@ -18,7 +24,7 @@ interface FetchEvent extends ExtendableEvent {
 }
 interface WindowClient {
   readonly id: string
-  postMessage(message: unknown, transfer: Transferable[]): void
+  postMessage(message: unknown, transfer?: Transferable[]): void
 }
 interface WorkerScope {
   readonly location: Location
@@ -54,12 +60,36 @@ worker.addEventListener('fetch', (event) => {
 })
 
 async function answerFor(event: FetchEvent, token: string, save: boolean) {
-  const client = await pageOf(event.clientId, token)
+  const client = await pageOf(event.clientId, token, save)
   if (!client) return { response: new Response(null, { status: 404 }), done: Promise.resolve() }
   return respondMedia(
     event.request,
-    (offset, length, signal) => ask(client, { type: 'kettu-media', token, offset, length }, signal),
+    (offset, length, signal) =>
+      ask(
+        client,
+        {
+          type: 'kettu-media',
+          token,
+          offset,
+          length,
+          ...(save ? { reportsTransfer: true } : {}),
+        },
+        signal,
+      ),
     save,
+    save
+      ? (update) => {
+          try {
+            client.postMessage({
+              type: 'kettu-media-transfer',
+              token,
+              ...update,
+            } satisfies MediaTransferUpdate)
+          } catch {
+            // The owning tab closed while the download was settling.
+          }
+        }
+      : undefined,
   )
 }
 
@@ -67,11 +97,21 @@ async function answerFor(event: FetchEvent, token: string, save: boolean) {
  * The page whose URL it is: the one that asked, or for a download, which no page asks for, the
  * page that knows the token.
  */
-async function pageOf(clientId: string, token: string): Promise<WindowClient | null> {
+async function pageOf(
+  clientId: string,
+  token: string,
+  save: boolean,
+): Promise<WindowClient | null> {
   const asking = clientId ? await worker.clients.get(clientId) : undefined
   if (asking) return asking
   for (const client of await worker.clients.matchAll({ type: 'window' })) {
-    const about = await ask(client, { type: 'kettu-media', token, offset: 0, length: 0 })
+    const about = await ask(client, {
+      type: 'kettu-media',
+      token,
+      offset: 0,
+      length: 0,
+      ...(save ? { reportsTransfer: true } : {}),
+    })
     if (about.kind === 'granted') return client
   }
   return null
@@ -80,17 +120,35 @@ async function pageOf(clientId: string, token: string): Promise<WindowClient | n
 function ask(client: WindowClient, part: PartAsk, signal?: AbortSignal): Promise<Part> {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel()
+    let settled = false
     const settle = (answer: Part) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
       port1.close()
       resolve(answer)
     }
-    const timer = setTimeout(() => settle({ kind: 'failed' }), PART_TIMEOUT_MS)
-    port1.onmessage = (message) => settle(message.data as Part)
-    signal?.addEventListener('abort', () => {
+    const onAbort = () => {
       port1.postMessage('cancel')
       settle({ kind: 'cancelled' })
-    })
-    client.postMessage(part, [port2])
+    }
+    const timer = setTimeout(() => {
+      port1.postMessage('cancel')
+      settle({ kind: 'failed', error: 'Timed out reading file chunk' })
+    }, PART_TIMEOUT_MS)
+    port1.onmessage = (message) => settle(message.data as Part)
+    if (signal?.aborted) {
+      port2.close()
+      settle({ kind: 'cancelled' })
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      client.postMessage(part, [port2])
+    } catch {
+      port2.close()
+      settle({ kind: 'failed', error: 'Client page is no longer available' })
+    }
   })
 }
