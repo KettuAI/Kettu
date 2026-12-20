@@ -203,4 +203,74 @@ describe('normalizeBrowserAddress & private/LAN IP classification (#3536)', () =
     expect(isCertErrorDescription('ERR_SSL_PROTOCOL_ERROR', -107)).toBe(false)
     expect(isCertErrorDescription('ERR_CONNECTION_REFUSED', -102)).toBe(false)
   })
+
+  it('preserves the current page scheme on unedited Enter and same-host or path-only edits (#7182)', () => {
+    const current = 'https://localhost:8443/a'
+
+    // Unedited submit keeps the current full URL and scheme.
+    expect(normalizeBrowserAddress('localhost:8443/a', current)).toBe('https://localhost:8443/a')
+    expect(normalizeBrowserAddress('  localhost:8443/a  ', current)).toBe(
+      'https://localhost:8443/a',
+    )
+
+    // Path, query, and fragment edits on the same host & port inherit https://.
+    expect(normalizeBrowserAddress('localhost:8443/b', current)).toBe('https://localhost:8443/b')
+    expect(normalizeBrowserAddress('LOCALHOST:8443/b?x=1#top', current)).toBe(
+      'https://localhost:8443/b?x=1#top',
+    )
+    expect(normalizeBrowserAddress('localhost:8443?tab=2', current)).toBe(
+      'https://localhost:8443/?tab=2',
+    )
+    expect(normalizeBrowserAddress('localhost:8443#sec', current)).toBe(
+      'https://localhost:8443/#sec',
+    )
+    expect(normalizeBrowserAddress('localhost:8443', current)).toBe('https://localhost:8443/')
+
+    // Root-relative path-only input inherits scheme, host, and port without allowing host confusion.
+    expect(normalizeBrowserAddress('/b', current)).toBe('https://localhost:8443/b')
+    expect(normalizeBrowserAddress('/b?x=1#sec', current)).toBe('https://localhost:8443/b?x=1#sec')
+    expect(normalizeBrowserAddress('/\\evil.com', current)).not.toBe('http://evil.com/')
+
+    // Explicit scheme always overrides, and changing host or port uses default scheme rules.
+    expect(normalizeBrowserAddress('http://localhost:8443/a', current)).toBe(
+      'http://localhost:8443/a',
+    )
+    expect(normalizeBrowserAddress('https://localhost:3000/b', 'http://localhost:3000/a')).toBe(
+      'https://localhost:3000/b',
+    )
+    expect(normalizeBrowserAddress('localhost:3000/b', current)).toBe('http://localhost:3000/b')
+    expect(normalizeBrowserAddress('127.0.0.1:8443/b', current)).toBe('http://127.0.0.1:8443/b')
+    expect(normalizeBrowserAddress('example.com/b', current)).toBe('https://example.com/b')
+
+    // Local HTTPS on default port 443, private LAN HTTPS, IPv6 loopback HTTPS, and public HTTP.
+    expect(normalizeBrowserAddress('localhost/b', 'https://localhost/a')).toBe(
+      'https://localhost/b',
+    )
+    expect(normalizeBrowserAddress('localhost:443/b', 'https://localhost/a')).toBe(
+      'https://localhost/b',
+    )
+    expect(normalizeBrowserAddress('localhost:80/b', 'https://localhost/a')).toBe(
+      'http://localhost/b',
+    )
+    expect(normalizeBrowserAddress('192.168.1.50:8443/logs', 'https://192.168.1.50:8443/app')).toBe(
+      'https://192.168.1.50:8443/logs',
+    )
+    expect(normalizeBrowserAddress('[::1]:8443/b', 'https://[::1]:8443/a')).toBe(
+      'https://[::1]:8443/b',
+    )
+    expect(normalizeBrowserAddress('example.com/a', 'http://example.com/a')).toBe(
+      'http://example.com/a',
+    )
+    expect(normalizeBrowserAddress('example.com/b', 'http://example.com/a')).toBe(
+      'http://example.com/b',
+    )
+    expect(normalizeBrowserAddress('other.com/b', 'http://example.com/a')).toBe(
+      'https://other.com/b',
+    )
+
+    // Disallowed schemes remain refused even when a current page URL is present.
+    expect(normalizeBrowserAddress('javascript:alert(1)', current)).toBeNull()
+    expect(normalizeBrowserAddress('file:///etc/passwd', current)).toBeNull()
+    expect(normalizeBrowserAddress('ftp://localhost:8443/a', current)).toBeNull()
+  })
 })
