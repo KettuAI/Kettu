@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -1230,5 +1240,140 @@ describe('createWorktreeGit', () => {
       expect(await isThere(path.join(fakeSubBeside, 'keep.txt'))).toBe(true)
       expect(await isThere(path.join(monoReal, '.git'))).toBe(true)
     }, 15_000)
+  })
+
+  describe('post-checkout hook failure rollback and branch ownership (#7475)', () => {
+    async function writePostCheckoutHook(repoDir: string, script: string): Promise<string> {
+      const hooksDir = path.join(repoDir, '.git', 'hooks')
+      await mkdir(hooksDir, { recursive: true })
+      const hookPath = path.join(hooksDir, 'post-checkout')
+      await writeFile(hookPath, script, 'utf8')
+      await chmod(hookPath, 0o755)
+      return hookPath
+    }
+
+    it('rolls back worktree registration and new branch when post-checkout fails in single-repo create, then retries with the original branch name', async () => {
+      const repoDir = path.join(dir, 'hook-single-repo')
+      const customRoot = path.join(dir, 'hook-single-root')
+      await mkdir(repoDir, { recursive: true })
+      git(repoDir, 'init', '-q', '-b', 'main')
+      await commit(repoDir, 'a.txt', 'v1\n')
+      const repoReal = await realpath(repoDir)
+
+      // Keep an unrelated prunable worktree to ensure rollback is scoped and does not prune it.
+      const unrelatedWt = path.join(dir, 'hook-single-unrelated-wt')
+      git(repoReal, 'worktree', 'add', '-q', '-b', 'unrelated-keep', unrelatedWt, 'main')
+      await rm(unrelatedWt, { recursive: true, force: true })
+
+      await writePostCheckoutHook(repoReal, '#!/bin/sh\necho checkout-error >&2\nexit 1\n')
+
+      await expect(
+        worktrees.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'single hook',
+          branch: 'single-demo',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+
+      const listedAfterFail = git(repoReal, 'worktree', 'list', '--porcelain')
+      expect(listedAfterFail).not.toContain('single-demo')
+      expect(listedAfterFail).toContain('unrelated-keep')
+      expect(git(repoReal, 'branch', '--list', 'single-demo').trim()).toBe('')
+      expect(await readdir(customRoot)).toEqual([])
+
+      // Also verify rollback when a failing hook deletes the checked-out directory (prunable entry).
+      await writePostCheckoutHook(repoReal, '#!/bin/sh\nrm -rf "$PWD"\necho gone-dir >&2\nexit 1\n')
+      await expect(
+        worktrees.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'single hook prunable',
+          branch: 'single-demo',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(git(repoReal, 'worktree', 'list', '--porcelain')).not.toContain('single-demo')
+      expect(git(repoReal, 'branch', '--list', 'single-demo').trim()).toBe('')
+
+      // Fix the hook and retry: the original branch name must be reused without a `-2` suffix.
+      await writePostCheckoutHook(repoReal, '#!/bin/sh\nexit 0\n')
+      const retried = await worktrees.create({
+        projectPath: repoReal,
+        root: customRoot,
+        base: 'main',
+        template: 'kettu/{slug}',
+        text: 'single hook',
+        branch: 'single-demo',
+      })
+      expect(retried.branch).toBe('single-demo')
+      expect(git(retried.path, 'branch', '--show-current').trim()).toBe('single-demo')
+      expect(await worktrees.isIntact!(retried)).toBe(true)
+    })
+
+    it('never deletes a pre-existing or concurrently created branch when git worktree add fails because the branch already exists', async () => {
+      const repoDir = path.join(dir, 'hook-single-race-repo')
+      const customRoot = path.join(dir, 'hook-single-race-root')
+      await mkdir(repoDir, { recursive: true })
+      git(repoDir, 'init', '-q', '-b', 'main')
+      await commit(repoDir, 'a.txt', 'v1\n')
+      const v1Oid = git(repoDir, 'rev-parse', 'HEAD').trim()
+      await commit(repoDir, 'a.txt', 'v2\n')
+      const repoReal = await realpath(repoDir)
+
+      // 1. Branch appears standalone right before `git worktree add -b` runs.
+      const standaloneRaceGit = createWorktreeGit({
+        exec: async (file, args, options) => {
+          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+            git(repoReal, 'branch', 'race-existing', v1Oid)
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+
+      await expect(
+        standaloneRaceGit.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'race standalone',
+          branch: 'race-existing',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-existing').trim()).toBe(v1Oid)
+
+      // 2. Branch appears checked out in another worktree right before `git worktree add -b` runs.
+      const otherWt = path.join(dir, 'hook-single-race-other-wt')
+      const checkedOutRaceGit = createWorktreeGit({
+        exec: async (file, args, options) => {
+          if (file === 'git' && args.includes('worktree') && args.includes('add')) {
+            git(repoReal, 'worktree', 'add', '-q', '-b', 'race-elsewhere', otherWt, v1Oid)
+          }
+          return exec(file, args, options)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+
+      await expect(
+        checkedOutRaceGit.create({
+          projectPath: repoReal,
+          root: customRoot,
+          base: 'main',
+          template: 'kettu/{slug}',
+          text: 'race elsewhere',
+          branch: 'race-elsewhere',
+        }),
+      ).rejects.toMatchObject({ code: 'git_error' })
+      expect(git(repoReal, 'rev-parse', '--verify', 'refs/heads/race-elsewhere').trim()).toBe(v1Oid)
+      expect(await isThere(otherWt)).toBe(true)
+      expect(git(otherWt, 'branch', '--show-current').trim()).toBe('race-elsewhere')
+    })
   })
 })
