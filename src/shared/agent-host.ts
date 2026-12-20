@@ -3906,6 +3906,12 @@ export interface HostContract {
   // Renames or moves a file or folder, a link itself rather than what it points to; the folders
   // above `to` are made when missing. `conflict` when something is at `to` already.
   'files.rename': { params: { projectPath: string; from: string; to: string }; result: void }
+  // Moves each into `folder` ('' is the project's), validating the entire batch before mutating;
+  // entries already directly in `folder` are skipped. Returns the moved paths, in order.
+  'files.move': {
+    params: { projectPath: string; paths: string[]; folder: string }
+    result: string[]
+  }
   // Copies each into `folder` ('' is the project's), naming a copy `name copy.ext` when its name
   // is taken there; the copies' paths, in order.
   'files.copy': {
@@ -5132,6 +5138,7 @@ export const HOST_METHODS = [
   'files.write',
   'files.create',
   'files.rename',
+  'files.move',
   'files.copy',
   'files.upload',
   'files.delete',

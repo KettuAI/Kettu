@@ -105,6 +105,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnRoutineHost: () => true,
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
+  botWorkspaceHost: () => null,
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
   learnBotRequestHost: (id: string, hostId: string | null) => {
@@ -4987,6 +4988,145 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           [],
         ),
       ).toEqual([wtRepoA, wtRoot, wtRepoB])
+    })
+  })
+
+  describe('batch file paste pre-validation and atomic move (#7267)', () => {
+    it('rejects self-contained copy paste before calling host and succeeds on valid targets', async () => {
+      const filesMod = await import('./files')
+      const opsMod = await import('@renderer/features/files/operations')
+      const projectPath = '/proj-batch-copy'
+      filesMod.useFilesStore.setState({ clipboard: null })
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.copy') return Promise.resolve(['dest/left', 'dest/z'])
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+
+      opsMod.putOnClipboard(projectPath, ['left', 'z'], false)
+      expect(await opsMod.pasteInto(projectPath, 'z/inside')).toEqual([])
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+
+      // Retrying the same invalid paste still sends zero host calls.
+      expect(await opsMod.pasteInto(projectPath, 'z/inside')).toEqual([])
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(toastMock).toHaveBeenCalledTimes(2)
+
+      // Pasting into a valid folder calls files.copy once and returns both copies.
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual(['dest/left', 'dest/z'])
+      expect(hostMock).toHaveBeenCalledWith('files.copy', {
+        projectPath,
+        paths: ['left', 'z'],
+        folder: 'dest',
+      })
+      filesMod.useFilesStore.setState({ clipboard: null })
+    })
+
+    it('rejects invalid cut paste atomically, preserves clipboard on failure, and supports legacy rename fallback', async () => {
+      const filesMod = await import('./files')
+      const opsMod = await import('@renderer/features/files/operations')
+      const projectPath = '/proj-batch-move'
+      filesMod.useFilesStore.setState({ clipboard: null })
+
+      // 1. Client pre-validation blocks self-contained cut paste with zero RPCs and keeps clipboard.
+      opsMod.putOnClipboard(projectPath, ['left', 'z'], true)
+      expect(await opsMod.pasteInto(projectPath, 'z/inside')).toEqual([])
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(toastMock).toHaveBeenCalledTimes(1)
+      expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+        projectPath,
+        paths: ['left', 'z'],
+        cut: true,
+      })
+
+      // 2. Host-side rejection (e.g. symlink alias pointing inside z) also preserves cut clipboard.
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') {
+          return Promise.reject(
+            Object.assign(new Error('z cannot move into itself'), { code: 'invalid_params' }),
+          )
+        }
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+      expect(await opsMod.pasteInto(projectPath, 'alias/inside')).toEqual([])
+      expect(hostMock).toHaveBeenCalledWith('files.move', {
+        projectPath,
+        paths: ['left', 'z'],
+        folder: 'alias/inside',
+      })
+      expect(toastMock).toHaveBeenCalledTimes(2)
+      expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+        projectPath,
+        paths: ['left', 'z'],
+        cut: true,
+      })
+
+      // 3. Valid paste invokes atomic files.move and clears the cut clipboard on completion.
+      hostMock.mockClear()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') return Promise.resolve(['dest/left', 'dest/z'])
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual(['dest/left', 'dest/z'])
+      expect(hostMock).toHaveBeenCalledWith('files.move', {
+        projectPath,
+        paths: ['left', 'z'],
+        folder: 'dest',
+      })
+      expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
+
+      // 4. Legacy remote host without files.move blocks colliding basenames before any files.rename.
+      hostMock.mockClear()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.move') {
+          return Promise.reject(
+            Object.assign(new Error('Unknown method "files.move"'), { code: 'unknown_method' }),
+          )
+        }
+        if (method === 'files.rename') return Promise.resolve(undefined)
+        if (method === 'files.list') {
+          return Promise.resolve({ paths: [], folders: [], truncated: false })
+        }
+        throw new Error(`unexpected method ${method}`)
+      })
+      opsMod.putOnClipboard(projectPath, ['dir1/dup.txt', 'dir2/dup.txt'], true)
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual([])
+      expect(hostMock).toHaveBeenCalledWith('files.move', {
+        projectPath,
+        paths: ['dir1/dup.txt', 'dir2/dup.txt'],
+        folder: 'dest',
+      })
+      expect(hostMock).not.toHaveBeenCalledWith('files.rename', expect.anything())
+      expect(toastMock).toHaveBeenCalledTimes(3)
+      expect(filesMod.useFilesStore.getState().clipboard).toMatchObject({
+        paths: ['dir1/dup.txt', 'dir2/dup.txt'],
+        cut: true,
+      })
+
+      // Non-colliding move against a legacy host falls back cleanly to per-entry files.rename.
+      hostMock.mockClear()
+      opsMod.putOnClipboard(projectPath, ['left', 'z'], true)
+      expect(await opsMod.pasteInto(projectPath, 'dest')).toEqual(['dest/left', 'dest/z'])
+      expect(hostMock).toHaveBeenCalledWith('files.rename', {
+        projectPath,
+        from: 'left',
+        to: 'dest/left',
+      })
+      expect(hostMock).toHaveBeenCalledWith('files.rename', {
+        projectPath,
+        from: 'z',
+        to: 'dest/z',
+      })
+      expect(filesMod.useFilesStore.getState().clipboard).toBeNull()
     })
   })
 

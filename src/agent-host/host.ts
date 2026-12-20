@@ -11835,6 +11835,8 @@ export class AgentHost {
         this.filesCall(projectPath, (root) => this.files.create(root, path, kind)),
       'files.rename': ({ projectPath, from, to }) =>
         this.filesCall(projectPath, (root) => this.files.rename(root, from, to)),
+      'files.move': ({ projectPath, paths, folder }) =>
+        this.filesCall(projectPath, (root) => this.files.move(root, paths, folder)),
       'files.copy': ({ projectPath, paths, folder }) =>
         this.filesCall(projectPath, (root) => this.files.copy(root, paths, folder)),
       'files.upload': ({ projectPath, path, source, replace }) =>

@@ -329,6 +329,8 @@
     "nameInvalid": "This name can't be used.",
     "nameTaken": "“{{name}}” already exists here. Choose another name.",
     "taken": "Something with that name is already there.",
+    "moveIntoItself": "{{path}} cannot move into itself",
+    "copyIntoItself": "{{path}} cannot be copied into itself",
     "failed": "Couldn't change the files: {{message}}",
     "readFailed": "Couldn't read {{name}}: {{message}}",
     "readTruncated_one": "Showing the first item in {{name}}.",

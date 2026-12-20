@@ -6688,6 +6688,14 @@ export function createValidators(platform: Platform): Validators {
         to: relativePath(o, 'to', platform),
       }
     },
+    'files.move': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths: relativePaths(o, 'paths', platform),
+        folder: relativeFolder(o, 'folder', platform),
+      }
+    },
     'files.copy': (params) => {
       const o = fields(params)
       return {

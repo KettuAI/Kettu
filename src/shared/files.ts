@@ -700,3 +700,85 @@ export function shouldReloadHostBrowserDir(
     current.currentPath === target.dir
   )
 }
+
+function normalizeRelativeTreePath(value: string): string {
+  return value
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+    .join('/')
+}
+
+/**
+ * Finds the first source path in a batch copy/move that contains `folder` (either equal to
+ * `folder` or an ancestor directory of it), returning null when no source self-contains `folder`.
+ */
+export function findSelfContainedBatchTarget(
+  paths: readonly string[],
+  folder: string,
+): string | null {
+  const target = normalizeRelativeTreePath(folder)
+  if (target === '') return null
+  for (const source of paths) {
+    const normalized = normalizeRelativeTreePath(source)
+    if (normalized === '') continue
+    if (target === normalized || target.startsWith(`${normalized}/`)) return source
+  }
+  return null
+}
+
+/**
+ * Finds the first destination path claimed by two distinct source entries in a batch move into
+ * `folder`, returning null when every source maps to a unique destination path.
+ */
+export function findDuplicateBatchMoveTarget(
+  paths: readonly string[],
+  folder: string,
+): string | null {
+  const targetFolder = normalizeRelativeTreePath(folder)
+  const seenSources = new Set<string>()
+  const seenTargets = new Set<string>()
+  for (const source of paths) {
+    const normalized = normalizeRelativeTreePath(source)
+    if (normalized === '' || seenSources.has(normalized)) continue
+    seenSources.add(normalized)
+    const name = normalized.slice(normalized.lastIndexOf('/') + 1)
+    const target = targetFolder === '' ? name : `${targetFolder}/${name}`
+    if (seenTargets.has(target)) return target
+    seenTargets.add(target)
+  }
+  return null
+}
+
+/**
+ * Pairs original batch source paths with the destination paths reported by `files.move`, excluding
+ * entries already located directly inside `folder`.
+ */
+export function resolveMovedPairs(
+  paths: readonly string[],
+  folder: string,
+  arrived: readonly string[],
+): { from: string; to: string }[] {
+  if (arrived.length === 0) return []
+  const targetFolder = normalizeRelativeTreePath(folder)
+  const arrivedSet = new Set(arrived)
+  const moves: { from: string; to: string }[] = []
+  for (const from of paths) {
+    const normalized = normalizeRelativeTreePath(from)
+    if (normalized === '') continue
+    const name = normalized.slice(normalized.lastIndexOf('/') + 1)
+    const to = targetFolder === '' ? name : `${targetFolder}/${name}`
+    if (to !== normalized && arrivedSet.has(to)) moves.push({ from, to })
+  }
+  return moves
+}
+
+/**
+ * Whether a cut clipboard should be restored after a paste attempt: true only when the move
+ * failed without relocating any entry on disk.
+ */
+export function shouldRestoreCutClipboard(outcome: {
+  moved: readonly string[]
+  failed: boolean
+}): boolean {
+  return outcome.failed && outcome.moved.length === 0
+}
