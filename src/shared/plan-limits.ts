@@ -689,6 +689,61 @@ export type WindowKind =
   | 'tokens'
   | 'usage'
   | 'unlimited'
+  | 'resource_pack'
+  | 'org_resource_pack'
+
+/** Whether a window kind represents an additive credit resource pack rather than a periodic cap. */
+export function isResourcePackWindowKind(kind: WindowKind | null): boolean {
+  return kind === 'resource_pack' || kind === 'org_resource_pack'
+}
+
+/** Whether a plan limit represents an additive credit resource pack. */
+export function isResourcePackLimit(limit: Pick<PlanLimit, 'window' | 'label'>): boolean {
+  return isResourcePackWindowKind(windowParts(limit).kind)
+}
+
+/** The windows a compact card draws as rings, ordered from innermost to outermost. */
+export const RING_WINDOWS = [
+  'org_resource_pack',
+  'resource_pack',
+  'five_hour',
+  'seven_day',
+  'monthly',
+  'annual',
+  'budget',
+  'usage',
+  'unlimited',
+] as const
+export type RingWindow = (typeof RING_WINDOWS)[number]
+
+/** Maps window ids and recognized WindowKinds to their compact ring window slot. */
+export const RING_OF: Readonly<Record<string, RingWindow>> = {
+  org_resource_pack: 'org_resource_pack',
+  resource_pack: 'resource_pack',
+  five_hour: 'five_hour',
+  rolling: 'five_hour',
+  seven_day: 'seven_day',
+  weekly: 'seven_day',
+  monthly: 'monthly',
+  annual: 'annual',
+  budget: 'budget',
+  usage: 'usage',
+  unlimited: 'unlimited',
+}
+
+/**
+ * Formats amount footer rows on a compact plan card: a single amount row stays plain, while
+ * multiple rows prepend each window's short prefix (e.g. "30d · 2,000 / 2,000 credits").
+ */
+export function formatPlanCardAmountRows(
+  rows: readonly { id: string; prefix: string; amount: string }[],
+): { id: string; amount: string }[] {
+  const withPrefix = rows.length > 1
+  return rows.map((row) => ({
+    id: row.id,
+    amount: withPrefix && row.prefix ? `${row.prefix} · ${row.amount}` : row.amount,
+  }))
+}
 
 export interface WindowParts {
   /** The OpenCode provider a window belongs to, as it names itself; null for any other. */
@@ -726,6 +781,8 @@ const OTHER_KINDS: Readonly<Record<string, WindowKind>> = {
   tool_calls: 'tool_calls',
   usage: 'usage',
   unlimited: 'unlimited',
+  resource_pack: 'resource_pack',
+  org_resource_pack: 'org_resource_pack',
   glm: 'usage',
 }
 
@@ -791,7 +848,9 @@ export function windowParts(limit: Pick<PlanLimit, 'window' | 'label'>): WindowP
   }
 
   const ending =
-    /_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$/.exec(id)
+    /_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|resource_pack|org_resource_pack|\d+_(?:minute|hour|day))$/.exec(
+      id,
+    )
   const pooled =
     ending && named
       ? (lengthOf(ending[1]!) ??
@@ -810,12 +869,35 @@ export function windowParts(limit: Pick<PlanLimit, 'window' | 'label'>): WindowP
 /** From this share used, a window is nearly used up. */
 export const NEAR_PERCENT = 90
 
+function hasActiveCapacity(limit: PlanLimit): boolean {
+  if (limit.extraUsage) return false
+  if (limit.state === 'reached') return false
+  return limit.usedPercent === null || Math.round(limit.usedPercent) < 100
+}
+
+/**
+ * Orders exhausted limits when picking the headline blocking window:
+ * 1. Genuinely blocking windows (`!extraUsage`) before covered (`extraUsage: true`) windows.
+ * 2. Periodic/non-resource-pack windows (e.g. `monthly` with its reset time) before additive
+ *    resource packs (`resource_pack` / `org_resource_pack`), because monthly replenishment
+ *    restores usage even when a depleted one-time pack never resets.
+ * 3. Later reset timestamp first (unknown reset treated as Infinity).
+ */
+export function compareReachedLimits(a: PlanLimit, b: PlanLimit): number {
+  const extraDiff = Number(Boolean(a.extraUsage)) - Number(Boolean(b.extraUsage))
+  if (extraDiff !== 0) return extraDiff
+  const packDiff = Number(isResourcePackLimit(a)) - Number(isResourcePackLimit(b))
+  if (packDiff !== 0) return packDiff
+  return (b.resetsAt ?? Infinity) - (a.resetsAt ?? Infinity)
+}
+
 /**
  * The one window that tells whether an agent would stop a session on `model`: the used-up one that
  * resets last, since that is when the agent can run again, else the fullest at 90% or more, the
  * later reset on a tie. Only windows that hold the model back count, and a window past its reset
  * is skipped, since its reading is from before it. A window with no known reset is taken as the
- * last to reset. Null when none is used up or nearly.
+ * last to reset, except that periodic windows take priority over additive resource packs when both
+ * are exhausted. Null when none is used up or nearly.
  */
 export function holdingLimit(
   limits: readonly PlanLimit[],
@@ -825,17 +907,37 @@ export function holdingLimit(
   const current = limitsForModel(limits, model).filter(
     (limit) => limit.resetsAt === null || limit.resetsAt > now,
   )
+  const anyHasCapacity = current.some(hasActiveCapacity)
+  const hasActiveNonPack = current.some(
+    (limit) => !isResourcePackLimit(limit) && hasActiveCapacity(limit),
+  )
+  const hasActiveResourcePack = current.some(
+    (limit) => isResourcePackLimit(limit) && hasActiveCapacity(limit),
+  )
+
+  const blockingReached = current
+    .filter(
+      (limit) => isLimitExhausted(limit, now) && (!isResourcePackLimit(limit) || !anyHasCapacity),
+    )
+    .sort(compareReachedLimits)[0]
+  if (blockingReached) return { limit: blockingReached, reached: true }
+
+  if (!hasActiveResourcePack) {
+    const coveredReached = current
+      .filter((limit) => limit.extraUsage === true && limit.state === 'reached')
+      .sort(compareReachedLimits)[0]
+    if (coveredReached) return { limit: coveredReached, reached: true }
+  }
+
   const resets = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
-  const reached = current
-    .filter((limit) => limit.state === 'reached')
-    .sort(
-      (a, b) =>
-        Number(Boolean(a.extraUsage)) - Number(Boolean(b.extraUsage)) || resets(b) - resets(a),
-    )[0]
-  if (reached) return { limit: reached, reached: true }
   const used = (limit: PlanLimit): number => Math.round(limit.usedPercent ?? -1)
   const near = current
-    .filter((limit) => used(limit) >= NEAR_PERCENT)
+    .filter(
+      (limit) =>
+        !limit.extraUsage &&
+        (!isResourcePackLimit(limit) || (!hasActiveNonPack && hasActiveCapacity(limit))) &&
+        used(limit) >= NEAR_PERCENT,
+    )
     .sort((a, b) => used(b) - used(a) || resets(b) - resets(a))[0]
   return near ? { limit: near, reached: false } : null
 }
@@ -1073,26 +1175,83 @@ function limitFamilies(limit: PlanLimit): Set<ModelFamily> {
 }
 
 function pickExhaustedLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
-  const resets = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
+  const anyHasCapacity = limits.some(hasActiveCapacity)
   let reached: PlanLimit | null = null
   for (const limit of limits) {
     if (!isLimitExhausted(limit, now)) continue
-    if (!reached || resets(limit) > resets(reached)) reached = limit
+    if (isResourcePackLimit(limit) && anyHasCapacity) continue
+    if (!reached || compareReachedLimits(limit, reached) < 0) reached = limit
   }
   return reached
 }
 
-function pickTightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+function pickTightestFromPool(
+  limits: readonly PlanLimit[],
+  now: number,
+  tieBreakByReset = false,
+): PlanLimit | null {
   if (limits.length === 0) return null
   const reached = pickExhaustedLimit(limits, now)
   if (reached) return reached
 
-  let fullest: PlanLimit | null = null
-  for (const limit of limits) {
-    if (limit.usedPercent === null) continue
-    if (!fullest || limit.usedPercent > (fullest.usedPercent ?? -1)) fullest = limit
+  const pickFullest = (pool: readonly PlanLimit[]): PlanLimit | null => {
+    let fullest: PlanLimit | null = null
+    for (const limit of pool) {
+      if (limit.usedPercent === null) continue
+      if (!fullest) {
+        fullest = limit
+        continue
+      }
+      const diff = limit.usedPercent - (fullest.usedPercent ?? -1)
+      if (
+        diff > 0 ||
+        (tieBreakByReset &&
+          diff === 0 &&
+          (limit.resetsAt ?? Infinity) < (fullest.resetsAt ?? Infinity))
+      ) {
+        fullest = limit
+      }
+    }
+    return fullest ?? pool[0] ?? null
   }
-  return fullest ?? limits[0] ?? null
+
+  const uncovered = limits.filter((limit) => !limit.extraUsage)
+  const activeNonPack = uncovered.filter((limit) => !isResourcePackLimit(limit))
+  if (activeNonPack.length > 0) return pickFullest(activeNonPack)
+
+  const activePack = uncovered.filter(
+    (limit) => isResourcePackLimit(limit) && hasActiveCapacity(limit),
+  )
+  if (activePack.length > 0) return pickFullest(activePack)
+
+  if (uncovered.length > 0) return pickFullest(uncovered)
+
+  const coveredReached = limits
+    .filter(
+      (limit) =>
+        limit.state === 'reached' ||
+        (limit.usedPercent !== null && Math.round(limit.usedPercent) >= 100),
+    )
+    .sort(compareReachedLimits)[0]
+  return coveredReached ?? pickFullest(limits)
+}
+
+function pickTightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+  return pickTightestFromPool(limits, now, false)
+}
+
+/**
+ * Selects the active plan limit for compact session surfaces (such as the Composer tray):
+ * skips expired windows, surfaces genuinely blocking limits first (preferring periodic windows
+ * over additive resource packs on dual exhaustion), and switches seamlessly to an active resource
+ * pack when the main pool is covered by `extraUsage: true`.
+ */
+export function selectActiveModelLimit(
+  limits: readonly PlanLimit[],
+  now: number,
+): PlanLimit | null {
+  const active = limits.filter((limit) => limit.resetsAt === null || limit.resetsAt > now)
+  return pickTightestFromPool(active, now, true)
 }
 
 function windowDurationRank(limit: Pick<PlanLimit, 'window' | 'label'>): number {

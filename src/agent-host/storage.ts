@@ -13,6 +13,7 @@ import {
   type LastTurn,
   type PinnedSessionSortMode,
   type PlanLimit,
+  type ProviderBalance,
   type SessionPinScope,
   type SessionSortMode,
   type VersionMoveReason,
@@ -864,6 +865,7 @@ export interface AgentsFile {
       {
         account: AgentAccount | null
         limits: PlanLimit[]
+        balances?: ProviderBalance[]
         init?: RememberedInit
         apiKey?: true
         signIn?: string
@@ -2231,6 +2233,33 @@ function limitOf(value: unknown): PlanLimit | null {
   }
 }
 
+function balanceOf(value: unknown): ProviderBalance | null {
+  if (
+    !isRecord(value) ||
+    !isString(value.label) ||
+    !value.label.trim() ||
+    typeof value.amount !== 'number' ||
+    !Number.isFinite(value.amount) ||
+    !isString(value.currency) ||
+    !value.currency.trim()
+  ) {
+    return null
+  }
+  const expiresAt =
+    value.expiresAt === undefined || value.expiresAt === null
+      ? undefined
+      : isTime(value.expiresAt)
+        ? value.expiresAt
+        : null
+  if (expiresAt === null) return null
+  return {
+    label: value.label,
+    amount: value.amount,
+    currency: value.currency,
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  }
+}
+
 // A cache of what the agents report: an entry that does not parse is dropped, not the file.
 export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | string {
   if (!isRecord(data.agents)) return 'agents is not an object'
@@ -2241,6 +2270,9 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
     const limits = Array.isArray(entry.limits)
       ? entry.limits.map(limitOf).filter((l): l is PlanLimit => l !== null)
       : []
+    const balances = Array.isArray(entry.balances)
+      ? entry.balances.map(balanceOf).filter((b): b is ProviderBalance => b !== null)
+      : []
     const account = accountOf(entry.account)
     const init = initOf(entry.init)
     const apiKey = entry.apiKey === true
@@ -2248,10 +2280,11 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
       typeof entry.signIn === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(entry.signIn)
         ? entry.signIn
         : null
-    if (account || limits.length > 0 || init || apiKey || signIn) {
+    if (account || limits.length > 0 || balances.length > 0 || init || apiKey || signIn) {
       agents[id] = {
         account,
         limits,
+        ...(balances.length > 0 ? { balances } : {}),
         ...(init ? { init } : {}),
         ...(apiKey ? { apiKey } : {}),
         ...(signIn ? { signIn } : {}),

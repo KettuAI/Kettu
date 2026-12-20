@@ -1112,12 +1112,14 @@ function rememberedEntry(
 ): AgentsFile['agents'][AgentId] | null {
   const account = slot.account?.kind === 'none' ? null : slot.account
   const limits = officialDisabled ? [] : [...slot.limits.values()]
+  const balances = officialDisabled ? [] : slot.balances
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
-  return account || limits.length > 0 || init || slot.apiKey || signIn
+  return account || limits.length > 0 || balances.length > 0 || init || slot.apiKey || signIn
     ? {
         account,
         limits,
+        ...(balances.length > 0 ? { balances } : {}),
         ...(init ? { init } : {}),
         ...(slot.apiKey ? { apiKey: true } : {}),
         ...(signIn ? { signIn } : {}),
@@ -9001,11 +9003,14 @@ export class AgentManager {
       options?.dropLimits === true ||
       gateway ||
       (usage.account?.kind === 'api_key' && usage.limits.length === 0)
-    slot.limits = new Map(
-      (dropLimits ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map(
-        (item) => [item.window, item],
-      ),
-    )
+    // Qoder usage snapshots authoritatively report resource-pack extraUsage coverage each read,
+    // so do not carry forward stale extraUsage flags from an earlier snapshot once packs run out.
+    const nextLimits = dropLimits
+      ? []
+      : (slot.def.id === 'qoder' || slot.def.id === 'qoder-cn') && usage.limits.length > 0
+        ? usage.limits
+        : mergeReadLimits([...slot.limits.values()], usage.limits, now)
+    slot.limits = new Map(nextLimits.map((item) => [item.window, item]))
     this.emit(slot)
     if (wasRequired) this.hooks.signedIn(slot.id)
     if (!options?.skipOptionsRefresh) {
@@ -10867,7 +10872,10 @@ export class AgentManager {
         // Carry over the latest persisted reading timestamp so app restarts honor the cooldown.
         slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
       }
-      slot.balances = []
+      const keptBalances =
+        !officialDisabled && this.hasLimits(agentId) ? (entry.balances ?? []) : []
+      if (keptBalances.length !== (entry.balances?.length ?? 0)) pruned = true
+      slot.balances = keptBalances
       this.resetCodexCreditsTracking(slot)
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true

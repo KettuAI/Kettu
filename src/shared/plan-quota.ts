@@ -2,7 +2,13 @@
 // model-group grouping, account card sorting, and summary tile aggregation.
 
 import type { PlanLimit } from './agent-host'
-import { limitLevel, windowParts, type LimitLevel, type WindowKind } from './plan-limits'
+import {
+  isResourcePackWindowKind,
+  limitLevel,
+  windowParts,
+  type LimitLevel,
+  type WindowKind,
+} from './plan-limits'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -107,7 +113,11 @@ export function windowElapsedShare(limit: PlanLimit, now: number): number | null
 
 export type QuotaWindowStatus =
   | { kind: 'idle'; tone: 'idle' }
-  | { kind: 'covered'; coveredBy: 'credits' | 'extraUsage'; tone: 'warn' }
+  | {
+      kind: 'covered'
+      coveredBy: 'credits' | 'extraUsage' | 'resourcePack'
+      tone: 'warn' | 'neutral'
+    }
   | { kind: 'amount'; tone: 'bad' | 'neutral' }
   | { kind: 'recover'; resetsAt: number | null; tone: 'bad' }
   | { kind: 'paceOut'; outAt: number; tone: 'warn' | 'bad' }
@@ -122,6 +132,8 @@ export interface QuotaWindowInput {
   reached: boolean
   /** True when exhausted windows with extraUsage are covered by credits (e.g. Codex). */
   coveredByCredits?: boolean
+  /** True when exhausted windows with extraUsage are covered by an active resource pack. */
+  coveredByResourcePack?: boolean
 }
 
 export interface QuotaWindowAnalysis {
@@ -142,16 +154,22 @@ export interface QuotaWindowAnalysis {
  * status sentence kind. Percent stays ink; only the bar and warning sentences take a status hue.
  */
 export function analyzeQuotaWindow(input: QuotaWindowInput, now: number): QuotaWindowAnalysis {
-  const { limit, percent, coveredByCredits = false } = input
+  const { limit, percent, coveredByCredits = false, coveredByResourcePack = false } = input
   const parts = windowParts(limit)
   const isOverage = parts.kind === 'overage'
+  const isUntimedPack = isResourcePackWindowKind(parts.kind)
   const stale = limit.resetsAt !== null && limit.resetsAt <= now
   const hasFutureReset = limit.resetsAt !== null && limit.resetsAt > now
   const effectivePercent = stale ? 0 : Math.max(0, Math.min(100, Math.round(percent)))
   const effectiveLevel: LimitLevel = stale ? 'ok' : (input.level ?? limitLevel(limit))
   const effectiveReached =
     !stale && (input.reached || limit.state === 'reached' || effectivePercent >= 100)
-  const idle = !effectiveReached && !limit.amount && effectivePercent === 0 && !hasFutureReset
+  const idle =
+    !effectiveReached &&
+    !limit.amount &&
+    !isUntimedPack &&
+    effectivePercent === 0 &&
+    !hasFutureReset
   const covered = effectiveReached && limit.extraUsage === true
   const pace = idle || effectiveReached ? null : windowPace(limit, now)
   const outAt =
@@ -163,7 +181,7 @@ export function analyzeQuotaWindow(input: QuotaWindowInput, now: number): QuotaW
   if (idle) {
     tone = 'idle'
   } else if (covered) {
-    tone = 'warn'
+    tone = coveredByResourcePack ? 'bad' : 'warn'
   } else if (effectiveReached || effectiveLevel === 'bad') {
     tone = 'bad'
   } else if (outAt !== null || effectiveLevel === 'warn') {
@@ -178,11 +196,13 @@ export function analyzeQuotaWindow(input: QuotaWindowInput, now: number): QuotaW
   if (idle) {
     status = { kind: 'idle', tone: 'idle' }
   } else if (covered) {
-    status = {
-      kind: 'covered',
-      coveredBy: coveredByCredits ? 'credits' : 'extraUsage',
-      tone: 'warn',
-    }
+    status = coveredByResourcePack
+      ? { kind: 'covered', coveredBy: 'resourcePack', tone: 'neutral' }
+      : {
+          kind: 'covered',
+          coveredBy: coveredByCredits ? 'credits' : 'extraUsage',
+          tone: 'warn',
+        }
   } else if (limit.amount) {
     status = { kind: 'amount', tone: effectiveReached ? 'bad' : 'neutral' }
   } else if (effectiveReached) {
@@ -534,4 +554,109 @@ export function reorderCardKeys(
   return [...new Set([...savedOrder, ...visibleKeys])].map((key) =>
     visibleSet.has(key) ? (nextVisible.next().value ?? key) : key,
   )
+}
+
+export interface CardRing {
+  limit: PlanLimit
+  /** The whole percentage used; 0 once its reset has passed, since the window starts again. */
+  percent: number
+  level: LimitLevel
+  /** Used up: the window is exhausted and not yet past its reset time. */
+  reached: boolean
+}
+
+/** Max windows showing dedicated per-row reset times before folding non-urgent windows. */
+export const PLAN_CARD_DETAIL_WINDOW_LIMIT = 2
+
+export interface WindowResetSlot {
+  ring: CardRing
+  primaryKind: 'reached' | 'percent'
+  pace: WindowPace | null
+  projectedOutAt: number | null
+  resetPlacement: 'below' | 'inline-wide' | 'none'
+}
+
+export type FooterResetSlot =
+  { kind: 'none' } | { kind: 'not-started' } | { kind: 'compact-next'; ring: CardRing }
+
+export interface PlanCardResetPlan {
+  windows: WindowResetSlot[]
+  footerReset: FooterResetSlot
+}
+
+/** Whether two future resets format to the same countdown bucket, deduplicating batch windows. */
+function sameResetBucket(a: number, b: number, now: number): boolean {
+  if (a === b) return true
+  const leftA = a - now
+  const leftB = b - now
+  if (leftA < DAY && leftB < DAY) {
+    return Math.max(1, Math.floor(leftA / MINUTE)) === Math.max(1, Math.floor(leftB / MINUTE))
+  }
+  if (leftA >= DAY && leftB >= DAY) {
+    return Math.floor(leftA / HOUR) === Math.floor(leftB / HOUR)
+  }
+  return false
+}
+
+/**
+ * Plans reset-time placements across a plan card's windows and footer so each upcoming reset shows
+ * at most once, while untimed non-periodic windows (such as resource packs with `resetsAt === null`)
+ * or already-consumed windows without reset timestamps do not falsely trigger "Not started".
+ */
+export function planCardResetPlan(rings: readonly CardRing[], now: number): PlanCardResetPlan {
+  const showAllBelow = rings.length <= PLAN_CARD_DETAIL_WINDOW_LIMIT
+  const windows: WindowResetSlot[] = rings.map((ring) => {
+    const resetsAt = ring.limit.resetsAt
+    const hasFutureReset = resetsAt !== null && resetsAt > now
+    const pace = ring.reached ? null : windowPace(ring.limit, now)
+    const projectedOutAt =
+      !ring.reached && hasFutureReset && pace?.outAt != null ? pace.outAt : null
+    const resetPlacement: WindowResetSlot['resetPlacement'] = !hasFutureReset
+      ? 'none'
+      : showAllBelow || ring.reached || projectedOutAt !== null
+        ? 'below'
+        : 'inline-wide'
+    return {
+      ring,
+      primaryKind: ring.reached && hasFutureReset ? 'reached' : 'percent',
+      pace,
+      projectedOutAt,
+      resetPlacement,
+    }
+  })
+
+  if (windows.length === 0) {
+    return { windows, footerReset: { kind: 'none' } }
+  }
+
+  const upcoming = windows
+    .filter((slot) => slot.ring.limit.resetsAt !== null && slot.ring.limit.resetsAt > now)
+    .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
+
+  if (upcoming.length === 0) {
+    const hasNotStartedTimed = windows.some(
+      (slot) =>
+        windowLength(slot.ring.limit) !== null && !slot.ring.reached && slot.ring.percent === 0,
+    )
+    return {
+      windows,
+      footerReset: hasNotStartedTimed ? { kind: 'not-started' } : { kind: 'none' },
+    }
+  }
+
+  const earliest = upcoming[0]!
+  const earliestAt = earliest.ring.limit.resetsAt!
+  const earliestAlreadyShownBelow = windows.some(
+    (slot) =>
+      slot.resetPlacement === 'below' &&
+      slot.ring.limit.resetsAt !== null &&
+      sameResetBucket(slot.ring.limit.resetsAt, earliestAt, now),
+  )
+
+  return {
+    windows,
+    footerReset: earliestAlreadyShownBelow
+      ? { kind: 'none' }
+      : { kind: 'compact-next', ring: earliest.ring },
+  }
 }

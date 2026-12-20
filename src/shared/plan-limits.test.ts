@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanLimit } from './agent-host'
 import enCommon from './locales/en/common.json'
+import enComposer from './locales/en/composer.json'
+import enHost from './locales/en/host.json'
 import enSidebar from './locales/en/sidebar.json'
 import enTray from './locales/en/tray.json'
 import zhCommon from './locales/zh-CN/common.json'
+import zhComposer from './locales/zh-CN/composer.json'
+import zhHost from './locales/zh-CN/host.json'
 import zhSidebar from './locales/zh-CN/sidebar.json'
 import zhTray from './locales/zh-CN/tray.json'
 import {
@@ -12,6 +16,7 @@ import {
   formatCompactWindowLabel,
   formatCountdown,
   formatExhaustedSecondaryPools,
+  formatPlanCardAmountRows,
   formatPlanPoolTitle,
   formatPlanReset,
   formatPlanResetShort,
@@ -24,9 +29,13 @@ import {
   modelOptionForValue,
   parseAntigravityQuotaError,
   resolvePlanCardFaceLayout,
+  RING_OF,
+  RING_WINDOWS,
+  selectActiveModelLimit,
   shortLimitScope,
   shownPercent,
   summarizeAgentPlanLimits,
+  windowParts,
   type CompactWindowTextCatalog,
   type CountdownTextCatalog,
   type PlanPoolTextCatalog,
@@ -947,7 +956,7 @@ describe('compactLimitScope and formatCompactWindowLabel', () => {
     ).toBe('Custom Quota')
   })
 
-  it('defines compact labels for every WindowKind in both tray locales', () => {
+  it('defines labels for every WindowKind across all common, host, composer, and tray locales', () => {
     const kinds: WindowKind[] = [
       'five_hour',
       'seven_day',
@@ -966,8 +975,18 @@ describe('compactLimitScope and formatCompactWindowLabel', () => {
       'tokens',
       'usage',
       'unlimited',
+      'resource_pack',
+      'org_resource_pack',
     ]
     for (const kind of kinds) {
+      expect(enCommon.planWindow[kind].length).toBeGreaterThan(0)
+      expect(zhCommon.planWindow[kind].length).toBeGreaterThan(0)
+      expect(enHost.planWindow[kind].length).toBeGreaterThan(0)
+      expect(zhHost.planWindow[kind].length).toBeGreaterThan(0)
+      expect(enComposer.usage.shortWindow[kind].length).toBeGreaterThan(0)
+      expect(zhComposer.usage.shortWindow[kind].length).toBeGreaterThan(0)
+      expect(enTray.window[kind].length).toBeGreaterThan(0)
+      expect(zhTray.window[kind].length).toBeGreaterThan(0)
       expect(enTray.windowCompact[kind].length).toBeGreaterThan(0)
       expect(zhTray.windowCompact[kind].length).toBeGreaterThan(0)
     }
@@ -1548,5 +1567,159 @@ describe('classifyTurnError (#7359)', () => {
       kind: 'generic',
       allowAccountSwitch: false,
     })
+  })
+})
+
+describe('resource_pack and org_resource_pack windows (#5793)', () => {
+  it('recognizes resource_pack and org_resource_pack in windowParts and places them inside monthly in RING_WINDOWS', () => {
+    expect(windowParts({ window: 'resource_pack', label: 'Resource pack' })).toEqual({
+      provider: null,
+      kind: 'resource_pack',
+      count: null,
+      scope: null,
+    })
+    expect(windowParts({ window: 'org_resource_pack', label: 'Org resource pack' })).toEqual({
+      provider: null,
+      kind: 'org_resource_pack',
+      count: null,
+      scope: null,
+    })
+    expect(RING_OF.resource_pack).toBe('resource_pack')
+    expect(RING_OF.org_resource_pack).toBe('org_resource_pack')
+    expect(RING_WINDOWS.indexOf('monthly')).toBeGreaterThan(RING_WINDOWS.indexOf('resource_pack'))
+    expect(RING_WINDOWS.indexOf('resource_pack')).toBeGreaterThan(
+      RING_WINDOWS.indexOf('org_resource_pack'),
+    )
+  })
+
+  it('prefixes compact card amount rows only when multiple amount rows are displayed', () => {
+    expect(
+      formatPlanCardAmountRows([{ id: 'monthly', prefix: '30 天', amount: '2,000 / 2,000 积分' }]),
+    ).toEqual([{ id: 'monthly', amount: '2,000 / 2,000 积分' }])
+
+    expect(
+      formatPlanCardAmountRows([
+        { id: 'monthly', prefix: '30 天', amount: '2,000 / 2,000 积分' },
+        { id: 'resource_pack', prefix: '资源包', amount: '1,497 / 2,400 积分' },
+      ]),
+    ).toEqual([
+      { id: 'monthly', amount: '30 天 · 2,000 / 2,000 积分' },
+      { id: 'resource_pack', amount: '资源包 · 1,497 / 2,400 积分' },
+    ])
+  })
+
+  it('switches summary and composer active limit to resource_pack when monthly is covered by extraUsage', () => {
+    const monthlyCovered = makeLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 100,
+      resetsAt: NOW + 2 * DAY,
+      state: 'reached',
+      extraUsage: true,
+      amount: { used: 2000, total: 2000, unit: 'credits' },
+    })
+    const activePack = makeLimit({
+      window: 'resource_pack',
+      label: 'Resource pack',
+      usedPercent: 62,
+      resetsAt: null,
+      state: 'ok',
+      amount: { used: 1497, total: 2400, unit: 'credits' },
+    })
+
+    const summary = summarizeAgentPlanLimits([monthlyCovered, activePack], {
+      harnessId: 'qoder-cn',
+      now: NOW,
+    })
+    expect(summary.primary?.window).toBe('resource_pack')
+    expect(summary.primaryReached).toBe(false)
+    expect(summary.poolWindows.map((w) => w.window)).toEqual(['monthly', 'resource_pack'])
+
+    expect(selectActiveModelLimit([monthlyCovered, activePack], NOW)?.window).toBe('resource_pack')
+    expect(holdingLimit([monthlyCovered, activePack], undefined, NOW)).toBeNull()
+
+    const nearPack = makeLimit({
+      window: 'resource_pack',
+      label: 'Resource pack',
+      usedPercent: 92,
+      resetsAt: null,
+      state: 'warning',
+    })
+    expect(holdingLimit([monthlyCovered, nearPack], undefined, NOW)).toEqual({
+      limit: nearPack,
+      reached: false,
+    })
+  })
+
+  it('prefers monthly with reset timestamp over untimed resource_pack when both pools are exhausted', () => {
+    const monthlyExhausted = makeLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 100,
+      resetsAt: NOW + 2 * DAY,
+      state: 'reached',
+    })
+    const packExhausted = makeLimit({
+      window: 'resource_pack',
+      label: 'Resource pack',
+      usedPercent: 100,
+      resetsAt: null,
+      state: 'reached',
+    })
+
+    for (const order of [
+      [monthlyExhausted, packExhausted],
+      [packExhausted, monthlyExhausted],
+    ]) {
+      const summary = summarizeAgentPlanLimits(order, { harnessId: 'qoder', now: NOW })
+      expect(summary.primary?.window).toBe('monthly')
+      expect(summary.primary?.resetsAt).toBe(NOW + 2 * DAY)
+      expect(summary.primaryReached).toBe(true)
+
+      expect(selectActiveModelLimit(order, NOW)?.window).toBe('monthly')
+      expect(holdingLimit(order, undefined, NOW)).toEqual({
+        limit: monthlyExhausted,
+        reached: true,
+      })
+    }
+  })
+
+  it('does not treat a depleted resource_pack as blocking while monthly still has capacity, and falls through to org_resource_pack when add-on is depleted', () => {
+    const freshMonthly = makeLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 20,
+      resetsAt: NOW + 20 * DAY,
+      state: 'ok',
+    })
+    const oldDepletedPack = makeLimit({
+      window: 'resource_pack',
+      label: 'Resource pack',
+      usedPercent: 100,
+      resetsAt: null,
+      state: 'reached',
+    })
+    expect(selectActiveModelLimit([freshMonthly, oldDepletedPack], NOW)?.window).toBe('monthly')
+    expect(holdingLimit([freshMonthly, oldDepletedPack], undefined, NOW)).toBeNull()
+
+    const coveredMonthly = makeLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 100,
+      resetsAt: NOW + 2 * DAY,
+      state: 'reached',
+      extraUsage: true,
+    })
+    const orgPack = makeLimit({
+      window: 'org_resource_pack',
+      label: 'Org resource pack',
+      usedPercent: 25,
+      resetsAt: null,
+      state: 'ok',
+    })
+    expect(selectActiveModelLimit([coveredMonthly, oldDepletedPack, orgPack], NOW)?.window).toBe(
+      'org_resource_pack',
+    )
+    expect(holdingLimit([coveredMonthly, oldDepletedPack, orgPack], undefined, NOW)).toBeNull()
   })
 })
