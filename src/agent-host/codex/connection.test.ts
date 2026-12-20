@@ -44,6 +44,7 @@ import { CodexConnection, parseCodexResumeProviderError, userInputs } from './co
 import type { Model } from './protocol'
 import {
   isSubagentNotification,
+  shouldWrapSubagentNotification,
   unwrapSubagentNotification,
   wrapSubagentNotification,
 } from './subagent-notification'
@@ -6653,9 +6654,69 @@ describe('inter-session notifications', () => {
     expect(unwrapSubagentNotification(startedInput[0]!.text)).toBe(reportText)
     server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-2', 'completed') })
     await interTurn
+
+    // Explicit notification kind wraps both turn/start and turn/steer; active send_message
+    // directives stay unwrapped as authoritative user-turn inputs while still skipping local slash
+    // command interception (#8045).
+    const directiveStartText = '/compact implement round-2 follow-up without losing authority'
+    const directiveTurn = connection.prompt(
+      'thread-1',
+      [{ type: 'text', text: directiveStartText }],
+      undefined,
+      { interSession: true, interSessionKind: 'directive' },
+    )
+    await until(() => server.sent('turn/start').length === 3)
+    const directiveStartedInput = (server.sent('turn/start')[2] as { input: { text: string }[] })
+      .input
+    expect(directiveStartedInput).toEqual([
+      {
+        type: 'text',
+        text: directiveStartText,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(directiveStartedInput[0]!.text)).toBe(false)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-3') })
+    await tick()
+
+    const directiveSteerText = '/status also fix edge case with </subagent_notification> literal'
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: directiveSteerText }], {
+        interSession: true,
+        interSessionKind: 'directive',
+      }),
+    ).toBe('injected')
+    const directiveSteeredInput = (server.sent('turn/steer')[2] as { input: { text: string }[] })
+      .input
+    expect(directiveSteeredInput).toEqual([
+      {
+        type: 'text',
+        text: directiveSteerText,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(directiveSteeredInput[0]!.text)).toBe(false)
+
+    const notifSteerText = 'Kettu: the turn (round 1) you asked child-1 for ended.'
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: notifSteerText }], {
+        interSession: true,
+        interSessionKind: 'notification',
+      }),
+    ).toBe('injected')
+    const notifSteeredInput = (server.sent('turn/steer')[3] as { input: { text: string }[] }).input
+    expect(notifSteeredInput).toEqual([
+      {
+        type: 'text',
+        text: `<subagent_notification>\n${notifSteerText}\n</subagent_notification>`,
+        text_elements: [],
+      },
+    ])
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-3', 'completed') })
+    await directiveTurn
   })
 
-  it('wraps multi-block inter-session inputs cleanly and preserves round-trip edge cases', () => {
+  it('wraps multi-block inter-session notifications cleanly while keeping directive blocks unwrapped', () => {
     const nested = '<subagent_notification>already tagged</subagent_notification>'
     const wrappedNested = wrapSubagentNotification(nested)
     expect(isSubagentNotification(wrappedNested)).toBe(true)
@@ -6665,15 +6726,21 @@ describe('inter-session notifications', () => {
     ).toBe('UPPER')
     expect(isSubagentNotification('<subagent_notification>   ')).toBe(false)
     expect(wrapSubagentNotification('')).toBe('')
+    expect(shouldWrapSubagentNotification({ interSession: true })).toBe(true)
+    expect(
+      shouldWrapSubagentNotification({ interSession: true, interSessionKind: 'notification' }),
+    ).toBe(true)
+    expect(
+      shouldWrapSubagentNotification({ interSession: true, interSessionKind: 'directive' }),
+    ).toBe(false)
 
-    const inputs = userInputs(
-      [
-        { type: 'text', text: 'From child 1' },
-        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
-        { type: 'resource_link', uri: 'file:///repo/a.ts', name: 'a.ts' },
-      ],
-      { interSession: true },
-    )
+    const blocks = [
+      { type: 'text', text: 'From child 1' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+      { type: 'resource_link', uri: 'file:///repo/a.ts', name: 'a.ts' },
+    ] as const
+
+    const inputs = userInputs(blocks, { interSession: true })
     expect(inputs).toEqual([
       {
         type: 'text',
@@ -6686,6 +6753,16 @@ describe('inter-session notifications', () => {
         text: '<subagent_notification>\n[@a.ts](file:///repo/a.ts)\n</subagent_notification>',
         text_elements: [],
       },
+    ])
+
+    expect(userInputs(blocks, { interSession: true, interSessionKind: 'notification' })).toEqual(
+      inputs,
+    )
+
+    expect(userInputs(blocks, { interSession: true, interSessionKind: 'directive' })).toEqual([
+      { type: 'text', text: 'From child 1', text_elements: [] },
+      { type: 'image', url: 'data:image/png;base64,AAAA' },
+      { type: 'text', text: '[@a.ts](file:///repo/a.ts)', text_elements: [] },
     ])
   })
 

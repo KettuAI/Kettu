@@ -935,20 +935,30 @@ describe('the host files', () => {
     const bot = { id: 'b1', name: 'Dev', level: 'write' as const }
     const kept: SessionRecord = {
       ...session,
-      pendingInterSession: [{ ...item, from: { ...from, bot } }],
+      pendingInterSession: [
+        { ...item, from: { ...from, bot }, interSessionKind: 'directive' },
+        { ...item, id: 'q2', from, interSessionKind: 'notification' },
+      ],
       botTurnRestore: { optionId: 'mode', value: 'bypassPermissions', applied: 'default' },
     }
     expect(parseSessionsFile({ sessions: [kept] })).toEqual({ version: 1, sessions: [kept] })
+    // Invalid interSessionKind values are stripped on load while valid entries remain intact.
     expect(
       parseSessionsFile({
         sessions: [
           {
             ...session,
-            pendingInterSession: [{ ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } }],
+            pendingInterSession: [
+              { ...item, from, interSessionKind: 'unknown' },
+              { ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } },
+            ],
           },
         ],
       }),
-    ).toEqual({ version: 1, sessions: [session] })
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, pendingInterSession: [{ ...item, from }] }],
+    })
   })
 
   it('keeps who queued a prompt and whether they asked for no report of its turn', () => {
