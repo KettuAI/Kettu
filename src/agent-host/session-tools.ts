@@ -122,6 +122,10 @@ const HISTORY_TURN_BYTES = 24 * 1024
 const HISTORY_PAGE_BYTES = 64 * 1024
 /** Caps idle child summaries returned when hitting the unarchived child limit. */
 const MAX_IDLE_CHILD_SUMMARIES = 20
+const CROSS_PROJECT_ARTIFACT_HINT =
+  ' Note: artifacts are scoped to their project, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.'
+const CROSS_HOST_ARTIFACT_HINT =
+  ' Note: artifacts are scoped to their project and host, so the new session cannot see artifacts from your current project; pass any needed paths or content directly.'
 
 /** A session's permission mode as the tools show it. */
 export interface ToolMode {
@@ -5416,6 +5420,14 @@ export class SessionTools {
       lowered && wanted !== undefined ? await this.loweredText(caller, target, wanted, scope) : ''
     const held = this.deps.held(started)
     const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
+    const targetProject = session.projectOwner ?? session.projectPath
+    const crossProject =
+      !external &&
+      caller.project !== '' &&
+      (session.scratch === true ||
+        (targetProject !== '' &&
+          !samePath(targetProject, caller.project, process.platform as Platform)))
+    const artifactHint = crossProject ? CROSS_PROJECT_ARTIFACT_HINT : ''
     return result(
       `Started ${detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
@@ -5432,7 +5444,8 @@ export class SessionTools {
             : external
               ? ' Use get_session or read_session_history to check progress and read the reply.'
               : '') +
-        replaced.textNote,
+        replaced.textNote +
+        artifactHint,
       {
         ...infoOf(session, ownerId, undefined, current, choices),
         ...(detach ? { detached: true } : {}),
@@ -5818,28 +5831,45 @@ export class SessionTools {
       dispatchPermission,
     )
     const modeNote = resolvedDispatchMode.text ? ` Mode: ${resolvedDispatchMode.text}.` : ''
-    return result(`${baseMessage}${modeNote}${roleNote}${worktreeNote}${replaced.textNote}`, {
-      id: sessionId,
-      request_id: outcome.requestId,
-      title: dispatchTitle,
-      agent: resolvedAgentId ?? 'auto',
-      status: isPending ? 'starting' : 'running',
-      updated_at: nowIso,
-      parent_id: null,
-      started_by_you: true,
-      is_you: false,
-      archived: false,
-      host_id: targetHost.hostId,
-      host_name: outcome.targetHostName,
-      project: outcome.projectPath ?? projectPath,
-      ...(resolvedDispatchMode.mode ? { mode: resolvedDispatchMode.mode } : {}),
-      ...(resolvedDispatchMode.nativeMode ? { native_mode: resolvedDispatchMode.nativeMode } : {}),
-      ...(resolvedDispatchMode.permission ? { permission: resolvedDispatchMode.permission } : {}),
-      ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
-      ...(worktreeForced ? { worktree_forced: true } : {}),
-      ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
-      ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
-    })
+    const targetProject = outcome.projectPath ?? projectPath
+    const crossHost = targetHost.hostId !== null
+    const crossProject =
+      !isWorkspaceRun &&
+      caller.project !== '' &&
+      (crossHost ||
+        (targetProject !== '' && !samePath(targetProject, caller.project, targetHost.platform)))
+    const artifactHint = crossProject
+      ? crossHost
+        ? CROSS_HOST_ARTIFACT_HINT
+        : CROSS_PROJECT_ARTIFACT_HINT
+      : ''
+    return result(
+      `${baseMessage}${modeNote}${roleNote}${worktreeNote}${replaced.textNote}${artifactHint}`,
+      {
+        id: sessionId,
+        request_id: outcome.requestId,
+        title: dispatchTitle,
+        agent: resolvedAgentId ?? 'auto',
+        status: isPending ? 'starting' : 'running',
+        updated_at: nowIso,
+        parent_id: null,
+        started_by_you: true,
+        is_you: false,
+        archived: false,
+        host_id: targetHost.hostId,
+        host_name: outcome.targetHostName,
+        project: outcome.projectPath ?? projectPath,
+        ...(resolvedDispatchMode.mode ? { mode: resolvedDispatchMode.mode } : {}),
+        ...(resolvedDispatchMode.nativeMode
+          ? { native_mode: resolvedDispatchMode.nativeMode }
+          : {}),
+        ...(resolvedDispatchMode.permission ? { permission: resolvedDispatchMode.permission } : {}),
+        ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
+        ...(worktreeForced ? { worktree_forced: true } : {}),
+        ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
+        ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
+      },
+    )
   }
 
   /** Starts a session on a paired host, with an inherited or named mode, a worktree and a report. */
@@ -6054,6 +6084,7 @@ export class SessionTools {
       created.id,
       remoteHost,
     )
+    const artifactHint = !external && caller.project !== '' ? CROSS_HOST_ARTIFACT_HINT : ''
     const text =
       `Started ${params.detach ? 'independent top-level session ' : ''}"${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
       `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}${worktreeText(session)}. ` +
@@ -6062,7 +6093,8 @@ export class SessionTools {
         : external
           ? 'Use get_session or read_session_history to check progress and read the reply.'
           : 'Kettu will report back when its turn ends; do not poll in a loop.') +
-      replaced.textNote
+      replaced.textNote +
+      artifactHint
     return result(text, {
       ...infoOf(session, ownerId, undefined, resolvedMode, undefined, {
         hostId: remoteHost.hostId,

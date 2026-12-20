@@ -808,6 +808,8 @@ describe('an agent given the tiered list', () => {
       )
     expect(await call('routines')).toContain('Arguments of create_routine (JSON Schema): {')
     expect(await call('artifacts')).not.toContain('Arguments of create_artifact')
+    expect(await call('artifacts')).toContain('Artifacts are scoped to their project')
+    expect(await call('sessions')).toContain('Artifacts are scoped to their project')
   })
 
   it('tells the agent where the held tools are', async () => {

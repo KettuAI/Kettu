@@ -23,6 +23,7 @@ import {
   usableWorkflow,
   workflowShortName,
   workflowText,
+  type CheckNext,
   type StepDeliverable,
   type StepPick,
   type TaskStatus,
@@ -698,6 +699,79 @@ function checksText(lines: { check: string; ok: boolean; detail: string | null }
     .filter((line) => !line.ok)
     .map((line) => `- ${line.detail ?? line.check}`)
     .join('\n')
+}
+
+function stepSubject(steps: readonly string[]): { subject: string; plural: boolean } {
+  if (steps.length === 0) return { subject: 'The next step', plural: false }
+  if (steps.length === 1) return { subject: `Next step ${steps[0]}`, plural: false }
+  return { subject: `Next steps ${steps.join(', ')}`, plural: true }
+}
+
+function formatWaitDetails(next: Extract<CheckNext, { kind: 'wait' }>): string {
+  const { subject, plural } = stepSubject(next.steps)
+  const verb = plural
+    ? 'have not started yet and are waiting'
+    : 'has not started yet and is waiting'
+  const reason = next.reason?.trim()
+  if (reason) {
+    const cleanReason = reason.replace(/\.+$/, '')
+    const userHint =
+      next.needsUser === true
+        ? plural
+          ? ' User intervention is required before they can start.'
+          : ' User intervention is required before it can start.'
+        : next.needsUser === false
+          ? ' No user action is needed.'
+          : ''
+    return `${subject} ${verb}: ${cleanReason}.${userHint} Your step is done.`
+  }
+  if (next.needsUser === true) {
+    return `${subject} ${verb} for user intervention before starting. Your step is done.`
+  }
+  return `${subject} ${verb} for other parallel branches to finish before starting (no user action needed). Your step is done.`
+}
+
+function formatAcceptedNext(
+  prefix: 'Report accepted.' | 'Picked.',
+  next: CheckNext,
+  facts: ReportResult['facts'] = null,
+): string {
+  switch (next.kind) {
+    case 'pick':
+      return prefix === 'Picked.'
+        ? `Picked. Still to pick: ${next.steps.join(', ')}.`
+        : `Report accepted. Now pick who does ${next.steps.join(', ')} with ${PICK_TOOL}, ` +
+            `from these facts:\n${JSON.stringify(facts)}`
+    case 'start': {
+      if (next.steps.length === 0) return `${prefix} Kettu started the next step. You are done.`
+      const label = next.steps.length === 1 ? 'next step' : 'next steps'
+      return `${prefix} Kettu started the ${label}: ${next.steps.join(', ')}. You are done.`
+    }
+    case 'wait':
+      return `${prefix} ${formatWaitDetails(next)}`
+    case 'person': {
+      const { subject, plural } = stepSubject(next.steps)
+      const verb = plural ? 'are waiting' : 'is waiting'
+      return `${prefix} ${subject} ${verb} for user input before the task can continue. Your step is done.`
+    }
+    case 'review':
+      return `${prefix} The user reviews what you handed in; your step is done for now.`
+    case 'end':
+      return `${prefix} The task ends as ${next.end}; you are done.`
+    case 'stuck':
+      return (
+        `${prefix.slice(0, -1)}, but this arrow back was taken as often as it may be; ` +
+        'the task waits for the user. You are done for now.'
+      )
+    case 'stop':
+      return `${prefix} This step is closed; stop now and do not report again.`
+    case 'retry':
+      return `${prefix.slice(0, -1)}, but another action is needed before the task can continue.`
+    default: {
+      const exhaustive: never = next
+      return `${prefix} Next state: ${String(exhaustive)}.`
+    }
+  }
 }
 
 /**
@@ -1624,34 +1698,18 @@ export class WorkflowTools {
           ? '\nThis step is closed; stop now and do not call report_step again.'
           : answer.next.kind === 'pick'
             ? `\nCall ${PICK_TOOL} for: ${answer.next.steps.join(', ')}.`
-            : ''
+            : answer.next.kind === 'retry'
+              ? `\nFix the issues above and call ${REPORT_TOOL} again.`
+              : answer.next.kind === 'stuck'
+                ? '\nThe task is waiting for the user; stop now.'
+                : ''
       return result(
         `Kettu refused the report:\n${checksText(answer.checks)}${hint}`,
         structured,
         true,
       )
     }
-    let message: string
-    switch (answer.next.kind) {
-      case 'pick':
-        message =
-          `Report accepted. Now pick who does ${answer.next.steps.join(', ')} with ${PICK_TOOL}, ` +
-          `from these facts:\n${JSON.stringify(answer.facts)}`
-        break
-      case 'review':
-        message = 'Report accepted. The user reviews what you handed in; your step is done for now.'
-        break
-      case 'end':
-        message = `Report accepted. The task ends as ${answer.next.end}; you are done.`
-        break
-      case 'stuck':
-        message =
-          'Report accepted, but this arrow back was taken as often as it may be; the task waits for the user. You are done for now.'
-        break
-      default:
-        message = 'Report accepted. Kettu moves the task on; you are done.'
-    }
-    return result(message, structured)
+    return result(formatAcceptedNext('Report accepted.', answer.next, answer.facts), structured)
   }
 
   private async pick(sessionId: string, input: unknown): Promise<CallToolResult> {
@@ -1694,9 +1752,6 @@ export class WorkflowTools {
     if (refused) {
       return result(`Some picks do not hold; pick again for them:\n${refused}`, structured, true)
     }
-    if (answer.next.kind === 'pick') {
-      return result(`Picked. Still to pick: ${answer.next.steps.join(', ')}.`, structured)
-    }
-    return result('Picked. Kettu moves the task on; you are done.', structured)
+    return result(formatAcceptedNext('Picked.', answer.next), structured)
   }
 }

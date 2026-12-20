@@ -37,6 +37,7 @@ import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
+import { REPORT_TOOL, WorkflowTools } from './tools'
 import { deliveryOf } from './views'
 
 const dirs: string[] = []
@@ -10852,6 +10853,158 @@ steps:
       permission: { source: 'explicit', level: 'ask' },
       allowedPaths: ['docs/guide.md', 'README.md'],
     })
+
+    h.engine.close()
+  })
+
+  it('#7382: reports distinct wait reasons for blocked steps and circuit breakers vs plain join waits', async () => {
+    const LINEAR = `format: 2
+name: Blocked Next Flow
+steps:
+  - id: first
+    name: First
+    prompt: Do first step.
+    next: second
+  - id: second
+    name: Second
+    prompt: Do second step.
+    next: done
+`
+    const BREAKER = `format: 2
+name: Breaker Flow
+limits:
+  max_rounds: 1
+steps:
+  - id: first
+    name: First
+    prompt: Do first step.
+    next: second
+  - id: second
+    name: Second
+    prompt: Do second step.
+    next: done
+`
+    const h = await harness({
+      workflows: { linear: LINEAR, breaker: BREAKER },
+      agents: [
+        agent('claude-code', ['opus', 'sonnet']),
+        agent('codex', ['gpt'], { disabled: true }),
+      ],
+    })
+    const tools = new WorkflowTools({
+      library: h.library,
+      marketplace: { publicWorkflows: async () => ({ items: [], status: 'available' }) },
+      suggestions: {
+        suggest: async () => {
+          throw new Error('unused')
+        },
+        draft: async () => {
+          throw new Error('unused')
+        },
+        keep: async () => {
+          throw new Error('unused')
+        },
+        revoke: async () => {
+          throw new Error('unused')
+        },
+        revokeSession: async () => [],
+      },
+      report: (sessionId, input, options) => h.engine.report(sessionId, input, options),
+      pick: (sessionId, picks) => h.engine.pick(sessionId, picks),
+      isStep: (sessionId) => h.engine.isActiveStepSession(sessionId),
+      agentOf: () => 'claude-code',
+    })
+    const toolText = (res: Awaited<ReturnType<WorkflowTools['call']>>) =>
+      res.content
+        .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+
+    // 1. Pinned disabled agent on next step: report_step returns next.kind === 'wait' with reason & needsUser: true.
+    const blockedTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.linear!,
+      text: 'Test blocked next step',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'codex', model: 'gpt', effort: null },
+      },
+    })
+    await h.settle()
+    const blockedSess = h.sessionOf(blockedTask.id, 'first')
+    const blockedRes = await tools.call({ sessionId: blockedSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(blockedRes.isError).toBeUndefined()
+    expect(blockedRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['second'],
+        reason: 'agent codex is disabled',
+        needsUser: true,
+      },
+    })
+    expect(toolText(blockedRes)).toContain('Next step second has not started yet and is waiting')
+    expect(toolText(blockedRes)).toContain('agent codex is disabled')
+    expect(toolText(blockedRes)).toContain('User intervention is required')
+
+    // 2. Circuit breaker tripped on max_rounds: report_step returns next.kind === 'wait' explaining breaker pause.
+    const breakerTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.breaker!,
+      text: 'Test circuit breaker wait',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const breakerSess = h.sessionOf(breakerTask.id, 'first')
+    const breakerRes = await tools.call({ sessionId: breakerSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(breakerRes.isError).toBeUndefined()
+    expect(breakerRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: {
+        kind: 'wait',
+        steps: ['second'],
+        needsUser: true,
+      },
+    })
+    expect(toolText(breakerRes)).toContain('has not started yet and is waiting')
+    expect(toolText(breakerRes)).toContain('round limit (1)')
+    expect(toolText(breakerRes)).toContain('User intervention is required')
+
+    // 3. Normal start next step vs parallel join wait yield distinct text via WorkflowTools.
+    const startTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.linear!,
+      text: 'Test normal start next step',
+      agentId: 'claude-code',
+      options: { model: 'sonnet' },
+      pins: {
+        second: { agentId: 'claude-code', model: 'sonnet', effort: null },
+      },
+    })
+    await h.settle()
+    const startSess = h.sessionOf(startTask.id, 'first')
+    const startRes = await tools.call({ sessionId: startSess, project: '/repo' }, REPORT_TOOL, {
+      outcome: 'Done',
+      note: 'first done',
+    })
+    expect(startRes.structuredContent).toMatchObject({
+      accepted: true,
+      next: { kind: 'start', steps: ['second'] },
+    })
+    expect(toolText(startRes)).toBe(
+      'Report accepted. Kettu started the next step: second. You are done.',
+    )
 
     h.engine.close()
   })

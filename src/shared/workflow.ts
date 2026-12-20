@@ -1021,7 +1021,14 @@ export type CheckNext =
   | { kind: 'review' } // the person reviews what it handed in
   | { kind: 'pick'; steps: string[] } // it picks who does these
   | { kind: 'start'; steps: string[] }
-  | { kind: 'wait'; steps: string[] } // these wait for other branches
+  | {
+      kind: 'wait'
+      steps: string[]
+      /** Why the step(s) did not start yet when blocked or paused (omitted for plain branch joins). */
+      reason?: string
+      /** Whether user intervention is required before the waiting step(s) can start. */
+      needsUser?: boolean
+    } // these wait for other branches, a circuit breaker, or a blocker
   | { kind: 'person'; steps: string[] }
   | { kind: 'end'; end: TaskEnd }
   | { kind: 'retry' } // refused: fix and report or pick again
