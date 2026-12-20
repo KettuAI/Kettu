@@ -1772,6 +1772,8 @@ interface Turn {
   markerSuggestion: { text: string | null; status: MarkerSuggestStatus } | null
   /** Provider turn id reported when the turn finished (e.g. Codex turn id for `thread/sample`). */
   providerTurnId: string | null
+  /** Codex model active when this turn dispatched its prompt, for compaction recovery tracking. */
+  codexModel?: string | null
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
@@ -2316,6 +2318,8 @@ interface Live {
   commandsGeneration: number
   /** Finished provider turn id awaiting a deferred native sample once this session returns to view. */
   unreadSuggestTurnId: string | null
+  /** Latest Codex model confirmed by a completed turn or resumed thread on this live session. */
+  codexLastCompletedModel: string | null
 }
 
 interface KettuQueuedMeta {
@@ -15711,6 +15715,7 @@ export class SessionManager {
       commandsObserved: false,
       commandsGeneration: this.skillGenOf(record.agentId),
       unreadSuggestTurnId: null,
+      codexLastCompletedModel: null,
     }
     this.live.set(record.id, live)
     this.indexRecordLinks(record)
@@ -24095,6 +24100,10 @@ export class SessionManager {
         modelSpeeds = setup.modelSpeeds
         modelFallback = setup.modelFallback
         resumed = !takeover
+        if (harnessOf(live.record.agentId) === 'codex' && resumed) {
+          const resumedModel = modelOf(config)?.trim()
+          if (resumedModel) live.codexLastCompletedModel = resumedModel
+        }
         if (!modelFallback?.detached) {
           await this.pinCodexProviderFromSetup(live, setup)
           if (!this.hasPromptPrefixFor(live.record, acpSessionId)) {
@@ -24885,12 +24894,20 @@ export class SessionManager {
     agentId: AgentId,
     own: readonly ConfigOption[],
     cached: readonly ConfigOption[],
-    options?: { explicitMode?: boolean },
+    options?: { explicitMode?: boolean; explicitModel?: boolean },
   ): ConfigOption[] {
     const explicitMode = options?.explicitMode === true
+    const explicitModel = options?.explicitModel === true
     const harness = harnessOf(agentId)
     const fallback = isRanked(harness) ? defaultMode(harness) : null
     return own.map((option) => {
+      if (explicitModel && option.category === 'model' && typeof option.value === 'string') {
+        const prev = cached.find((c) => c.id === option.id)?.value
+        if (typeof prev === 'string' && isValueOf(option, prev)) {
+          return { ...option, value: prev }
+        }
+        return option
+      }
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
       if (!explicitMode && !isFullAccessMode(option.value)) return option
       const prev = cached.find((c) => c.id === option.id)?.value
@@ -27846,6 +27863,14 @@ export class SessionManager {
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       const initialMode = await resolveAttachInitialMode(attach)
       if (initialMode !== undefined) attach = { ...attach, initialMode }
+      const renewInitialModel =
+        !takeover && !record.provider && harnessOf(record.agentId) === 'codex'
+          ? modelOf(own)?.trim() ||
+            (typeof record.config?.model === 'string' ? record.config.model.trim() : '') ||
+            record.model?.trim() ||
+            undefined
+          : undefined
+      if (renewInitialModel !== undefined) attach = { ...attach, initialModel: renewInitialModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         const renewedSetup = await this.renew(live, connection, attach, runtime, resolvedCwd)
@@ -27865,9 +27890,10 @@ export class SessionManager {
       if (!poisonedAgyRenew) {
         const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
         const renewCacheConfig =
-          attach.fullAccess || attach.initialMode !== undefined
+          attach.fullAccess || attach.initialMode !== undefined || attach.initialModel !== undefined
             ? this.defaultConfigForCache(record.agentId, config, cachedForRenew, {
                 explicitMode: attach.initialMode !== undefined,
+                explicitModel: attach.initialModel !== undefined,
               })
             : config
         this.deps.options?.started(
@@ -27929,6 +27955,10 @@ export class SessionManager {
           modelFallback = setup.modelFallback
           version = setup.harnessVersion
           resumed = !takeover
+          if (harnessOf(record.agentId) === 'codex' && resumed) {
+            const resumedModel = modelOf(config)?.trim()
+            if (resumedModel) live.codexLastCompletedModel = resumedModel
+          }
           if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
             this.freezePromptPrefix(
               record,
@@ -28157,6 +28187,10 @@ export class SessionManager {
           modelSpeeds = loaded.modelSpeeds
           modelFallback = loaded.modelFallback
           resumed = !takeover
+          if (harnessOf(record.agentId) === 'codex' && resumed) {
+            const resumedModel = modelOf(config)?.trim()
+            if (resumedModel) live.codexLastCompletedModel = resumedModel
+          }
           if (!this.hasPromptPrefixFor(record, record.acpSessionId)) {
             this.freezePromptPrefix(
               record,
@@ -29278,6 +29312,8 @@ export class SessionManager {
       this.saveIndex(live.id)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.codexStuckCompactionModel
+    live.codexLastCompletedModel = null
     live.scope = newTurnScope()
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)
@@ -30247,6 +30283,8 @@ export class SessionManager {
       await this.letGo(live)
       if (!live.record.imported || hasTurns) {
         live.record.acpSessionId = ''
+        delete live.record.codexStuckCompactionModel
+        live.codexLastCompletedModel = null
         this.clearPromptPrefix(live.record)
         if (hasTurns) {
           live.record.carry = live.record.carry
@@ -30817,6 +30855,8 @@ export class SessionManager {
       live.agyMcpNoticeAgentId = null
       live.failure = null
       delete record.carried
+      delete record.codexStuckCompactionModel
+      live.codexLastCompletedModel = null
       delete record.noRewind
       delete record.noForkRewind
       delete record.cancelledLimit
@@ -34979,6 +35019,48 @@ export class SessionManager {
           if (cancelledBeforePrompt()) return
         }
         if (
+          attempt === 0 &&
+          harnessOf(live.record.agentId) === 'codex' &&
+          live.record.origin !== 'subagent' &&
+          live.record.acpSessionId !== '' &&
+          live.record.codexStuckCompactionModel !== undefined
+        ) {
+          const activeModel = this.activeCodexModelOf(live)
+          if (activeModel !== null && activeModel !== live.record.codexStuckCompactionModel) {
+            this.deps.diagnostics.log(
+              'info',
+              `Session ${live.id}: renewing Codex thread to switch from stuck compaction model ${live.record.codexStuckCompactionModel} to ${activeModel}`,
+            )
+            if (live.connection) {
+              await this.letGo(live)
+              if (cancelledBeforePrompt()) return
+            }
+            const hasTurns =
+              live.partial ||
+              live.thread.order.some(
+                (id) => id !== turn.entryId && live.thread.byId[id]?.kind === 'user',
+              )
+            live.record.acpSessionId = ''
+            delete live.record.codexStuckCompactionModel
+            delete live.record.cache
+            live.codexLastCompletedModel = null
+            live.lastCacheSample = null
+            live.compactedSinceBaseline = false
+            this.clearPromptPrefix(live.record)
+            if (hasTurns) {
+              live.record.carry = live.record.carry
+                ? { ...live.record.carry, fromTurn: 1 }
+                : { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+            }
+            this.update(live, {
+              acpSessionId: '',
+              usage: null,
+              turnStartUsed: null,
+            })
+            this.save(live)
+          }
+        }
+        if (
           live.releaseAfterIdle !== null &&
           live.connection !== null &&
           !live.background &&
@@ -35137,6 +35219,9 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
+        if (harnessOf(live.record.agentId) === 'codex') {
+          turn.codexModel = this.activeCodexModelOf(live)
+        }
         turn.lastActivityAt = this.now()
         this.armModelWait(live, turn)
         if (live.record.origin === 'bot_work') {
@@ -36422,11 +36507,42 @@ export class SessionManager {
     }
   }
 
+  /** Resolves the active Codex model selected on `live` (provider model wins over config/record). */
+  private activeCodexModelOf(live: Live): string | null {
+    const fromProvider = live.record.provider?.model?.trim()
+    if (fromProvider) return fromProvider
+    const fromConfig = modelOf(live.thread.session.config)?.trim()
+    if (fromConfig) return fromConfig
+    const fromRecord = live.record.model?.trim()
+    return fromRecord || null
+  }
+
+  /** Scans only the current turn's compaction entries to tell incomplete from completed compaction. */
+  private currentTurnCompactionState(
+    live: Live,
+    turn: Turn,
+  ): { incomplete: boolean; completed: boolean } {
+    let incomplete = false
+    let completed = false
+    for (let i = live.thread.order.length - 1; i >= 0; i--) {
+      const id = live.thread.order[i]!
+      if (turn.entryId !== null && id === turn.entryId) break
+      const entry = live.thread.byId[id]
+      if (!entry) continue
+      if (turn.entryId === null && (entry.kind === 'turn_end' || entry.kind === 'user')) break
+      if (entry.kind === 'compaction') {
+        if (entry.status === 'completed') completed = true
+        else incomplete = true
+      }
+    }
+    return { incomplete, completed }
+  }
+
   /**
    * Ends streaming on the turn's messages, closes open thoughts and stops unfinished tools, but for
    * the calls of commands that run on past the turn.
    */
-  private closeOpenEntries(live: Live): void {
+  private closeOpenEntries(live: Live, stopReason: StopReason | null = null): void {
     const now = this.now()
     const patches: Patch[] = []
     const runningOn = callsRunningOn(live.thread.session)
@@ -36439,6 +36555,16 @@ export class SessionManager {
         if (!runningOn.has(id)) {
           patches.push({ op: 'entry.update', id, changes: { status: 'cancelled' } })
         }
+      } else if (
+        entry?.kind === 'compaction' &&
+        entry.status === 'in_progress' &&
+        (stopReason === 'cancelled' || stopReason === null)
+      ) {
+        patches.push({
+          op: 'entry.update',
+          id,
+          changes: { status: stopReason === 'cancelled' ? 'cancelled' : 'failed' },
+        })
       } else if ((entry?.kind === 'agent' || entry?.kind === 'thought') && entry.streaming) {
         const startedAt = live.scope.thoughts.get(id)
         patches.push({
@@ -36463,6 +36589,7 @@ export class SessionManager {
     stopReason: StopReason | null,
     usage: TurnUsage | null = null,
     failure: SessionEndedFailure | null = null,
+    compactionError = false,
   ): string | null {
     const first = !turn.ended
     turn.ended = true
@@ -36495,7 +36622,23 @@ export class SessionManager {
       const workedMs = Math.max(0, endedAt - turn.startedAt)
       live.record.lastTurn = { reason: stopReason, endedAt, workedMs }
     }
-    this.closeOpenEntries(live)
+    if (harnessOf(live.record.agentId) === 'codex' && live.record.origin !== 'subagent') {
+      const compactionState = this.currentTurnCompactionState(live, turn)
+      const turnModel = turn.codexModel ?? this.activeCodexModelOf(live)
+      const failedOrInterruptedCompaction =
+        stopReason !== 'end_turn' &&
+        (compactionState.incomplete ||
+          (isCompactCommand(turn.content) && !compactionState.completed) ||
+          compactionError)
+      if (stopReason === 'end_turn' && !compactionState.incomplete) {
+        if (turnModel) live.codexLastCompletedModel = turnModel
+        delete live.record.codexStuckCompactionModel
+      } else if (failedOrInterruptedCompaction) {
+        const stuckModel = live.codexLastCompletedModel ?? turnModel
+        if (stuckModel) live.record.codexStuckCompactionModel = stuckModel
+      }
+    }
+    this.closeOpenEntries(live, stopReason)
     live.interruptibleWaits.clear()
     if (live.thread.session.waitingBackground || live.thread.session.modelWait) {
       this.update(live, {
@@ -38737,13 +38880,18 @@ export class SessionManager {
             live.thread.session.heldOutside === true,
           )
         : null
+    const compactionError =
+      harnessOf(live.record.agentId) === 'codex' &&
+      /\b(?:remote compact|context compaction|pre-sampling compact|compaction)\b/i.test(
+        rawError ? `${failureText}\n${rawError}` : failureText,
+      )
     if (autoBackup && autoSwitchReason !== null) {
       if (authRequired) {
         this.deps.agents.authRequired(live.record.agentId, { credentialExpired: true })
       }
       const canReplayDirect = !turn.byAgent && turn.entryId !== null && hadNoAgentOutput
       if (canReplayDirect) turn.attachments = []
-      this.finishTurn(live, turn, null, null, classifiedFailure)
+      this.finishTurn(live, turn, null, null, classifiedFailure, compactionError)
       if (processExited) this.convergeSubagentsOnProcessExit(live)
       live.record.lastTurn = nextLastTurn
       if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
@@ -38780,7 +38928,7 @@ export class SessionManager {
       !turn.cancelRequested &&
       hadNoAgentOutput
     if (givenBack) turn.attachments = []
-    this.finishTurn(live, turn, null, null, classifiedFailure)
+    this.finishTurn(live, turn, null, null, classifiedFailure, compactionError)
     if (
       harnessOf(live.record.agentId) === 'antigravity' &&
       (autoCompact || isCompactCommand(turn.content))
@@ -44557,6 +44705,8 @@ export class SessionManager {
       connection.unregister(oldAcpSessionId, live.target)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.codexStuckCompactionModel
+    live.codexLastCompletedModel = null
     live.scope = newTurnScope()
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
     this.stampConfig(live.record)

@@ -9270,4 +9270,132 @@ describe('Follow Codex local config inheritance and permission enforcement (#737
     }))
     await expect(connection.defaultMode('/project')).resolves.toBe('agent-full-access')
   })
+
+  it('syncs model changes via thread/settings/update, honors initialModel on thread/start, and preserves known model on warm resume (#7200)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    expect(server.sent('thread/settings/update')).toHaveLength(0)
+
+    // 1. Switching model immediately pushes thread/settings/update without breaking Follow Codex.
+    const switched = await connection.setConfigOption(opened.sessionId, 'model', 'gpt-5.6-luna')
+    expect(switched.find((o) => o.id === 'model')?.value).toBe('gpt-5.6-luna')
+    expect(server.sent('thread/settings/update')).toHaveLength(1)
+    expect(server.sent('thread/settings/update')[0]).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-5.6-luna',
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-5.6-luna' },
+      },
+    })
+    expect(server.sent('thread/settings/update')[0]).not.toHaveProperty('approvalPolicy')
+    expect(server.sent('thread/settings/update')[0]).not.toHaveProperty('sandboxPolicy')
+
+    // 2. Setting the same model again is a no-op and sends no redundant update.
+    await connection.setConfigOption(opened.sessionId, 'model', 'gpt-5.6-luna')
+    expect(server.sent('thread/settings/update')).toHaveLength(1)
+
+    // 3. Warm resume carries the switched model to thread/resume; cold resume omits model.
+    await connection.resumeSession(opened.sessionId, '/project')
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-5.6-luna',
+    })
+    await connection.resumeSession('thread-cold-unseen', '/project')
+    expect(server.sent('thread/resume')[1]).toMatchObject({
+      threadId: 'thread-cold-unseen',
+    })
+    expect(server.sent('thread/resume')[1]).not.toHaveProperty('model')
+
+    // 4. newSession honors explicit initialModel on thread/start.
+    await connection.newSession('/project', { initialModel: 'gpt-5.6-luna' })
+    expect(server.sent('thread/start').at(-1)).toMatchObject({
+      cwd: '/project',
+      model: 'gpt-5.6-luna',
+    })
+
+    // 5. After cancelling a turn mid-compaction and switching back to gpt-6.1-sol, both
+    //    thread/settings/update and the next turn/start use the newly selected model.
+    const firstTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: opened.sessionId, turn: turn('turn-1') })
+    server.notify('item/started', {
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      item: { type: 'contextCompaction', id: 'cmp-1' },
+    })
+    await connection.cancel(opened.sessionId)
+    expect(server.sent('turn/interrupt').at(-1)).toEqual({
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'interrupted'),
+    })
+    expect((await firstTurn).stopReason).toBe('cancelled')
+
+    await connection.setConfigOption(opened.sessionId, 'model', 'gpt-6.1-sol')
+    expect(server.sent('thread/settings/update').at(-1)).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-6.1-sol',
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-6.1-sol' },
+      },
+    })
+    const secondTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'continue' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      threadId: opened.sessionId,
+      model: 'gpt-6.1-sol',
+      collaborationMode: {
+        mode: 'default',
+        settings: { model: 'gpt-6.1-sol' },
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await secondTurn
+  })
+
+  it('does not deadlock setConfigOption(model) when an approval request blocks thread/settings/update (#7200)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    let releaseApproval!: (answer: PermissionAnswer) => void
+    const target = threadTarget()
+    target.target.requestPermission = () =>
+      new Promise<PermissionAnswer>((resolve) => {
+        releaseApproval = resolve
+      })
+    connection.register(opened.sessionId, target.target)
+
+    let releaseUpdate!: () => void
+    server.on(
+      'thread/settings/update',
+      () =>
+        new Promise<Record<string, never>>((resolve) => {
+          releaseUpdate = () => resolve({})
+        }),
+    )
+
+    const approvalPromise = server.request('item/commandExecution/requestApproval', {
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      itemId: 'cmd-1',
+      command: 'echo hi',
+      cwd: '/project',
+    })
+    await until(() => typeof releaseApproval === 'function')
+
+    const updated = await connection.setConfigOption(opened.sessionId, 'model', 'gpt-5.6-luna')
+    expect(updated.find((o) => o.id === 'model')?.value).toBe('gpt-5.6-luna')
+    await until(() => server.sent('thread/settings/update').length === 1)
+
+    releaseUpdate()
+    releaseApproval({ optionId: 'allow_once' })
+    await approvalPromise
+  })
 })
