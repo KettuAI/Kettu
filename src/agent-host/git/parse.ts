@@ -646,6 +646,11 @@ export function withLineCounts(files: ChangedFile[], numstat: NumstatEntry[]): C
   })
 }
 
+/** Normalizes a repository-relative path for case- and Unicode-normalization alias matching. */
+export function foldGitPath(path: string): string {
+  return path.normalize('NFD').toLowerCase()
+}
+
 export interface PorcelainFiles {
   /** In git's order. */
   files: ChangedFile[]
@@ -656,6 +661,12 @@ export interface PorcelainFiles {
    * exact same-path untracked file (`?`) in the working tree (e.g. after `git rm --cached`).
    */
   stagedDeletedWithUntracked: Set<string>
+  /**
+   * Non-submodule staged deletions (`1 D.`) mapped to non-directory untracked paths (`?`) sharing
+   * the same case/Unicode-folded path (exact matches and potential filesystem aliases). Callers
+   * must verify non-exact aliases against disk before treating them as the same directory entry.
+   */
+  stagedDeletedUntrackedCandidates: Map<string, string[]>
 }
 
 /** Lists the changed files of `git status --porcelain=v2 -z`. */
@@ -730,10 +741,22 @@ export function parsePorcelainFiles(output: string): PorcelainFiles {
     }
   }
   const stagedDeletedWithUntracked = new Set<string>()
-  for (const path of stagedDeleted) {
-    if (untracked.has(path)) stagedDeletedWithUntracked.add(path)
+  const stagedDeletedUntrackedCandidates = new Map<string, string[]>()
+  if (stagedDeleted.size > 0 && untracked.size > 0) {
+    const untrackedByFolded = new Map<string, string[]>()
+    for (const path of untracked) {
+      const folded = foldGitPath(path)
+      const bucket = untrackedByFolded.get(folded)
+      if (bucket) bucket.push(path)
+      else untrackedByFolded.set(folded, [path])
+    }
+    for (const path of stagedDeleted) {
+      if (untracked.has(path)) stagedDeletedWithUntracked.add(path)
+      const candidates = untrackedByFolded.get(foldGitPath(path))
+      if (candidates) stagedDeletedUntrackedCandidates.set(path, [...candidates])
+    }
   }
-  return { files, submodules, stagedDeletedWithUntracked }
+  return { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates }
 }
 
 export interface PorcelainEntries {

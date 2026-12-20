@@ -82,9 +82,8 @@ export async function readChanges(
       ? null
       : git(exec, cwd, ['diff', '--no-ext-diff', '-z', '-M', '--numstat', 'HEAD', '--']),
   ])
-  const { files, submodules, stagedDeletedWithUntracked } = parsePorcelainFiles(
-    expectOk('git status', status).stdout,
-  )
+  const { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates } =
+    parsePorcelainFiles(expectOk('git status', status).stdout)
   const listed = limit === null ? files : files.slice(0, limit)
   return {
     files: numbers
@@ -92,6 +91,7 @@ export async function readChanges(
       : listed,
     submodules,
     stagedDeletedWithUntracked,
+    stagedDeletedUntrackedCandidates,
   }
 }
 
