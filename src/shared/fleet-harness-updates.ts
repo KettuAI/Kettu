@@ -1345,3 +1345,51 @@ export function collectCancellableHarnessTargets(
 
   return targets
 }
+
+export interface FleetHarnessNowTarget {
+  key: string
+  hostId: string | null
+  hostName: string | null
+  agentId: AgentId
+  name: string
+}
+
+/** Extracts the confirmation dialog target for a waiting harness update row. */
+export function fleetHarnessNowTargetOf(
+  item: Pick<FleetHarnessItem, 'key' | 'hostId' | 'hostName' | 'isSelf' | 'agentId' | 'name'>,
+): FleetHarnessNowTarget {
+  return {
+    key: item.key,
+    hostId: item.hostId,
+    hostName: item.isSelf || item.hostId === null ? null : item.hostName,
+    agentId: item.agentId,
+    name: item.name,
+  }
+}
+
+/**
+ * Keeps an open "Now" confirmation bound to a still-waiting harness row, returning `null` once
+ * the item leaves `waiting` (e.g., sessions finished naturally, user chose "Don't wait", or the
+ * remote host disconnected). Preserves the `pending` reference when unchanged.
+ */
+export function resolveActiveWaitingHarnessTarget(
+  items: readonly Pick<
+    FleetHarnessItem,
+    'key' | 'hostId' | 'hostName' | 'isSelf' | 'agentId' | 'name' | 'phase'
+  >[],
+  pending: FleetHarnessNowTarget | null,
+): FleetHarnessNowTarget | null {
+  if (!pending) return null
+  const live = items.find((item) => item.key === pending.key && item.phase === 'waiting')
+  if (!live) return null
+  const nextHostName = live.isSelf || live.hostId === null ? null : live.hostName
+  if (
+    pending.hostId === live.hostId &&
+    pending.hostName === nextHostName &&
+    pending.agentId === live.agentId &&
+    pending.name === live.name
+  ) {
+    return pending
+  }
+  return fleetHarnessNowTargetOf(live)
+}

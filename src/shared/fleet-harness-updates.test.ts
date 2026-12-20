@@ -13,11 +13,13 @@ import {
   fleetClientDismissId,
   fleetHarnessDismissId,
   fleetHarnessKey,
+  fleetHarnessNowTargetOf,
   fleetNodeRowId,
   fleetTaskRowId,
   isLocalUpdateDismissed,
   MultiHostHarnessQueue,
   parseFleetHarnessKey,
+  resolveActiveWaitingHarnessTarget,
   resolveFleetUpdatesNavigation,
   resolveHarnessListUpdateAction,
   shouldMountFleetSidebarSurface,
@@ -1852,5 +1854,82 @@ describe('resolveHarnessListUpdateAction (#6487)', () => {
     expect(
       isLocalUpdateDismissed([browserExtensionDismissId('0.1.3')], combined.activeDismissIds),
     ).toBe(true)
+  })
+})
+
+describe('fleetHarnessNowTargetOf & resolveActiveWaitingHarnessTarget (#8067)', () => {
+  it('builds local and remote UpdateNowDialog targets and keeps active waiting targets stable', () => {
+    const localItem = {
+      key: fleetHarnessKey(null, 'codex'),
+      hostId: null,
+      hostName: 'Mac Studio',
+      isSelf: true,
+      agentId: 'codex' as AgentId,
+      name: 'Codex',
+      phase: 'waiting' as const,
+    }
+    const remoteItem = {
+      key: fleetHarnessKey('host-a', 'codex'),
+      hostId: 'host-a',
+      hostName: 'Linux A',
+      isSelf: false,
+      agentId: 'codex' as AgentId,
+      name: 'Codex',
+      phase: 'waiting' as const,
+    }
+
+    const localTarget = fleetHarnessNowTargetOf(localItem)
+    expect(localTarget).toEqual({
+      key: fleetHarnessKey(null, 'codex'),
+      hostId: null,
+      hostName: null,
+      agentId: 'codex',
+      name: 'Codex',
+    })
+
+    const remoteTarget = fleetHarnessNowTargetOf(remoteItem)
+    expect(remoteTarget).toEqual({
+      key: fleetHarnessKey('host-a', 'codex'),
+      hostId: 'host-a',
+      hostName: 'Linux A',
+      agentId: 'codex',
+      name: 'Codex',
+    })
+
+    // Unchanged waiting item preserves the exact reference so render effects do not loop.
+    expect(resolveActiveWaitingHarnessTarget([localItem, remoteItem], localTarget)).toBe(
+      localTarget,
+    )
+    expect(resolveActiveWaitingHarnessTarget([localItem, remoteItem], remoteTarget)).toBe(
+      remoteTarget,
+    )
+
+    // Updated host display name refreshes the confirmation target.
+    const renamed = resolveActiveWaitingHarnessTarget(
+      [{ ...remoteItem, hostName: 'Linux Build Box' }],
+      remoteTarget,
+    )
+    expect(renamed).toEqual({ ...remoteTarget, hostName: 'Linux Build Box' })
+    expect(renamed).not.toBe(remoteTarget)
+  })
+
+  it('auto-closes pending confirmation once the harness leaves waiting or disappears', () => {
+    const waitingRemote = {
+      key: fleetHarnessKey('host-a', 'codex'),
+      hostId: 'host-a',
+      hostName: 'Linux A',
+      isSelf: false,
+      agentId: 'codex' as AgentId,
+      name: 'Codex',
+      phase: 'waiting' as const,
+    }
+    const target = fleetHarnessNowTargetOf(waitingRemote)
+
+    expect(resolveActiveWaitingHarnessTarget([waitingRemote], null)).toBeNull()
+    for (const phase of ['installing', 'queued', 'available', 'updated', 'failed'] as const) {
+      expect(resolveActiveWaitingHarnessTarget([{ ...waitingRemote, phase }], target)).toBeNull()
+    }
+    // Remote host disconnected / item dropped from summary.
+    expect(resolveActiveWaitingHarnessTarget([], target)).toBeNull()
   })
 })

@@ -14017,4 +14017,700 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(scopeMod.getInstalledThemesForHost('remote-a')[0]?.theme.name).toBe('Remote 2')
     })
   })
+
+  describe('Settings waiting harness update Now confirmation (#8067)', () => {
+    interface HookEffectSlot {
+      deps: readonly unknown[] | undefined
+      create: () => void | (() => void)
+      cleanup?: (() => void) | void
+    }
+
+    interface HookSubSlot {
+      unsubscribe?: () => void
+    }
+
+    interface HookInstance {
+      cursor: number
+      states: unknown[]
+      effects: (HookEffectSlot | undefined)[]
+      pendingEffects: number[]
+      subs: Map<number, HookSubSlot>
+      mounted: boolean
+      inRender: boolean
+      needsRerender: boolean
+      renderFn: () => unknown
+      lastResult: unknown
+    }
+
+    interface ReactEl {
+      type: unknown
+      key?: string | null
+      props: Record<string, unknown>
+    }
+
+    let activeHook: HookInstance | null = null
+
+    function depsChanged(
+      prev: readonly unknown[] | undefined,
+      next: readonly unknown[] | undefined,
+    ): boolean {
+      if (!prev || !next || prev.length !== next.length) return true
+      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
+      return false
+    }
+
+    function flushHookEffects(inst: HookInstance): void {
+      const queue = inst.pendingEffects.splice(0)
+      for (const idx of queue) {
+        const slot = inst.effects[idx]
+        if (!slot) continue
+        if (typeof slot.cleanup === 'function') slot.cleanup()
+        slot.cleanup = slot.create()
+      }
+    }
+
+    function runHookRender<T>(inst: HookInstance): T {
+      let guard = 0
+      do {
+        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
+        inst.needsRerender = false
+        inst.cursor = 0
+        const prev = activeHook
+        activeHook = inst
+        inst.inRender = true
+        try {
+          inst.lastResult = inst.renderFn()
+        } finally {
+          inst.inRender = false
+          activeHook = prev
+        }
+      } while (inst.needsRerender && inst.mounted)
+      flushHookEffects(inst)
+      return inst.lastResult as T
+    }
+
+    function mountComponent<T>(renderFn: () => T) {
+      const inst: HookInstance = {
+        cursor: 0,
+        states: [],
+        effects: [],
+        pendingEffects: [],
+        subs: new Map(),
+        mounted: true,
+        inRender: false,
+        needsRerender: false,
+        renderFn,
+        lastResult: undefined,
+      }
+      runHookRender<T>(inst)
+      return {
+        get current(): T {
+          return inst.lastResult as T
+        },
+        rerender(nextRender?: () => T): T {
+          if (nextRender) inst.renderFn = nextRender
+          return runHookRender<T>(inst)
+        },
+        unmount(): void {
+          inst.mounted = false
+          for (const sub of inst.subs.values()) sub.unsubscribe?.()
+          inst.subs.clear()
+          for (const slot of inst.effects) {
+            if (typeof slot?.cleanup === 'function') slot.cleanup()
+          }
+          inst.effects.length = 0
+        },
+      }
+    }
+
+    function isReactEl(node: unknown): node is ReactEl {
+      return (
+        typeof node === 'object' &&
+        node !== null &&
+        'type' in node &&
+        'props' in node &&
+        typeof (node as { props: unknown }).props === 'object' &&
+        (node as { props: unknown }).props !== null
+      )
+    }
+
+    function collectElements(
+      node: unknown,
+      match: (el: ReactEl) => boolean,
+      out: ReactEl[] = [],
+    ): ReactEl[] {
+      if (Array.isArray(node)) {
+        for (const child of node) collectElements(child, match, out)
+        return out
+      }
+      if (!isReactEl(node)) return out
+      if (match(node)) out.push(node)
+      if ('children' in node.props) collectElements(node.props.children, match, out)
+      return out
+    }
+
+    function installReactHarnessMocks(): void {
+      vi.doMock('react', async () => {
+        const actual = await vi.importActual<typeof import('react')>('react')
+        const mocked = {
+          ...actual,
+          useContext: (ctx: { _currentValue?: unknown }) => {
+            if (!activeHook) return actual.useContext(ctx as never)
+            return ctx._currentValue ?? null
+          },
+          useState: <T>(initial: T | (() => T)) => {
+            const inst = activeHook
+            if (!inst) return actual.useState(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) {
+              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
+            }
+            const setState = (next: T | ((prev: T) => T)): void => {
+              if (!inst.mounted) return
+              const prev = inst.states[idx] as T
+              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
+              if (Object.is(prev, value)) return
+              inst.states[idx] = value
+              if (inst.inRender) {
+                inst.needsRerender = true
+              } else {
+                runHookRender(inst)
+              }
+            }
+            return [inst.states[idx] as T, setState] as const
+          },
+          useRef: <T>(initial: T) => {
+            const inst = activeHook
+            if (!inst) return actual.useRef(initial)
+            const idx = inst.cursor++
+            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
+            return inst.states[idx] as { current: T }
+          },
+          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) return actual.useMemo(factory, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              const value = factory()
+              inst.states[idx] = { value, deps }
+              return value
+            }
+            return prev.value
+          },
+          useCallback: <T extends (...args: never[]) => unknown>(
+            fn: T,
+            deps?: readonly unknown[],
+          ) => {
+            const inst = activeHook
+            if (!inst) return actual.useCallback(fn, deps as never)
+            const idx = inst.cursor++
+            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.states[idx] = { value: fn, deps }
+              return fn
+            }
+            return prev.value
+          },
+          useEffect: (create: () => void | (() => void), deps?: readonly unknown[]) => {
+            const inst = activeHook
+            if (!inst) {
+              actual.useEffect(create, deps)
+              return
+            }
+            const idx = inst.cursor++
+            const prev = inst.effects[idx]
+            if (!prev || depsChanged(prev.deps, deps)) {
+              inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
+              inst.pendingEffects.push(idx)
+            }
+          },
+          useSyncExternalStore: <T>(
+            subscribe: (onStoreChange: () => void) => () => void,
+            getSnapshot: () => T,
+          ): T => {
+            const inst = activeHook
+            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return getSnapshot()
+          },
+        }
+        return { ...mocked, default: mocked }
+      })
+
+      vi.doMock('zustand', async () => {
+        const actual = await vi.importActual<typeof import('zustand')>('zustand')
+        const { createStore } =
+          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
+        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
+          const store = createStore<T>()(initializer)
+          const useBound = <U = T>(selector?: (state: T) => U): U => {
+            const inst = activeHook
+            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
+            const idx = inst.cursor++
+            if (!inst.subs.has(idx)) {
+              const slot: HookSubSlot = {}
+              slot.unsubscribe = store.subscribe(() => {
+                if (inst.mounted && !inst.inRender) runHookRender(inst)
+              })
+              inst.subs.set(idx, slot)
+            }
+            return (selector ? selector(store.getState()) : store.getState()) as U
+          }
+          return Object.assign(useBound, store)
+        }
+        return {
+          ...actual,
+          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
+            initializer ? makeStore(initializer) : makeStore,
+        }
+      })
+
+      vi.doMock('zustand/react/shallow', () => ({
+        useShallow: <T, U>(selector: (state: T) => U) => selector,
+      }))
+
+      vi.doMock('react-i18next', async () => {
+        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
+        return {
+          ...actual,
+          useTranslation: () => ({
+            t: (key: string, opts?: Record<string, unknown>) =>
+              opts ? `${key}:${JSON.stringify(opts)}` : key,
+            i18n: { language: 'en' },
+          }),
+        }
+      })
+    }
+
+    afterEach(() => {
+      activeHook = null
+      vi.doUnmock('react')
+      vi.doUnmock('zustand')
+      vi.doUnmock('zustand/react/shallow')
+      vi.doUnmock('react-i18next')
+    })
+
+    function makeWaitingCodexStatus(): AgentStatus {
+      return {
+        id: 'codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        name: 'Codex',
+        isDefault: true,
+        registered: true,
+        disabled: false,
+        hidden: false,
+        uninstalled: false,
+        state: 'ready',
+        version: '0.30.0',
+        package: null,
+        release: null,
+        cli: {
+          command: 'codex',
+          installed: {
+            path: '/usr/local/bin/codex',
+            version: '0.30.0',
+            variable: null,
+            problem: null,
+          },
+          method: 'npm',
+          update: { version: '0.31.0', command: 'npm install -g @openai/codex@latest' },
+          checkable: true,
+          newerVersion: '0.31.0',
+        },
+        update: null,
+        updateCheckedAt: 1_700_000_000_000,
+        updateSkipped: false,
+        task: null,
+      } as unknown as AgentStatus
+    }
+
+    function makeRunningSession(
+      id: string,
+      agentId: AgentId,
+      projectPath: string,
+      status: SessionSummary['status'] = 'running',
+    ): SessionSummary {
+      return {
+        id,
+        agentId,
+        projectPath,
+        scratch: false,
+        title: `Session ${id}`,
+        status,
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+      }
+    }
+
+    it('opens UpdateNowDialog from Settings › Updates and FleetUpdateCard before cancelling running sessions, keeps waiting on cancel, auto-closes when sessions finish, and cancels only matching sessions on confirm', async () => {
+      installReactHarnessMocks()
+      Object.assign((window as unknown as { kettu: Record<string, unknown> }).kettu, {
+        updates: {
+          betaStatus: vi.fn(async () => ({ eligible: false, enrolled: false, active: false })),
+          onChanged: vi.fn(() => () => {}),
+        },
+      })
+
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const { fleetHarnessKey } = await import('@shared/fleet-harness-updates')
+      const agentsMod = await import('./agents')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const updatesMod = await import('./updates')
+      const harnessMod = await import('@renderer/features/updates/harness-updates')
+      const updatePartsMod = await import('@renderer/features/updates/update-parts')
+      const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
+      const updatesSectionMod = await import('@renderer/features/settings/updates-section')
+      const fleetCardMod = await import('@renderer/features/updates/fleet-update-card')
+
+      const remoteHostId = 'a'.repeat(32)
+      const remoteHostName = 'Linux A'
+      const localKey = fleetHarnessKey(null, 'codex')
+      const remoteKey = fleetHarnessKey(remoteHostId, 'codex')
+
+      const resetFixtures = (targets: readonly ('local' | 'remote')[]) => {
+        hostMock.mockReset()
+        hostAtMock.mockReset()
+        hostMock.mockResolvedValue(undefined)
+        hostAtMock.mockImplementation(async (_hostId: string | null, method: string) => {
+          if (method === 'sessions.list') return []
+          return undefined
+        })
+
+        hostsMod.useHostsStore.setState({
+          status: {
+            self: {
+              id: 'self',
+              deviceId: 'dev-self',
+              name: 'Mac Studio',
+              platform: 'darwin',
+              version: '0.1.86',
+            },
+            hosts: [
+              {
+                id: remoteHostId,
+                name: remoteHostName,
+                platform: 'linux',
+                version: '0.1.86',
+                features: [],
+                connection: { state: 'online', relay: 'self' },
+              },
+            ],
+          } as never,
+        })
+
+        agentsMod.useAgentsStore.getState().setAll([makeWaitingCodexStatus()])
+        agentsMod.setHostAgents(remoteHostId, [makeWaitingCodexStatus()])
+
+        sessionsMod.useSessionsStore.setState({
+          byId: {
+            'local-codex-1': makeRunningSession('local-codex-1', 'codex', '/local-proj'),
+            'local-codex-2': makeRunningSession(
+              'local-codex-2',
+              'codex',
+              '/local-proj',
+              'awaiting_permission',
+            ),
+            'remote-codex-1': makeRunningSession(
+              'remote-codex-1',
+              'codex',
+              onHost(remoteHostId, '/remote-proj'),
+            ),
+            'remote-codex-2': makeRunningSession(
+              'remote-codex-2',
+              'codex',
+              onHost(remoteHostId, '/remote-proj'),
+            ),
+            'remote-claude-1': makeRunningSession(
+              'remote-claude-1',
+              'claude-code',
+              onHost(remoteHostId, '/remote-proj'),
+            ),
+          },
+        })
+
+        updatesMod.useUpdatesStore.setState({
+          fleetHarnessWaiting: [],
+          fleetHarnessQueued: [],
+          fleetHarnessInstalling: [],
+          fleetHarnessBatch: [],
+          harnessWaiting: [],
+          harnessQueued: [],
+          harnessInstalling: null,
+          harnessBatch: [],
+        })
+
+        harnessMod.updateFleetHarnesses(
+          targets.map((kind) => ({
+            hostId: kind === 'local' ? null : remoteHostId,
+            agentId: 'codex' as AgentId,
+          })),
+        )
+      }
+
+      const verifySurface = async (
+        surfaceName: 'UpdatesOverview' | 'FleetUpdateCard',
+        renderSurface: () => unknown,
+        nowButtonText: string,
+        scope: 'local' | 'remote',
+      ) => {
+        resetFixtures(['local', 'remote'])
+        const targetHostId = scope === 'local' ? null : remoteHostId
+        const targetHostName = scope === 'local' ? null : remoteHostName
+        const targetKey = scope === 'local' ? localKey : remoteKey
+
+        expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toContain(targetKey)
+        expect(hostAtMock).not.toHaveBeenCalled()
+
+        const surface = mountComponent(renderSurface)
+        try {
+          const findRowNowButton = () => {
+            const rows = collectElements(surface.current, (el) => el.key === `harness:${targetKey}`)
+            expect(rows, `${surfaceName} missing waiting row for ${scope}`).toHaveLength(1)
+            const buttons = collectElements(
+              rows[0],
+              (el) => el.props.children === nowButtonText && typeof el.props.onClick === 'function',
+            )
+            expect(buttons, `${surfaceName} missing Now button for ${scope}`).toHaveLength(1)
+            return buttons[0]!
+          }
+
+          const findUpdateNowDialogs = () =>
+            collectElements(surface.current, (el) => el.type === updatePartsMod.UpdateNowDialog)
+
+          // Before clicking "Now", no UpdateNowDialog is open and zero cancel RPCs were issued.
+          expect(findUpdateNowDialogs()).toHaveLength(0)
+
+          // 1. Clicking "Now" must open UpdateNowDialog and MUST NOT call sessions.cancel.
+          ;(findRowNowButton().props.onClick as () => void)()
+          expect(hostAtMock).not.toHaveBeenCalled()
+          expect(hostMock).not.toHaveBeenCalled()
+          expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toContain(targetKey)
+
+          const openedDialogs = findUpdateNowDialogs()
+          expect(openedDialogs).toHaveLength(1)
+          const dialogProps = openedDialogs[0]!.props as {
+            agentId: AgentId
+            name: string
+            hostId: string | null
+            hostName: string | null
+            open: boolean
+            onOpenChange: (open: boolean) => void
+          }
+          expect(dialogProps).toMatchObject({
+            agentId: 'codex',
+            name: 'Codex',
+            hostId: targetHostId,
+            hostName: targetHostName,
+            open: true,
+          })
+
+          // Render the real UpdateNowDialog to verify computer/agent/session-count copy and actions.
+          const dialog = mountComponent(() => updatePartsMod.UpdateNowDialog(dialogProps))
+          try {
+            const roots = collectElements(
+              dialog.current,
+              (el) => el.type === alertDialogMod.AlertDialog,
+            )
+            expect(roots).toHaveLength(1)
+            expect(roots[0]!.props.open).toBe(true)
+
+            const titles = collectElements(
+              dialog.current,
+              (el) => el.type === alertDialogMod.AlertDialogTitle,
+            )
+            expect(titles).toHaveLength(1)
+            const descriptions = collectElements(
+              dialog.current,
+              (el) => el.type === alertDialogMod.AlertDialogDescription,
+            )
+            expect(descriptions).toHaveLength(1)
+            if (scope === 'remote') {
+              expect(titles[0]!.props.children).toBe(
+                `harness.nowTitleHost:${JSON.stringify({ name: 'Codex', count: 2, host: remoteHostName })}`,
+              )
+              expect(descriptions[0]!.props.children).toBe(
+                `harness.nowBodyHost:${JSON.stringify({ name: 'Codex', host: remoteHostName })}`,
+              )
+            } else {
+              expect(titles[0]!.props.children).toBe(
+                `harness.nowTitle:${JSON.stringify({ name: 'Codex', count: 2 })}`,
+              )
+              expect(descriptions[0]!.props.children).toBe(
+                `harness.nowBody:${JSON.stringify({ name: 'Codex' })}`,
+              )
+            }
+
+            // 2. Cancelling closes the dialog, sends zero sessions.cancel, and keeps waiting.
+            ;(roots[0]!.props.onOpenChange as (open: boolean) => void)(false)
+            expect(findUpdateNowDialogs()[0]!.props.open).toBe(false)
+            expect(hostAtMock).not.toHaveBeenCalled()
+            expect(hostMock).not.toHaveBeenCalled()
+            expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).toContain(targetKey)
+          } finally {
+            dialog.unmount()
+          }
+
+          // 3. Reopening and clicking Confirm cancels ONLY the 2 running Codex sessions on that
+          // host and forces the immediate update.
+          ;(findRowNowButton().props.onClick as () => void)()
+          const reopenedProps = findUpdateNowDialogs()[0]!.props as Parameters<
+            typeof updatePartsMod.UpdateNowDialog
+          >[0]
+          expect(reopenedProps.open).toBe(true)
+
+          const confirmDialog = mountComponent(() => updatePartsMod.UpdateNowDialog(reopenedProps))
+          try {
+            const actions = collectElements(
+              confirmDialog.current,
+              (el) => el.type === alertDialogMod.AlertDialogAction,
+            )
+            expect(actions).toHaveLength(1)
+            ;(actions[0]!.props.onClick as () => void)()
+          } finally {
+            confirmDialog.unmount()
+          }
+
+          expect(findUpdateNowDialogs()[0]!.props.open).toBe(false)
+          await flushMicrotasks()
+          await flushMicrotasks()
+
+          const cancelCalls = hostAtMock.mock.calls.filter((call) => call[1] === 'sessions.cancel')
+          const expectedIds =
+            scope === 'local'
+              ? ['local-codex-1', 'local-codex-2']
+              : ['remote-codex-1', 'remote-codex-2']
+          expect(cancelCalls).toEqual(
+            expectedIds.map((sessionId) => [targetHostId, 'sessions.cancel', { sessionId }]),
+          )
+          if (scope === 'local') {
+            expect(hostMock).toHaveBeenCalledWith('agents.updateCli', { agentId: 'codex' })
+          } else {
+            expect(hostAtMock).toHaveBeenCalledWith(remoteHostId, 'agents.updateCli', {
+              agentId: 'codex',
+            })
+          }
+          expect(updatesMod.useUpdatesStore.getState().fleetHarnessWaiting).not.toContain(targetKey)
+        } finally {
+          surface.unmount()
+        }
+      }
+
+      await verifySurface(
+        'UpdatesOverview',
+        () => updatesSectionMod.UpdatesOverview(),
+        'updates:harness.now',
+        'local',
+      )
+      await verifySurface(
+        'UpdatesOverview',
+        () => updatesSectionMod.UpdatesOverview(),
+        'updates:harness.now',
+        'remote',
+      )
+      await verifySurface(
+        'FleetUpdateCard',
+        () => fleetCardMod.FleetUpdateCard(),
+        'harness.now',
+        'local',
+      )
+      await verifySurface(
+        'FleetUpdateCard',
+        () => fleetCardMod.FleetUpdateCard(),
+        'harness.now',
+        'remote',
+      )
+
+      // 4. Stale open dialog auto-closes cleanly if sessions finish on their own while reading.
+      resetFixtures(['remote'])
+      const overview = mountComponent(() => updatesSectionMod.UpdatesOverview())
+      try {
+        const row = collectElements(overview.current, (el) => el.key === `harness:${remoteKey}`)[0]!
+        const nowBtn = collectElements(
+          row,
+          (el) =>
+            el.props.children === 'updates:harness.now' && typeof el.props.onClick === 'function',
+        )[0]!
+        ;(nowBtn.props.onClick as () => void)()
+        expect(
+          collectElements(overview.current, (el) => el.type === updatePartsMod.UpdateNowDialog)[0]!
+            .props.open,
+        ).toBe(true)
+
+        // One session finishes while open: count updates reactively from 2 -> 1 while staying open.
+        const dialogPropsOpen = collectElements(
+          overview.current,
+          (el) => el.type === updatePartsMod.UpdateNowDialog,
+        )[0]!.props as Parameters<typeof updatePartsMod.UpdateNowDialog>[0]
+        const liveDialog = mountComponent(() => updatePartsMod.UpdateNowDialog(dialogPropsOpen))
+        try {
+          sessionsMod.useSessionsStore.setState((state) => ({
+            byId: {
+              ...state.byId,
+              'remote-codex-1': { ...state.byId['remote-codex-1']!, status: 'ready' },
+            },
+          }))
+          overview.rerender()
+          expect(
+            collectElements(
+              overview.current,
+              (el) => el.type === updatePartsMod.UpdateNowDialog,
+            )[0]!.props.open,
+          ).toBe(true)
+          const updatedTitle = collectElements(
+            liveDialog.current,
+            (el) => el.type === alertDialogMod.AlertDialogTitle,
+          )[0]!
+          expect(updatedTitle.props.children).toBe(
+            `harness.nowTitleHost:${JSON.stringify({ name: 'Codex', count: 1, host: remoteHostName })}`,
+          )
+        } finally {
+          liveDialog.unmount()
+        }
+
+        // Remaining running Codex session on host-a finishes naturally -> item leaves `waiting`.
+        sessionsMod.useSessionsStore.setState((state) => ({
+          byId: {
+            ...state.byId,
+            'remote-codex-2': { ...state.byId['remote-codex-2']!, status: 'ready' },
+          },
+        }))
+        overview.rerender()
+        expect(
+          collectElements(overview.current, (el) => el.type === updatePartsMod.UpdateNowDialog)[0]!
+            .props.open,
+        ).toBe(false)
+        await flushMicrotasks()
+        await flushMicrotasks()
+        expect(hostAtMock.mock.calls.filter((call) => call[1] === 'sessions.cancel')).toHaveLength(
+          0,
+        )
+      } finally {
+        overview.unmount()
+      }
+    })
+  })
 })

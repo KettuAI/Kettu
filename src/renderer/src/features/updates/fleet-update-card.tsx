@@ -10,7 +10,10 @@ import { useTranslation } from 'react-i18next'
 import {
   deriveFleetCardGroups,
   FLEET_UPDATE_ROW,
+  fleetHarnessNowTargetOf,
+  resolveActiveWaitingHarnessTarget,
   type FleetHarnessItem,
+  type FleetHarnessNowTarget,
 } from '@shared/fleet-harness-updates'
 import {
   canAnswerUpdateConfirmation,
@@ -82,9 +85,8 @@ import {
   skipFailedFleetHarness,
   skipFleetHarnessUpdates,
   stopFleetHarnessUpdate,
-  updateFleetHarnessNow,
 } from './harness-updates'
-import { UpdateMark } from './update-parts'
+import { UpdateMark, UpdateNowDialog } from './update-parts'
 
 const MINUTE = 60_000
 
@@ -224,9 +226,21 @@ export function FleetUpdateCard() {
   const flash = useContext(FlashContext)
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
   const [dialog, setDialog] = useState<ActiveFleetDialog | null>(null)
+  const [confirmNow, setConfirmNow] = useState<FleetHarnessNowTarget | null>(null)
+  const [shownConfirmNow, setShownConfirmNow] = useState<FleetHarnessNowTarget | null>(null)
   const [expandedCommands, setExpandedCommands] = useState<Record<string, boolean>>({})
 
   const hasRemoteHosts = fleet.summary.nodes.some((n) => !n.isSelf)
+  const activeConfirmNow =
+    !isWeb && hasRemoteHosts
+      ? resolveActiveWaitingHarnessTarget(fleet.harnesses.items, confirmNow)
+      : null
+  if (confirmNow && !activeConfirmNow) {
+    setConfirmNow(null)
+  } else if (activeConfirmNow && activeConfirmNow !== shownConfirmNow) {
+    setShownConfirmNow(activeConfirmNow)
+  }
+
   if (isWeb || !hasRemoteHosts) return null
 
   const view = deriveFleetViewModel(fleet, { now, t })
@@ -786,7 +800,7 @@ export function FleetUpdateCard() {
                         <SetButton
                           variant="secondary"
                           size="sm"
-                          onClick={() => void updateFleetHarnessNow(item.hostId, item.agentId)}
+                          onClick={() => setConfirmNow(fleetHarnessNowTargetOf(item))}
                         >
                           {t('harness.now')}
                         </SetButton>
@@ -825,6 +839,18 @@ export function FleetUpdateCard() {
         pendingActions={pendingActions}
         onClose={() => setDialog(null)}
       />
+      {shownConfirmNow && (
+        <UpdateNowDialog
+          agentId={shownConfirmNow.agentId}
+          name={shownConfirmNow.name}
+          hostId={shownConfirmNow.hostId}
+          hostName={shownConfirmNow.hostName}
+          open={activeConfirmNow !== null}
+          onOpenChange={(open) => {
+            if (!open) setConfirmNow(null)
+          }}
+        />
+      )}
     </>
   )
 }
