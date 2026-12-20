@@ -20,9 +20,14 @@ import type { RemoteTransferItem } from '@shared/remote/transfers'
 import type { HostLink } from '@shared/remote/link'
 import { blobOf, holdBlob, releaseBlob } from '@renderer/lib/media-blobs'
 import {
+  FILE_CHANGED_ERROR,
+  fileVersionOf,
+  hasFileChanged,
   MEDIA_PATH,
   mediaToken,
+  normalizeMtimeMs,
   PART_BYTES,
+  type FileVersion,
   type MediaTransferUpdate,
   type Part,
   type PartAsk,
@@ -147,11 +152,18 @@ type ArchiveBytesResult =
   | (Omit<Extract<FileArchiveResult, { kind: 'granted' }>, 'bytes'> & { bytes: ArrayBuffer })
   | Exclude<FileArchiveResult, { kind: 'granted' }>
 
+type VersionedMeta = { mtimeMs?: unknown; version?: unknown; etag?: unknown }
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
 /** Tracks a service-worker-backed remote file download until it completes, fails, or cancels. */
 interface WebDownloadTransfer {
   isSettled(): boolean
   markStarted(): void
   trackRead(abort: () => void): () => void
+  checkPart(offset: number, length: number, part: Part): Part
   onPartResult(
     offset: number,
     length: number,
@@ -171,6 +183,9 @@ interface Known {
   name: string
   mimeType: string
   size: number
+  mtimeMs?: number
+  version?: string
+  etag?: string
   transfer?: WebDownloadTransfer
 }
 
@@ -231,8 +246,19 @@ async function readPart(
 ): Promise<Part> {
   if (signal?.aborted) return { kind: 'cancelled' }
   if (length === 0) {
-    const { name, mimeType, size } = known
-    return { kind: 'granted', name, mimeType, size, offset, length: 0, bytes: new ArrayBuffer(0) }
+    const { name, mimeType, size, mtimeMs, version, etag } = known
+    return {
+      kind: 'granted',
+      name,
+      mimeType,
+      size,
+      ...(mtimeMs === undefined ? {} : { mtimeMs }),
+      ...(version === undefined ? {} : { version }),
+      ...(etag === undefined ? {} : { etag }),
+      offset,
+      length: 0,
+      bytes: new ArrayBuffer(0),
+    }
   }
   try {
     if (known.kind === 'file' && known.fileParams) {
@@ -250,12 +276,24 @@ async function readPart(
       if (read.bytes.byteLength !== read.length) {
         return { kind: 'failed', error: 'Incomplete file chunk received from host' }
       }
-      known.size = read.size
+      const meta = read as VersionedMeta
+      const mtimeMs = normalizeMtimeMs(meta.mtimeMs)
+      const version = optionalString(meta.version)
+      const etag = optionalString(meta.etag)
+      if (offset === 0) {
+        known.size = read.size
+        known.mtimeMs = mtimeMs
+        known.version = version
+        known.etag = etag
+      }
       return {
         kind: 'granted',
         name: known.name,
         mimeType: known.mimeType,
         size: read.size,
+        ...(mtimeMs === undefined ? {} : { mtimeMs }),
+        ...(version === undefined ? {} : { version }),
+        ...(etag === undefined ? {} : { etag }),
         offset: read.offset,
         length: read.length,
         bytes: read.bytes,
@@ -271,12 +309,24 @@ async function readPart(
     if (read.bytes.byteLength !== read.length) {
       return { kind: 'failed', error: 'Incomplete file chunk received from host' }
     }
-    known.size = read.media.size
+    const meta = read.media as VersionedMeta
+    const mtimeMs = normalizeMtimeMs(meta.mtimeMs)
+    const version = optionalString(meta.version)
+    const etag = optionalString(meta.etag)
+    if (offset === 0) {
+      known.size = read.media.size
+      known.mtimeMs = mtimeMs
+      known.version = version
+      known.etag = etag
+    }
     return {
       kind: 'granted',
       name: known.name,
       mimeType: known.mimeType,
       size: read.media.size,
+      ...(mtimeMs === undefined ? {} : { mtimeMs }),
+      ...(version === undefined ? {} : { version }),
+      ...(etag === undefined ? {} : { etag }),
       offset: read.offset,
       length: read.length,
       bytes: read.bytes,
@@ -351,10 +401,11 @@ export function startMediaWorker(link: HostLink, script: string): void {
         }
         return
       }
+      const checked = transfer ? transfer.checkPart(offset, length, part) : part
       try {
-        transfer?.onPartResult(offset, length, part, reportsTransfer, prevSize)
+        transfer?.onPartResult(offset, length, checked, reportsTransfer, prevSize)
       } finally {
-        port.postMessage(part, part.kind === 'granted' ? [part.bytes] : [])
+        port.postMessage(checked, checked.kind === 'granted' ? [checked.bytes] : [])
         port.close()
       }
     })
@@ -391,7 +442,19 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   const about = await requestMediaRead(link, { ...params, length: 0 })
   if (about.kind !== 'granted') return about
   const { media } = about
-  const token = remember({ params, name: media.name, mimeType: media.mimeType, size: media.size })
+  const mediaMeta = media as VersionedMeta
+  const mtimeMs = normalizeMtimeMs(mediaMeta.mtimeMs)
+  const version = optionalString(mediaMeta.version)
+  const etag = optionalString(mediaMeta.etag)
+  const token = remember({
+    params,
+    name: media.name,
+    mimeType: media.mimeType,
+    size: media.size,
+    ...(mtimeMs === undefined ? {} : { mtimeMs }),
+    ...(version === undefined ? {} : { version }),
+    ...(etag === undefined ? {} : { etag }),
+  })
   const versionStamp = Math.trunc(media.mtimeMs ?? media.size)
   const shown: MediaGrant = {
     url: `${MEDIA_PATH}${token}/${encodeURIComponent(media.name)}?v=${versionStamp}`,
@@ -543,25 +606,45 @@ export async function saveMedia(
   }
   const cancel = new AbortController()
   const shown = await progress(known.name, () => cancel.abort())
+  const parts: Blob[] = []
   try {
-    const parts: Blob[] = []
     let offset = 0
     let size = known.size
+    let baseline: FileVersion | null = null
     shown.update(0, size)
     while (offset < size) {
       const part = await readPart(link, known, offset, PART_BYTES, cancel.signal)
       if (part.kind === 'cancelled') return false
-      if (part.kind !== 'granted') throw new Error('The file is no longer available on its host')
-      if (part.length === 0) break
-      size = part.size
+      if (part.kind !== 'granted') {
+        throw new Error(part.error ?? 'The file is no longer available on its host')
+      }
+      if (part.length === 0 || part.offset !== offset) {
+        throw new Error(FILE_CHANGED_ERROR)
+      }
+      const currentVersion = fileVersionOf(part)
+      if (baseline === null) {
+        baseline = currentVersion
+        size = part.size
+      } else if (hasFileChanged(baseline, currentVersion)) {
+        throw new Error(FILE_CHANGED_ERROR)
+      }
+      if (offset + part.length > size) {
+        throw new Error(FILE_CHANGED_ERROR)
+      }
       // A blob of each part lets the browser keep what came out of the page's memory.
       parts.push(new Blob([part.bytes]))
       offset += part.length
       shown.update(offset, size)
     }
-    downloadFile(new Blob(parts, { type: known.mimeType }), known.name)
+    if (offset !== size) {
+      throw new Error(FILE_CHANGED_ERROR)
+    }
+    const blob = new Blob(parts, { type: known.mimeType })
+    parts.length = 0
+    downloadFile(blob, known.name)
     return true
   } finally {
+    parts.length = 0
     shown.close()
   }
 }
@@ -577,6 +660,9 @@ function createWebDownloadTransfer(options: {
   hostId: string
   name: string
   size: number
+  mtimeMs?: number
+  version?: string
+  etag?: string
   startedAt: number
   onEvent: (item: RemoteTransferItem) => void
   onCleanup: (removeFrameNow: boolean) => void
@@ -584,6 +670,8 @@ function createWebDownloadTransfer(options: {
   let settled = false
   let bytesDone = 0
   let bytesTotal = options.size
+  const initialVersion = fileVersionOf(options)
+  let baseline: FileVersion | null = null
   const activeReads = new Set<() => void>()
 
   const emit = (state: RemoteTransferItem['state'], error?: string): void => {
@@ -639,6 +727,34 @@ function createWebDownloadTransfer(options: {
         activeReads.delete(abort)
       }
     },
+    checkPart: (offset, length, part) => {
+      if (settled || part.kind !== 'granted' || length === 0) return part
+      const currentVersion = fileVersionOf(part)
+      if (offset === 0) {
+        if (part.length === 0) {
+          if (part.size === 0) {
+            baseline = currentVersion
+            return part
+          }
+          return { kind: 'failed', error: FILE_CHANGED_ERROR }
+        }
+        if (part.offset !== 0 || part.length > part.size) {
+          return { kind: 'failed', error: FILE_CHANGED_ERROR }
+        }
+        baseline = currentVersion
+        return part
+      }
+      const expected = baseline ?? initialVersion
+      if (
+        part.length === 0 ||
+        part.offset !== offset ||
+        hasFileChanged(expected, currentVersion) ||
+        offset + part.length > expected.size
+      ) {
+        return { kind: 'failed', error: FILE_CHANGED_ERROR }
+      }
+      return part
+    },
     onPartResult: (offset, length, part, reportsTransfer, prevSize) => {
       if (settled) return
       if (part.kind === 'cancelled') {
@@ -663,7 +779,7 @@ function createWebDownloadTransfer(options: {
           bytesTotal = 0
           settle('done')
         } else {
-          settle('error', 'The file changed on its host')
+          settle('error', FILE_CHANGED_ERROR)
         }
         return
       }
@@ -756,6 +872,10 @@ export async function downloadRemoteFileWeb(
   }
   const name = params.suggestedName?.trim() || about.name
   const size = about.size
+  const aboutMeta = about as VersionedMeta
+  const mtimeMs = normalizeMtimeMs(aboutMeta.mtimeMs)
+  const version = optionalString(aboutMeta.version)
+  const etag = optionalString(aboutMeta.etag)
 
   if (await worker) {
     const frame = document.createElement('iframe')
@@ -778,6 +898,9 @@ export async function downloadRemoteFileWeb(
       hostId: params.hostId,
       name,
       size,
+      ...(mtimeMs === undefined ? {} : { mtimeMs }),
+      ...(version === undefined ? {} : { version }),
+      ...(etag === undefined ? {} : { etag }),
       startedAt,
       onEvent,
       onCleanup: (removeFrameNow) => {
@@ -793,6 +916,9 @@ export async function downloadRemoteFileWeb(
       name,
       mimeType: 'application/octet-stream',
       size,
+      ...(mtimeMs === undefined ? {} : { mtimeMs }),
+      ...(version === undefined ? {} : { version }),
+      ...(etag === undefined ? {} : { etag }),
       transfer,
     })
     activeWebTransfers.set(transferId, () => transfer.cancel())
@@ -825,6 +951,9 @@ export async function downloadRemoteFileWeb(
     name,
     mimeType: 'application/octet-stream',
     size,
+    ...(mtimeMs === undefined ? {} : { mtimeMs }),
+    ...(version === undefined ? {} : { version }),
+    ...(etag === undefined ? {} : { etag }),
   }
   onEvent({
     id: transferId,
@@ -841,11 +970,13 @@ export async function downloadRemoteFileWeb(
   void (async () => {
     let offset = 0
     let total = size
+    let baseline: FileVersion | null = null
+    const parts: Blob[] = []
     try {
-      const parts: Blob[] = []
       while (offset < total) {
         const part = await readPart(link, known, offset, PART_BYTES, cancel.signal)
         if (part.kind === 'cancelled') {
+          parts.length = 0
           onEvent({
             id: transferId,
             hostId: params.hostId,
@@ -863,12 +994,19 @@ export async function downloadRemoteFileWeb(
         if (part.kind !== 'granted') {
           throw new Error(part.error ?? 'The file is no longer available on its host')
         }
-        if (part.length === 0) {
-          if (part.size > offset) throw new Error('The file changed on its host')
-          total = part.size
-          break
+        if (part.length === 0 || part.offset !== offset) {
+          throw new Error(FILE_CHANGED_ERROR)
         }
-        total = part.size
+        const currentVersion = fileVersionOf(part)
+        if (baseline === null) {
+          baseline = currentVersion
+          total = part.size
+        } else if (hasFileChanged(baseline, currentVersion)) {
+          throw new Error(FILE_CHANGED_ERROR)
+        }
+        if (offset + part.length > total) {
+          throw new Error(FILE_CHANGED_ERROR)
+        }
         parts.push(new Blob([part.bytes]))
         offset += part.length
         onEvent({
@@ -884,7 +1022,28 @@ export async function downloadRemoteFileWeb(
           updatedAt: Date.now(),
         })
       }
-      downloadFile(new Blob(parts, { type: 'application/octet-stream' }), name)
+      if (offset !== total) {
+        throw new Error(FILE_CHANGED_ERROR)
+      }
+      if (cancel.signal.aborted) {
+        parts.length = 0
+        onEvent({
+          id: transferId,
+          hostId: params.hostId,
+          direction: 'download',
+          kind: 'file',
+          name,
+          bytesDone: offset,
+          bytesTotal: total,
+          state: 'cancelled',
+          startedAt,
+          updatedAt: Date.now(),
+        })
+        return
+      }
+      const blob = new Blob(parts, { type: 'application/octet-stream' })
+      parts.length = 0
+      downloadFile(blob, name)
       onEvent({
         id: transferId,
         hostId: params.hostId,
@@ -898,6 +1057,7 @@ export async function downloadRemoteFileWeb(
         updatedAt: Date.now(),
       })
     } catch (error) {
+      parts.length = 0
       onEvent({
         id: transferId,
         hostId: params.hostId,

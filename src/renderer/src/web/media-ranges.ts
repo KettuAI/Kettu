@@ -26,6 +26,54 @@ export interface PartAsk {
   reportsTransfer?: boolean
 }
 
+/** Error reported when the source file changes or truncates during a chunked read or download. */
+export const FILE_CHANGED_ERROR = 'The file changed on its host during download. Please retry.'
+
+/** Snapshot of a file's observable identity used to verify chunk consistency across reads. */
+export interface FileVersion {
+  size: number
+  mtimeMs?: number
+  version?: string
+  etag?: string
+}
+
+export function normalizeMtimeMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function optionalVersionString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+export function fileVersionOf(part: {
+  size: number
+  mtimeMs?: unknown
+  version?: unknown
+  etag?: unknown
+}): FileVersion {
+  const mtimeMs = normalizeMtimeMs(part.mtimeMs)
+  const version = optionalVersionString(part.version)
+  const etag = optionalVersionString(part.etag)
+  return {
+    size: part.size,
+    ...(mtimeMs === undefined ? {} : { mtimeMs }),
+    ...(version === undefined ? {} : { version }),
+    ...(etag === undefined ? {} : { etag }),
+  }
+}
+
+/**
+ * Returns true when a subsequent chunk's metadata diverges from the transfer baseline.
+ * Tolerates legacy hosts that omit `mtimeMs`, `version`, and `etag` across all chunks.
+ */
+export function hasFileChanged(baseline: FileVersion, current: FileVersion): boolean {
+  if (current.size !== baseline.size) return true
+  if (baseline.mtimeMs !== undefined && current.mtimeMs !== baseline.mtimeMs) return true
+  if (baseline.version !== undefined && current.version !== baseline.version) return true
+  if (baseline.etag !== undefined && current.etag !== baseline.etag) return true
+  return false
+}
+
 /** The page's answer: the bytes and what the file is now, or why there are none. */
 export type Part =
   | {
@@ -33,6 +81,9 @@ export type Part =
       name: string
       mimeType: string
       size: number
+      mtimeMs?: number
+      version?: string
+      etag?: string
       offset: number
       length: number
       bytes: ArrayBuffer
@@ -125,6 +176,7 @@ export async function respondMedia(
     if (request.method === 'GET') failPart(about, 0, 0)
     return answered(status(about.kind === 'not_found' ? 404 : 502))
   }
+  const initialVersion = fileVersionOf(about)
   let size = about.size
   // The first part says how large the file is now; a file that changed is read again by it.
   for (let tries = 0; tries < 2; tries++) {
@@ -161,27 +213,50 @@ export async function respondMedia(
       failPart(first, start, size)
       return answered(status(first.kind === 'not_found' ? 404 : 502))
     }
-    if (first.size !== size) {
-      size = first.size
-      continue
-    }
-    if (first.length === 0) {
+    const firstVersion = fileVersionOf(first)
+    if (start > 0 && hasFileChanged(initialVersion, firstVersion)) {
       report({
         state: 'error',
         bytesDone: start,
         bytesTotal: size,
-        error: 'The file changed on its host',
+        error: FILE_CHANGED_ERROR,
       })
       return answered(status(502))
     }
-    const { body, done } = rest(ask, first.bytes, start + first.length, end, size, report)
+    if (first.size !== size) {
+      size = first.size
+      continue
+    }
+    if (
+      first.length === 0 ||
+      first.offset !== start ||
+      first.bytes.byteLength !== first.length ||
+      start + first.length > end + 1
+    ) {
+      report({
+        state: 'error',
+        bytesDone: start,
+        bytesTotal: size,
+        error: FILE_CHANGED_ERROR,
+      })
+      return answered(status(502))
+    }
+    const { body, done } = rest(
+      ask,
+      first.bytes,
+      start + first.length,
+      end,
+      size,
+      firstVersion,
+      report,
+    )
     return { response: new Response(body, { status: code, headers }), done }
   }
   report({
     state: 'error',
     bytesDone: 0,
     bytesTotal: size,
-    error: 'The file changed on its host',
+    error: FILE_CHANGED_ERROR,
   })
   return answered(status(502))
 }
@@ -193,6 +268,7 @@ function rest(
   from: number,
   end: number,
   totalSize: number,
+  baseline: FileVersion,
   report: (update: MediaTransferReport) => void,
 ): { body: ReadableStream<Uint8Array>; done: Promise<void> } {
   let next = from
@@ -231,10 +307,17 @@ function rest(
         controller.error(new Error('Transfer cancelled'))
         return
       }
-      if (part.kind !== 'granted' || part.length === 0) {
+      const changed =
+        part.kind === 'granted' &&
+        (part.length === 0 ||
+          part.offset !== next ||
+          part.bytes.byteLength !== part.length ||
+          hasFileChanged(baseline, fileVersionOf(part)) ||
+          next + part.length > end + 1)
+      if (part.kind !== 'granted' || changed) {
         const message =
           part.kind === 'granted'
-            ? 'The file changed on its host'
+            ? FILE_CHANGED_ERROR
             : (part.error ??
               (part.kind === 'not_found'
                 ? 'File not found on host'
