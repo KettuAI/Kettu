@@ -37,6 +37,7 @@ import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
+import { QODER_CN } from './agents/qoder-cn'
 import { ZCODE } from './agents/zcode'
 import {
   buildCatalog,
@@ -7056,6 +7057,128 @@ describe('ZCode MCP capability resolution (#8132)', () => {
       expect(legacy.agents.status('zcode').capabilities.mcpHttp).toBe(false)
     } finally {
       await legacy.agents.stopAll()
+    }
+  })
+
+  it('persists Qoder balances across restart and clears stale extraUsage once resource packs run out (#5793)', async () => {
+    const { agents, rememberedSnapshots } = await createManager({
+      catalog: [QODER_CN],
+      settings: () => makeSettings({ agents: { 'qoder-cn': { enabled: true } } }),
+      detect: async () => ({
+        state: 'not-installed',
+        detail: 'missing',
+        reason: { kind: 'not-installed' },
+      }),
+    })
+
+    const now = Date.UTC(2026, 11, 20, 0, 0, 0)
+    const resetsAt = Date.UTC(2026, 11, 22, 0, 0, 0)
+    const internal = agents as unknown as {
+      slots: Map<string, unknown>
+      applyVendorUsage: (
+        slot: unknown,
+        usage: { tier?: string; limits: PlanLimit[]; balances: ProviderBalance[] },
+        at: number,
+      ) => void
+    }
+    const slot = internal.slots.get('qoder-cn')!
+
+    try {
+      // 1. Initial read: monthly exhausted with active add-on fallback + dedicated balance.
+      internal.applyVendorUsage(
+        slot,
+        {
+          tier: 'Personal Professional',
+          limits: [
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 100,
+              resetsAt,
+              state: 'reached',
+              extraUsage: true,
+              observedAt: now,
+              amount: { used: 2000, total: 2000, unit: 'credits' },
+            },
+            {
+              window: 'resource_pack',
+              label: 'Resource pack',
+              usedPercent: 62,
+              resetsAt: null,
+              state: 'ok',
+              observedAt: now,
+              amount: { used: 1497, total: 2400, unit: 'credits' },
+            },
+          ],
+          balances: [{ label: 'Qoder Bot Exclusive Credits', amount: 931, currency: 'credits' }],
+        },
+        now,
+      )
+
+      const persisted = rememberedSnapshots.at(-1)
+      expect(persisted?.agents['qoder-cn']?.balances).toEqual([
+        { label: 'Qoder Bot Exclusive Credits', amount: 931, currency: 'credits' },
+      ])
+
+      // Restarting and restoring keeps persisted limits and balances immediately visible.
+      const restarted = await createManager({
+        catalog: [QODER_CN],
+        settings: () => makeSettings({ agents: { 'qoder-cn': { enabled: true } } }),
+        detect: async () => ({
+          state: 'not-installed',
+          detail: 'missing',
+          reason: { kind: 'not-installed' },
+        }),
+      })
+      try {
+        restarted.agents.restore(persisted!)
+        expect(restarted.agents.status('qoder-cn').balances).toEqual([
+          { label: 'Qoder Bot Exclusive Credits', amount: 931, currency: 'credits' },
+        ])
+        expect(restarted.agents.status('qoder-cn').limits.map((l) => l.window)).toEqual([
+          'monthly',
+          'resource_pack',
+        ])
+      } finally {
+        await restarted.agents.stopAll()
+      }
+
+      // 2. Subsequent read after resource pack runs out: stale extraUsage must be cleared immediately.
+      internal.applyVendorUsage(
+        slot,
+        {
+          tier: 'Personal Professional',
+          limits: [
+            {
+              window: 'monthly',
+              label: 'Monthly',
+              usedPercent: 100,
+              resetsAt,
+              state: 'reached',
+              observedAt: now + 60_000,
+              amount: { used: 2000, total: 2000, unit: 'credits' },
+            },
+            {
+              window: 'resource_pack',
+              label: 'Resource pack',
+              usedPercent: 100,
+              resetsAt: null,
+              state: 'reached',
+              observedAt: now + 60_000,
+              amount: { used: 2400, total: 2400, unit: 'credits' },
+            },
+          ],
+          balances: [],
+        },
+        now + 60_000,
+      )
+
+      const afterDepleted = agents.status('qoder-cn')
+      expect(afterDepleted.limits.find((l) => l.window === 'monthly')?.extraUsage).toBeUndefined()
+      expect(afterDepleted.limits.find((l) => l.window === 'resource_pack')?.state).toBe('reached')
+      expect(afterDepleted.balances).toBeUndefined()
+    } finally {
+      await agents.stopAll()
     }
   })
 })

@@ -8,7 +8,7 @@ import {
   type PlanLimit,
   type SessionSummary,
 } from './agent-host'
-import { limitsForModel, modelOptionForValue } from './plan-limits'
+import { limitsForModel, modelOptionForValue, selectActiveModelLimit } from './plan-limits'
 import type { AgentId, ConfigOption } from './thread'
 
 /** Finished sessions the menu bar panel lists, the latest first. */
@@ -102,14 +102,7 @@ export function groupSessions(
  * time has passed is skipped, because its percentage is from before the reset.
  */
 export function tightestLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
-  const current = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
-  const reached =
-    current.find((l) => l.state === 'reached' && !l.extraUsage) ??
-    current.find((l) => l.state === 'reached')
-  if (reached) return reached
-  const known = current.filter((l) => l.usedPercent !== null)
-  const fullest = known.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0]
-  return fullest ?? current[0] ?? null
+  return selectActiveModelLimit(limits, now)
 }
 
 /**

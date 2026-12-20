@@ -7,9 +7,12 @@ import { platformName } from '@shared/platform'
 import {
   formatPlanPoolTitle,
   groupPlanCardModelPools,
+  RING_OF,
+  RING_WINDOWS,
   summarizeAgentPlanLimits,
   windowParts,
   type PlanCardModelGroup,
+  type RingWindow,
   type SecondaryPoolExhaustion,
 } from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
@@ -20,7 +23,7 @@ import { planTier } from '@renderer/lib/plan-tier'
 import { ONLINE_HOSTS, THIS_COMPUTER } from '@renderer/stores/view'
 
 export { joinPlanTier, planTier } from '@renderer/lib/plan-tier'
-export { formatPlanPoolTitle, type PlanCardModelGroup }
+export { formatPlanPoolTitle, type PlanCardModelGroup, type RingWindow }
 
 /** Who the account row and its menu name. */
 export interface Identity {
@@ -46,31 +49,6 @@ export function identityOf(status: AccountStatus | null): Identity {
     initial: name.trim().charAt(0).toUpperCase() || null,
     avatar: account.avatar,
   }
-}
-
-/** The windows a card draws as rings, ordered from shortest to longest. */
-const RING_WINDOWS = [
-  'five_hour',
-  'seven_day',
-  'monthly',
-  'annual',
-  'budget',
-  'usage',
-  'unlimited',
-] as const
-export type RingWindow = (typeof RING_WINDOWS)[number]
-
-/** OpenCode Go's rolling window is its 5-hour one. */
-const RING_OF: Readonly<Record<string, RingWindow>> = {
-  five_hour: 'five_hour',
-  rolling: 'five_hour',
-  seven_day: 'seven_day',
-  weekly: 'seven_day',
-  monthly: 'monthly',
-  annual: 'annual',
-  budget: 'budget',
-  usage: 'usage',
-  unlimited: 'unlimited',
 }
 
 export interface CardWindow {

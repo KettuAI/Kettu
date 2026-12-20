@@ -288,6 +288,78 @@ describe('resolveLimitReachedNotice', () => {
     ).toBe('seven_day')
   })
 
+  it('suppresses limit card while Qoder resource_pack covers monthly, and picks monthly reset on dual exhaustion (#5793)', () => {
+    const monthlyCovered = planLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 100,
+      state: 'reached',
+      extraUsage: true,
+      resetsAt: NOW + 2 * DAY,
+    })
+    const activePack = planLimit({
+      window: 'resource_pack',
+      label: 'Resource pack',
+      usedPercent: 62,
+      state: 'ok',
+      resetsAt: null,
+    })
+    expect(
+      resolveLimitReachedNotice(
+        baseNoticeInput({
+          agentName: 'Qoder CN',
+          accountLabel: 'Personal Professional',
+          limits: [monthlyCovered, activePack],
+        }),
+      ),
+    ).toBeNull()
+
+    const monthlyExhausted = planLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: NOW + 2 * DAY,
+    })
+    const packExhausted = planLimit({
+      window: 'resource_pack',
+      label: 'Resource pack',
+      usedPercent: 100,
+      state: 'reached',
+      resetsAt: null,
+    })
+    expect(
+      resolveLimitReachedNotice(
+        baseNoticeInput({
+          agentName: 'Qoder CN',
+          accountLabel: 'Personal Professional',
+          limits: [packExhausted, monthlyExhausted],
+        }),
+      ),
+    ).toMatchObject({
+      source: 'live',
+      window: 'monthly',
+      resetsAt: NOW + 2 * DAY,
+    })
+
+    const freshMonthly = planLimit({
+      window: 'monthly',
+      label: 'Monthly',
+      usedPercent: 20,
+      state: 'ok',
+      resetsAt: NOW + 20 * DAY,
+    })
+    expect(
+      resolveLimitReachedNotice(
+        baseNoticeInput({
+          agentName: 'Qoder CN',
+          accountLabel: 'Personal Professional',
+          limits: [freshMonthly, packExhausted],
+        }),
+      ),
+    ).toBeNull()
+  })
+
   it('suppresses lastTurn fallback once reset passes or the session switches to an unblocked model', () => {
     const expiredLastTurn = resolveLimitReachedNotice(
       baseNoticeInput({

@@ -26,6 +26,8 @@ const IN_TEXT_WINDOW_KINDS: ReadonlySet<WindowKind> = new Set([
   'budget',
   'usage',
   'unlimited',
+  'resource_pack',
+  'org_resource_pack',
 ])
 
 /** A window's own name from one of the catalogs, without the model or group it counts. */

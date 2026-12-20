@@ -183,7 +183,9 @@
       "tool_calls": "Tool calls",
       "tokens": "Tokens",
       "usage": "Usage",
-      "unlimited": "Unlimited"
+      "unlimited": "Unlimited",
+      "resource_pack": "Add-on",
+      "org_resource_pack": "Org"
     },
     "context": {
       "title": "Context",

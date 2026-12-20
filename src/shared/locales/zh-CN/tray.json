@@ -222,6 +222,8 @@
     "tokens": "Token 用量",
     "usage": "用量",
     "unlimited": "无限制",
+    "resource_pack": "资源包",
+    "org_resource_pack": "组织资源包",
     "scoped": "{{window}} · {{scope}}"
   },
   "windowCompact": {
@@ -242,6 +244,8 @@
     "tokens": "Token",
     "usage": "用量",
     "unlimited": "无限",
+    "resource_pack": "资源包",
+    "org_resource_pack": "组织包",
     "scoped": "{{window}}·{{scope}}"
   },
   "duration": {

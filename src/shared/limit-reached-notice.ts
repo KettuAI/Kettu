@@ -3,7 +3,13 @@
 // and determines whether switching to another agent is available from the card.
 
 import type { LastTurn, PlanLimit, SessionSummary } from './agent-host'
-import { limitsForModel, modelOptionForValue, resetTimeText } from './plan-limits'
+import {
+  compareReachedLimits,
+  isResourcePackLimit,
+  limitsForModel,
+  modelOptionForValue,
+  resetTimeText,
+} from './plan-limits'
 import type {
   AgentId,
   ConfigOption,
@@ -162,10 +168,20 @@ export function resolveLimitReachedNotice(
   const liveLimits = input.limits ?? []
   const modelLiveLimits = limitsForModel(liveLimits, model)
 
-  const resetsOrder = (limit: PlanLimit): number => limit.resetsAt ?? Infinity
+  const anyHasCapacity = modelLiveLimits.some(
+    (limit) =>
+      !limit.extraUsage &&
+      (limit.resetsAt === null ||
+        (Number.isFinite(limit.resetsAt) && limit.resetsAt > input.now)) &&
+      limit.state !== 'reached' &&
+      (limit.usedPercent === null || Math.round(limit.usedPercent) < 100),
+  )
   const liveReached = modelLiveLimits
-    .filter((limit) => isActiveReachedLimit(limit, input.now))
-    .sort((a, b) => resetsOrder(b) - resetsOrder(a))[0]
+    .filter(
+      (limit) =>
+        isActiveReachedLimit(limit, input.now) && (!isResourcePackLimit(limit) || !anyHasCapacity),
+    )
+    .sort(compareReachedLimits)[0]
 
   const continuesAt =
     input.lastTurn?.reason === 'limit'
