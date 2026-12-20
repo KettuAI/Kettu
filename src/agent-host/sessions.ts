@@ -51089,7 +51089,10 @@ export class SessionManager {
         return cwd === item.cwd ? item : { ...item, cwd }
       })
       for (const item of sessions) this.remember(agentId, item)
-      nextCursor = page.nextCursor
+      nextCursor = page.nextCursor || null
+      if (nextCursor !== null && seenCursors.has(nextCursor)) {
+        nextCursor = null
+      }
       if (listAll) {
         matched.push(...sessions)
         break

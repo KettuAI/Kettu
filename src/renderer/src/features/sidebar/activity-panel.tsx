@@ -1737,7 +1737,7 @@ export function ActivityPanel() {
         <ImportSessionsDialog
           project={importing.project}
           open={importing.open}
-          onOpenChange={(open) => setImporting({ ...importing, open })}
+          onOpenChange={(open) => setImporting((prev) => (prev ? { ...prev, open } : prev))}
         />
       )}
       {editing && editingProject && (
