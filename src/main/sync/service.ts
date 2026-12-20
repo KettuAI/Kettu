@@ -36,6 +36,7 @@ import {
   type ConfigSyncState,
   type ConfigSyncTakeoverBotResult,
   type SyncBackendUnavailableReason,
+  type SyncBackupSnapshot,
   type SyncConflictCopy,
   type SyncOptionalDomains,
   type SyncPeerChangeNotification,
@@ -1600,7 +1601,15 @@ export class ConfigSyncService {
       : { objectCount: 0, syncedDomainCount: 0 }
     const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
-    const snapshots = manager ? await manager.listBackups() : []
+    let snapshots: SyncBackupSnapshot[] = []
+    let backupListError: string | null = null
+    if (manager) {
+      try {
+        snapshots = await manager.listBackups()
+      } catch (error) {
+        backupListError = error instanceof Error ? error.message : String(error)
+      }
+    }
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
 
@@ -1687,6 +1696,7 @@ export class ConfigSyncService {
         (this.config.enabled ? backendUnavailableError : null) ??
         this.lastError ??
         summary?.error ??
+        backupListError ??
         null,
     }
   }

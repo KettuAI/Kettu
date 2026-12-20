@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -5600,5 +5600,113 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     const rolled = await managerB.rollback(snapshotId, { retryItems: errPartial.retryItems })
     expect(rolled.id).toBe(snapshotId)
     expect(restoreCalls[restoreCalls.length - 1]?.retryItems).toEqual(errPartial.retryItems)
+  })
+
+  it('recovers backup index on corrupt index.json and blocks sync apply without data loss on unreadable index.json (#7570)', async () => {
+    const dirA = await makeTempDir('kettu-backup-index-7570-a-')
+    const dirB = await makeTempDir('kettu-backup-index-7570-b-')
+    const vault = new FakeSyncVaultServer('kettu-cloud', { strictItemIdValidation: true })
+    const keyStoreA = new InMemorySyncKeyStore()
+    const keyStoreB = new InMemorySyncKeyStore()
+    let clock = 1_700_900_000_000
+
+    const adapterA = new InMemoryHostAdapter()
+    const adapterB = new InMemoryHostAdapter()
+
+    const managerA = new ConfigSyncManager({
+      accountId: 'acc-7570',
+      deviceId: 'dev-a',
+      dataDir: dirA,
+      backend: vault,
+      keyStore: keyStoreA,
+      adapter: adapterA,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 1_000),
+    })
+    const { recoveryCode } = await managerA.initializeNewKey()
+
+    const managerB = new ConfigSyncManager({
+      accountId: 'acc-7570',
+      deviceId: 'dev-b',
+      dataDir: dirB,
+      backend: vault,
+      keyStore: keyStoreB,
+      adapter: adapterB,
+      enabledDomains: ['commands-roles'],
+      requireExecutableGate: false,
+      now: () => (clock += 1_000),
+    })
+    await managerB.importRecoveryCode(recoveryCode)
+
+    const setCommand = (content: string): void => {
+      adapterA.commandsRoles.set('command:deploy', {
+        id: 'deploy',
+        kind: 'command',
+        name: 'deploy',
+        content,
+      })
+    }
+
+    // Pull two changes onto Device B so two backups exist on disk.
+    setCommand('v1')
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    setCommand('v2')
+    expect((await managerA.sync()).status).toBe('ok')
+    expect((await managerB.sync()).status).toBe('ok')
+
+    const initialBackups = await managerB.listBackups()
+    expect(initialBackups.length).toBe(2)
+
+    // 1. Corrupt backups/index.json on Device B; the next pull must rebuild the index with all 3 backups.
+    const backupIndexPath = join(dirB, 'backups', 'index.json')
+    await writeFile(backupIndexPath, '{', 'utf8')
+
+    setCommand('v3')
+    expect((await managerA.sync()).status).toBe('ok')
+    const pull3 = await managerB.sync()
+    expect(pull3.status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v3')
+    const afterCorruptBackups = await managerB.listBackups()
+    expect(afterCorruptBackups.map((b) => b.id)).toEqual([
+      pull3.backupCreated!.id,
+      ...initialBackups.map((b) => b.id),
+    ])
+
+    // 2. Replace backups/index.json with a directory (real OS EISDIR): sync must fail without advancing
+    // cursor or applying the remote change, while getStatus() still resolves and surfaces the error.
+    const validIndexBackup = await readFile(backupIndexPath, 'utf8')
+    const cursorBeforeUnreadable = (await managerB.getStatus()).cursor
+    await rm(backupIndexPath)
+    await mkdir(backupIndexPath)
+
+    setCommand('v4')
+    expect((await managerA.sync()).status).toBe('ok')
+    const failedPull = await managerB.sync()
+    expect(failedPull.status).toBe('error')
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v3')
+
+    const statusDuringFailure = await managerB.getStatus()
+    expect(statusDuringFailure.cursor).toBe(cursorBeforeUnreadable)
+    expect(statusDuringFailure.backupCount).toBe(0)
+    expect(statusDuringFailure.error).toContain('Could not read sync backup index')
+
+    // 3. Restore valid index.json: earlier backups are still intact and the deferred pull succeeds.
+    await rm(backupIndexPath, { recursive: true, force: true })
+    await writeFile(backupIndexPath, validIndexBackup, 'utf8')
+    const recoveredPull = await managerB.sync()
+    expect(recoveredPull.status).toBe('ok')
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v4')
+    expect((await managerB.listBackups()).map((b) => b.id)).toEqual([
+      recoveredPull.backupCreated!.id,
+      ...afterCorruptBackups.map((b) => b.id),
+    ])
+
+    // Earlier backup from before index corruption remains rollback-capable.
+    const secondBackup = initialBackups[0]!
+    await managerB.rollback(secondBackup.id)
+    expect(adapterB.commandsRoles.get('command:deploy')?.content).toBe('v1')
   })
 })
