@@ -39,11 +39,11 @@ import {
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { BackgroundDots } from '../turn-dots'
 import { base64Bytes } from './carried'
-import { openMedia, subscribeMedia, type OpenMediaOptions } from './grants'
+import { openMedia, peekMedia, subscribeMedia, type OpenMediaOptions } from './grants'
 import { handleZoomKeys, type PictureControls } from './picture-zoom'
 import { showFileAction } from './show-file'
 import { placeOf } from './viewer-motion'
-import { draftItems, threadItems, type ViewerItem } from './viewer-items'
+import { draftItems, threadItems, viewerProbeOrder, type ViewerItem } from './viewer-items'
 import { StageItem, type ItemView, type Shown } from './viewer-stage'
 import { ZoomControls } from './zoom-controls'
 import type { Size } from './zoom'
@@ -71,6 +71,8 @@ const MAIN_DECODES = new Set(['image/png', 'image/jpeg'])
 const ACTION_DONE_MS = 1800
 const COPY_BUSY_DELAY_MS = 120
 const NOTICE_DONE_MS = 2500
+/** Caps background viewer probing so long remote threads stay well below host stream limits. */
+const MAX_VIEWER_PROBE_CONCURRENCY = 4
 
 function isSvgMimeType(mimeType: string): boolean {
   return (mimeType.split(';')[0] ?? '').trim().toLowerCase() === 'image/svg+xml'
@@ -204,6 +206,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   }, [thread, draft, request])
 
   const [sources, setSources] = useState(() => new Map<string, Source>())
+  const mounted = useRef(true)
   const asked = useRef(new Set<string>())
   const retried = useRef(new Set<string>())
   const urls = useRef<string[]>([])
@@ -258,20 +261,65 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   const item = shown[index] ?? currentAt
   const source = sourceOf(item)
 
-  // Every file the thread names asks for its grant, so the count leaves out what cannot show.
-  // The item currently opened revalidates against disk so edits made in place show immediately.
+  // Every file the thread names asks for its grant so the count leaves out what cannot show,
+  // starting with the opened item and probing outward with bounded concurrency so large remote
+  // threads never saturate the host's media read limit.
   useEffect(() => {
-    for (const each of all) {
+    let cancelled = false
+    const ordered = viewerProbeOrder(all, request.item.key)
+    const queue: ViewerItem[] = []
+    const { projectPath, sessionId } = request
+
+    for (const each of ordered) {
       if (each.source.kind !== 'file' || asked.current.has(each.key)) continue
-      asked.current.add(each.key)
-      fileSource(
-        each.source.path,
-        request,
-        each.key === request.item.key ? { revalidate: true } : false,
-      ).then(
-        (found) => setSource(each.key, found),
-        (error: unknown) => setSource(each.key, { state: 'failed', message: errorMessage(error) }),
-      )
+      if (each.key === request.item.key) {
+        asked.current.add(each.key)
+        void fileSource(each.source.path, request, { revalidate: true, priority: 'high' }).then(
+          (found) => {
+            if (mounted.current) setSource(each.key, found)
+          },
+          (error: unknown) => {
+            if (mounted.current) {
+              setSource(each.key, { state: 'failed', message: errorMessage(error) })
+            }
+          },
+        )
+        continue
+      }
+      if (projectPath && sessionId) {
+        const cached = peekMedia(projectPath, each.source.path, sessionId)
+        if (cached) {
+          asked.current.add(each.key)
+          setSource(each.key, sourceFromResult(cached))
+          continue
+        }
+      }
+      queue.push(each)
+    }
+
+    if (queue.length === 0) return
+
+    let cursor = 0
+    const worker = async () => {
+      while (!cancelled && cursor < queue.length) {
+        const next = queue[cursor++]!
+        if (next.source.kind !== 'file' || asked.current.has(next.key)) continue
+        asked.current.add(next.key)
+        try {
+          const found = await fileSource(next.source.path, request, false)
+          if (mounted.current) setSource(next.key, found)
+        } catch (error: unknown) {
+          if (mounted.current) {
+            setSource(next.key, { state: 'failed', message: errorMessage(error) })
+          }
+        }
+      }
+    }
+    const workers = Math.min(MAX_VIEWER_PROBE_CONCURRENCY, queue.length)
+    for (let i = 0; i < workers; i++) void worker()
+
+    return () => {
+      cancelled = true
     }
   }, [all, request, setSource])
 
@@ -301,7 +349,20 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
       applySource(sourceFromResult(result))
     })
     if (stepped) {
-      void fileSource(currentFilePath, request, { revalidate: true }).then(applySource, () => {})
+      void fileSource(currentFilePath, request, { revalidate: true, priority: 'high' }).then(
+        applySource,
+        (error: unknown) => {
+          if (!active) return
+          setSources((map) =>
+            map.has(currentItemKey)
+              ? map
+              : new Map(map).set(currentItemKey, {
+                  state: 'failed',
+                  message: errorMessage(error),
+                }),
+          )
+        },
+      )
     }
     return () => {
       active = false
@@ -431,7 +492,6 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   const saveRunning = useRef(false)
   const saveSeq = useRef(0)
   const savedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => {
@@ -669,9 +729,13 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     const key = item.key
     if (item.source.kind === 'file' && message === null && !retried.current.has(key)) {
       retried.current.add(key)
-      fileSource(item.source.path, request, true).then(
-        (found) => setSource(key, found),
-        (e: unknown) => setSource(key, { state: 'failed', message: errorMessage(e) }),
+      fileSource(item.source.path, request, { fresh: true, priority: 'high' }).then(
+        (found) => {
+          if (mounted.current) setSource(key, found)
+        },
+        (e: unknown) => {
+          if (mounted.current) setSource(key, { state: 'failed', message: errorMessage(e) })
+        },
       )
       return
     }
@@ -684,9 +748,13 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     say(null)
     if (item.source.kind === 'file') {
       setSource(key, { state: 'loading' })
-      fileSource(item.source.path, request, true).then(
-        (found) => setSource(key, found),
-        (e: unknown) => setSource(key, { state: 'failed', message: errorMessage(e) }),
+      fileSource(item.source.path, request, { fresh: true, priority: 'high' }).then(
+        (found) => {
+          if (mounted.current) setSource(key, found)
+        },
+        (e: unknown) => {
+          if (mounted.current) setSource(key, { state: 'failed', message: errorMessage(e) })
+        },
       )
       return
     }

@@ -2291,7 +2291,7 @@ class DeviceSession {
     const range = mediaRange(params)
     if (typeof range === 'string') return fail({ code: 'invalid_params', message: range })
     if (this.mediaReads >= MAX_MEDIA_STREAMS) {
-      const message = t('remote.mediaBusy', { max: MAX_MEDIA_STREAMS })
+      const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
     }
     this.mediaReads++
@@ -2375,7 +2375,7 @@ class DeviceSession {
       return fail({ code: 'invalid_params', message: 'Invalid file path' })
     }
     if (this.fileReads >= MAX_FILE_STREAMS) {
-      const message = t('remote.mediaBusy', { max: MAX_FILE_STREAMS })
+      const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
     }
     this.fileReads++
@@ -2496,7 +2496,7 @@ class DeviceSession {
       targets.push({ fsPath: resolved, archiveName: path.basename(resolved) })
     }
     if (this.fileReads >= MAX_FILE_STREAMS) {
-      const message = t('remote.mediaBusy', { max: MAX_FILE_STREAMS })
+      const message = t('remote.mediaBusy')
       return fail({ code: 'busy', message })
     }
     this.fileReads++

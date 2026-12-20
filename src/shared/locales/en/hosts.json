@@ -7,7 +7,7 @@
     "noNotifications": "This host sends no notifications",
     "notPaired": "The device is no longer paired",
     "uploadUnreadable": "An upload could not be read",
-    "mediaBusy": "A connection may read at most {{max}} media files at once",
+    "mediaBusy": "Too many files are being read right now; try again in a moment",
     "fileUnreadable": "The file could not be read",
     "noFrame": "No such frame is open",
     "reopenArtifact": "Open the artifact again to use this.",
