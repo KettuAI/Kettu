@@ -6224,6 +6224,22 @@ describe('static model provider requests', () => {
     rejects(() => save({ slug: 'ok', title: 'Bad', body: '   ' }))
     rejects(() => save({ slug: 'ok', previousSlug: '../x', title: 'Bad', body: 'Hi' }))
 
+    // #7133: align title/description/suggestion max lengths with single source of truth (code points)
+    expect(save({ slug: 'ok', title: 'a'.repeat(100), body: 'Hi' }).title).toBe('a'.repeat(100))
+    expect(save({ slug: 'ok', title: `${'a'.repeat(99)}😀`, body: 'Hi' }).title).toBe(
+      `${'a'.repeat(99)}😀`,
+    )
+    expect(
+      save({ slug: 'ok', previousSlug: 'ok', title: 'In-place', body: 'Hi' }).previousSlug,
+    ).toBe('ok')
+    rejects(() => save({ slug: 'ok', title: 'a'.repeat(101), body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'a'.repeat(120), body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: `${'a'.repeat(100)}😀`, body: 'Hi' }))
+    rejects(() => save({ slug: 'ok', title: 'Ok', description: 'd'.repeat(501), body: 'Hi' }))
+    rejects(() =>
+      save({ slug: 'ok', title: 'Ok', suggests: { model: 'm'.repeat(201) }, body: 'Hi' }),
+    )
+
     const del = posix['roles.delete']
     expect(del({ slug: 'code-reviewer' })).toEqual({ slug: 'code-reviewer' })
     rejects(() => del({ slug: '../evil' }))
