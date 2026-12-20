@@ -7,12 +7,13 @@ import {
   resolveMovedPairs,
   shouldRestoreCutClipboard,
 } from '@shared/files'
+import type { Platform } from '@shared/platform'
 import { toast } from '@renderer/components/ui/toast'
 import { emitAppEvent } from '@renderer/app/events'
 import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import {
   closeRemoved,
   followMoves,
@@ -21,6 +22,7 @@ import {
   useFilesStore,
   type FileClipboard,
 } from '@renderer/stores/files'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { hostFilePath, isLocalProject as isLocalProjectFor } from './file-location'
 import { folderOf, joinPath, nameOf, outermost } from './paths'
@@ -76,6 +78,7 @@ async function runMoveEntries(
   projectPath: string,
   paths: readonly string[],
   folder: string,
+  hostId?: string | null,
 ): Promise<{ moved: string[]; failed: boolean }> {
   const outer = outermost(paths)
   if (outer.length === 0) return { moved: [], failed: false }
@@ -102,8 +105,9 @@ async function runMoveEntries(
     }
   }
   // Older paired remote hosts predate atomic `files.move`; pre-check duplicate destination names
-  // before falling back to per-entry `files.rename`.
-  if (findDuplicateBatchMoveTarget(outer, folder) !== null) {
+  // using the target host's path rules before falling back to per-entry `files.rename`.
+  const targetPlatform = resolveTargetHostPlatform(projectPath, hostId)
+  if (findDuplicateBatchMoveTarget(outer, folder, targetPlatform) !== null) {
     toast(i18n.t('files:tree.taken'))
     return { moved: [], failed: true }
   }
@@ -133,8 +137,9 @@ export async function moveEntries(
   projectPath: string,
   paths: readonly string[],
   folder: string,
+  hostId?: string | null,
 ): Promise<string[]> {
-  return (await runMoveEntries(projectPath, paths, folder)).moved
+  return (await runMoveEntries(projectPath, paths, folder, hostId)).moved
 }
 
 /** Copies files and folders into `folder`, a taken name getting a copy's name. The copies. */
@@ -163,6 +168,53 @@ export async function copyEntries(
     await loadFiles(projectPath, { queue: true })
     return []
   }
+}
+
+const WINDOWS_ROOT_PATH = /^(?:[a-z]:(?:[\\/]|$)|\\\\)/i
+
+function inferPlatformFromPath(projectPath: string): Platform | undefined {
+  return WINDOWS_ROOT_PATH.test(hostPath(projectPath)) ? 'win32' : undefined
+}
+
+function resolveTargetHostPlatform(
+  projectPath: string,
+  explicitHostId?: string | null,
+): Platform | undefined {
+  const routedHostId = hostOfPath(projectPath) ?? botWorkspaceHost(projectPath)
+  const webHost = useWebHostStore.getState?.().host ?? null
+
+  if (routedHostId !== null) {
+    if (webHost && webHost.id === routedHostId && webHost.platform) {
+      return webHost.platform
+    }
+    return (
+      hostPlatformById(useHostPlatformsStore.getState(), routedHostId) ??
+      inferPlatformFromPath(projectPath)
+    )
+  }
+
+  if (explicitHostId !== undefined) {
+    const normalized = normalizeHostId(explicitHostId)
+    if (normalized.ok && normalized.hostId !== null) {
+      if (webHost && webHost.id === normalized.hostId) {
+        return (
+          webHost.platform ??
+          inferPlatformFromPath(projectPath) ??
+          (isWeb ? hostPlatform() : undefined)
+        )
+      }
+      return (
+        hostPlatformById(useHostPlatformsStore.getState(), normalized.hostId) ??
+        inferPlatformFromPath(projectPath)
+      )
+    }
+  }
+
+  if (isWeb) {
+    return webHost?.platform ?? inferPlatformFromPath(projectPath) ?? hostPlatform()
+  }
+
+  return hostPlatform()
 }
 
 type ResolvedHostId = { ok: true; hostId: string | null } | { ok: false }
@@ -261,7 +313,7 @@ export async function pasteInto(
   if (!clipboardMatchesProject(clipboard, projectPath, hostId)) return []
   if (!clipboard.cut) return copyEntries(projectPath, clipboard.paths, folder)
   useFilesStore.setState({ clipboard: null })
-  const result = await runMoveEntries(projectPath, clipboard.paths, folder)
+  const result = await runMoveEntries(projectPath, clipboard.paths, folder, hostId)
   if (shouldRestoreCutClipboard(result) && useFilesStore.getState().clipboard === null) {
     useFilesStore.setState({ clipboard })
   }

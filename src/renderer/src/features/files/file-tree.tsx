@@ -840,7 +840,7 @@ export function FileTree({
     const copy = !!(event.nativeEvent as globalThis.MouseEvent | undefined)?.altKey
     if (copy) void copyEntries(projectPath, paths, folder).then((copies) => showPaths(copies))
     else {
-      void moveEntries(projectPath, paths, folder).then((arrived) =>
+      void moveEntries(projectPath, paths, folder, targetHostId).then((arrived) =>
         showPaths(arrived, movesOf(paths, folder, arrived)),
       )
     }
