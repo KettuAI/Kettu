@@ -61,8 +61,12 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
+  const passed = delivery.passedAt !== undefined && !settled && !merged
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
-  const canHold = !settled && mergeStep !== undefined && mergeStep.state !== 'done'
+  const canHold = !settled && !passed && mergeStep !== undefined && mergeStep.state !== 'done'
+  const showNoRule = !empty && waits && !stuck && delivery.rule === null && !delivery.choice
+  const showRoute =
+    empty || delivery.rule !== null || showNoRule || delivery.steps.length > 0 || stuck !== null
   const projectPath = onHost(entry.targetHostId, entry.projectPath)
 
   const run = (action: BotDeliveryAction): void => {
@@ -149,46 +153,48 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
           )}
         </div>
       )}
-      <div className="ks-botdl__route">
-        {empty ? (
-          <div className="ks-botdl__rule">
-            <Glyph icon={InformationCircleIcon} size={13} />
-            <span className="min-w-0">{t('delivery.nothing')}</span>
-          </div>
-        ) : delivery.rule !== null ? (
-          <div className="ks-botdl__rule">
-            <Glyph icon={File02Icon} size={13} />
-            <span className="min-w-0" dir="auto">
-              <Trans
-                t={t}
-                i18nKey="delivery.rule"
-                values={{ rule: delivery.rule }}
-                components={{ b: <b /> }}
-              />
-            </span>
-          </div>
-        ) : (
-          !delivery.choice && (
+      {showRoute && (
+        <div className="ks-botdl__route">
+          {empty ? (
             <div className="ks-botdl__rule">
               <Glyph icon={InformationCircleIcon} size={13} />
-              <span className="min-w-0">
-                {t('delivery.noRule', { project: entry.projectName })}
+              <span className="min-w-0">{t('delivery.nothing')}</span>
+            </div>
+          ) : delivery.rule !== null ? (
+            <div className="ks-botdl__rule">
+              <Glyph icon={File02Icon} size={13} />
+              <span className="min-w-0" dir="auto">
+                <Trans
+                  t={t}
+                  i18nKey="delivery.rule"
+                  values={{ rule: delivery.rule }}
+                  components={{ b: <b /> }}
+                />
               </span>
             </div>
-          )
-        )}
-        {delivery.steps.length > 0 && <Steps delivery={delivery} />}
-        {stuck && (
-          <div className="ks-botdl__rule" data-tone="danger">
-            <Glyph icon={AlertCircleIcon} size={13} />
-            <span className="min-w-0">
-              {t(stuck.failed ? 'delivery.stuckFailed' : 'delivery.stuckLeft', {
-                step: stepLabel(stuck.step, delivery, t),
-              })}
-            </span>
-          </div>
-        )}
-      </div>
+          ) : (
+            showNoRule && (
+              <div className="ks-botdl__rule">
+                <Glyph icon={InformationCircleIcon} size={13} />
+                <span className="min-w-0">
+                  {t('delivery.noRule', { project: entry.projectName })}
+                </span>
+              </div>
+            )
+          )}
+          {delivery.steps.length > 0 && <Steps delivery={delivery} />}
+          {stuck && (
+            <div className="ks-botdl__rule" data-tone="danger">
+              <Glyph icon={AlertCircleIcon} size={13} />
+              <span className="min-w-0">
+                {t(stuck.failed ? 'delivery.stuckFailed' : 'delivery.stuckLeft', {
+                  step: stepLabel(stuck.step, delivery, t),
+                })}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
       <div className="ks-botdl__acts">
         {empty ? (
           <>
@@ -250,6 +256,18 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
                 ? t('delivery.merge', { base: delivery.base })
                 : t('delivery.mergeAny')}
             </Button>
+          </>
+        ) : passed ? (
+          <>
+            <span className="ks-botdl__note">{t('delivery.handledInChat')}</span>
+            <span className="grow" />
+            <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
+            {entry.sessionId && (
+              <Button variant="ghost" size="dialog" onClick={() => openWork()}>
+                <Glyph icon={ViewIcon} size={14} />
+                {t('delivery.openSession')}
+              </Button>
+            )}
           </>
         ) : (
           <>

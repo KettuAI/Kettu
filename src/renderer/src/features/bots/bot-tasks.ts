@@ -339,8 +339,10 @@ export function botDeliveryOutcome(
   const pr = botDeliveryPr(delivery)
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
+  if (delivery.passedAt !== undefined) return null
   if (botDeliveryWaits(delivery)) return { kind: 'choose', stuck: botDeliveryStuck(delivery) }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
+  if (steps.length === 0) return null
   // A rule that stops before merging leaves the merge to the user.
   if (!steps.some((step) => step.kind === 'merge') && !steps.some((s) => s.state === 'running')) {
     return { kind: 'waitsMerge', pr }

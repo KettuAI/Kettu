@@ -11216,6 +11216,8 @@ export class SessionManager {
       else delete next.choice
       if (op.delivery.cleanedAt !== undefined) next.cleanedAt = op.delivery.cleanedAt
       else delete next.cleanedAt
+      if (op.delivery.passedAt !== undefined) next.passedAt = op.delivery.passedAt
+      else delete next.passedAt
       record.botDelivery = next
       this.saveRecord(sessionId)
       return {}

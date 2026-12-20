@@ -1614,6 +1614,7 @@
     "discarded": "Discarded · worktree cleaned up",
     "discardedKept": "Discarded · worktree kept",
     "cleaned": "Worktree cleaned up",
+    "handledInChat": "Continued in chat",
     "outcome": {
       "merged": "Merged",
       "prMerged": "PR #{{number}} merged",

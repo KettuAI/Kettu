@@ -12,6 +12,7 @@ import {
   botDeliveryMerged,
   botDeliveryWaits,
   isBotDeliveryPendingDecision,
+  type BotDelivery,
 } from '@shared/bot-delivery'
 import {
   BOT_WORKSPACE_READ_MAX_BYTES,
@@ -15136,6 +15137,310 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       expect(queuedReadOnly.status).toBe('queued')
       expect(queuedReadOnly.worktree).toBe(false)
       expect(queuedReadOnly.waitsFor).toBe(predecessor.id)
+    } finally {
+      await mgr.dispose()
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('settles waiting delivery cards and sidebar attention when user replies in chat or reworks via send_message', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-delivery-chat-'))
+    const localSessions = makeFakeSessionBridge()
+    let clock = 10_000
+    let seq = 0
+    const cardUpdates: Array<{ sessionId: string; requestId: string; passedAt?: number }> = []
+    localSessions.bridge.createWorkSession = vi.fn(async () => ({
+      sessionId: `work-chat-${++seq}`,
+      branch: `kettu/task-${seq}`,
+      worktree: true,
+      baseBranch: 'dev',
+    }))
+    localSessions.bridge.botWorkChange = vi.fn(async () => ({
+      base: 'dev',
+      added: 12,
+      removed: 3,
+      files: 2,
+      uncommitted: 0,
+    }))
+    localSessions.bridge.removeBotWorktree = vi.fn(async () => 'kept' as const)
+    localSessions.bridge.worktreeState = () => 'active'
+    localSessions.bridge.upsertRequestCard = vi.fn(async (sessionId, draft) => {
+      if (draft.kind === 'bot_delivery') {
+        cardUpdates.push({
+          sessionId,
+          requestId: draft.requestId,
+          passedAt: draft.delivery.passedAt,
+        })
+      }
+    })
+
+    let remoteDelivery: BotDelivery = {
+      summary: 'Remote work',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: 400,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 4,
+      removed: 1,
+      files: 1,
+      reportedAt: 10_500,
+    }
+    const remoteSynced: BotDelivery[] = []
+    const remoteTargets = [
+      {
+        hostId: 'host-linux',
+        name: 'Linux',
+        platform: 'linux' as const,
+        online: true,
+        self: false,
+        projects: [{ path: '/srv/api', name: 'api' }],
+        agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
+        load: null,
+      },
+    ]
+
+    const mgr = new BotManager({
+      userDataPath: tmp,
+      platform: 'darwin',
+      hostName: () => 'Local Mac',
+      settings: () => makeHostSettings(),
+      projects: () => [{ path: '/local/repo', name: 'repo', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('codex', 'Codex', true)],
+      sessions: localSessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'list_targets') return { ok: true, data: remoteTargets }
+        if (call.kind === 'dispatch_session') {
+          return {
+            ok: true,
+            data: { sessionId: 'remote-work-1', branch: 'kettu/remote-1', worktree: true },
+          }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'read') {
+          return { ok: true, data: { delivery: remoteDelivery } }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'sync') {
+          remoteSynced.push(call.delivery)
+          return { ok: true, data: {} }
+        }
+        if (call.kind === 'work_delivery' && call.op === 'clean') {
+          return { ok: true, data: { result: 'kept' } }
+        }
+        return { ok: true, data: {} }
+      },
+      now: () => clock,
+      emit: () => {},
+      log: () => {},
+    })
+
+    try {
+      await mgr.load()
+      const bot = await mgr.create({
+        name: 'Admin',
+        handle: 'admin',
+        agentId: 'codex',
+        grants: [
+          { kind: 'project', hostId: null, path: '/local/repo', level: 'commands' },
+          { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'commands' },
+        ],
+      })
+      const mainSessionId = await mgr.ensureMainSession(bot.id)
+      const { chatId: siblingChatId } = await mgr.newChat(bot.id)
+      const sibling = await mgr.sendChat({
+        botId: bot.id,
+        chatId: siblingChatId,
+        text: 'Other topic',
+      })
+
+      // 1. Dispatch local work in main chat and another in sibling chat; both report rule: null.
+      const mainWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Add MCP tools',
+        prompt: 'Implement tools',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      const siblingWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Sibling change',
+        prompt: 'Implement sibling',
+        source: { kind: 'main', sessionId: sibling.sessionId, hostId: null },
+      })
+      await mgr.reportDelivery(mainWork.sessionId!, {
+        summary: 'Added MCP tools',
+        checks: [{ name: 'Tests', ok: true, count: 115 }],
+        checksMs: 66_000,
+        rule: null,
+        steps: [],
+      })
+      await mgr.reportDelivery(siblingWork.sessionId!, {
+        summary: 'Sibling done',
+        checks: [{ name: 'Tests', ok: true }],
+        checksMs: 500,
+        rule: null,
+        steps: [],
+      })
+      clock += 1_000
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      await mgr.onLocalSessionUpdate({
+        sessionId: siblingWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(2)
+
+      // 2. User replies in main chat with a prompt instead of clicking the card:
+      //    only main chat's waiting delivery card settles; sibling chat's card stays waiting.
+      clock += 1_000
+      mgr.onMainUserMessage(mainSessionId)
+      await vi.waitFor(async () => {
+        const view = await mgr.get(bot.id)
+        expect(view.needsYouCount).toBe(1)
+      })
+      const afterPromptMain = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
+      const afterPromptSibling = (await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)!
+      expect(afterPromptMain.delivery?.passedAt).toBe(clock)
+      expect(botDeliveryWaits(afterPromptMain.delivery)).toBe(false)
+      expect(botDeliveryWaits(afterPromptSibling.delivery)).toBe(true)
+      await vi.waitFor(() => {
+        expect(
+          cardUpdates.some(
+            (u) =>
+              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.passedAt === clock,
+          ),
+        ).toBe(true)
+      })
+
+      // 3. Bot reworks mainWork via send_message (Turn 2 pushes & opens PR without calling
+      //    report_delivery again) -> Turn 2 finishing keeps waiting state & needsYouCount clear.
+      clock += 1_000
+      const rearmMain = await mgr.rearmForRework(null, mainWork.sessionId!)
+      expect(rearmMain).not.toBeNull()
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'running',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock - 2_000,
+        lastTurnReason: 'end_turn',
+      })
+      clock += 1_000
+      await mgr.onLocalSessionUpdate({
+        sessionId: mainWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: clock,
+        lastTurnReason: 'end_turn',
+      })
+      const afterTurn2 = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
+      expect(afterTurn2.status).toBe('delivered')
+      expect(botDeliveryWaits(afterTurn2.delivery)).toBe(false)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+
+      // 4. Direct rearmForRework on siblingWork (without user chat prompt) settles waiting state
+      //    and restores it cleanly on rollback if sending fails.
+      clock += 1_000
+      const rearmSibling = await mgr.rearmForRework(null, siblingWork.sessionId!)
+      expect(rearmSibling).not.toBeNull()
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(false)
+      await rearmSibling!.rollback()
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(true)
+
+      // 5. Replying directly inside a visible local work session also settles its waiting card.
+      clock += 1_000
+      mgr.onMainUserMessage(siblingWork.sessionId!)
+      await vi.waitFor(async () => {
+        const view = await mgr.get(bot.id)
+        expect(view.needsYouCount).toBe(0)
+      })
+      expect(
+        botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
+      ).toBe(false)
+
+      // 6. Remote delivery: chat reply syncs passedAt, re-reading the same remote report preserves
+      //    passedAt, and a newer remote report clears passedAt.
+      const remoteWork = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Remote API fix',
+        prompt: 'Fix remote API',
+        source: { kind: 'main', sessionId: mainSessionId, hostId: null },
+      })
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      await vi.waitFor(async () => {
+        const current = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(botDeliveryWaits(current?.delivery)).toBe(true)
+      })
+      clock += 1_000
+      mgr.onMainUserMessage(mainSessionId)
+      await vi.waitFor(() => {
+        expect(remoteSynced.some((d) => d.passedAt === clock)).toBe(true)
+      })
+      // Re-reading the same reportedAt keeps passedAt intact.
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      const afterSameRemote = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)!
+      expect(afterSameRemote.delivery?.passedAt).toBe(clock)
+      expect(botDeliveryWaits(afterSameRemote.delivery)).toBe(false)
+
+      // A newer remote report_delivery supersedes passedAt with its fresh steps.
+      remoteDelivery = {
+        ...remoteDelivery,
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 99 },
+        ],
+        reportedAt: clock + 500,
+      }
+      await mgr.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-linux',
+        sessionId: remoteWork.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+        deliveryAt: remoteDelivery.reportedAt,
+      })
+      await vi.waitFor(async () => {
+        const latest = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
+        expect(latest?.delivery?.passedAt).toBeUndefined()
+        expect(latest?.delivery?.steps).toEqual([
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 99 },
+        ])
+        expect(botDeliveryWaits(latest?.delivery)).toBe(false)
+      })
     } finally {
       await mgr.dispose()
       await rm(tmp, { recursive: true, force: true })

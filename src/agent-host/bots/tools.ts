@@ -942,7 +942,7 @@ export const BOT_TOOLS: Tool[] = [
           type: 'array',
           description:
             'The automated git delivery steps (push, pr, ci, merge) the rule asks for, in order, ' +
-            'each with its state now. Leave empty when rule is null.',
+            'each with its state now. Leave empty when rule is null unless reporting completed follow-up steps.',
           items: {
             type: 'object',
             properties: {
