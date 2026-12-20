@@ -120,6 +120,7 @@
     "start_session": "开始新会话",
     "read_session_history": "读取会话历史",
     "send_message": "发送消息",
+    "switch_session_agent": "切换会话智能体",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
     "post_inbox": "发送总览评审",

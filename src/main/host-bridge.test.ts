@@ -1133,4 +1133,106 @@ describe('main host-bridge', () => {
       },
     ])
   })
+
+  it('routes switch_session_agent to sessions.toolSwitchAgent, preserves session not_found, and fails closed on older hosts (#7573)', async () => {
+    const hosts = [
+      makeHost({ id: 'new-host', name: 'New Host' }),
+      makeHost({ id: 'old-host', name: 'Old Host' }),
+    ]
+    const openHostIds = new Set(['new-host', 'old-host'])
+    const callHost = vi.fn(async (hostId: string, method: string, payload: unknown) => {
+      if (hostId === 'new-host' && method === 'sessions.toolSwitchAgent') {
+        const req = payload as { sessionId: string; agentId: string }
+        if (req.sessionId === 'missing-1') {
+          throw new PortRequestError({
+            code: 'not_found',
+            message: 'Session missing-1 was not found.',
+          })
+        }
+        return {
+          summary: { id: req.sessionId, agentId: req.agentId, status: 'closed' },
+          previousAgentId: 'claude-code',
+          switched: true,
+          mode: { id: 'workspace-write', name: 'Workspace write' },
+          choices: { model: { id: 'gpt-5', name: 'GPT-5' }, effort: null },
+        }
+      }
+      if (hostId === 'old-host' && method === 'sessions.toolSwitchAgent') {
+        throw new PortRequestError({
+          code: 'unknown_method',
+          message: 'Unknown method sessions.toolSwitchAgent',
+        })
+      }
+      throw new Error(`unexpected ${hostId} ${method}`)
+    })
+
+    const ok = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'switch_session_agent',
+        hostId: 'new-host',
+        sessionId: 'sess-1',
+        agentId: 'codex',
+        options: { model: 'gpt-5' },
+        mode: 'workspace-write',
+        maxRank: 2,
+        summarize: true,
+        text: 'Continue here',
+      },
+    })
+    expect(ok).toEqual({
+      ok: true,
+      data: expect.objectContaining({
+        previousAgentId: 'claude-code',
+        switched: true,
+      }),
+    })
+    expect(callHost).toHaveBeenCalledWith('new-host', 'sessions.toolSwitchAgent', {
+      sessionId: 'sess-1',
+      agentId: 'codex',
+      options: { model: 'gpt-5' },
+      mode: 'workspace-write',
+      maxRank: 2,
+      summarize: true,
+      text: 'Continue here',
+    })
+
+    // Missing session on a modern host must remain not_found (enabling acpSessionId fallback).
+    const missing = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'switch_session_agent',
+        hostId: 'new-host',
+        sessionId: 'missing-1',
+        agentId: 'codex',
+      },
+    })
+    expect(missing).toMatchObject({
+      ok: false,
+      code: 'not_found',
+      remoteCode: 'not_found',
+    })
+
+    // Older remote host without sessions.toolSwitchAgent fails closed cleanly.
+    const legacy = await handleHostBridgeCall({
+      hosts,
+      openHostIds,
+      callHost,
+      call: {
+        kind: 'switch_session_agent',
+        hostId: 'old-host',
+        sessionId: 'sess-1',
+        agentId: 'codex',
+      },
+    })
+    expect(legacy.ok).toBe(false)
+    if (!legacy.ok) {
+      expect(legacy.code).toBe('failed')
+      expect(legacy.message).toContain('too old')
+    }
+  })
 })

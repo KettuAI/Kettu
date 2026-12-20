@@ -2841,6 +2841,7 @@ export class AgentHost {
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
+        switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
         stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         beginStop: (params) => this.bots.beginSessionStop(params),
         finishStop: (params) => this.bots.finishSessionStop(params),
@@ -10878,6 +10879,28 @@ export class AgentHost {
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
         sessions.markReadFromTool(sessionId, { allowBotMain: false }),
+      'sessions.toolSwitchAgent': (params, { device }) =>
+        sessions.switchAgentFromTool(params.sessionId, {
+          agentId: params.agentId,
+          ...(params.options !== undefined ? { options: params.options } : {}),
+          ...(params.mode !== undefined ? { mode: params.mode } : {}),
+          ...(params.maxRank !== undefined ? { maxRank: params.maxRank } : {}),
+          ...(params.summarize === true ? { summarize: true } : {}),
+          ...(params.text !== undefined ? { text: params.text } : {}),
+          ...(params.from !== undefined
+            ? {
+                from:
+                  params.from.bot && device
+                    ? {
+                        ...params.from,
+                        hostId: device.id,
+                        hostName: params.from.hostName || device.name,
+                      }
+                    : params.from,
+              }
+            : {}),
+          ...(params.botUserSession === true ? { botUserSession: true } : {}),
+        }),
       'sessions.toolRespondPermission': async (
         { sessionId, requestId, optionId, note, answers, values },
         { device },
